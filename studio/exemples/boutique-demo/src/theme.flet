@@ -1,0 +1,47 @@
+/// Thème « Marque » de boutique-demo, écrit par l'écran Thèmes de LilyFrame Studio : les 3 thèmes,
+/// rôle → couleur. theme.moss en tire les jetons de la page.
+
+export fun themeClair(): Map<String, String> {
+    Map<String, String> c = {};
+    c["fond"] = "#f5f7f6";
+    c["surface"] = "#e9ecea";
+    c["texte"] = "#2c302e";
+    c["texteAttenue"] = "#5a615d";
+    c["accent"] = "#17704b";
+    c["surAccent"] = "#f5f7f6";
+    c["bordure"] = "#d5dad7";
+    c["succes"] = "#0f7235";
+    c["alerte"] = "#845200";
+    c["erreur"] = "#a72b27";
+    return c;
+}
+
+export fun themeSombre(): Map<String, String> {
+    Map<String, String> c = {};
+    c["fond"] = "#2c302e";
+    c["surface"] = "#424844";
+    c["texte"] = "#f5f7f6";
+    c["texteAttenue"] = "#bdc4c0";
+    c["accent"] = "#93d4b0";
+    c["surAccent"] = "#2c302e";
+    c["bordure"] = "#5a615d";
+    c["succes"] = "#90d69e";
+    c["alerte"] = "#eeb775";
+    c["erreur"] = "#ffa89e";
+    return c;
+}
+
+export fun themeContraste(): Map<String, String> {
+    Map<String, String> c = {};
+    c["fond"] = "#f5f7f6";
+    c["surface"] = "#f5f7f6";
+    c["texte"] = "#2c302e";
+    c["texteAttenue"] = "#424844";
+    c["accent"] = "#085436";
+    c["surAccent"] = "#f5f7f6";
+    c["bordure"] = "#2c302e";
+    c["succes"] = "#015624";
+    c["alerte"] = "#633d00";
+    c["erreur"] = "#801b19";
+    return c;
+}

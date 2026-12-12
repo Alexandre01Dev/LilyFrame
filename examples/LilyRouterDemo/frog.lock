@@ -1,0 +1,14 @@
+{
+  "formatVersion": 2,
+  "requires": {
+    "lily.router": "path:../../packages/lily.router"
+  },
+  "packages": {
+    "lily.router": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {},
+      "path": "../../packages/lily.router"
+    }
+  }
+}

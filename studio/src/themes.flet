@@ -1,0 +1,741 @@
+/// Les thèmes d'une app, pour l'écran Thèmes du Studio : une couleur de marque donne une échelle de 10 tons (50 à 900,
+/// du plus clair au plus foncé, en OKLCH), les rôles sémantiques (fond, surface, texte…) prennent un ton dans chacun
+/// des 3 thèmes (clair, sombre, contraste élevé), chaque paire texte/fond est mesurée au contraste WCAG 2 (AA : 4,5:1,
+/// 3:1 pour le grand texte et les éléments d'interface), et une paire sous le seuil reçoit le ton le plus proche qui
+/// l'atteint. Les exports (CSS, Froglet, iOS, Android, variables Figma) sont écrits d'ici, et relus d'ici : la
+/// relecture rend les valeurs que chaque fichier donne vraiment, comparées à celles du thème.
+///
+/// Les valeurs d'un thème tiennent dans une table "theme:role" → "famille.ton" ("sombre:texte" → "gris.50").
+import lily.app.color.{Oklch, Rgb, toOklch, fit, fixed};
+include std.math as fmath;
+
+/// "#rrggbb" (ou "#rgb") lu sans toUtf8, que la build web n'a pas ; null sinon.
+export fun parseHex(texte: String): Rgb? {
+    String s = texte.trim();
+    if (!s.startsWith("#")) {
+        return null;
+    }
+    String chiffres = "0123456789abcdef0123456789ABCDEF";
+    List<Int> d = [];
+    for (i in 1..s.length) {
+        Int k = chiffres.indexOf(s.substring(i, 1));
+        if (k < 0) {
+            return null;
+        }
+        d.add(k % 16);
+    }
+    if (d.length == 3) {
+        return Rgb(Float(d[0] * 17) / 255.0, Float(d[1] * 17) / 255.0, Float(d[2] * 17) / 255.0);
+    }
+    if (d.length != 6) {
+        return null;
+    }
+    return Rgb(Float(d[0] * 16 + d[1]) / 255.0, Float(d[2] * 16 + d[3]) / 255.0, Float(d[4] * 16 + d[5]) / 255.0);
+}
+
+fun lineaire(c: Float): Float {
+    Float x = if (c < 0.0) 0.0 else (if (c > 1.0) 1.0 else c);
+    if (x <= 0.04045) {
+        return x / 12.92;
+    }
+    return fmath.pow((x + 0.055) / 1.055, 2.4);
+}
+
+/// La luminance relative de WCAG 2, de la couleur telle qu'elle s'affiche (8 bits).
+export fun luminance(rgb: Rgb): Float {
+    Rgb? affiche = parseHex(rgb.hex());
+    Rgb a = rgb;
+    if (affiche != null) {
+        a = affiche;
+    }
+    return 0.2126 * lineaire(a.r) + 0.7152 * lineaire(a.g) + 0.0722 * lineaire(a.b);
+}
+
+export fun contrast(a: Rgb, b: Rgb): Float {
+    Float la = luminance(a);
+    Float lb = luminance(b);
+    Float clair = if (la > lb) la else lb;
+    Float fonce = if (la > lb) lb else la;
+    return (clair + 0.05) / (fonce + 0.05);
+}
+
+/// Les éléments d'une liste, séparés (la build web n'a pas List.join).
+export fun joindre(l: List<String>, sep: String): String {
+    String out = "";
+    for (i in 0..l.length) {
+        if (i > 0) {
+            out = out + sep;
+        }
+        out = out + l[i];
+    }
+    return out;
+}
+
+export record Role { id: String, css: String, nom: String }
+export record Paire { avant: String, fond: String, grand: Bool }
+export record Echec {
+    theme: String,
+    avant: String,
+    fond: String,
+    ratio: Float,
+    seuil: Float,
+    actuel: String,
+    propose: String,
+    nouveau: Float
+}
+export record Fichier { chemin: String, texte: String }
+
+export fun tons(): List<String> {
+    return ["50", "100", "200", "300", "400", "500", "600", "700", "800", "900"];
+}
+
+export fun themeIds(): List<String> {
+    return ["clair", "sombre", "contraste"];
+}
+
+export fun familleIds(): List<String> {
+    return ["marque", "gris", "vert", "ambre", "rouge"];
+}
+
+export fun roles(): List<Role> {
+    return [
+        Role(id: "fond", css: "fond", nom: "Fond"),
+        Role(id: "surface", css: "surface", nom: "Surface"),
+        Role(id: "texte", css: "texte", nom: "Texte"),
+        Role(id: "texteAttenue", css: "texte-attenue", nom: "Texte atténué"),
+        Role(id: "accent", css: "accent", nom: "Accent"),
+        Role(id: "surAccent", css: "sur-accent", nom: "Texte sur accent"),
+        Role(id: "bordure", css: "bordure", nom: "Bordure"),
+        Role(id: "succes", css: "succes", nom: "Succès"),
+        Role(id: "alerte", css: "alerte", nom: "Alerte"),
+        Role(id: "erreur", css: "erreur", nom: "Erreur")
+    ];
+}
+
+/// Les paires qu'une personne lit : le texte sur ses fonds, le libellé d'un bouton d'accent, et l'accent lui-même
+/// (un élément d'interface, 3:1).
+export fun paires(): List<Paire> {
+    return [
+        Paire(avant: "texte", fond: "fond", grand: false),
+        Paire(avant: "texte", fond: "surface", grand: false),
+        Paire(avant: "texteAttenue", fond: "fond", grand: false),
+        Paire(avant: "texteAttenue", fond: "surface", grand: false),
+        Paire(avant: "accent", fond: "fond", grand: true),
+        Paire(avant: "surAccent", fond: "accent", grand: false),
+        Paire(avant: "succes", fond: "surface", grand: false),
+        Paire(avant: "alerte", fond: "surface", grand: false),
+        Paire(avant: "erreur", fond: "surface", grand: false)
+    ];
+}
+
+/// L'échelle d'une teinte : 10 tons de clarté décroissante. La chroma suit une cloche, plus forte au milieu ; chaque
+/// ton est ramené dans le gamut sRGB à clarté et teinte égales.
+fun echelleDe(h: Float, c: Float): List<String> {
+    List<Float> clartes = [0.975, 0.94, 0.885, 0.815, 0.74, 0.665, 0.575, 0.485, 0.395, 0.305];
+    List<Float> parts = [0.18, 0.32, 0.5, 0.7, 0.88, 1.0, 0.95, 0.85, 0.72, 0.58];
+    List<String> out = [];
+    for (i in 0..10) {
+        out.add(fit(Oklch(clartes[i], c * parts[i], h)).hex());
+    }
+    return out;
+}
+
+/// L'échelle de la couleur de marque : sa teinte et sa chroma ; vide si la couleur n'est pas un "#rrggbb".
+export fun echelle(marque: String): List<String> {
+    Rgb? rgb = parseHex(marque);
+    if (rgb == null) {
+        List<String> rien = [];
+        return rien;
+    }
+    Rgb r = rgb;
+    Oklch o = toOklch(r);
+    Float c = if (o.c < 0.03) 0.03 else o.c;
+    return echelleDe(o.h, c);
+}
+
+/// Les échelles du thème : la marque, un gris teinté de la marque, et les trois couleurs d'état.
+export fun familles(marque: String): Map<String, List<String>> {
+    Map<String, List<String>> f = {};
+    f["marque"] = echelle(marque);
+    Float h = 150.0;
+    Rgb? rgb = parseHex(marque);
+    if (rgb != null) {
+        Rgb r = rgb;
+        h = toOklch(r).h;
+    }
+    f["gris"] = echelleDe(h, 0.014);
+    f["vert"] = echelleDe(150.0, 0.15);
+    f["ambre"] = echelleDe(70.0, 0.15);
+    f["rouge"] = echelleDe(27.0, 0.19);
+    return f;
+}
+
+export fun famille(refTon: String): String {
+    Int p = refTon.indexOf(".");
+    if (p < 0) {
+        return "";
+    }
+    return refTon.substring(0, p);
+}
+
+export fun ton(refTon: String): String {
+    Int p = refTon.indexOf(".");
+    if (p < 0) {
+        return "";
+    }
+    return refTon.substring(p + 1, refTon.length - p - 1);
+}
+
+fun indexTon(t: String): Int {
+    List<String> ts = tons();
+    for (i in 0..ts.length) {
+        if (ts[i] == t) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/// La couleur d'une référence "gris.50" ; "" si la référence est vide ou inconnue.
+export fun hexDe(refTon: String, f: Map<String, List<String>>): String {
+    String fam = famille(refTon);
+    Int i = indexTon(ton(refTon));
+    if (fam == "" || i < 0 || !f.containsKey(fam)) {
+        return "";
+    }
+    List<String> l = f[fam];
+    if (i >= l.length) {
+        return "";
+    }
+    return l[i];
+}
+
+export fun cle(theme: String, role: String): String {
+    return theme + ":" + role;
+}
+
+export fun valeur(v: Map<String, String>, theme: String, role: String): String {
+    String k = cle(theme, role);
+    if (!v.containsKey(k)) {
+        return "";
+    }
+    return v[k];
+}
+
+/// Le thème de départ : le gris pour les fonds et le texte, la marque pour l'accent.
+export fun valeursDeDepart(): Map<String, String> {
+    Map<String, String> v = {};
+    List<String> rs = ["fond", "surface", "texte", "texteAttenue", "accent", "surAccent", "bordure", "succes", "alerte", "erreur"];
+    List<String> clair = ["gris.50", "gris.100", "gris.900", "gris.700", "marque.700", "gris.50", "gris.200", "vert.700", "ambre.700", "rouge.700"];
+    List<String> sombre = ["gris.900", "gris.800", "gris.50", "gris.300", "marque.300", "gris.900", "gris.700", "vert.300", "ambre.300", "rouge.300"];
+    List<String> fort = ["gris.50", "gris.50", "gris.900", "gris.800", "marque.800", "gris.50", "gris.900", "vert.800", "ambre.800", "rouge.800"];
+    for (i in 0..rs.length) {
+        v[cle("clair", rs[i])] = clair[i];
+        v[cle("sombre", rs[i])] = sombre[i];
+        v[cle("contraste", rs[i])] = fort[i];
+    }
+    return v;
+}
+
+/// Les rôles sans valeur, "theme:role".
+export fun manquants(v: Map<String, String>, f: Map<String, List<String>>): List<String> {
+    List<String> out = [];
+    for (t in themeIds()) {
+        for (r in roles()) {
+            if (hexDe(valeur(v, t, r.id), f) == "") {
+                out.add(cle(t, r.id));
+            }
+        }
+    }
+    return out;
+}
+
+export fun ratio(a: String, b: String): Float {
+    Rgb? x = parseHex(a);
+    Rgb? y = parseHex(b);
+    if (x == null || y == null) {
+        return 0.0;
+    }
+    Rgb rx = x;
+    Rgb ry = y;
+    return contrast(rx, ry);
+}
+
+export fun seuil(p: Paire): Float {
+    return if (p.grand) 3.0 else 4.5;
+}
+
+/// "4,5" : le contraste à une décimale, arrondi vers le bas, pour qu'un 4,47 ne s'affiche jamais 4,5.
+export fun texteRatio(r: Float): String {
+    Float bas = Float(Int(r * 10.0)) / 10.0;
+    String s = fixed(bas, 1);
+    return s.replace(".", ",");
+}
+
+/// Le plus petit contraste du rôle `avant` dans un thème, sur ses fonds ; 0 s'il n'est le texte d'aucune paire.
+export fun pirePaire(v: Map<String, String>, f: Map<String, List<String>>, theme: String, role: String): Float {
+    Float pire = 0.0;
+    for (p in paires()) {
+        if (p.avant == role) {
+            Float r = ratio(hexDe(valeur(v, theme, p.avant), f), hexDe(valeur(v, theme, p.fond), f));
+            if (pire == 0.0 || r < pire) {
+                pire = r;
+            }
+        }
+    }
+    return pire;
+}
+
+/// Si le ton du rôle `avant` passe toutes ses paires du thème.
+fun passeTout(v: Map<String, String>, f: Map<String, List<String>>, theme: String, role: String, hex: String): Bool {
+    for (p in paires()) {
+        if (p.avant == role) {
+            String fond = hexDe(valeur(v, theme, p.fond), f);
+            if (fond != "" && ratio(hex, fond) < seuil(p)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// Le ton le plus proche, dans la famille du rôle, qui fait passer toutes ses paires du thème ; "" s'il n'y en a pas.
+/// À distance égale, le ton vers l'extérieur de l'échelle (plus loin du fond) gagne.
+export fun corriger(v: Map<String, String>, f: Map<String, List<String>>, theme: String, role: String): String {
+    String actuel = valeur(v, theme, role);
+    String fam = famille(actuel);
+    Int i = indexTon(ton(actuel));
+    if (fam == "" || i < 0 || !f.containsKey(fam)) {
+        return "";
+    }
+    List<String> l = f[fam];
+    List<String> ts = tons();
+    for (d in 1..10) {
+        List<Int> essais = [i + d, i - d];
+        String fondHex = hexDe(valeur(v, theme, "fond"), f);
+        if (ratio(fondHex, "#ffffff") > ratio(fondHex, "#000000")) {
+            essais = [i + d, i - d];
+        } else {
+            essais = [i - d, i + d];
+        }
+        for (k in essais) {
+            if (k >= 0 && k < l.length && passeTout(v, f, theme, role, l[k])) {
+                return fam + "." + ts[k];
+            }
+        }
+    }
+    return "";
+}
+
+/// Les paires sous le seuil, dans l'ordre des thèmes puis des paires, chacune avec le ton qui la corrige.
+export fun echecs(v: Map<String, String>, f: Map<String, List<String>>): List<Echec> {
+    List<Echec> out = [];
+    for (t in themeIds()) {
+        for (p in paires()) {
+            String a = hexDe(valeur(v, t, p.avant), f);
+            String b = hexDe(valeur(v, t, p.fond), f);
+            if (a != "" && b != "") {
+                Float r = ratio(a, b);
+                if (r < seuil(p)) {
+                    String propose = corriger(v, f, t, p.avant);
+                    Float nouveau = if (propose == "") 0.0 else ratio(hexDe(propose, f), b);
+                    out.add(Echec(theme: t, avant: p.avant, fond: p.fond, ratio: r, seuil: seuil(p),
+                        actuel: valeur(v, t, p.avant), propose: propose, nouveau: nouveau));
+                }
+            }
+        }
+    }
+    return out;
+}
+
+export fun nombrePaires(): Int {
+    return paires().length * themeIds().length;
+}
+
+// ---- Exports ----
+
+fun nomTheme(t: String): String {
+    if (t == "clair") {
+        return "Clair";
+    }
+    if (t == "sombre") {
+        return "Sombre";
+    }
+    return "Contraste élevé";
+}
+
+fun valeursHex(v: Map<String, String>, f: Map<String, List<String>>): Map<String, String> {
+    Map<String, String> h = {};
+    for (t in themeIds()) {
+        for (r in roles()) {
+            h[cle(t, r.id)] = hexDe(valeur(v, t, r.id), f);
+        }
+    }
+    return h;
+}
+
+/// Les couleurs finales du thème, "theme:role" → "#rrggbb".
+export fun couleurs(v: Map<String, String>, marque: String): Map<String, String> {
+    return valeursHex(v, familles(marque));
+}
+
+export fun exportCss(projet: String, nom: String, h: Map<String, String>): List<Fichier> {
+    String s = "/* Thème « " + nom + " » de " + projet + ", écrit par LilyFrame Studio. Clair par défaut ;\n" + "   data-theme=\"sombre\" ou \"contraste\" sur la racine choisit les autres. */\n";
+    for (t in themeIds()) {
+        s = s + (if (t == "clair") ":root,\n" else "\n") + "[data-theme=\"" + t + "\"] {\n";
+        for (r in roles()) {
+            s = s + "  --couleur-" + r.css + ": " + valeur(h, t, r.id) + ";\n";
+        }
+        s = s + "}\n";
+    }
+    return [Fichier(chemin: "theme.css", texte: s)];
+}
+
+/// Pour Froglet : src/theme.moss (les jetons MOSS, clair et sombre ; le sombre suit l'appareil quand `suivre`, sinon
+/// le thème choisi est le seul) et src/theme.flet (les 3 thèmes en tables, pour les choisir dans le code).
+export fun exportFroglet(projet: String, nom: String, h: Map<String, String>, suivre: Bool, choisi: String): List<Fichier> {
+    String m = "// Thème « " + nom + " » de " + projet + ", écrit par l'écran Thèmes de LilyFrame Studio : le réécrire là-bas.\n";
+    if (suivre) {
+        m = m + "// Clair, et sombre quand l'appareil le demande. Le contraste élevé est dans theme.flet.\n\ntokens {\n";
+        for (r in roles()) {
+            m = m + "    " + r.id + ": " + valeur(h, "clair", r.id) + "\n";
+        }
+        m = m + "}\n\ntokens @dark {\n";
+        for (r in roles()) {
+            m = m + "    " + r.id + ": " + valeur(h, "sombre", r.id) + "\n";
+        }
+        m = m + "}\n";
+    } else {
+        m = m + "// Le thème " + nomTheme(choisi) + ", quel que soit le réglage de l'appareil.\n\ntokens {\n";
+        for (r in roles()) {
+            m = m + "    " + r.id + ": " + valeur(h, choisi, r.id) + "\n";
+        }
+        m = m + "}\n";
+    }
+    String c = "/// Thème « " + nom + " » de " + projet + ", écrit par l'écran Thèmes de LilyFrame Studio : les 3 thèmes,\n" + "/// rôle → couleur. theme.moss en tire les jetons de la page.\n";
+    for (t in themeIds()) {
+        c = c + "\nexport fun theme" + nomFonction(t) + "(): Map<String, String> {\n    Map<String, String> c = {};\n";
+        for (r in roles()) {
+            c = c + "    c[\"" + r.id + "\"] = \"" + valeur(h, t, r.id) + "\";\n";
+        }
+        c = c + "    return c;\n}\n";
+    }
+    return [Fichier(chemin: "theme.moss", texte: m), Fichier(chemin: "theme.flet", texte: c)];
+}
+
+fun nomFonction(t: String): String {
+    if (t == "clair") {
+        return "Clair";
+    }
+    if (t == "sombre") {
+        return "Sombre";
+    }
+    return "Contraste";
+}
+
+fun virgule(i: Int, n: Int): String {
+    if (i < n - 1) {
+        return ",";
+    }
+    return "";
+}
+
+export fun exportIos(projet: String, nom: String, h: Map<String, String>): List<Fichier> {
+    String s = "import SwiftUI\n\n/// Thème « " + nom + " » de " + projet + ", écrit par LilyFrame Studio.\nstruct CouleursDuTheme {\n";
+    for (r in roles()) {
+        s = s + "    let " + r.id + ": Color\n";
+    }
+    s = s + "}\n\nextension CouleursDuTheme {\n";
+    for (t in themeIds()) {
+        s = s + "    static let " + t + " = CouleursDuTheme(\n";
+        List<Role> rs = roles();
+        for (i in 0..rs.length) {
+            s = s + "        " + rs[i].id + ": Color(hex: 0x" + valeur(h, t, rs[i].id).substring(1, 6) + ")" + virgule(i, rs.length) + "\n";
+        }
+        s = s + "    )\n";
+    }
+    s = s + "}\n\nextension Color {\n    init(hex: UInt32) {\n" + "        self.init(red: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255, blue: Double(hex & 0xff) / 255)\n" + "    }\n}\n";
+    return [Fichier(chemin: "ios/Theme.swift", texte: s)];
+}
+
+fun xmlAndroid(projet: String, nom: String, t: String, h: Map<String, String>, prefixe: String): String {
+    String s = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Thème « " + nom + " » de " + projet + ", " + nomTheme(t) + ", écrit par LilyFrame Studio. -->\n<resources>\n";
+    for (r in roles()) {
+        s = s + "    <color name=\"" + prefixe + r.css.replace("-", "_") + "\">#ff" + valeur(h, t, r.id).substring(1, 6) + "</color>\n";
+    }
+    return s + "</resources>\n";
+}
+
+/// Android : values (clair), values-night (sombre), et le contraste élevé dans values, sous des noms à part.
+export fun exportAndroid(projet: String, nom: String, h: Map<String, String>): List<Fichier> {
+    return [
+        Fichier(chemin: "android/values/couleurs.xml", texte: xmlAndroid(projet, nom, "clair", h, "couleur_")),
+        Fichier(chemin: "android/values-night/couleurs.xml", texte: xmlAndroid(projet, nom, "sombre", h, "couleur_")),
+        Fichier(chemin: "android/values/couleurs_contraste.xml", texte: xmlAndroid(projet, nom, "contraste", h, "couleur_contraste_"))
+    ];
+}
+
+/// Les variables Figma : une collection, un mode par thème, une variable COLOR par rôle.
+export fun exportFigma(projet: String, nom: String, h: Map<String, String>): List<Fichier> {
+    String s = "{\n  \"collection\": \"" + nom + " · " + projet + "\",\n  \"modes\": [\"Clair\", \"Sombre\", \"Contraste élevé\"],\n  \"variables\": [\n";
+    List<Role> rs = roles();
+    for (i in 0..rs.length) {
+        s = s + "    { \"name\": \"couleur/" + rs[i].css + "\", \"type\": \"COLOR\", \"values\": { \"Clair\": \"" + valeur(h, "clair", rs[i].id) + "\", \"Sombre\": \"" + valeur(h, "sombre", rs[i].id) + "\", \"Contraste élevé\": \"" + valeur(h, "contraste", rs[i].id) + "\" } }" + virgule(i, rs.length) + "\n";
+    }
+    return [Fichier(chemin: "figma/variables.json", texte: s + "  ]\n}\n")];
+}
+
+export fun exportsIds(): List<String> {
+    return ["css", "froglet", "ios", "android", "figma"];
+}
+
+export fun exporter(id: String, projet: String, nom: String, h: Map<String, String>, suivre: Bool, choisi: String): List<Fichier> {
+    if (id == "css") {
+        return exportCss(projet, nom, h);
+    }
+    if (id == "froglet") {
+        return exportFroglet(projet, nom, h, suivre, choisi);
+    }
+    if (id == "ios") {
+        return exportIos(projet, nom, h);
+    }
+    if (id == "android") {
+        return exportAndroid(projet, nom, h);
+    }
+    return exportFigma(projet, nom, h);
+}
+
+// ---- Relecture ----
+
+export fun lignes(texte: String): List<String> {
+    List<String> out = [];
+    String reste = texte;
+    Bool encore = true;
+    while (encore) {
+        Int fin = reste.indexOf("\n");
+        if (fin < 0) {
+            out.add(reste);
+            encore = false;
+        } else {
+            out.add(reste.substring(0, fin));
+            reste = reste.substring(fin + 1, reste.length - fin - 1);
+        }
+    }
+    return out;
+}
+
+/// Le texte entre `avant` et `apres` dans `s` (après la première occurrence de `avant`) ; "" sinon.
+export fun entre(s: String, avant: String, apres: String): String {
+    Int a = s.indexOf(avant);
+    if (a < 0) {
+        return "";
+    }
+    String reste = s.substring(a + avant.length, s.length - a - avant.length);
+    Int b = reste.indexOf(apres);
+    if (b < 0) {
+        return "";
+    }
+    return reste.substring(0, b);
+}
+
+fun roleParCss(css: String): String {
+    for (r in roles()) {
+        if (r.css == css) {
+            return r.id;
+        }
+    }
+    return "";
+}
+
+fun roleParId(id: String): String {
+    for (r in roles()) {
+        if (r.id == id) {
+            return r.id;
+        }
+    }
+    return "";
+}
+
+export fun relireCss(texte: String): Map<String, String> {
+    Map<String, String> lu = {};
+    String t = "";
+    for (l in lignes(texte)) {
+        String th = entre(l, "[data-theme=\"", "\"");
+        if (th != "") {
+            t = th;
+        }
+        String s = l.trim();
+        if (s.startsWith("--couleur-") && t != "") {
+            String r = roleParCss(entre(s, "--couleur-", ":"));
+            if (r != "") {
+                lu[cle(t, r)] = entre(s, ": ", ";");
+            }
+        }
+    }
+    return lu;
+}
+
+/// theme.moss : `tokens` est le clair (ou le seul thème), `tokens @dark` le sombre.
+export fun relireMoss(texte: String, choisi: String): Map<String, String> {
+    Map<String, String> lu = {};
+    String t = "";
+    for (l in lignes(texte)) {
+        String s = l.trim();
+        if (s.startsWith("tokens @dark")) {
+            t = "sombre";
+        } else if (s.startsWith("tokens")) {
+            t = choisi;
+        } else if (s == "}") {
+            t = "";
+        } else if (t != "" && s.contains(": #")) {
+            String r = roleParId(entre(s, "", ":"));
+            if (r != "") {
+                lu[cle(t, r)] = s.substring(s.indexOf("#"), 7);
+            }
+        }
+    }
+    return lu;
+}
+
+export fun relireFlet(texte: String): Map<String, String> {
+    Map<String, String> lu = {};
+    String t = "";
+    for (l in lignes(texte)) {
+        String s = l.trim();
+        if (s.startsWith("export fun themeClair")) {
+            t = "clair";
+        } else if (s.startsWith("export fun themeSombre")) {
+            t = "sombre";
+        } else if (s.startsWith("export fun themeContraste")) {
+            t = "contraste";
+        } else if (t != "" && s.startsWith("c[\"")) {
+            String r = roleParId(entre(s, "c[\"", "\"]"));
+            if (r != "") {
+                lu[cle(t, r)] = entre(s, "= \"", "\"");
+            }
+        }
+    }
+    return lu;
+}
+
+export fun relireIos(texte: String): Map<String, String> {
+    Map<String, String> lu = {};
+    String t = "";
+    for (l in lignes(texte)) {
+        String s = l.trim();
+        String th = entre(s, "static let ", " = CouleursDuTheme(");
+        if (th != "") {
+            t = th;
+        } else if (s == ")") {
+            t = "";
+        } else if (t != "" && s.contains(": Color(hex: 0x")) {
+            String r = roleParId(entre(s, "", ":"));
+            if (r != "") {
+                lu[cle(t, r)] = "#" + entre(s, "Color(hex: 0x", ")");
+            }
+        }
+    }
+    return lu;
+}
+
+export fun relireAndroid(chemin: String, texte: String, lu: Map<String, String>) {
+    String t = if (chemin.contains("values-night")) "sombre" else "clair";
+    for (l in lignes(texte)) {
+        String nomCouleur = entre(l, "<color name=\"", "\"");
+        if (nomCouleur != "") {
+            String theme = t;
+            String css = entre(nomCouleur + "|", "couleur_", "|");
+            if (nomCouleur.startsWith("couleur_contraste_")) {
+                theme = "contraste";
+                css = entre(nomCouleur + "|", "couleur_contraste_", "|");
+            }
+            String r = roleParCss(css.replace("_", "-"));
+            String argb = entre(l, ">#", "<");
+            if (r != "" && argb.length == 8) {
+                lu[cle(theme, r)] = "#" + argb.substring(2, 6);
+            }
+        }
+    }
+}
+
+export fun relireFigma(texte: String): Map<String, String> {
+    Map<String, String> lu = {};
+    for (l in lignes(texte)) {
+        String r = roleParCss(entre(l, "\"name\": \"couleur/", "\""));
+        if (r != "") {
+            lu[cle("clair", r)] = entre(l, "\"Clair\": \"", "\"");
+            lu[cle("sombre", r)] = entre(l, "\"Sombre\": \"", "\"");
+            lu[cle("contraste", r)] = entre(l, "\"Contraste élevé\": \"", "\"");
+        }
+    }
+    return lu;
+}
+
+/// Ce que les fichiers d'un export donnent, relus : "theme:role" → couleur.
+export fun relire(id: String, fichiers: List<Fichier>, choisi: String): Map<String, String> {
+    Map<String, String> lu = {};
+    for (f in fichiers) {
+        Map<String, String> part = {};
+        if (id == "css") {
+            part = relireCss(f.texte);
+        } else if (id == "froglet" && f.chemin.endsWith(".moss")) {
+            part = relireMoss(f.texte, choisi);
+        } else if (id == "froglet") {
+            part = relireFlet(f.texte);
+        } else if (id == "ios") {
+            part = relireIos(f.texte);
+        } else if (id == "android") {
+            relireAndroid(f.chemin, f.texte, lu);
+        } else {
+            part = relireFigma(f.texte);
+        }
+        for (t in themeIds()) {
+            for (r in roles()) {
+                String k = cle(t, r.id);
+                if (part.containsKey(k)) {
+                    if (lu.containsKey(k) && lu[k] != part[k]) {
+                        // Deux fichiers d'un même export qui ne disent pas la même chose : l'écart reste visible.
+                        lu[k] = lu[k] + "≠" + part[k];
+                    } else {
+                        lu[k] = part[k];
+                    }
+                }
+            }
+        }
+    }
+    return lu;
+}
+
+/// Les écarts entre un export relu et le thème : "theme:role attendu → lu" ; vide quand tout est identique. Un rôle
+/// absent de l'export compte comme écart, sauf les thèmes que l'export ne porte pas (`portes`).
+export fun ecarts(attendu: Map<String, String>, lu: Map<String, String>, portes: List<String>): List<String> {
+    List<String> out = [];
+    for (t in portes) {
+        for (r in roles()) {
+            String k = cle(t, r.id);
+            String a = valeur(attendu, t, r.id);
+            String b = if (lu.containsKey(k)) lu[k] else "(absent)";
+            if (a != b) {
+                out.add(k + " " + a + " → " + b);
+            }
+        }
+    }
+    return out;
+}
+
+/// Les thèmes qu'un export porte : tous, sauf Froglet sans `suivre` (theme.flet les porte quand même).
+export fun themesPortes(id: String): List<String> {
+    return themeIds();
+}
+
+export fun nombreValeurs(lu: Map<String, String>): Int {
+    Int n = 0;
+    for (t in themeIds()) {
+        for (r in roles()) {
+            if (lu.containsKey(cle(t, r.id))) {
+                n = n + 1;
+            }
+        }
+    }
+    return n;
+}

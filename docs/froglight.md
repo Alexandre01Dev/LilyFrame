@@ -323,8 +323,14 @@ and runs with the same grant (`froglet-native`). The watcher sees that one file 
 build of it reloads the page, without compiling native code (the logic's sources saved, `.flet`, change nothing until
 their build lands). Measured on the counter page (2026-12-12): `frog build --bytecode` 0.5 to 0.7 s, the reload 31 to
 34 ms, the runtime made in 1 to 2 ms. `lily dev --site <folder> --logic logic.flet --fletvm <runner>` runs that loop.
-Without a `.fletbc`, the native library runs, as without `--fletvm`. A page's std.dom logic (ABI 2) does not run on
-FletVm yet.
+Without a `.fletbc`, the native library runs, as without `--fletvm`. A page script's logic (std.dom, ABI 2: the page
+drives its document itself, as Tadpole's do) runs on FletVm's std.dom runner, `fletvm_dom.dll` beside the page runner
+given to `--fletvm` (`frog build --lib Tools/FletVm/PageDom.flet --name fletvm_dom`, the same build): FrogLight picks it
+when the bytecode names a `std.dom.` native, attaches the page to it as to a native page script, and its `open` reads the
+bytecode. Each std.dom call of the page is the runner's own std.dom call (Froglet's
+`Tools/FletVm/StandardLibrary/PageDomModule.flet`, generated from its DomApi), so the page behaves as its native library
+would; its listeners, timers and onMessage are wrapped in the runner's functions, which call the page's on FletVm. A new
+build reloads the page as for a page logic: a fresh page and a fresh world, which opens the new bytecode and starts.
 
 `node scripts/lily-dev.mjs` (`lily dev`) is the loop in one command: `--site <folder>` opens a site, `--project
 <folder>` builds a Froglet project (`frog build --target web`, into `<project>/.lily/dev-site` or `--out`) at the start

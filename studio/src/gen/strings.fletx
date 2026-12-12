@@ -2510,6 +2510,213 @@ export fun text(key: String): String {
     if (key == "publish.base.mobile") {
         return publishBaseMobile();
     }
+    if (key == "themes.title") {
+        return themesTitle();
+    }
+    if (key == "themes.theme.clair") {
+        return themesThemeClair();
+    }
+    if (key == "themes.theme.sombre") {
+        return themesThemeSombre();
+    }
+    if (key == "themes.theme.contraste") {
+        return themesThemeContraste();
+    }
+    if (key == "themes.preview.clair") {
+        return themesPreviewClair();
+    }
+    if (key == "themes.preview.sombre") {
+        return themesPreviewSombre();
+    }
+    if (key == "themes.preview.contraste") {
+        return themesPreviewContraste();
+    }
+    if (key == "themes.follow") {
+        return themesFollow();
+    }
+    if (key == "themes.followHint") {
+        return themesFollowHint();
+    }
+    if (key == "themes.exportedTo") {
+        return themesExportedTo();
+    }
+    if (key == "themes.export.css") {
+        return themesExportCss();
+    }
+    if (key == "themes.export.froglet") {
+        return themesExportFroglet();
+    }
+    if (key == "themes.export.ios") {
+        return themesExportIos();
+    }
+    if (key == "themes.export.android") {
+        return themesExportAndroid();
+    }
+    if (key == "themes.export.figma") {
+        return themesExportFigma();
+    }
+    if (key == "themes.kassina") {
+        return themesKassina();
+    }
+    if (key == "themes.notWired") {
+        return themesNotWired();
+    }
+    if (key == "themes.kassinaHint") {
+        return themesKassinaHint();
+    }
+    if (key == "themes.missingTitle") {
+        return themesMissingTitle();
+    }
+    if (key == "themes.missingHint") {
+        return themesMissingHint();
+    }
+    if (key == "themes.putBack") {
+        return themesPutBack();
+    }
+    if (key == "themes.allPass") {
+        return themesAllPass();
+    }
+    if (key == "themes.pairsChecked") {
+        return themesPairsChecked();
+    }
+    if (key == "themes.contrast") {
+        return themesContrast();
+    }
+    if (key == "themes.for") {
+        return themesFor();
+    }
+    if (key == "themes.asked") {
+        return themesAsked();
+    }
+    if (key == "themes.tone") {
+        return themesTone();
+    }
+    if (key == "themes.insteadOf") {
+        return themesInsteadOf();
+    }
+    if (key == "themes.reaches") {
+        return themesReaches();
+    }
+    if (key == "themes.onBg") {
+        return themesOnBg();
+    }
+    if (key == "themes.tooWeak") {
+        return themesTooWeak();
+    }
+    if (key == "themes.take") {
+        return themesTake();
+    }
+    if (key == "themes.noFix") {
+        return themesNoFix();
+    }
+    if (key == "themes.palettes") {
+        return themesPalettes();
+    }
+    if (key == "themes.themesWord") {
+        return themesThemesWord();
+    }
+    if (key == "themes.byPlatform") {
+        return themesByPlatform();
+    }
+    if (key == "themes.platformTitle") {
+        return themesPlatformTitle();
+    }
+    if (key == "themes.platformHint") {
+        return themesPlatformHint();
+    }
+    if (key == "themes.apply") {
+        return themesApply();
+    }
+    if (key == "themes.applyHint") {
+        return themesApplyHint();
+    }
+    if (key == "themes.applied") {
+        return themesApplied();
+    }
+    if (key == "themes.brand") {
+        return themesBrand();
+    }
+    if (key == "themes.brandHint") {
+        return themesBrandHint();
+    }
+    if (key == "themes.brandHex") {
+        return themesBrandHex();
+    }
+    if (key == "themes.badHex") {
+        return themesBadHex();
+    }
+    if (key == "themes.missing") {
+        return themesMissing();
+    }
+    if (key == "themes.family.marque") {
+        return themesFamilyMarque();
+    }
+    if (key == "themes.family.gris") {
+        return themesFamilyGris();
+    }
+    if (key == "themes.family.vert") {
+        return themesFamilyVert();
+    }
+    if (key == "themes.family.ambre") {
+        return themesFamilyAmbre();
+    }
+    if (key == "themes.family.rouge") {
+        return themesFamilyRouge();
+    }
+    if (key == "themes.noPair") {
+        return themesNoPair();
+    }
+    if (key == "themes.ratioOn") {
+        return themesRatioOn();
+    }
+    if (key == "themes.remove") {
+        return themesRemove();
+    }
+    if (key == "themes.close") {
+        return themesClose();
+    }
+    if (key == "themes.role") {
+        return themesRole();
+    }
+    if (key == "themes.roles") {
+        return themesRoles();
+    }
+    if (key == "themes.rolesHint") {
+        return themesRolesHint();
+    }
+    if (key == "themes.notWritten") {
+        return themesNotWritten();
+    }
+    if (key == "themes.reread") {
+        return themesReread();
+    }
+    if (key == "themes.values") {
+        return themesValues();
+    }
+    if (key == "themes.same") {
+        return themesSame();
+    }
+    if (key == "themes.write") {
+        return themesWrite();
+    }
+    if (key == "themes.noRunner") {
+        return themesNoRunner();
+    }
+    if (key == "themes.notRunning") {
+        return themesNotRunning();
+    }
+    if (key == "themes.run") {
+        return themesRun();
+    }
+    if (key == "themes.desktop") {
+        return themesDesktop();
+    }
+    if (key == "themes.mobile") {
+        return themesMobile();
+    }
+    if (key == "themes.previewHint") {
+        return themesPreviewHint();
+    }
     if (key == "tests.title") {
         return testsTitle();
     }
@@ -2806,6 +3013,15 @@ export fun text(key: String): String {
     }
     if (key == "mode.tests.hint") {
         return modeTestsHint();
+    }
+    if (key == "lily.themes.title") {
+        return lilyThemesTitle();
+    }
+    if (key == "mode.themes") {
+        return modeThemes();
+    }
+    if (key == "mode.themes.hint") {
+        return modeThemesHint();
     }
     if (key == "tadpole.title") {
         return tadpoleTitle();
@@ -10478,6 +10694,627 @@ export fun publishBaseMobile(): String {
     return "Mobile";
 }
 
+/// themes.title
+export fun themesTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Themes";
+    }
+    return "Thèmes";
+}
+
+/// themes.theme.clair
+export fun themesThemeClair(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Light";
+    }
+    return "Clair";
+}
+
+/// themes.theme.sombre
+export fun themesThemeSombre(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Dark";
+    }
+    return "Sombre";
+}
+
+/// themes.theme.contraste
+export fun themesThemeContraste(): String {
+    String current = locale();
+    if (current == "en") {
+        return "High contrast";
+    }
+    return "Contraste élevé";
+}
+
+/// themes.preview.clair
+export fun themesPreviewClair(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Preview, light theme";
+    }
+    return "Aperçu, thème clair";
+}
+
+/// themes.preview.sombre
+export fun themesPreviewSombre(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Preview, dark theme";
+    }
+    return "Aperçu, thème sombre";
+}
+
+/// themes.preview.contraste
+export fun themesPreviewContraste(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Preview, high contrast";
+    }
+    return "Aperçu, contraste élevé";
+}
+
+/// themes.follow
+export fun themesFollow(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Follow the device setting";
+    }
+    return "Suivre le réglage de l'appareil";
+}
+
+/// themes.followHint
+export fun themesFollowHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "On: the app turns dark when the device asks (theme.moss keeps light and dark). Off: the chosen theme is the only one.";
+    }
+    return "Activé : l'app passe en sombre quand l'appareil le demande (theme.moss garde clair et sombre). Désactivé : le thème choisi est le seul.";
+}
+
+/// themes.exportedTo
+export fun themesExportedTo(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Exported to";
+    }
+    return "Exporté vers";
+}
+
+/// themes.export.css
+export fun themesExportCss(): String {
+    String current = locale();
+    if (current == "en") {
+        return "CSS";
+    }
+    return "CSS";
+}
+
+/// themes.export.froglet
+export fun themesExportFroglet(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Froglet";
+    }
+    return "Froglet";
+}
+
+/// themes.export.ios
+export fun themesExportIos(): String {
+    String current = locale();
+    if (current == "en") {
+        return "iOS";
+    }
+    return "iOS";
+}
+
+/// themes.export.android
+export fun themesExportAndroid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Android";
+    }
+    return "Android";
+}
+
+/// themes.export.figma
+export fun themesExportFigma(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Figma variables";
+    }
+    return "Variables Figma";
+}
+
+/// themes.kassina
+export fun themesKassina(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Propose with Kassina";
+    }
+    return "Proposer avec Kassina";
+}
+
+/// themes.notWired
+export fun themesNotWired(): String {
+    String current = locale();
+    if (current == "en") {
+        return "not wired";
+    }
+    return "non branché";
+}
+
+/// themes.kassinaHint
+export fun themesKassinaHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina is not wired into the Studio yet: nothing is proposed or written.";
+    }
+    return "Kassina n'est pas encore branché dans le Studio : rien n'est proposé ni écrit.";
+}
+
+/// themes.missingTitle
+export fun themesMissingTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "role(s) without a value";
+    }
+    return "rôle(s) sans valeur";
+}
+
+/// themes.missingHint
+export fun themesMissingHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "this role has no tone in this theme; the app would lose it.";
+    }
+    return "ce rôle n'a pas de ton dans ce thème ; l'app le perdrait.";
+}
+
+/// themes.putBack
+export fun themesPutBack(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Put back";
+    }
+    return "Remettre";
+}
+
+/// themes.allPass
+export fun themesAllPass(): String {
+    String current = locale();
+    if (current == "en") {
+        return "All 3 themes pass AA";
+    }
+    return "Les 3 thèmes passent AA";
+}
+
+/// themes.pairsChecked
+export fun themesPairsChecked(): String {
+    String current = locale();
+    if (current == "en") {
+        return "text/background pairs checked (4.5:1, 3:1 for the accent).";
+    }
+    return "paires texte/fond vérifiées (4,5:1, 3:1 pour l'accent).";
+}
+
+/// themes.contrast
+export fun themesContrast(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Contrast";
+    }
+    return "Contraste";
+}
+
+/// themes.for
+export fun themesFor(): String {
+    String current = locale();
+    if (current == "en") {
+        return "for";
+    }
+    return "pour";
+}
+
+/// themes.asked
+export fun themesAsked(): String {
+    String current = locale();
+    if (current == "en") {
+        return "required";
+    }
+    return "demandé";
+}
+
+/// themes.tone
+export fun themesTone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tone";
+    }
+    return "Le ton";
+}
+
+/// themes.insteadOf
+export fun themesInsteadOf(): String {
+    String current = locale();
+    if (current == "en") {
+        return "instead of";
+    }
+    return "au lieu de";
+}
+
+/// themes.reaches
+export fun themesReaches(): String {
+    String current = locale();
+    if (current == "en") {
+        return "reaches";
+    }
+    return "passe à";
+}
+
+/// themes.onBg
+export fun themesOnBg(): String {
+    String current = locale();
+    if (current == "en") {
+        return "on";
+    }
+    return "sur";
+}
+
+/// themes.tooWeak
+export fun themesTooWeak(): String {
+    String current = locale();
+    if (current == "en") {
+        return "contrast too low";
+    }
+    return "contraste trop faible";
+}
+
+/// themes.take
+export fun themesTake(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Take tone";
+    }
+    return "Prendre le ton";
+}
+
+/// themes.noFix
+export fun themesNoFix(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No tone of this family passes: pick another family.";
+    }
+    return "Aucun ton de cette famille ne passe : changez de famille.";
+}
+
+/// themes.palettes
+export fun themesPalettes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "App palettes";
+    }
+    return "Palettes de l'app";
+}
+
+/// themes.themesWord
+export fun themesThemesWord(): String {
+    String current = locale();
+    if (current == "en") {
+        return "themes";
+    }
+    return "thèmes";
+}
+
+/// themes.byPlatform
+export fun themesByPlatform(): String {
+    String current = locale();
+    if (current == "en") {
+        return "By platform";
+    }
+    return "Par plateforme";
+}
+
+/// themes.platformTitle
+export fun themesPlatformTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Web, iOS and Android";
+    }
+    return "Web, iOS et Android";
+}
+
+/// themes.platformHint
+export fun themesPlatformHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Same roles, same values: each export is read back and compared to the theme.";
+    }
+    return "Mêmes rôles, mêmes valeurs : chaque export est relu et comparé au thème.";
+}
+
+/// themes.apply
+export fun themesApply(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Apply to the app";
+    }
+    return "Appliquer à l'app";
+}
+
+/// themes.applyHint
+export fun themesApplyHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Rewrites src/theme.moss and src/theme.flet: the running app rebuilds.";
+    }
+    return "Réécrit src/theme.moss et src/theme.flet : l'app lancée se reconstruit.";
+}
+
+/// themes.applied
+export fun themesApplied(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Written:";
+    }
+    return "Écrit :";
+}
+
+/// themes.brand
+export fun themesBrand(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Brand colour";
+    }
+    return "Couleur de marque";
+}
+
+/// themes.brandHint
+export fun themesBrandHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Pick one: the scale, the themes and the contrasts are recomputed.";
+    }
+    return "Choisissez-en une : la gamme, les thèmes et les contrastes se recalculent.";
+}
+
+/// themes.brandHex
+export fun themesBrandHex(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Brand colour, #rrggbb";
+    }
+    return "Couleur de marque, #rrggbb";
+}
+
+/// themes.badHex
+export fun themesBadHex(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A brand colour is written #rrggbb.";
+    }
+    return "Une couleur de marque s'écrit #rrggbb.";
+}
+
+/// themes.missing
+export fun themesMissing(): String {
+    String current = locale();
+    if (current == "en") {
+        return "missing";
+    }
+    return "manquant";
+}
+
+/// themes.family.marque
+export fun themesFamilyMarque(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Brand";
+    }
+    return "Marque";
+}
+
+/// themes.family.gris
+export fun themesFamilyGris(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Grey";
+    }
+    return "Gris";
+}
+
+/// themes.family.vert
+export fun themesFamilyVert(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Green";
+    }
+    return "Vert";
+}
+
+/// themes.family.ambre
+export fun themesFamilyAmbre(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Amber";
+    }
+    return "Ambre";
+}
+
+/// themes.family.rouge
+export fun themesFamilyRouge(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Red";
+    }
+    return "Rouge";
+}
+
+/// themes.noPair
+export fun themesNoPair(): String {
+    String current = locale();
+    if (current == "en") {
+        return "This role is the text of no pair.";
+    }
+    return "Ce rôle n'est le texte d'aucune paire.";
+}
+
+/// themes.ratioOn
+export fun themesRatioOn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The number: the contrast on its background.";
+    }
+    return "Le chiffre : le contraste sur son fond.";
+}
+
+/// themes.remove
+export fun themesRemove(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Remove";
+    }
+    return "Retirer";
+}
+
+/// themes.close
+export fun themesClose(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Close";
+    }
+    return "Fermer";
+}
+
+/// themes.role
+export fun themesRole(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Role";
+    }
+    return "Rôle";
+}
+
+/// themes.roles
+export fun themesRoles(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Colour roles";
+    }
+    return "Rôles des couleurs";
+}
+
+/// themes.rolesHint
+export fun themesRolesHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Click a cell to change its tone";
+    }
+    return "Cliquez une case pour changer de ton";
+}
+
+/// themes.notWritten
+export fun themesNotWritten(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Not written to disk yet.";
+    }
+    return "Pas encore écrit sur le disque.";
+}
+
+/// themes.reread
+export fun themesReread(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Read back from disk";
+    }
+    return "Relu depuis le disque";
+}
+
+/// themes.values
+export fun themesValues(): String {
+    String current = locale();
+    if (current == "en") {
+        return "values";
+    }
+    return "valeurs";
+}
+
+/// themes.same
+export fun themesSame(): String {
+    String current = locale();
+    if (current == "en") {
+        return "same as the theme";
+    }
+    return "identiques au thème";
+}
+
+/// themes.write
+export fun themesWrite(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Write to design/exports";
+    }
+    return "Écrire dans design/exports";
+}
+
+/// themes.noRunner
+export fun themesNoRunner(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The runner does not answer";
+    }
+    return "Le lanceur ne répond pas";
+}
+
+/// themes.notRunning
+export fun themesNotRunning(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The app is not running";
+    }
+    return "L'app n'est pas lancée";
+}
+
+/// themes.run
+export fun themesRun(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run the app";
+    }
+    return "Lancer l'app";
+}
+
+/// themes.desktop
+export fun themesDesktop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Desktop";
+    }
+    return "Bureau";
+}
+
+/// themes.mobile
+export fun themesMobile(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Mobile";
+    }
+    return "Mobile";
+}
+
+/// themes.previewHint
+export fun themesPreviewHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "This is your app, really running: every tone changed here lands on it at once, and in the Design too.";
+    }
+    return "C'est votre app, lancée pour de vrai : chaque ton changé ici s'y pose aussitôt, et dans le Design aussi.";
+}
+
 /// tests.title
 export fun testsTitle(): String {
     String current = locale();
@@ -11367,6 +12204,33 @@ export fun modeTestsHint(): String {
         return "Run the project's tests for real, by family and platform, and record a journey.";
     }
     return "Lancer les tests du projet pour de vrai, par famille et par plateforme, et enregistrer un parcours.";
+}
+
+/// lily.themes.title
+export fun lilyThemesTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Themes";
+    }
+    return "Thèmes";
+}
+
+/// mode.themes
+export fun modeThemes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Themes";
+    }
+    return "Thèmes";
+}
+
+/// mode.themes.hint
+export fun modeThemesHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A brand colour, its tones, the roles of the 3 themes at AA contrast, and the exports.";
+    }
+    return "Une couleur de marque, ses tons, les rôles des 3 thèmes au contraste AA, et les exports.";
 }
 
 /// tadpole.title

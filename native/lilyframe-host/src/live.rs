@@ -1216,8 +1216,15 @@ impl LiveSite {
     /// The page compiled from its DOM as it is now, as a bundle (in memory): its nodes in their window, the fonts they
     /// use, and its DOM for its scripts.
     pub fn compile(&mut self) -> Result<Bundle, String> {
+        self.compile_inspected(|_| {})
+    }
+
+    /// `compile`, the compiled page shown to `inspect` before it becomes the bundle: a bench reads there what the
+    /// compiler approximated and each element's display (by the ids of `dom`), without compiling the page twice.
+    pub fn compile_inspected(&mut self, inspect: impl FnOnce(&CompiledPage)) -> Result<Bundle, String> {
         let dom = std::mem::take(&mut self.dom.dom);
         let mut page = compile_dom(dom, CompileOptions { viewport_width: self.width, viewport_height: self.height, ..self.options.clone() });
+        inspect(&page);
         self.compiles += 1;
         // (The states this compilation makes copy its DOM: what was touched before is in it.)
         self.epoch += 1;
