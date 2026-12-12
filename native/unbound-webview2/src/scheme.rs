@@ -6,14 +6,20 @@
 
 use std::path::{Path, PathBuf};
 
-/// The folder that stands for `url`'s origin in the spool (`<spool>/<scheme>/<host>`), and the origin it stands for.
+/// The folder that stands for `url`'s origin in the spool (`<spool>/<scheme>/<host>`, `<host>+<port>` for an address
+/// that names a port other than its scheme's), and the origin it stands for. Two servers of one host on two ports
+/// are two origins: their files never share a folder (`localhost:8080/app.js` is not `localhost:3000/app.js`).
 pub fn site_of(spool: &Path, url: &url::Url) -> Option<(PathBuf, String)> {
     let host = url.host_str().unwrap_or("");
     if !safe_name(url.scheme()) || !(host.is_empty() || safe_name(host)) {
         return None;
     }
     let mut root = spool.join(url.scheme());
-    root.push(if host.is_empty() { "_" } else { host });
+    root.push(match (host.is_empty(), url.port()) {
+        (true, _) => "_".to_owned(),
+        (false, Some(p)) => format!("{host}+{p}"),
+        (false, None) => host.to_owned(),
+    });
     let base = match url.port() {
         Some(p) => format!("{}://{}:{p}", url.scheme(), host),
         None => format!("{}://{}", url.scheme(), host),
@@ -161,6 +167,20 @@ mod tests {
         assert!(matches("*", "https://example.com/"));
         assert!(matches("http://*.localhost/*", "http://ipc.localhost/plugin%3Aevent%7Clisten"));
         assert!(!matches("http://tauri.localhost/", "http://tauri.localhost/x"));
+    }
+
+    #[test]
+    fn each_port_of_a_host_has_its_own_folder() {
+        let spool = Path::new("spool");
+        let at = |u: &str| site_of(spool, &url::Url::parse(u).unwrap()).unwrap();
+        let (a, a_base) = at("http://localhost:8080/app.js");
+        let (b, b_base) = at("http://localhost:3000/app.js");
+        assert_ne!(a, b, "two ports, two origins");
+        assert_eq!(a, spool.join("http").join("localhost+8080"));
+        assert_eq!((a_base.as_str(), b_base.as_str()), ("http://localhost:8080", "http://localhost:3000"));
+        // A scheme's own port is no port: the address keeps the folder it had.
+        assert_eq!(at("https://www.twitch.tv:443/popout/").0, spool.join("https").join("www.twitch.tv"));
+        assert_eq!(at("http://tauri.localhost/").0, spool.join("http").join("tauri.localhost"));
     }
 
     #[test]

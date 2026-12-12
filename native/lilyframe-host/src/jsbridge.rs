@@ -23,8 +23,12 @@ const LFJS_DOM: u32 = 1;
 /// A world's script memory at most (64 MB, as both hosts give it).
 const MEMORY_LIMIT: usize = 64 << 20;
 
-/// The most stack a world's scripts are given: QuickJS's own megabyte.
-const SCRIPT_STACK: usize = 1 << 20;
+/// The most stack a world's scripts are given: 32 MiB, as deep as Chromium lets a page recurse. A frame of QuickJS
+/// built by MSVC takes about 3 KiB of the thread's stack (one of V8's about 100 bytes), so QuickJS's own megabyte
+/// held 330 calls where Chromium's holds some 10 000: React's commit, which recurses twice for each level of its tree,
+/// overflowed it on Twitch's chat (1 200 calls deep) and the page stayed white (unbound-cef in OBS, 12 December 2026).
+/// The thread commits only what the scripts touch. FrogLight's main thread (64 MiB) gives them half of it.
+const SCRIPT_STACK: usize = 32 << 20;
 /// The least a world is opened with: with less left for its scripts, the page runs none.
 const SCRIPT_STACK_LEAST: usize = 96 << 10;
 
@@ -62,7 +66,7 @@ fn stack_left() -> Option<usize> {
 }
 
 /// The stack a new world's scripts may use on the calling thread (a view is called from the thread that opened it): half
-/// of what the thread has left here, QuickJS's megabyte at most; `Some(0)` (the bridge's own) where the thread's stack
+/// of what the thread has left here, `SCRIPT_STACK` at most; `Some(0)` (the bridge's own) where the thread's stack
 /// is not known; None when too little is left to run a script at all.
 /// The host-live check's N2: the bridge was asked nothing, so QuickJS counted its megabyte from each entry, and on a
 /// thread of 1 MiB or less `function f() { return f() + 1 } f()` ran off the thread's stack and ended the process
