@@ -1673,6 +1673,12 @@ export fun text(key: String): String {
     if (key == "spec.waitSay") {
         return specWaitSay();
     }
+    if (key == "spec.rulesWaitTitle") {
+        return specRulesWaitTitle();
+    }
+    if (key == "spec.rulesWaitSay") {
+        return specRulesWaitSay();
+    }
     if (key == "spec.waitSide") {
         return specWaitSide();
     }
@@ -2969,6 +2975,9 @@ export fun text(key: String): String {
     if (key == "panel.kassina.idee") {
         return panelKassinaIdee();
     }
+    if (key == "panel.kassina.regles") {
+        return panelKassinaRegles();
+    }
     if (key == "lily.design.title") {
         return lilyDesignTitle();
     }
@@ -3031,6 +3040,9 @@ export fun text(key: String): String {
     }
     if (key == "mode.cablage.hint") {
         return modeCablageHint();
+    }
+    if (key == "panel.tadpole.regles") {
+        return panelTadpoleRegles();
     }
     return key;
 }
@@ -8183,6 +8195,24 @@ export fun specWaitSay(): String {
     return "La spécification vivante de boutique-demo (125 éléments, 60 tâches) s'ouvrira ici dès que Kassina sera branchée, sur l'élément choisi dans le Câblage ou le Design.";
 }
 
+/// spec.rulesWaitTitle
+export fun specRulesWaitTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Rules arrive with Kassina";
+    }
+    return "Les règles arrivent avec Kassina";
+}
+
+/// spec.rulesWaitSay
+export fun specRulesWaitSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "hyla will check the specification of boutique-demo here: an element done without a passing proof, a resource nothing reads, a task without an element. The code's rules are in the Rules panel of Wiring.";
+    }
+    return "hyla vérifiera ici la spécification de boutique-demo : élément terminé sans preuve qui passe, ressource que rien ne lit, tâche sans élément. Les règles du code sont dans le panneau Règles du Câblage.";
+}
+
 /// spec.waitSide
 export fun specWaitSide(): String {
     String current = locale();
@@ -12071,6 +12101,15 @@ export fun panelKassinaIdee(): String {
     return "Idée";
 }
 
+/// panel.kassina.regles
+export fun panelKassinaRegles(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Rules";
+    }
+    return "Règles";
+}
+
 /// lily.design.title
 export fun lilyDesignTitle(): String {
     String current = locale();
@@ -12258,4 +12297,13 @@ export fun modeCablageHint(): String {
         return "Connect sources, filters and views into one flow.";
     }
     return "Relier les sources, les filtres et les vues en un flux.";
+}
+
+/// panel.tadpole.regles
+export fun panelTadpoleRegles(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Rules";
+    }
+    return "Règles";
 }

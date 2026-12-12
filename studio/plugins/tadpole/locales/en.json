@@ -1,5 +1,6 @@
 {
     "tadpole.title": "Tadpole",
     "mode.cablage": "Wiring",
-    "mode.cablage.hint": "Connect sources, filters and views into one flow."
+    "mode.cablage.hint": "Connect sources, filters and views into one flow.",
+    "panel.tadpole.regles": "Rules"
 }

@@ -2,9 +2,24 @@
   "formatVersion": 2,
   "requires": {
     "lily.app": "path:../packages/lily.app",
-    "tadpole": "path:../../tadpole-1012c87/tadpole/app"
+    "tadpole": "path:../../tadpole-726d2eb/tadpole/app"
   },
   "packages": {
+    "frogengine.hyla": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "capabilities": [
+        "fs"
+      ],
+      "dependencies": {},
+      "path": "../../tadpole-726d2eb/hyla"
+    },
+    "frogengine.ribbit": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {},
+      "path": "C:/lf-build/ribbit-pin-f8405b4"
+    },
     "lily.app": {
       "version": "0.1.0",
       "froglet": "0.1",
@@ -17,8 +32,11 @@
     "tadpole": {
       "version": "0.9.2",
       "froglet": "0.1",
-      "dependencies": {},
-      "path": "../../tadpole-1012c87/tadpole/app"
+      "dependencies": {
+        "frogengine.hyla": "0.1.0",
+        "frogengine.ribbit": "0.1.0"
+      },
+      "path": "../../tadpole-726d2eb/tadpole/app"
     }
   }
 }

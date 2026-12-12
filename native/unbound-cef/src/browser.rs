@@ -184,6 +184,10 @@ struct Textures {
     textures: std::collections::HashMap<i32, (Vec<crate::d3d::SharedTexture>, usize)>,
     /// Each browser's FrogLight texture (frames of kind 2), opened by its name: a new size, a new one.
     named: std::collections::HashMap<i32, crate::d3d::NamedTexture>,
+    /// The number of the last frame taken from it: a frame after a gap is taken from its name opened again, since a
+    /// frame not seen may have been of another size, and FrogLight's texture of this size made again under the same
+    /// name (the one held would then never be given its frames, and FrogLight would wait for it).
+    taken: std::collections::HashMap<i32, u32>,
 }
 /// The textures a windowless browser paints into in turn.
 #[cfg(windows)]
@@ -579,8 +583,8 @@ impl Inner {
             std::thread::sleep(Duration::from_millis(20));
         };
         unsafe {
-            // (A windowless browser's FrogLight window is fitted to the view at its first frame, `fit`: GLFW places the
-            // window it makes after making it, by its own style; restyled before that, it comes out 16 x 39 too big.)
+            // (A windowless browser's FrogLight window is fitted to the view at its first frame, `fit`, once FrogLight
+            // has made and placed it.)
             if !self.windowless && self.window != 0 && IsWindow(self.window) != 0 {
                 let style = GetWindowLongPtrW(frog, GWL_STYLE);
                 let style = (style & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_CHILD | WS_CLIPSIBLINGS;
@@ -656,6 +660,8 @@ impl Inner {
         let mut seen = 0;
         let pace = Duration::from_secs_f64(1.0 / self.frame_rate.max(1) as f64);
         let mut due = Instant::now();
+        // (Traced: the first frames, and frames that stop coming, for 5 s, after some came.)
+        let (mut count, mut last_new, mut said_none) = (0u32, Instant::now(), false);
         loop {
             let came = section.wait(250);
             {
@@ -665,6 +671,10 @@ impl Inner {
                 }
             }
             if !came || section.published() == seen {
+                if count > 0 && !said_none && last_new.elapsed() >= Duration::from_secs(5) {
+                    said_none = true;
+                    trace(&format!("browser {}: no frame from FrogLight for 5 s, after frame {seen} ({count} seen)", self.id));
+                }
                 continue;
             }
             // No more than the app's frame rate: the frame due then, the last FrogLight drew by that time.
@@ -676,6 +686,12 @@ impl Inner {
             let reuse = self.unpainted.lock().unwrap().take().map(|f| f.pixels).unwrap_or_default();
             let Some(frame) = section.latest(reuse) else { continue };
             seen = frame.number;
+            count += 1;
+            last_new = Instant::now();
+            said_none = false;
+            if count <= 3 {
+                trace(&format!("browser {}: frame {} seen ({}x{}{})", self.id, frame.number, frame.width, frame.height, if frame.texture.is_some() { ", a texture" } else { "" }));
+            }
             let posted = self.unpainted.lock().unwrap().replace(frame).is_some();
             if !posted {
                 let me = self.clone();
@@ -722,7 +738,8 @@ impl Inner {
                     match &frame.texture {
                         // FrogLight's own texture: copied on the GPU.
                         Some(name) => {
-                            if t.named.get(&self.id).is_none_or(|n| &n.name != name) {
+                            let gap = t.taken.get(&self.id).is_some_and(|&last| frame.number != last.wrapping_add(1));
+                            if gap || t.named.get(&self.id).is_none_or(|n| &n.name != name) {
                                 match device.open_named(name) {
                                     Ok(n) => {
                                         t.named.insert(self.id, n);
@@ -737,9 +754,11 @@ impl Inner {
                                 // (Opened again by its name at the next frame: a FrogLight started since, on another
                                 // page of this browser's, shares a texture of the same name.)
                                 t.named.remove(&self.id);
+                                t.taken.remove(&self.id);
                                 trace(&format!("browser {}: frame {} not taken from {name}", self.id, frame.number));
                                 return None;
                             }
+                            t.taken.insert(self.id, frame.number);
                         }
                         None => device.upload(texture, &frame.pixels),
                     }
@@ -792,8 +811,10 @@ impl Inner {
         }
     }
 
-    /// A windowless browser's FrogLight window made a frameless one of the view's size, its frames' (a frame is the
-    /// window's client area). False when its window is not known yet.
+    /// A windowless browser's FrogLight window given a client area of the view's size (a frame is its client area),
+    /// in one move: its frame kept, the window sized by the frame's border (restyled from another process, a window
+    /// is frameless over its old rectangle for a moment, and its frames take that size). Made frameless only when a
+    /// framed window cannot be that small. False when its window is not known yet.
     #[cfg(windows)]
     fn fit(&self) -> bool {
         use crate::win32::*;
@@ -802,15 +823,30 @@ impl Inner {
             return false;
         }
         let (w, h) = self.view_size();
+        let (w, h) = (w.max(1), h.max(1));
+        let client = |frog: HWND| {
+            let mut r = RECT::default();
+            unsafe { GetClientRect(frog, &mut r) };
+            (r.right - r.left, r.bottom - r.top)
+        };
         unsafe {
-            let style = GetWindowLongPtrW(frog, GWL_STYLE);
-            let frameless = (style & !(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_POPUP;
-            if frameless != style {
-                SetWindowLongPtrW(frog, GWL_STYLE, frameless);
+            if client(frog) != (w, h) {
+                let mut outer = RECT::default();
+                GetWindowRect(frog, &mut outer);
+                let (cw, ch) = client(frog);
+                let (dx, dy) = ((outer.right - outer.left) - cw, (outer.bottom - outer.top) - ch);
+                SetWindowPos(frog, 0, 0, 0, w + dx, h + dy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            SetWindowPos(frog, 0, 0, 0, w.max(1), h.max(1), SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            // (A framed window has a least size: below it, frameless.)
+            if client(frog) != (w, h) {
+                let style = GetWindowLongPtrW(frog, GWL_STYLE);
+                let frameless = (style & !(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_POPUP;
+                SetWindowLongPtrW(frog, GWL_STYLE, frameless);
+                SetWindowPos(frog, 0, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                trace(&format!("browser {}: FrogLight's window made frameless for {w}x{h}", self.id));
+            }
         }
-        self.shown.lock().unwrap().fitted = Some((w.max(1), h.max(1)));
+        self.shown.lock().unwrap().fitted = Some((w, h));
         true
     }
 

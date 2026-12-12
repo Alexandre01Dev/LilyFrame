@@ -332,6 +332,23 @@ bytecode. Each std.dom call of the page is the runner's own std.dom call (Frogle
 would; its listeners, timers and onMessage are wrapped in the runner's functions, which call the page's on FletVm. A new
 build reloads the page as for a page logic: a fresh page and a fresh world, which opens the new bytecode and starts.
 
+Both runners give each bytecode they open FletVm's native tier (Froglet's Docs/froglet/tiered-loading.md): the page
+runs on FletVm at once, while `frog tier` compiles in the background the functions of its bytecode that may leave the
+machine (pure ones: Int, Float and Bool in and out, no global, no host call; a handler that touches the document or
+the page's state stays on FletVm) into a library, cached by the bytecode's hash (`FLETVM_TIER_CACHE`, else
+`~/.frog/cache/native-tier`). At their first call after the build, those functions run natively, the page still
+running: no restart, nothing reloaded. A newer bytecode stops the build of the one it replaced, compiler included; the
+same bytecode opened again keeps its build. `FLETVM_FROG` names the frog that builds it (one with `frog tier`, Froglet
+main a38e4218 or later; `lily dev` passes its own), `FLETVM_TIER=off` keeps the page interpreted, `eager` waits for the
+library before the page starts, and `FLETVM_TIER_VERBOSE=1` writes `#fletvm-tier` lines on stderr, which `lily dev`
+turns into `tier` events. The runners import `fletvm_tier.dll`, which `frog build --lib` copies beside them.
+Measured on Windows with `lily dev --fletvm` (2026-12-12, a page whose timer calls three pure functions, on a machine
+busy with other builds): a save reloads the page 0.8 to 1.4 s later (the bytecode build, then a 40 to 55 ms reload), its
+ticks take 400 to 700 ms on FletVm, and 10 to 25 s after the save they take 3 to 5 ms natively, with the same results.
+`frog tier` alone takes about 2 s on a quiet machine (0.7 s starting frog, 1.2 to 1.5 s of clang, about half of it
+parsing Froglet's C runtime). Two saves in a row stop the first build (`tier` event `stale`) and the second goes
+native; bytes already built go native at once.
+
 `node scripts/lily-dev.mjs` (`lily dev`) is the loop in one command: `--site <folder>` opens a site, `--project
 <folder>` builds a Froglet project (`frog build --target web`, into `<project>/.lily/dev-site` or `--out`) at the start
 and after each change of its sources, FrogLight watching what the build wrote; `--site <folder> --logic <file.flet>
@@ -341,7 +358,8 @@ of a `.flet`, `.fletx` or `.moss` file of its folder, FrogLight running it on Fl
 kept. It starts FrogLight with `--watch`, a capture and the inspector's endpoint, and says what happens as one JSON
 object per line: `ready` (the site, the
 page, the endpoint's address, the capture's path), `build` (status, ms, the output's last lines), `hotreload` (the
-HOTRELOAD line), `log` (FrogLight's errors and warnings; all its lines with `--verbose`) and `exit`. Its tests:
+HOTRELOAD line), `tier` (with `--logic`: when the page went native, `buildMs` after its build started, or a build
+stopped as `stale`), `log` (FrogLight's errors and warnings; all its lines with `--verbose`) and `exit`. Its tests:
 `node --test scripts/lily-dev.test.mjs` (with `FROGLIGHT` set, also against FrogLight).
 
 ## Engine hot reload (`--hot`)

@@ -59,6 +59,9 @@ store {
     anime: Bool = true
     /// « ?debug » dans l'adresse : l'inspecteur montre aussi les éléments de démonstration et le dernier message.
     debug: Bool = false
+    /// Le panneau d'un module que l'inspecteur montre (`panels` de son lily.plugin.toml, branché par
+    /// `brancherPanneau`) ; "" : la fiche de la sélection.
+    panneau: String = ""
 }
 
 /// La remise de l'hôte : `send` et `broadcast` du modèle que lily génère, sur le hub de l'app (un module branché
@@ -80,6 +83,17 @@ var vues: List<Vue> = [];
 /// Un module Froglet branche son composant : l'espace le montre pour ses modes, à la place de l'état vide.
 export fun brancher(module: String, dessiner: fun(): Node) {
     vues.add(Vue(module: module, dessiner: dessiner));
+}
+
+/// Le panneau d'un module (`panels` de son lily.plugin.toml) qu'un module Froglet a branché : son nom et ce qui le
+/// dessine. L'inspecteur l'ouvre depuis la rangée des panneaux du module actif.
+record Panneau { panel: String, dessiner: fun(): Node }
+
+var panneauxBranches: List<Panneau> = [];
+
+/// Un module Froglet branche un de ses panneaux : l'inspecteur le propose quand son module est actif.
+export fun brancherPanneau(panel: String, dessiner: fun(): Node) {
+    panneauxBranches.add(Panneau(panel: panel, dessiner: dessiner));
 }
 
 fun contientTexte(liste: List<String>, x: String): Bool {
@@ -137,6 +151,9 @@ fun brancherModules() {
     brancher("lily.tests", fun(): Node { return testsCanvas(); });
     brancher("lily.themes", fun(): Node { return themesCanvas(); });
     brancher("kassina", ka.KassinaSpec);
+    // Les règles de hyla : sur le graphe pond du projet (Tadpole), sur la spec (Kassina, en attente de son paquet).
+    brancherPanneau("tadpole.regles", tp.RulesView);
+    brancherPanneau("kassina.regles", ka.KassinaRegles);
     modele.listen("kassina", fun(message: HostMessage) { ka.fromHost(hostMessageName(message), hostArg(message)); });
     ka.onModuleMessage(fun(name: String, arg: String) {
         ModuleMessage? m = moduleMessage(name, arg, "");
@@ -1110,7 +1127,41 @@ export fun Inspecteur(): Node {
         style={normal()}>{inspecteurDuMode()}</div>;
 }
 
-/// Le Design a son inspecteur (le calque choisi) ; les autres modes la fiche de la sélection.
+/// Les panneaux branchés du module du mode actif, dans l'ordre de son lily.plugin.toml.
+fun panneauxDuMode(): List<Panneau> {
+    List<Panneau> out = [];
+    PluginInfo? found = pluginById(plugins(), moduleOf(plugins(), modeActif()));
+    if (found == null) {
+        return out;
+    }
+    PluginInfo p = found;
+    for (panel in p.panels) {
+        for (b in panneauxBranches) {
+            if (b.panel == panel) {
+                out.add(b);
+            }
+        }
+    }
+    return out;
+}
+
+/// La rangée des panneaux : « Sélection », puis un bouton par panneau branché ; un clic l'ouvre à la place de la fiche.
+fun rangeePanneaux(liste: List<Panneau>, ouvert: String): Node {
+    List<Node> boutons = [<button type="button" class={sv.segBtn(sel: ouvert == "")} id="panneau-selection"
+        aria-pressed={if (ouvert == "") "true" else "false"} onClick={fun(e: Event) { setPanneau(""); }}>{t.inspectorSelection()}</button>];
+    for (b in liste) {
+        String panel = b.panel;
+        Bool la = ouvert == panel;
+        boutons.add(<button type="button" class={sv.segBtn(sel: la)} id={"panneau-" + panel} data-panel={panel}
+            aria-pressed={if (la) "true" else "false"} onClick={fun(e: Event) { setPanneau(if (panneau() == panel) "" else panel); }}>
+            {t.text("panel." + panel)}
+        </button>);
+    }
+    return <div class={sv.seg} role="group" aria-label={t.text("inspector.panels")}>{boutons}</div>;
+}
+
+/// Le Design a son inspecteur (le calque choisi) ; les autres modes la fiche de la sélection, ou le panneau de leur
+/// module que la rangée a ouvert.
 fun inspecteurDuMode(): Node {
     if (modeActif() == "design") {
         return inspecteurDesign();
@@ -1119,7 +1170,25 @@ fun inspecteurDuMode(): Node {
         return inspecteurServeur();
     }
     Map<String, String> colonne = {"flex-direction": "column", "gap": "14px"};
+    List<Panneau> liste = panneauxDuMode();
+    String ouvert = "";
+    for (b in liste) {
+        if (b.panel == panneau()) {
+            ouvert = b.panel;
+        }
+    }
+    if (ouvert != "") {
+        for (b in liste) {
+            if (b.panel == ouvert) {
+                return <div style={colonne}>
+                    {rangeePanneaux(liste, ouvert)}
+                    <div id="panneau" data-panel={ouvert}>{b.dessiner()}</div>
+                </div>;
+            }
+        }
+    }
     return <div style={colonne}>
+        {if (liste.length > 0) rangeePanneaux(liste, "") else <span></span>}
         {if (selection() == "") <h2 class={st.panelTitle}>{t.inspectorTitle()}</h2> else <span></span>}
         {if (selection() == "") <span class={st.stripe} aria-hidden="true"></span> else <span></span>}
         {FicheSelection(selection(), fun() { choisir("design"); })}

@@ -9,6 +9,13 @@ fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     std::thread::Builder::new().stack_size(1 << 20).spawn(f).unwrap().join().unwrap()
 }
 
+/// A bound on the wall-clock time of a drawing, in seconds of an optimised build (FrogLight's), ten times that in an
+/// unoptimised one, whose raster runs about five times slower (`use_big`'s fan of 5 levels: 1.8 to 2.2 s optimised,
+/// 10.2 s not, on the same machine). Either stays far under what the fans these bounds stop took (62 to 290 s optimised).
+fn bound(secs: u64) -> Duration {
+    Duration::from_secs(if cfg!(debug_assertions) { secs * 10 } else { secs })
+}
+
 fn nested(n: usize) -> String {
     format!(
         "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>{}<rect width='8' height='8' fill='red'/>{}</svg>",
@@ -27,7 +34,7 @@ fn nested_groups_are_read_and_drawn_on_a_small_stack_in_bounded_time() {
             let picture = lilyframe_svg::render(&svg, 8, 8);
             (size, picture, t.elapsed())
         });
-        assert!(took < Duration::from_secs(5), "{n} nested groups took {took:?}");
+        assert!(took < bound(5), "{n} nested groups took {took:?}");
         // The rect is n + 2 deep (the svg at 1).
         if n + 2 <= lilyframe_svg::MAX_DEPTH {
             // Read; drawn where it is not deeper than the drawn depth.
@@ -54,7 +61,7 @@ fn a_blur_of_any_deviation_is_drawn_in_bounded_time() {
             let _ = lilyframe_svg::render(&svg, 64, 64);
             t.elapsed()
         });
-        assert!(took < Duration::from_secs(5), "stdDeviation={deviation} took {took:?}");
+        assert!(took < bound(5), "stdDeviation={deviation} took {took:?}");
     }
 }
 
@@ -96,7 +103,7 @@ fn random_blurs_regions_and_depths_are_drawn_in_bounded_time() {
             let _ = lilyframe_svg::render(&svg, size, size);
             t.elapsed()
         });
-        assert!(took < Duration::from_secs(5), "case {case} (stdDeviation {deviation}, {region}, {depth} groups, {size} px): {took:?}");
+        assert!(took < bound(5), "case {case} (stdDeviation {deviation}, {region}, {depth} groups, {size} px): {took:?}");
     }
 }
 
@@ -114,7 +121,7 @@ fn use_instances_stop_at_their_budget_in_bounded_time() {
         fan.push_str(r##"<linearGradient id="p" gradientUnits="objectBoundingBox"><stop offset="0" stop-color="blue"/></linearGradient></defs><use href="#l7"/></svg>"##);
         let t = Instant::now();
         assert!(lilyframe_svg::render(&fan, 8, 8).is_some());
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(t.elapsed() < bound(5), "{:?}", t.elapsed());
         // The budget exactly: 300 more uses of a pixel than it allows, each at its own pixel: the first MAX_INSTANCED drawn.
         let (w, h) = (400usize, 251usize);
         let count = MAX_INSTANCED as usize + 300;
@@ -143,7 +150,7 @@ fn fanned_out_symbols_take_their_viewports_area_from_the_budget() {
             svg.push_str(&format!(r##"</defs><use href="#s{levels}" width="512" height="512"/></svg>"##));
             let t = Instant::now();
             let rgba = lilyframe_svg::render(&svg, 512, 512).expect("drawn");
-            assert!(t.elapsed() < Duration::from_secs(1), "{levels} levels ({} bytes): {:?}", svg.len(), t.elapsed());
+            assert!(t.elapsed() < bound(1), "{levels} levels ({} bytes): {:?}", svg.len(), t.elapsed());
             // What the budget allowed is drawn: red over the canvas.
             assert!(rgba.chunks(4).any(|p| p[0] > 128 && p[3] > 128), "{levels} levels: nothing drawn");
         }
@@ -201,7 +208,7 @@ fn patterns_masks_and_clip_paths_take_from_the_same_budget_as_uses() {
             let t = Instant::now();
             assert!(lilyframe_svg::render(&svg, 64, 64).is_some(), "{kind}");
             eprintln!("{kind}: {:?}", t.elapsed());
-            assert!(t.elapsed() < Duration::from_secs(3), "{kind} ({} bytes): {:?}", svg.len(), t.elapsed());
+            assert!(t.elapsed() < bound(3), "{kind} ({} bytes): {:?}", svg.len(), t.elapsed());
             // Two levels of two: no fan-out to stop, the shape drawn red where every level lets it through.
             let small = fan(kind, 2, 2);
             let rgba = lilyframe_svg::render(&small, 64, 64).expect("drawn");
@@ -257,6 +264,14 @@ fn fan(kind: &str, levels: usize, px: u32) -> String {
     s
 }
 
+/// Whether this machine has a face for the fans' text (no family named: the engine's fallbacks, Segoe UI then Arial).
+/// Without one (a Linux machine with DejaVu alone) a text places no glyph, so it draws and paints nothing: its fan spends
+/// `MAX_INSTANCED` alone, and what a text paints cannot be counted there.
+fn draws_text() -> bool {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><text y="48" font-size="48" fill="red">WW</text></svg>"#;
+    lilyframe_svg::render(svg, 64, 64).is_some_and(|rgba| rgba.chunks(4).any(|p| p[3] > 0))
+}
+
 #[test]
 fn what_instances_paint_takes_its_area_from_the_budget() {
     // The audit of 2026-11-26, E-1-ter: the budget counted elements and viewports, not what they paint. 5 levels of 10
@@ -267,19 +282,23 @@ fn what_instances_paint_takes_its_area_from_the_budget() {
     // a second; a viewport of nothing draws nothing.
     use lilyframe_svg::{MAX_INSTANCED, MAX_PAINTED};
     on_small_stack(|| {
+        let text = draws_text();
         for (kind, levels) in [("use_big", 5), ("use_big", 9), ("symbols_overflow", 5), ("symbols_zero", 5), ("svg_children", 5), ("use_text", 5), ("use_gradient", 5)] {
             let svg = fan(kind, levels, 512);
             let t = Instant::now();
             let (rgba, (instanced, painted)) = lilyframe_svg::render_with_budgets(&svg, 512, 512).expect("drawn");
             let took = t.elapsed();
             eprintln!("{kind}, {levels} levels ({} bytes): {took:?}, {instanced} instanced, {painted} pixels painted", svg.len());
-            assert!(took < Duration::from_secs(5), "{kind}, {levels} levels: {took:?}");
+            assert!(took < bound(5), "{kind}, {levels} levels: {took:?}");
             let drawn = rgba.chunks(4).filter(|p| p[3] > 0).count();
             if kind == "symbols_zero" {
                 // A viewport of nothing shows nothing of what it holds (its overflow hidden, as Blink's svg.css), its
                 // uses not followed: nothing fans out.
                 assert_eq!((drawn, painted), (0, 0), "{kind}");
                 assert!(instanced < 10, "{kind}: {instanced}");
+            } else if kind == "use_text" && !text {
+                // No face for the text here: no glyph placed, nothing painted, the fan stopped by MAX_INSTANCED alone.
+                assert_eq!((instanced, painted, drawn), (MAX_INSTANCED, 0, 0), "{kind}, {levels} levels, no face for the text");
             } else {
                 assert_eq!((instanced, painted), (MAX_INSTANCED, MAX_PAINTED), "{kind}, {levels} levels: the budgets not spent");
                 // What the budget allowed is drawn.
@@ -296,7 +315,12 @@ fn a_thousand_instances_painting_the_canvas_spend_the_budget() {
     // 1,111 of the budget and painted 1,000 canvases (2.9 s).
     use lilyframe_svg::{MAX_INSTANCED, MAX_PAINTED};
     on_small_stack(|| {
+        let text = draws_text();
         for kind in ["use_big", "symbols_overflow", "svg_children", "use_text", "use_gradient"] {
+            if kind == "use_text" && !text {
+                eprintln!("{kind}: not checked, no face for the text on this machine");
+                continue;
+            }
             let svg = fan(kind, 3, 512);
             let (_, spent) = lilyframe_svg::render_with_budgets(&svg, 512, 512).expect("drawn");
             assert_eq!(spent, (MAX_INSTANCED, MAX_PAINTED), "{kind}: what 1,000 instances paint not counted");
