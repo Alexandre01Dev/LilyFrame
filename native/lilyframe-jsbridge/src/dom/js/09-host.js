@@ -1325,6 +1325,7 @@
       materializeHandlersOf(id);
       trackNamed(id);
       if (isHtml(id, 'img')) updateImageData(id);
+      loadStyleImages(id);
       if (definitions.size || validCustomElementName(N.string(id, 0))) tryUpgrade(id);
       if (isHtml(id, 'iframe')) { loadFrame(id, true); syncFrameIndices(); }
       if (isHtml(id, 'link')) elementAhead(id);
@@ -1368,6 +1369,7 @@
       materializeHandlersOf(c);
       trackNamed(c);
       if (isHtml(c, 'img')) updateImageData(c);
+      loadStyleImages(c);
       if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
       if (isHtml(c, 'iframe')) { loadFrame(c, true); syncFrameIndices(); }
       if (isHtml(c, 'link')) elementAhead(c);

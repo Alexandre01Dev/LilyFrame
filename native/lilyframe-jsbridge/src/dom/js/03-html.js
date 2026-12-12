@@ -1515,11 +1515,37 @@
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));
     });
   }
+  // The pictures of the web an element's style attribute names (a background's, a mask's, a border's image): asked of
+  // the network as an img's are (the main process first, then the bridge's own `net`), each once, then every element of
+  // the page whose style names one restyled once it has come (its record, as an img's: the host draws it from the bytes
+  // it was given). Before, only an img fetched a picture of another origin: a background a script set,
+  // `style="background-image: url(https://…)"` (React's style prop: Lunar Client's news cards), stayed grey unless an
+  // img of the same address had loaded it.
+  const STYLE_URLS = /url\(\s*(['"]?)(https?:\/\/[^'")\s]+)\1\s*\)/gi;
+  const styleImagesAsked = new Set();
+  function loadStyleImages(e, text = N.getAttr(e, 'style')) {
+    if (!text || !text.includes('url(') || N.owner(e) !== N.main()) return;
+    for (const m of text.matchAll(STYLE_URLS)) {
+      const raw = m[2];
+      if (styleImagesAsked.has(raw)) continue;
+      styleImagesAsked.add(raw);
+      const done = (rec) => queueTask(() => { if (rec) restyleNaming(raw); });
+      if (imageResources.has(raw) || otherOriginImageLater(raw, raw, null, done)) continue;
+      if (netRoute(raw)) fetchRemoteImage(raw, raw).then(done, () => {});
+    }
+  }
+  function restyleNaming(raw) {
+    for (const e of N.elements(N.main(), 0, '')) {
+      const style = N.getAttr(e, 'style');
+      if (style !== null && style.includes(raw)) hostImageReady(e);
+    }
+  }
   {
     const previous = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
       previous(e, local, ns, old, value);
       if (ns === null && (local === 'src' || local === 'srcset') && isHtml(e, 'img')) updateImageData(e);
+      if (ns === null && local === 'style' && value !== null) loadStyleImages(e, value);
     };
   }
   iface('HTMLImageElement', 'img', (c) => {

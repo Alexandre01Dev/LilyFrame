@@ -1368,63 +1368,24 @@ impl Context<'_> {
     }
 
     /// Draws what `e` is (a group's children, a text, a shape's fill and stroke) with its paint resolved.
+    ///
+    /// A group level of the recursion (`draw`, then this, `MAX_DRAWN_DEPTH` deep): what only a nested svg's viewport or a
+    /// shape needs is worked out in functions of their own (`nested_viewport`, `draw_shape`), never inlined here, and the
+    /// paint is not copied, so that every level's frame stays small. An unoptimised build keeps every local of a function
+    /// in its frame: with them here this one took 4.7 KB, and 256 levels about 1.6 MiB with `draw`'s, past a thread of
+    /// 1 MiB; now 0.55 KB, and 256 levels with a blurred leaf about 590 KiB.
     #[allow(clippy::too_many_arguments)]
     fn draw_content(&self, e: &Element, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>) {
         let name = e.name.as_str();
-        let (paint, local) = (paint.clone(), *local);
         if name == "svg" && !std::ptr::eq(e, self.root) {
-            // A nested svg (SVG 2 §5.1.2): a viewport at x, y of its width and height (100 % by default), its view box
-            // fitted in it, what overflows it clipped unless overflow is visible.
-            let (vw, vh) = (viewport.x as f64, viewport.y as f64);
-            let size = |name: &str, of: f64, default: f64| -> f64 {
-                match e.attr(name).map(str::trim) {
-                    Some(t) if t.ends_with('%') => number(Some(t)).map_or(default, |f| f * of),
-                    Some(t) => length(Some(t)).unwrap_or(default),
-                    None => default,
-                }
-            };
-            let (x, y, w, h) = (size("x", vw, 0.0), size("y", vh, 0.0), size("width", vw, vw), size("height", vh, vh));
-            // An empty view box disables rendering (Blink's SVGContainerPainter::Paint, svg_container_painter.cc).
-            if !(w > 0.0 && h > 0.0) || view_box(e).is_some_and(empty_view_box) {
-                return;
-            }
-            let corner = M::translation(x as f32, y as f32).then(&local);
-            let (inner, inner_viewport) = match view_box(e).filter(|b| b[2] > 0.0 && b[3] > 0.0) {
-                Some(b) => (pattern::fit(b, w, h, e.attr("preserveAspectRatio")).then(&corner), v2(b[2] as f32, b[3] as f32)),
-                None => (corner, v2(w as f32, h as f32)),
-            };
-            let overflow = properties(e, self.rules);
-            let visible = matches!(get(&overflow, "overflow").or_else(|| e.attr("overflow")).map(str::trim), Some("visible") | Some("auto"));
-            let own = if visible {
-                None
-            } else {
-                let rect = [v2(x as f32, y as f32), v2((x + w) as f32, y as f32), v2((x + w) as f32, (y + h) as f32), v2(x as f32, (y + h) as f32)];
-                let contour: Vec<Vec<V2>> = vec![rect.iter().map(|&c| local.apply(c)).collect()];
-                // The clip rasterized, taken from MAX_PAINTED as a fill (the audit of 2026-11-26, E-1-ter: an svg in each
-                // instance of a fan, 215 s at 512 px).
-                if !self.paint_charge(&contour, canvas.width, canvas.height()) {
-                    return;
-                }
-                let mut mask = Mask::around(contour.iter().flatten(), canvas.width, canvas.height());
-                canvas.raster.rows(&contour, false, |row, left, coverage| {
-                    for (x, &covered) in (left..).zip(coverage.iter()) {
-                        if let Some(v) = mask.get_mut(x, row) {
-                            *v = covered.min(1.0);
-                        }
-                    }
-                });
-                Some(match clip {
-                    Some(o) => mask.intersect(o),
-                    None => mask,
-                })
-            };
+            let Some((inner, inner_viewport, own)) = self.nested_viewport(e, local, viewport, canvas, clip) else { return };
             let clip = own.as_ref().or(clip);
             if self.drawn_depth.get() >= MAX_DRAWN_DEPTH {
                 return;
             }
             self.drawn_depth.set(self.drawn_depth.get() + 1);
             for child in &e.children {
-                self.draw(child, &paint, &inner, canvas, inner_viewport, depth, clip);
+                self.draw(child, paint, &inner, canvas, inner_viewport, depth, clip);
             }
             self.drawn_depth.set(self.drawn_depth.get() - 1);
             return;
@@ -1435,18 +1396,76 @@ impl Context<'_> {
             }
             self.drawn_depth.set(self.drawn_depth.get() + 1);
             for child in &e.children {
-                self.draw(child, &paint, &local, canvas, viewport, depth, clip);
+                self.draw(child, paint, local, canvas, viewport, depth, clip);
             }
             self.drawn_depth.set(self.drawn_depth.get() - 1);
             return;
         }
         if name == "text" {
-            self.text(e, &paint, &local, canvas, viewport, clip);
+            self.text(e, paint, local, canvas, viewport, clip);
             return;
         }
+        self.draw_shape(e, paint, local, canvas, viewport, clip);
+    }
+
+    /// A nested svg (SVG 2 §5.1.2): a viewport at x, y of its width and height (100 % by default), its view box fitted in
+    /// it, what overflows it clipped unless overflow is visible. The transform and the viewport its children are drawn in,
+    /// and its own clip (intersected with `clip`; none when its overflow is visible); None when it draws nothing. Out of
+    /// `draw_content`, whose frame every group level keeps.
+    #[inline(never)]
+    fn nested_viewport(&self, e: &Element, local: &M, viewport: V2, canvas: &mut Canvas, clip: Option<&Mask>) -> Option<(M, V2, Option<Mask>)> {
+        let (vw, vh) = (viewport.x as f64, viewport.y as f64);
+        let size = |name: &str, of: f64, default: f64| -> f64 {
+            match e.attr(name).map(str::trim) {
+                Some(t) if t.ends_with('%') => number(Some(t)).map_or(default, |f| f * of),
+                Some(t) => length(Some(t)).unwrap_or(default),
+                None => default,
+            }
+        };
+        let (x, y, w, h) = (size("x", vw, 0.0), size("y", vh, 0.0), size("width", vw, vw), size("height", vh, vh));
+        // An empty view box disables rendering (Blink's SVGContainerPainter::Paint, svg_container_painter.cc).
+        if !(w > 0.0 && h > 0.0) || view_box(e).is_some_and(empty_view_box) {
+            return None;
+        }
+        let corner = M::translation(x as f32, y as f32).then(local);
+        let (inner, inner_viewport) = match view_box(e).filter(|b| b[2] > 0.0 && b[3] > 0.0) {
+            Some(b) => (pattern::fit(b, w, h, e.attr("preserveAspectRatio")).then(&corner), v2(b[2] as f32, b[3] as f32)),
+            None => (corner, v2(w as f32, h as f32)),
+        };
+        let overflow = properties(e, self.rules);
+        let visible = matches!(get(&overflow, "overflow").or_else(|| e.attr("overflow")).map(str::trim), Some("visible") | Some("auto"));
+        if visible {
+            return Some((inner, inner_viewport, None));
+        }
+        let rect = [v2(x as f32, y as f32), v2((x + w) as f32, y as f32), v2((x + w) as f32, (y + h) as f32), v2(x as f32, (y + h) as f32)];
+        let contour: Vec<Vec<V2>> = vec![rect.iter().map(|&c| local.apply(c)).collect()];
+        // The clip rasterized, taken from MAX_PAINTED as a fill (the audit of 2026-11-26, E-1-ter: an svg in each instance
+        // of a fan, 215 s at 512 px).
+        if !self.paint_charge(&contour, canvas.width, canvas.height()) {
+            return None;
+        }
+        let mut mask = Mask::around(contour.iter().flatten(), canvas.width, canvas.height());
+        canvas.raster.rows(&contour, false, |row, left, coverage| {
+            for (x, &covered) in (left..).zip(coverage.iter()) {
+                if let Some(v) = mask.get_mut(x, row) {
+                    *v = covered.min(1.0);
+                }
+            }
+        });
+        let own = match clip {
+            Some(o) => mask.intersect(o),
+            None => mask,
+        };
+        Some((inner, inner_viewport, Some(own)))
+    }
+
+    /// Draws a shape's fill and stroke. Out of `draw_content`, whose frame every group level keeps.
+    #[inline(never)]
+    fn draw_shape(&self, e: &Element, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, clip: Option<&Mask>) {
         if !paint.visible {
             return;
         }
+        let name = e.name.as_str();
         let Some(shape) = shape(e, viewport) else { return };
         // A rect, a circle or an ellipse is drawn with the analytic coverage (Blink's drawRect, drawRRect, drawOval), a dashed
         // stroke excepted (a path).
@@ -1455,7 +1474,7 @@ impl Context<'_> {
         let bbox = points_bbox(&shape);
         let scale = ((local.m11 * local.m22 - local.m12 * local.m21).abs() as f64).sqrt();
         if name != "line"
-            && let Some(fill) = self.source(&paint.fill, &paint, bbox, &local, viewport)
+            && let Some(fill) = self.source(&paint.fill, paint, bbox, local, viewport)
         {
             let contours: Vec<Vec<V2>> =
                 shape.iter().map(|(points, _)| points.iter().map(|&p| local.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
@@ -1467,7 +1486,7 @@ impl Context<'_> {
             canvas.analytic = false;
         }
         if paint.stroke_width > 0.0
-            && let Some(stroke) = self.source(&paint.stroke, &paint, bbox, &local, viewport)
+            && let Some(stroke) = self.source(&paint.stroke, paint, bbox, local, viewport)
         {
             let outline = if self.legacy_stroke {
                 // The first stroker (the form controls): butt caps, round joins, widened on the canvas.

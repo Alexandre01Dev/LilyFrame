@@ -18,6 +18,7 @@ pub const WS_MINIMIZEBOX: isize = 0x0002_0000;
 pub const WS_MAXIMIZEBOX: isize = 0x0001_0000;
 pub const WS_CLIPSIBLINGS: isize = 0x0400_0000;
 pub const WS_VISIBLE: isize = 0x1000_0000;
+pub const SWP_NOMOVE: u32 = 0x0002;
 pub const SWP_NOZORDER: u32 = 0x0004;
 pub const SWP_NOACTIVATE: u32 = 0x0010;
 pub const SWP_FRAMECHANGED: u32 = 0x0020;
@@ -68,6 +69,7 @@ extern "system" {
     pub fn ShowWindow(h: HWND, cmd: i32) -> BOOL;
     pub fn PostMessageW(h: HWND, msg: u32, w: usize, l: isize) -> BOOL;
     pub fn GetClientRect(h: HWND, r: *mut RECT) -> BOOL;
+    pub fn GetWindowRect(h: HWND, r: *mut RECT) -> BOOL;
     pub fn SetFocus(h: HWND) -> HWND;
     pub fn RegisterClassExW(class: *const WNDCLASSEXW) -> u16;
     pub fn CreateWindowExW(ex_style: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, cx: i32, cy: i32, parent: HWND, menu: isize, instance: isize, param: *const c_void) -> HWND;

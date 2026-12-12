@@ -607,6 +607,7 @@
     const fragment = N.parseFragment(context, owner, html, noScripting(owner));
     for (const s of N.elements(fragment, 1, 'script')) alreadyStarted.add(s);
     for (const img of N.elements(fragment, 1, 'img')) updateImageData(img);
+    for (const e of N.elements(fragment, 0, '')) loadStyleImages(e);
     return fragment;
   }
   const alreadyStarted = new Set();

@@ -94,10 +94,13 @@ Everything else goes through the structures of function pointers these return an
      - With `shared_texture_enabled` the frame is copied into one of three D3D11 textures (B8G8R8A8, NT handle, no
        keyed mutex), in turn, and `on_accelerated_paint` gets a handle of its own, closed after the call. Without it,
        `on_paint` gets the pixels. `was_resized` sizes FrogLight's window to the new view.
-     - FrogLight's window is made frameless and sized to the view at its first frame, not when it is found: GLFW places
-       the window it makes by its own (framed) style just after making it, and a window restyled before that came out
-       16 x 39 pixels too big, its frames at that size. A frame of a size the window was not given has it sized again
-       (once for each such size).
+     - FrogLight's window is sized to the view at its first frame, not when it is found (GLFW places the window it
+       makes just after making it), in one move that keeps its frame: its client area, a frame's size, made the view's
+       by the frame's border (`fit`). Restyled from another process, the window was frameless over its old rectangle
+       for a moment, 816x639 for 800x600: FrogLight made its shared texture at that size, then at 800x600 again under
+       the same name, and this library, still holding the first one, never gave it back. A frame of a size the window
+       was not given has it sized again (once for each such size); made frameless only where a framed window cannot
+       be that small.
      - OBS's "local file" pages come as `http://absolute/<path>`: they load as `file://` ones. `cef_uriencode` and
        `cef_uridecode` answer as Chromium's.
      - A frame takes the GPU when it can: with `shared_texture_enabled` this library says so in the section (flag at
@@ -105,7 +108,10 @@ Everything else goes through the structures of function pointers these return an
        `<section>-gpu-<W>x<H>` with a keyed mutex (`engine_share_framebuffer`, FrogEngine-CPP engine_frame_share.cpp,
        Direct3D 11). The slot then holds no pixels (kind 2); this library opens that texture by its name, takes it
        with key 1, copies it into the ring's next texture on the GPU and gives it back with key 0. FrogLight never
-       waits: a frame whose texture this library has not given back yet is skipped.
+       waits: a frame whose texture this library has not given back yet is skipped. A frame after a gap in the frames'
+       numbers is taken from its texture opened again by name (a texture made again under the same name, at a size
+       not seen, is never given back otherwise). A frame the engine refuses to share (drawn while the window changes
+       size) is read back; 30 refused in a row, and FrogLight reads its frames back from then on.
      - Otherwise FrogLight reads the frame back with the engine's `engine_read_framebuffer` (RGBA with the page's
        alpha), or, from an older engine, through `engine_debug_capture_framebuffer`'s BMP (no alpha: opaque).
      - The page is drawn on a transparent background, as a CEF windowless browser draws one without a background of
@@ -161,9 +167,12 @@ Everything else goes through the structures of function pointers these return an
    process, so every FrogLight is linked to this library, a page on disk too (its messages only), and the link's INIT
    carries a preload that does that code's work.
    - Not yet a windowless browser's page on disk (a browser source's local file), unless `UNBOUND_CEF_SOURCE_LINK` is
-     set: linked, FrogLight's window grows by a frame's border at `ready-to-show` and its frames stop after the first
-     ones (an animated page freezes; checked in OBS on 12 December 2026, 30 frames a second unlinked, none linked).
-     Such a page has no `window.obsstudio` until that is fixed in FrogLight's linked windows with `--frames-out`.
+     set. Linked, the page runs the app's scripts, and OBS's first one adds its stylesheet to every source's page
+     (`body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }`): in FrogLight, any
+     stylesheet added or changed after the load loses the page's CSS animations (`document.getAnimations()` goes from
+     1 to 0, the element stays at its first keyframe), reproduced without OBS on 12 December 2026. A web page is linked
+     anyway (its fetches go through the link), so an animated web source stops at its first keyframe until that is
+     fixed in FrogLight's engine.
    - `window.obsstudio` for OBS's pages (the app's user agent product names `OBS/`): `pluginVersion` (2.25.3, OBS
      31.1's obs-browser) and its nineteen functions. A call goes on the link (`FROM_PAGE`) and the client's
      `on_process_message_received` hears it as obs-browser-page sends it: the function's name, the callback's id
