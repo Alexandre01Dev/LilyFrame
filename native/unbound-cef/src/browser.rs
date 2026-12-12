@@ -144,6 +144,8 @@ pub struct Inner {
     #[cfg(windows)]
     unpainted: Mutex<Option<crate::frames::Frame>>,
     painted: Mutex<Painted>,
+    /// Windowless: the keys the app said are down (input.rs: one down again before it is up repeats).
+    keys_down: Mutex<Vec<i32>>,
 }
 
 #[derive(Default)]
@@ -561,6 +563,28 @@ impl Inner {
     #[cfg(not(windows))]
     fn attach(self: Arc<Inner>, _: u32, _: u32) {}
 
+    /// The app's input over a windowless browser (input.rs), handed to its FrogLight (frames.rs), whose window is posted
+    /// a message to wake its loop. Nothing before FrogLight's section is made.
+    #[cfg(windows)]
+    fn give_input(&self, inputs: Vec<String>) {
+        if !self.windowless || inputs.is_empty() {
+            return;
+        }
+        let Some(section) = self.frames.lock().unwrap().clone() else { return };
+        let mut sent = false;
+        for json in &inputs {
+            sent |= section.send_input(json);
+        }
+        let frog = self.shown.lock().unwrap().frog;
+        if sent && frog != 0 {
+            // WM_NULL: FrogLight's wait on its messages ends.
+            unsafe { crate::win32::PostMessageW(frog, 0, 0, 0) };
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn give_input(&self, _: Vec<String>) {}
+
     /// The view's size the app's render handler gives (`get_view_rect`), 800 x 600 when it gives none.
     fn view_size(&self) -> (i32, i32) {
         let mut rect = [0i32; 4];
@@ -944,6 +968,37 @@ unsafe extern "system" fn h_was_hidden(at: *mut c_void, hidden: i32) {
 unsafe extern "system" fn h_is_windowless(at: *mut c_void) -> i32 {
     unsafe { inner_of::<N_HOST>(at).windowless as i32 }
 }
+unsafe extern "system" fn h_send_key_event(at: *mut c_void, event: *const crate::input::KeyEvent) {
+    unsafe {
+        let Some(e) = event.as_ref() else { return };
+        let me = inner_of::<N_HOST>(at);
+        let inputs = crate::input::key(e, &mut me.keys_down.lock().unwrap());
+        me.give_input(inputs);
+    }
+}
+unsafe extern "system" fn h_send_mouse_click_event(at: *mut c_void, event: *const crate::input::MouseEvent, button: i32, up: i32, _clicks: i32) {
+    unsafe {
+        if let Some(e) = event.as_ref() {
+            inner_of::<N_HOST>(at).give_input(crate::input::mouse_click(e, button, up != 0));
+        }
+    }
+}
+unsafe extern "system" fn h_send_mouse_move_event(at: *mut c_void, event: *const crate::input::MouseEvent, leave: i32) {
+    unsafe {
+        if let Some(e) = event.as_ref() {
+            inner_of::<N_HOST>(at).give_input(crate::input::mouse_move(e, leave != 0));
+        }
+    }
+}
+unsafe extern "system" fn h_send_mouse_wheel_event(at: *mut c_void, event: *const crate::input::MouseEvent, dx: i32, dy: i32) {
+    unsafe {
+        if let Some(e) = event.as_ref() {
+            inner_of::<N_HOST>(at).give_input(crate::input::mouse_wheel(e, dx, dy));
+        }
+    }
+}
+/// The app lost the mouse's capture: the buttons it held are let go by the moves and releases that follow.
+unsafe extern "system" fn h_send_capture_lost_event(_: *mut c_void) {}
 
 // ---- cef_frame_t ----
 
@@ -1027,6 +1082,7 @@ pub unsafe fn make(info: *const WindowInfo, client: usize, frame_rate: i32) -> A
         #[cfg(windows)]
         unpainted: Mutex::new(None),
         painted: Mutex::new(Painted::default()),
+        keys_down: Mutex::new(Vec::new()),
     });
     let b = vtables::BROWSER;
     let browser = object::<N_BROWSER, _>(b, vtables::BROWSER_FLOAT, BrowserData(inner.clone()), &[
@@ -1056,6 +1112,11 @@ pub unsafe fn make(info: *const WindowInfo, client: usize, frame_rate: i32) -> A
         ("was_hidden", h_was_hidden as *const () as usize),
         ("was_resized", h_was_resized as *const () as usize),
         ("is_window_rendering_disabled", h_is_windowless as *const () as usize),
+        ("send_key_event", h_send_key_event as *const () as usize),
+        ("send_mouse_click_event", h_send_mouse_click_event as *const () as usize),
+        ("send_mouse_move_event", h_send_mouse_move_event as *const () as usize),
+        ("send_mouse_wheel_event", h_send_mouse_wheel_event as *const () as usize),
+        ("send_capture_lost_event", h_send_capture_lost_event as *const () as usize),
     ]);
     let frame = object::<N_FRAME, _>(vtables::FRAME, vtables::FRAME_FLOAT, inner.clone(), &[
         ("is_valid", f_is_valid as *const () as usize),

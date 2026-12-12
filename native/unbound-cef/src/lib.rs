@@ -17,6 +17,7 @@ pub mod command_line;
 pub mod d3d;
 #[cfg(windows)]
 pub mod frames;
+pub mod input;
 pub mod objects;
 pub mod pending;
 pub mod process;
