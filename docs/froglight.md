@@ -314,8 +314,10 @@ the VM (a native `logic.dll` is loaded once).
 
 `node scripts/lily-dev.mjs` (`lily dev`) is the loop in one command: `--site <folder>` opens a site, `--project
 <folder>` builds a Froglet project (`frog build --target web`, into `<project>/.lily/dev-site` or `--out`) at the start
-and after each change of its sources, FrogLight watching what the build wrote. It starts FrogLight with `--watch`,
-a capture and the inspector's endpoint, and says what happens as one JSON object per line: `ready` (the site, the
+and after each change of its sources, FrogLight watching what the build wrote. Its MOSS classes are stable
+(`FROGLET_MOSS_CLASSES=stable`, moss.md "Classes"): a value edited in a `.moss` file restyles the page, its state
+kept. It starts FrogLight with `--watch`, a capture and the inspector's endpoint, and says what happens as one JSON
+object per line: `ready` (the site, the
 page, the endpoint's address, the capture's path), `build` (status, ms, the output's last lines), `hotreload` (the
 HOTRELOAD line), `log` (FrogLight's errors and warnings; all its lines with `--verbose`) and `exit`. Its tests:
 `node --test scripts/lily-dev.test.mjs` (with `FROGLIGHT` set, also against FrogLight).

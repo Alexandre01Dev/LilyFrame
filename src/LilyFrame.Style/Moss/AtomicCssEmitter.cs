@@ -197,6 +197,24 @@ public sealed record CssStyleClasses(string Name, ImmutableArray<string> Base,
 }
 
 /// <summary>Emits stable, content-addressed CSS atoms from a resolved style sheet.</summary>
+/// <summary>How <see cref="AtomicCssEmitter"/> names the classes of a sheet's declarations.</summary>
+public enum MossClassNames
+{
+    /// <summary>
+    /// By the declaration (its layer, condition, property and value): identical declarations share one class. The
+    /// default, and what a shipped page uses.
+    /// </summary>
+    Atomic,
+
+    /// <summary>
+    /// By where the declaration is written (its sheet, style, part, layer, condition and property), never by its value:
+    /// a value edited keeps every class name, so the page compiled again differs from the last only in its style sheet
+    /// and a running page takes the change without reloading its logic (development, hot reload). Classes are not
+    /// shared between styles; the cascade is the atomic one.
+    /// </summary>
+    Stable,
+}
+
 public static class AtomicCssEmitter
 {
     /// <summary>
@@ -207,7 +225,11 @@ public static class AtomicCssEmitter
     public static CssEmission Emit(ResolvedStyleSheet sheet) => Emit(sheet, CssTokenExports.Default);
 
     /// <summary>Emits CSS with explicit whole-property views or omission of untyped token custom properties.</summary>
-    public static CssEmission Emit(ResolvedStyleSheet sheet, CssTokenExports tokenExports)
+    public static CssEmission Emit(ResolvedStyleSheet sheet, CssTokenExports tokenExports) =>
+        Emit(sheet, tokenExports, MossClassNames.Atomic);
+
+    /// <summary>The same, its classes named as <paramref name="classNames"/> says.</summary>
+    public static CssEmission Emit(ResolvedStyleSheet sheet, CssTokenExports tokenExports, MossClassNames classNames)
     {
         ArgumentNullException.ThrowIfNull(sheet);
         ArgumentNullException.ThrowIfNull(tokenExports);
@@ -233,7 +255,7 @@ public static class AtomicCssEmitter
         foreach (ResolvedStyle style in sheet.Styles.OrderBy(item => item.Name, StringComparer.Ordinal))
         {
             ImmutableArray<string> EmitPart(ImmutableArray<ResolvedBlock> blocks, string? layer, string label) =>
-                EmitBlocks(sheet, style, blocks, layer, label, rules, context, diagnostics, keyframeNames);
+                EmitBlocks(sheet, style, blocks, layer, label, rules, context, diagnostics, keyframeNames, classNames);
 
             // In a layered sheet the base is in a layer too, under class names of its own: an atom outside every
             // layer (another sheet's, without variants) would win over a variant's whatever the order.
@@ -338,7 +360,7 @@ public static class AtomicCssEmitter
     /// </summary>
     private static ImmutableArray<string> EmitBlocks(ResolvedStyleSheet sheet, ResolvedStyle style,
         ImmutableArray<ResolvedBlock> blocks, string? layer, string label, Dictionary<string, AtomicRule> rules,
-        CssEmitContext context, DiagnosticBag diagnostics, HashSet<string> keyframeNames)
+        CssEmitContext context, DiagnosticBag diagnostics, HashSet<string> keyframeNames, MossClassNames classNames)
     {
         ImmutableArray<string>.Builder classes = ImmutableArray.CreateBuilder<string>();
         HashSet<string> uniqueClasses = new HashSet<string>(StringComparer.Ordinal);
@@ -358,10 +380,22 @@ public static class AtomicCssEmitter
                 // atom semantics; this is deliberately not a cross-property composition check for old clients.
                 ImmutableArray<CssDeclaration> emitted = CssWriteSetValidator.Emit(new[] { declaration }, context,
                     diagnostics, $"style {style.Name}{label} / {block.Condition}", keyframeNames);
+                Dictionary<string, int> emittedBefore = new(StringComparer.Ordinal);
                 foreach (CssDeclaration css in emitted)
                 {
                     string identity = (layer is null ? "" : layer + "\0") + block.Condition.Key + "\0"
                         + css.Property + "\0" + css.Value;
+                    if (classNames == MossClassNames.Stable)
+                    {
+                        // Where the declaration is written, not its value: one registry property per block (LF
+                        // DuplicateProperty), and the rank of a CSS property it writes more than once.
+                        int rank = emittedBefore.GetValueOrDefault(css.Property);
+                        emittedBefore[css.Property] = rank + 1;
+                        identity = "stable\0" + (sheet.Source.FilePath ?? "") + "\0" + style.Name + label + "\0"
+                            + (layer ?? "") + "\0" + block.Condition.Key + "\0" + declaration.Property.Name + "\0"
+                            + css.Property + "\0" + rank;
+                    }
+
                     string className = "lf-" + Hash(identity);
                     if (!rules.TryGetValue(identity, out AtomicRule? existing))
                     {

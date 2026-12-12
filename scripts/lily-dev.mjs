@@ -10,7 +10,7 @@
 //   {"event":"exit","code":…}
 //
 //   node scripts/lily-dev.mjs --site <folder> [--page index.html]
-//   node scripts/lily-dev.mjs --project <folder> [--out <folder>] [--frog <frog>]
+//   node scripts/lily-dev.mjs --project <folder> [--out <folder>] [--frog <frog>] [--moss-classes atomic]
 //   options: [--froglight <exe>] [--size 1100x760] [--capture <shot.bmp>] [--hidden] [--app] [--verbose]
 //
 // --site: a folder FrogLight opens as it is. --project: a Froglet project, built with `frog build --target web` at the
@@ -153,7 +153,10 @@ async function main() {
             do {
                 again = false;
                 fs.mkdirSync(staging, { recursive: true });
-                const r = await run(frog, ["build", "--target", "web", "-o", staging], { cwd: project });
+                // Stable MOSS classes (frog --moss-classes, docs/moss.md "Classes"): a value edited in a .moss changes
+                // the CSS alone, and FrogLight restyles the page instead of reloading it. A frog without it ignores it.
+                const env = { ...process.env, FROGLET_MOSS_CLASSES: arg("--moss-classes", "stable") };
+                const r = await run(frog, ["build", "--target", "web", "-o", staging], { cwd: project, env });
                 const ok = r.code === 0;
                 const changed = ok ? syncInto(staging, site) : [];
                 say({ event: "build", status: ok ? "ok" : "failed", ms: r.ms, changed, output: r.lines.slice(-30) });

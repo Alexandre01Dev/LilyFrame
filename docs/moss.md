@@ -291,6 +291,14 @@ choice the name of an option, a variant left out its default; an unknown style, 
 style with every variant at its default. `MossStyleComposer.Compose` (base-only composition) refuses a style with
 variants (`LF1121`).
 
+A class is named by its declaration (`lf-` and a hash of its layer, condition, property and value), so identical
+declarations share it. A development build can ask for `MossClassNames.Stable` instead (`AtomicCssEmitter.Emit` and
+`MossModuleDescriber.Describe` take it; frog's `--moss-classes stable` or `FROGLET_MOSS_CLASSES=stable`): a class is
+then named by where its declaration is written (sheet, style, part, layer, condition, property), never by its value.
+An edited value changes the style sheet alone, the page's code keeps its classes, and a page running under FrogLight's
+`--watch` restyles instead of reloading (froglight.md, "Hot reload"). No class is shared between styles; the cascade
+is the same. Since 2026-12-12.
+
 ## Conditions beyond the four states
 
 Everything in this section exists so that a `.moss` file can say what a hand-written sheet says with selectors,
