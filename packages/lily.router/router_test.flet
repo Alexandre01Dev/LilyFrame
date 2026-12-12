@@ -116,7 +116,8 @@ fun testGuardsRedirectAndBlock() {
     startRouter(routes());
     go("/reservations/7");
     want("redirected", where(), "/login?next=/reservations/7 (/login)");
-    signedIn[0] = true;
+    List<Bool> signIn = signedIn; // a typed local: the C backend sees the module's list as Any
+    signIn[0] = true;
     go("/reservations/7");
     want("allowed", where(), "/reservations/7 (/reservations/{id:int})");
     go("/reservations/benevole");

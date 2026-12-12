@@ -19,6 +19,13 @@ WANT = [
     ("cef_display_handler_capi.h", "cef_display_handler_t"),
     ("cef_process_message_capi.h", "cef_process_message_t"),
     ("cef_values_capi.h", "cef_list_value_t"),
+    ("cef_scheme_capi.h", "cef_scheme_handler_factory_t"),
+    ("cef_resource_handler_capi.h", "cef_resource_handler_t"),
+    ("cef_resource_handler_capi.h", "cef_resource_read_callback_t"),
+    ("cef_callback_capi.h", "cef_callback_t"),
+    ("cef_request_capi.h", "cef_request_t"),
+    ("cef_response_capi.h", "cef_response_t"),
+    ("cef_stream_capi.h", "cef_stream_reader_t"),
 ]
 
 

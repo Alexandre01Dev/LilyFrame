@@ -17,10 +17,13 @@ pub mod command_line;
 pub mod d3d;
 #[cfg(windows)]
 pub mod frames;
+pub mod input;
 pub mod objects;
+pub mod page_messages;
 pub mod pending;
 pub mod process;
 pub mod refcount;
+pub mod schemes;
 pub mod strings;
 pub mod uri;
 pub mod values;

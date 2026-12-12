@@ -2893,6 +2893,103 @@
     memory: { get: () => ({ usedJSHeapSize: 0, totalJSHeapSize: 0, jsHeapSizeLimit: 0 }) },
   });
 
+  // ---- What Chromium's renderer always has and pages use without asking whether it is there (an Electron app's React
+  // renderer calls navigator.mediaSession.setActionHandler at its start: Lunar Client's music player): the Media Session
+  // (kept, never said to the system), gamepads (none), media devices (none) and notifications (denied). ----
+  const MEDIA_SESSION_ACTIONS = new Set(['play', 'pause', 'seekbackward', 'seekforward', 'previoustrack', 'nexttrack',
+    'skipad', 'stop', 'seekto', 'togglemicrophone', 'togglecamera', 'hangup', 'previousslide', 'nextslide',
+    'enterpictureinpicture', 'voiceactivity']);
+  const mediaMetadataState = new WeakMap();
+  class MediaMetadata {
+    constructor(init = {}) {
+      const o = init === null || init === undefined ? {} : init;
+      const artwork = o.artwork === undefined ? [] : Array.from(o.artwork, (a) => {
+        if (!a || a.src === undefined) throw new TypeError("Failed to construct 'MediaMetadata': an artwork has no src.");
+        return Object.freeze({ src: new URL(String(a.src), documentBaseURL(mainDocument)).href, sizes: a.sizes === undefined ? '' : String(a.sizes), type: a.type === undefined ? '' : String(a.type) });
+      });
+      mediaMetadataState.set(this, {
+        title: o.title === undefined ? '' : String(o.title), artist: o.artist === undefined ? '' : String(o.artist),
+        album: o.album === undefined ? '' : String(o.album), artwork: Object.freeze(artwork),
+      });
+    }
+  }
+  for (const k of ['title', 'artist', 'album']) {
+    Object.defineProperty(MediaMetadata.prototype, k, {
+      get() { return mediaMetadataState.get(this)[k]; },
+      set(v) { mediaMetadataState.get(this)[k] = String(v); }, enumerable: true, configurable: true,
+    });
+  }
+  Object.defineProperty(MediaMetadata.prototype, 'artwork', {
+    get() { return mediaMetadataState.get(this).artwork; },
+    set(v) { mediaMetadataState.get(this).artwork = new MediaMetadata({ artwork: v }).artwork; }, enumerable: true, configurable: true,
+  });
+  Object.defineProperty(MediaMetadata.prototype, Symbol.toStringTag, { value: 'MediaMetadata', configurable: true });
+  let mediaSessionMetadata = null;
+  let mediaSessionPlayback = 'none';
+  const mediaSessionHandlers = new Map();
+  class MediaSession {
+    constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); }
+    get metadata() { return mediaSessionMetadata; }
+    set metadata(v) {
+      if (v !== null && v !== undefined && !mediaMetadataState.has(v)) throw new TypeError("Failed to set the 'metadata' property on 'MediaSession': The provided value is not of type 'MediaMetadata'.");
+      mediaSessionMetadata = v ?? null;
+    }
+    get playbackState() { return mediaSessionPlayback; }
+    set playbackState(v) { const s = String(v); if (s === 'none' || s === 'paused' || s === 'playing') mediaSessionPlayback = s; }
+    setActionHandler(action, handler) {
+      const a = String(action);
+      if (!MEDIA_SESSION_ACTIONS.has(a)) throw new TypeError(`Failed to execute 'setActionHandler' on 'MediaSession': The provided value '${a}' is not a valid enum value of type MediaSessionAction.`);
+      if (handler === null || handler === undefined) mediaSessionHandlers.delete(a);
+      else if (typeof handler === 'function') mediaSessionHandlers.set(a, handler);
+      else throw new TypeError("Failed to execute 'setActionHandler' on 'MediaSession': The callback provided as parameter 2 is not a function.");
+    }
+    setPositionState(state) {
+      if (state === undefined || state === null) return;
+      const duration = Number(state.duration), rate = state.playbackRate === undefined ? 1 : Number(state.playbackRate);
+      const position = state.position === undefined ? 0 : Number(state.position);
+      if (!(duration >= 0) || !(position >= 0) || position > duration || rate === 0 || Number.isNaN(rate))
+        throw new TypeError("Failed to execute 'setPositionState' on 'MediaSession': The provided position state is invalid.");
+    }
+    setMicrophoneActive() {}
+    setCameraActive() {}
+  }
+  Object.defineProperty(MediaSession.prototype, Symbol.toStringTag, { value: 'MediaSession', configurable: true });
+  const mediaSession = (() => { allowConstruct++; try { return new MediaSession(); } finally { allowConstruct--; } })();
+  class MediaDevices extends EventTarget {
+    constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); }
+    enumerateDevices() { return Promise.resolve([]); }
+    getSupportedConstraints() { return {}; }
+    getUserMedia() { return Promise.reject(new DOMException('Requested device not found', 'NotFoundError')); }
+    getDisplayMedia() { return Promise.reject(new DOMException('Permission denied', 'NotAllowedError')); }
+    get ondevicechange() { return handlerOf(this, 'devicechange'); }
+    set ondevicechange(v) { setHandler(this, 'devicechange', v); }
+  }
+  Object.defineProperty(MediaDevices.prototype, Symbol.toStringTag, { value: 'MediaDevices', configurable: true });
+  const mediaDevices = (() => { allowConstruct++; try { return new MediaDevices(); } finally { allowConstruct--; } })();
+  // Notifications: none is shown (the permission is denied, as a page's that was never granted it).
+  class Notification extends EventTarget {
+    constructor(title) {
+      if (!new.target) throw new TypeError("Failed to construct 'Notification': Please use the 'new' operator.");
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'Notification': 1 argument required, but only 0 present.");
+      super();
+      this.title = String(title);
+      Promise.resolve().then(() => this.dispatchEvent(new Event('error')));
+    }
+    static get permission() { return 'denied'; }
+    static requestPermission(callback) {
+      if (typeof callback === 'function') Promise.resolve().then(() => callback('denied'));
+      return Promise.resolve('denied');
+    }
+    static get maxActions() { return 0; }
+    close() {}
+  }
+  for (const t of ['click', 'show', 'error', 'close']) {
+    Object.defineProperty(Notification.prototype, 'on' + t, {
+      get() { return handlerOf(this, t); }, set(v) { setHandler(this, t, v); }, enumerable: true, configurable: true,
+    });
+  }
+  Object.defineProperty(Notification.prototype, Symbol.toStringTag, { value: 'Notification', configurable: true });
+
   // crypto (cryptoObject): 076-crypto.js.
 
   // The user agent: the host's for this page when it gives one (`userAgent` in its first __lily_load: an Electron app's
@@ -2929,6 +3026,10 @@
     registerProtocolHandler() {},
     windowControlsOverlay,
     userActivation,
+    mediaSession,
+    mediaDevices,
+    // (No gamepad is connected: four empty slots, as Chromium's.)
+    getGamepads: () => [null, null, null, null],
   })));
   const screenObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Screen', configurable: true } }), {
     // The host's screen (pages tell a full screen window by innerHeight === screen.height: VS Code does), in the page's
