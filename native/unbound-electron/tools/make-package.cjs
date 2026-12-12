@@ -18,7 +18,8 @@
 //     lib/…                             the runtime
 //     native/<platform>/                FrogLight, the engine and the JS bridge side by side, as FrogLight looks for them,
 //                                       and a Node (node, node.exe) for machines without one; on macOS, Cocoa's addon
-//                                       for the main process (unbound-cocoa.node, lib/cocoa.cjs), built here
+//                                       for the main process (unbound-cocoa.node, lib/cocoa.cjs), built here; on
+//                                       Windows, the HandleScope addon (unbound-uv-scope.node, lib/uv-scope.cjs)
 //
 // This machine's builds are found as unbound-electron finds them (lib/froglight.cjs: UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE and
 // FROG_JSBRIDGE, else the checkout's release builds); --froglight, --engine and --bridge name them instead, --no-host
@@ -254,6 +255,15 @@ function slimMacIcu(folder, sources, profile) {
   return { name, before: r.before, after: fs.statSync(file).size };
 }
 
+/** lib/uv-scope.cjs's addon, built with this machine's clang (null without one). */
+function builtUvScope() {
+  try {
+    return require('../lib/uv-scope.cjs').ensureBuilt({ env: {} });
+  } catch {
+    return null;
+  }
+}
+
 function addPlatform(out, rid, given, { bundle = false, strip = false, icu = 'full' } = {}) {
   const names = { ...filesFor(rid), node: nodeName(rid) };
   const folder = path.join(out, 'native', rid);
@@ -361,6 +371,8 @@ function main() {
       node: options.node === undefined ? fs.realpathSync(process.execPath) : options.node,
       // macOS: Cocoa's addon for the main process (lib/cocoa.cjs), built here: a machine without a compiler has it so.
       cocoa: rid.startsWith('osx-') ? require('../lib/cocoa.cjs').build() : null,
+      // Windows: the HandleScope addon for libuv's callbacks (lib/uv-scope.cjs), built here when LLVM is.
+      uvScope: rid === 'win-x64' ? builtUvScope() : null,
     };
     for (const kind of ['froglight', 'bridge']) {
       if (!given[kind]) throw new Error(`no ${kind} built for ${rid}: build it, or name it with --${kind}`);
@@ -376,6 +388,7 @@ function main() {
     const { copied, saved, slimmed } = addPlatform(options.out, rid, given, { bundle: options.bundle, strip: options.strip, icu: options.icu });
     const notes = [given.node ? 'its own Node' : 'no Node of its own'];
     if (rid.startsWith('osx-')) notes.push(given.cocoa ? "Cocoa's addon" : "no Cocoa addon (no compiler: getNativeWindowHandle() is a null handle)");
+    if (rid === 'win-x64') notes.push(given.uvScope ? 'the HandleScope addon' : 'no HandleScope addon (no clang: built on the machine that runs it, if it has one)');
     if (copied.length) notes.push(`${copied.length} libraries linked outside the system`);
     if (slimmed) notes.push(`ICU's data ${options.icu}, ${(slimmed.before / 1048576).toFixed(1)} → ${(slimmed.after / 1048576).toFixed(1)} MB`);
     if (saved) notes.push(`${(saved / 1048576).toFixed(1)} MB of symbols stripped`);

@@ -114,6 +114,9 @@ function register({ kind = 'main' } = {}) {
   // (macOS: the main process runs Cocoa's run loop once the app loads a native addon, as Electron's main thread does:
   // lib/cocoa.cjs.)
   if (kind === 'main') require('./cocoa.cjs').watchAddons();
+  // (Windows: libuv's callbacks run inside a HandleScope for the app's native addons, as Electron's loop runs them:
+  // lib/uv-scope.cjs.)
+  if (kind === 'main') require('./uv-scope.cjs').watchAddons();
   // (A native addon a non-sandboxed preload loads again, as a renderer of its own would, is loaded once: lib/node-preload.cjs.)
   if (kind === 'main') require('./node-preload.cjs').loadAddonsOnce();
   registered = { kind };

@@ -1,0 +1,10 @@
+LIBRARY node.exe
+EXPORTS
+napi_create_function
+napi_set_named_property
+napi_get_uv_event_loop
+napi_create_string_utf8
+napi_create_int32
+uv_async_init
+uv_async_send
+uv_close
