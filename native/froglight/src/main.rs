@@ -41,6 +41,8 @@ mod frame_shots;
 #[cfg(windows)]
 mod heapprof;
 mod host;
+/// `--watch`: the page brought up to date at each save of its site's files.
+mod hotreload;
 mod identity;
 mod inspector;
 mod js;
@@ -318,6 +320,10 @@ struct Args {
     size: Option<(i32, i32)>,
     scroll: Option<f32>,
     capture: Option<String>,
+    /// `--watch`: the site's files watched, the page brought up to date at each save (hotreload.rs).
+    watch: bool,
+    /// `--watch-capture <shot.bmp>`: after each change brought up, the window captured there.
+    watch_capture: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
     /// `--channel <transport>` (else FROGLIGHT_CHANNEL): where a Froglet page's sends go, in place of its script's
@@ -950,6 +956,8 @@ fn parse() -> Result<Args, String> {
         size: None,
         scroll: None,
         capture: None,
+        watch: false,
+        watch_capture: None,
         site: None,
         channel: None,
         app: false,
@@ -1052,6 +1060,11 @@ fn parse() -> Result<Args, String> {
                 a.steps.push(Step::Window(w.parse().map_err(|_| "--resize-window WxH")?, h.parse().map_err(|_| "--resize-window WxH")?));
             }
             "--capture" => a.capture = Some(value(&mut i)?),
+            "--watch" => a.watch = true,
+            "--watch-capture" => {
+                a.watch = true;
+                a.watch_capture = Some(value(&mut i)?);
+            }
             "--layout-width" => {
                 let v = value(&mut i)?;
                 a.layout_width = Some(if v.trim().eq_ignore_ascii_case("device") {
@@ -2410,6 +2423,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
     }
     trace("scripts' world made");
+    // --watch (hotreload.rs): the site's files watched from here on, for a page compiled from its site.
+    let watcher = match (&args.site, args.watch) {
+        (Some(site), true) => {
+            println!("froglight: watching {site}: each change brought up in this window, one HOTRELOAD line each");
+            Some(hotreload::Watcher::start(site, js::wake))
+        }
+        (None, true) => {
+            eprintln!("froglight: --watch needs the page's site (--site <folder>): a bundle is not watched");
+            None
+        }
+        _ => None,
+    };
+    let mut hot: Option<hotreload::Pending> = None;
 
     // The app's name, id and icon (identity.rs), before its window: the id is a window hint (X11's WM_CLASS, Wayland's
     // app_id), Windows wants the AppUserModelID before a window shows, and the icon given to the application reaches the
@@ -3598,6 +3624,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
             }
         }
+        // --watch: a save seen, brought up the cheapest way that shows it (hotreload.rs). A page that nothing compiles
+        // again in place (no scripts' world, no reopening) is opened again.
+        if let Some(files) = watcher.as_ref().filter(|_| tester.is_none() && hot.is_none()).and_then(|w| w.take()) {
+            let (mut kind, restart) = hotreload::decide(&files, world.is_some() && !froglet_page, froglet_page);
+            if kind != hotreload::Kind::Reload && reopen.is_none() && world.is_none() {
+                kind = hotreload::Kind::Reload;
+            }
+            let kept = hotreload::keep(&view);
+            match kind {
+                hotreload::Kind::Reload => reload_to = args.site.clone().map(|s| (s, args.page.clone())),
+                hotreload::Kind::Restyle | hotreload::Kind::Reopen => view.recompile_wanted = true,
+            }
+            hot = Some(hotreload::Pending::new(kind, files, restart, kept));
+            settle = settle.max(3);
+        }
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
         // (A page host's frame that had no surface to draw into: drawn again soon, view_out.rs.)
         #[cfg(target_os = "macos")]
@@ -3612,6 +3653,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
             || remote_ui.as_ref().is_some_and(|r| r.pending())
+            // (A change --watch saw, drawn even in a hidden window: its report and capture wait for its frames.)
+            || hot.is_some()
             // (The window's buttons hovered, pressed or left: drawn at once, not on the next heartbeat.)
             || app_chrome.buttons_changed(e, window, &view);
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
@@ -4329,8 +4372,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // pixels (texture_create_from_pixels: nothing is written into a texture in place), so the same list over the same
         // textures is the same picture. What is captured, benched or tested still draws every frame.
         let picture = picture_key(&list, fb_w, fb_h, draw_scale);
-        // Hidden: laid out for its scripts, not drawn.
-        if hidden_window || unseen {
+        // Hidden: laid out for its scripts, not drawn (but for a change --watch brought up, until it is reported).
+        if (hidden_window || unseen) && hot.is_none() {
             last_frame = Instant::now();
             skipped += 1;
             frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
@@ -4342,7 +4385,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || args.redraw_always
             || splash.is_some()
             || pending_shot.is_some()
-            || args.capture_steps.is_some();
+            || args.capture_steps.is_some()
+            // (A change --watch brought up: its frames counted to its report, its capture drawn.)
+            || hot.is_some();
         if target.is_none() && !drawn_anyway && shown == Some(picture) {
             last_frame = Instant::now();
             skipped += 1;
@@ -4589,7 +4634,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     }
                     let page_file = page.split(['?', '#']).next().unwrap_or(&page).to_owned();
                     v.frame_site = frame_site(Some(&site), &page_file, &site, &o.meta);
-                    v.motion_virtual_clock = true;
+                    // (A test's fresh page runs on the virtual clock; a page brought up by --watch on the window's.)
+                    v.motion_virtual_clock = hot.is_none() || capture.is_some();
                     v.worlds = view.worlds.take();
                     view = v;
                     let displayed = host.images.displayed;
@@ -4619,6 +4665,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     }
                 }
                 Err(err) => {
+                    // (Brought up by --watch: the page as it was stays, the error reported.)
+                    if let Some(h) = hot.as_mut() {
+                        h.failed(err.to_string());
+                    }
                     println!("froglight test: {site}/{page} not opened: {err}");
                     if let Some(t) = tester.as_mut() {
                         t.reloaded();
@@ -4642,6 +4692,31 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
             }
             steps_seen = messages.len();
+        }
+        // --watch: a change on screen once its frames are drawn; what the new page lost put back on the first, the
+        // change reported (and the window captured) on the last.
+        // (A page compiled again by its scripts' turn or its reopening: once it has been, not before.)
+        if let Some(h) = hot.as_mut() {
+            if h.kept.is_some() && view.recompile_wanted {
+                settle = settle.max(h.frames + 1);
+            } else if let Some(kept) = h.kept.take() {
+                let fields = hotreload::restore(&mut view, &kept, h.kind == hotreload::Kind::Reload);
+                h.restored(fields);
+                settle = settle.max(h.frames + 1);
+            } else {
+                h.frames = h.frames.saturating_sub(1);
+            }
+            if h.frames == 0 {
+                let shot = args.watch_capture.as_deref().map(|path| {
+                    #[cfg(target_os = "macos")]
+                    let ok = capture_window(e, compositor.as_ref(), path, fb_w, fb_h, win_w);
+                    #[cfg(not(target_os = "macos"))]
+                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(path).as_ptr(), fb_w, fb_h) } == 0;
+                    (path, ok)
+                });
+                println!("{}", h.report(shot));
+                hot = None;
+            }
         }
         if let Some(shot) = capture.as_ref().filter(|_| tester.is_none() && server.is_none()) {
             let frames = view.frames;
