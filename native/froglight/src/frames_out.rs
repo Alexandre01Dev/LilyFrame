@@ -67,10 +67,16 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// Frames in a row the engine may refuse to share before the frames are read back for good: a second's worth, more than
+/// a change of size takes.
+const GPU_REFUSED_MOST: u32 = 30;
+
 pub struct FramesOut {
     name: String,
     /// The frames go through the GPU (`engine_share_framebuffer`): the host takes them, and the engine could so far.
     through_gpu: bool,
+    /// Frames the engine refused to share in a row (`GPU_REFUSED_MOST` and they are read back from then on).
+    gpu_refused: u32,
     mapping: *mut c_void,
     event: *mut c_void,
     view: *mut u8,
@@ -131,6 +137,7 @@ impl FramesOut {
             Ok(FramesOut {
                 name: name.to_string(),
                 through_gpu,
+                gpu_refused: 0,
                 mapping,
                 event,
                 view,
@@ -204,14 +211,21 @@ impl FramesOut {
             match e.optional.engine_share_framebuffer {
                 Some(share) => match unsafe { share(c(&texture_name(&self.name, width, height)).as_ptr(), width, height) } {
                     0 => {
+                        self.gpu_refused = 0;
                         self.publish_slot(width, height, KIND_TEXTURE);
                         return;
                     }
                     // The host has not taken the last frame: this one is dropped, not waited for.
                     1 => return,
+                    // Not shared: this frame read back. A frame drawn while the window changes size can be refused
+                    // (larger than the window's buffer); a backend that shares none refuses every frame, and its frames
+                    // are read back from then on.
                     _ => {
-                        eprintln!("froglight: --frames-out: the engine's backend shares no texture: its frames are read back");
-                        self.through_gpu = false;
+                        self.gpu_refused += 1;
+                        if self.gpu_refused >= GPU_REFUSED_MOST {
+                            eprintln!("froglight: --frames-out: the engine's backend shares no texture: its frames are read back");
+                            self.through_gpu = false;
+                        }
                     }
                 },
                 None => self.through_gpu = false,
