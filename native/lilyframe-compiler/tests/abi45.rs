@@ -208,7 +208,7 @@ fn elliptical_corners_are_written_on_both_axes() {
     let corners = |k: UiCorners| [k.top_left, k.top_right, k.bottom_right, k.bottom_left];
     let all = |name: &str| {
         let n = node(&p, name);
-        (corners(n.style.radii), corners(n.style.radii_y), corners(n.radii_percent), corners(n.radii_y_percent))
+        (corners(n.style.radii), corners(n.style.radii_y), corners(lilyframe_compiler::node::corners_of(&n.radii_percent)), corners(lilyframe_compiler::node::corners_of(&n.radii_y_percent)))
     };
     const Z: [f64; 4] = [0.0; 4];
     assert_eq!(all("a"), ([10.0; 4], [20.0; 4], Z, Z));
@@ -275,7 +275,7 @@ fn restyles_patch_the_new_members_as_fresh_compiles_write_them() {
                 assert_eq!(node(&p, "h").style.radii_y.top_left, 30.0);
             }
             "m" => assert!(marked(&p, "m")),
-            _ => assert_eq!(node(&p, "r").radii_y_percent.top_left, 10.0),
+            _ => assert_eq!(lilyframe_compiler::node::corners_of(&node(&p, "r").radii_y_percent).top_left, 10.0),
         }
         let fresh = compile(&html(&CSS.replace(hovered, &format!("#{target}")), BODY), options(800.0));
         assert_eq!(shape(&p), shape(&fresh), "{target}");

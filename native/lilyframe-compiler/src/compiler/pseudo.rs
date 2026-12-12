@@ -152,8 +152,8 @@ impl Compilation {
         node.name = Some(format!("::{which}"));
         node.background = backdrop.map(Box::new);
         node.shadows = shadows;
-        node.radii_percent = p.radii_percent;
-        node.radii_y_percent = p.radii_y_percent;
+        node.radii_percent = crate::node::boxed_corners(p.radii_percent);
+        node.radii_y_percent = crate::node::boxed_corners(p.radii_y_percent);
         node.z_index = p.z_index;
         // Fixed in the window, as an element's: without it the host scrolled a `body::before { position: fixed }` band
         // (a status bar's backdrop under a safe-area inset) away with the page instead of keeping it at the top.
@@ -695,8 +695,8 @@ impl Compilation {
         let mut node = Node::new(style);
         node.name = Some("::first-letter".into());
         node.background = backdrop.map(Box::new);
-        node.radii_percent = p.radii_percent;
-        node.radii_y_percent = p.radii_y_percent;
+        node.radii_percent = crate::node::boxed_corners(p.radii_percent);
+        node.radii_y_percent = crate::node::boxed_corners(p.radii_y_percent);
         node.strut = Some(Box::new(self.strut_of(&p)));
         let boxed = self.tree.add_node(node);
         let letter = self.text_leaf(letter, &p);

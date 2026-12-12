@@ -1350,6 +1350,11 @@ impl CompiledPage {
         if out.as_ref().map_or(true, |r| r.remap.is_some()) {
             c.reparented.clear();
         }
+        // A pass that built many nodes left each its own style: shared as the compile shares them (a pass of a few, a
+        // hover's, is left as it is: scanning the tree would cost it more than its copies).
+        if out.as_ref().is_ok_and(|r| r.count >= INTERN_AFTER) {
+            self.tree.intern_unshared();
+        }
         out
     }
 
@@ -1469,6 +1474,9 @@ impl Compilation {
 
 /// The room kept after a tree's nodes for a restyling pass's (a hover builds a few, dropped once it is patched): as many
 /// as the tree has, from 16 up to 4,096 (`compile_dom`'s reserve; on Windows a block that large is committed whole).
+/// The nodes a pass patches and adopts from which their styles are shared once it is done (`Tree::intern_unshared`).
+const INTERN_AFTER: usize = 1024;
+
 pub(crate) fn pass_room(nodes: usize) -> usize {
     nodes.clamp(16, 4096)
 }

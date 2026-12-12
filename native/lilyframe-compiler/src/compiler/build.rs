@@ -319,8 +319,8 @@ impl Compilation {
             node.background = backdrop.map(Box::new);
             node.mask = mask.map(Box::new);
             node.shadows = shadows;
-            node.radii_percent = c.radii_percent;
-            node.radii_y_percent = c.radii_y_percent;
+            node.radii_percent = crate::node::boxed_corners(c.radii_percent);
+            node.radii_y_percent = crate::node::boxed_corners(c.radii_y_percent);
             node.media = media.clone().map(Box::new);
             node.href = if !inside && tag == "a" { e.attr("href").map(str::to_string) } else { None };
             node.fixed = c.is_fixed;
@@ -2963,7 +2963,7 @@ pub(crate) fn border_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate
 /// box are taken of the padding box (they are of the border box's).
 pub(crate) fn corner_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate::clip_path::BorderShape>> {
     use crate::clip_path::{corner_shape_path as corners, shape_box, BorderShape, ClipLength};
-    let (r, ry, p, py) = (node.style.radii, node.style.radii_y, node.radii_percent, node.radii_y_percent);
+    let (r, ry, p, py) = (node.style.radii, node.style.radii_y, crate::node::corners_of(&node.radii_percent), crate::node::corners_of(&node.radii_y_percent));
     let get = |u: &crate::ui::UiCorners| [u.top_left, u.top_right, u.bottom_right, u.bottom_left];
     let (r, ry, p, py) = (get(&r), get(&ry), get(&p), get(&py));
     let rounded = |i: usize| r[i] > 0.0 || p[i] > 0.0;
