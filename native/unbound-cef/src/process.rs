@@ -66,6 +66,18 @@ pub struct Settings {
     /// The app's locale (`fr-FR`), or empty.
     pub locale: String,
     pub log_file: String,
+    /// The folder the app gives its profile (OBS: its plugin config folder), or empty.
+    pub cache_path: String,
+    /// The folder every profile's folder is in, or empty.
+    pub root_cache_path: String,
+}
+
+impl Settings {
+    /// Where the app's profile keeps what outlives a run (its cookies): its cache folder, else the root one. None for
+    /// an app that gave neither: as CEF, its profile then lives in memory only.
+    pub fn profile_folder(&self) -> Option<std::path::PathBuf> {
+        [&self.cache_path, &self.root_cache_path].into_iter().find(|p| !p.is_empty()).map(std::path::PathBuf::from)
+    }
 }
 
 pub const SETTINGS_SIZE_WITH_CHROME_RUNTIME: usize = 448;
@@ -91,6 +103,8 @@ impl Settings {
                 user_agent_product: string(log_file_at - 48),
                 locale: string(log_file_at - 24),
                 log_file: string(log_file_at),
+                cache_path: string(log_file_at - 128),
+                root_cache_path: string(log_file_at - 104),
             }
         }
     }
@@ -406,6 +420,11 @@ pub unsafe extern "C" fn cef_initialize(_args: *const c_void, settings: *const c
         STOP.store(false, Ordering::Release);
         open_log(&settings.log_file);
         trace(&format!("cef_initialize: multi_threaded_message_loop={}, external_message_pump={}", settings.multi_threaded_message_loop, settings.external_message_pump));
+        // The cookies the app's earlier runs kept, in its profile's folder.
+        #[cfg(windows)]
+        if let Some(folder) = settings.profile_folder() {
+            crate::web::keep_cookies_in(&folder);
+        }
 
         // The command line, as the app wants it.
         let mut args = command_line::of_process();
@@ -495,6 +514,7 @@ pub extern "C" fn cef_shutdown() {
         drop(state);
         // The browsers still open are closed first, as CEF does: their handlers hear it.
         crate::browser::close_all();
+        crate::cookies::with(|jar| jar.save());
         let mut state = STATE.lock().unwrap();
         STOP.store(true, Ordering::Release);
         (state.app, state.handler, state.ui.take(), std::mem::take(&mut state.workers))
@@ -730,15 +750,32 @@ mod tests {
             let mut raw = settings(size, false);
             let log_file_at = if size >= SETTINGS_SIZE_WITH_CHROME_RUNTIME { 240 } else { 232 };
             let texts: Vec<Vec<u16>> = ["agent", "product", "fr-FR", "log.txt"].iter().map(|t| t.encode_utf16().collect()).collect();
-            for (i, text) in texts.iter().enumerate() {
-                let at = log_file_at - 72 + 24 * i;
+            let folders: Vec<Vec<u16>> = ["C:/obs/cache", "C:/obs"].iter().map(|t| t.encode_utf16().collect()).collect();
+            let mut put = |at: usize, text: &Vec<u16>| {
                 raw[at..at + 8].copy_from_slice(&(text.as_ptr() as usize).to_le_bytes());
                 raw[at + 8..at + 16].copy_from_slice(&text.len().to_le_bytes());
+            };
+            for (i, text) in texts.iter().enumerate() {
+                put(log_file_at - 72 + 24 * i, text);
             }
+            // cache_path and root_cache_path, then the two persist flags (8 bytes) before user_agent.
+            put(log_file_at - 128, &folders[0]);
+            put(log_file_at - 104, &folders[1]);
             let read = unsafe { Settings::read(raw.as_ptr()) };
             assert_eq!((read.user_agent.as_str(), read.user_agent_product.as_str()), ("agent", "product"));
             assert_eq!((read.locale.as_str(), read.log_file.as_str()), ("fr-FR", "log.txt"));
+            assert_eq!((read.cache_path.as_str(), read.root_cache_path.as_str()), ("C:/obs/cache", "C:/obs"));
         }
+    }
+
+    #[test]
+    fn the_profile_is_kept_in_the_cache_folder_else_the_root_one_else_nowhere() {
+        let mut s = Settings::default();
+        assert_eq!(s.profile_folder(), None, "no folder: the profile lives in memory");
+        s.root_cache_path = "C:/obs".into();
+        assert_eq!(s.profile_folder(), Some("C:/obs".into()));
+        s.cache_path = "C:/obs/cache".into();
+        assert_eq!(s.profile_folder(), Some("C:/obs/cache".into()));
     }
 
     #[test]

@@ -7,8 +7,10 @@
 //! request: fetched, kept, its path answered), and so are the page's own requests (`protocol-fetch`, `--net site`).
 //! A page that goes elsewhere (`navigate`: a link followed, `location` set) is loaded again by its browser.
 //!
-//! Cookies are the process's jar (unbound-webview2's cookies.rs): put on every request, filled from every answer, kept
-//! for the process's life (CEF's `cache_path` is not read yet).
+//! Cookies are the process's jar (unbound-webview2's cookies.rs): put on every request, filled from every answer and
+//! every script's `document.cookie`, and the ones with an expiry kept in the app's profile folder (`cache_path`, else
+//! `root_cache_path`: `unbound-cef-cookies.json`) each time they change, so a login outlives the app's run as it does
+//! in CEF. Session cookies end with the process, as CEF's `persist_session_cookies` off.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -103,8 +105,12 @@ fn fetch(url: &str, method: &str, mut headers: Vec<(String, String)>, body: &[u8
     let fetched = net::fetch(url, method, &headers, body)?;
     if let Ok(ended) = url::Url::parse(&fetched.url) {
         cookies::with(|jar| {
+            let mut changed = false;
             for (_, line) in fetched.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")) {
-                jar.set_line(&ended, line, false, cookies::now());
+                changed |= jar.set_line(&ended, line, false, cookies::now());
+            }
+            if changed {
+                jar.save();
             }
         });
     }
@@ -118,6 +124,17 @@ fn keep(file: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     std::fs::write(file, bytes).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The process's jar kept in `folder` (the app's profile folder): what earlier runs kept read now, written again as
+/// it changes.
+pub fn keep_cookies_in(folder: &std::path::Path) {
+    if folder.as_os_str().is_empty() || std::fs::create_dir_all(folder).is_err() {
+        return;
+    }
+    let file = folder.join("unbound-cef-cookies.json");
+    trace(&format!("cookies kept in {}", file.display()));
+    cookies::with(|jar| jar.keep_in(file, cookies::now()));
 }
 
 /// The document at `url`, fetched and kept in the spool (on a thread of the caller's: this waits for the web).
@@ -272,7 +289,11 @@ fn answer(id: u32, link: &Link, request: u64, msg: &Value) {
         "cookie-set" => {
             let line = msg.get("cookie").and_then(Value::as_str).unwrap_or("");
             if let Some(u) = url_of(msg) {
-                cookies::with(|jar| jar.set_line(&u, line, true, cookies::now()));
+                cookies::with(|jar| {
+                    if jar.set_line(&u, line, true, cookies::now()) {
+                        jar.save();
+                    }
+                });
             }
             json!(1)
         }
