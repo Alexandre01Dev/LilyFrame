@@ -53,12 +53,39 @@ Everything else goes through the structures of function pointers these return an
 
 1. **Done**: the API hash and version, strings, lists, maps and multimaps (`src/version.rs`, `src/strings.rs`), with
    tests.
-2. The process: `cef_execute_process` (the page's process runs nothing: FrogLight is the page's process),
-   `cef_initialize` with the app's `cef_app_t`, the message loop, `cef_post_task` on the UI thread, shutdown.
+2. **Done** (`src/process.rs`, `src/command_line.rs`, `src/refcount.rs`): the process.
+   - `cef_execute_process`: a sub-process (`--type=...`) exits at once with 0, since FrogLight is the page's process;
+     the browser process gets -1.
+   - `cef_initialize` keeps the app's `cef_app_t`, gives it the command line (`on_before_command_line_processing`),
+     takes its browser process handler and calls `on_context_initialized` on the UI thread.
+   - The UI thread is the one that initialized CEF and runs `cef_run_message_loop` (or CEF's own thread with
+     `multi_threaded_message_loop`). The loop runs the tasks and dispatches the thread's window messages.
+     `cef_do_message_loop_work` runs one pass. The file, launcher and IO threads are made on their first task.
+     `cef_post_task` and `cef_post_delayed_task` run an app's task on its thread, then release it.
+   - `cef_shutdown` stops the threads and releases the tasks never run, the handler and the app.
+   - The command line parses as Chromium's on Windows. `cef_log` and this library's own lines go to the app's
+     `log_file`, or to the file `UNBOUND_CEF_LOG` names.
+   - `cef_settings_t` is read by its `size`: 448 bytes with `chrome_runtime` (CEF 127 with the Alloy bootstrap, as
+     OBS), 440 without.
+   - The other 21 functions OBS imports are in `src/pending.rs`: each answers null or 0 and says so in the log, so
+     that Windows loads the library. No browser is made yet.
 3. A browser: `cef_browser_host_create_browser_sync` starting FrogLight in the window OBS gives (or windowless, the
    browser source: frames painted to the app's `on_paint`), its `cef_browser_t`, `cef_frame_t`, the client's life
-   span and load handlers.
-4. The pages' sources: scheme handler factories, files, then the web (as unbound-webview2's `net.rs`).
-5. The page's side: the process messages between the app and its page, and the `obsstudio` object.
+   span and load handlers. Also `cef_request_context_create_context`.
+4. The pages' sources: scheme handler factories, files, then the web (as unbound-webview2's `net.rs`); the parsers
+   (`cef_parse_url`, `cef_parse_json`, base64, URI encoding, MIME types).
+5. The page's side: the process messages between the app and its page, and the `obsstudio` object (V8 values).
 
-Not done: anything past slice 1. OBS has not been run against it yet.
+## OBS against it
+
+Checked on 12 December 2026 with a portable copy of OBS 30 (`H:\lf-build\obs-unbound`, `portable_mode.txt`; the
+installed OBS is untouched), its `libcef.dll` swapped for this one, and a scene holding one browser source:
+
+- OBS loads `obs-browser.dll`, which reports CEF 127.0.6533.120 from `cef_version_info`.
+- The log (`UNBOUND_CEF_LOG`) shows, in order: `cef_initialize` (single-threaded loop), the command line with the
+  switches OBS's app added (`--disable-features=...`, `--autoplay-policy=no-user-gesture-required`),
+  `cef_register_scheme_handler_factory` (slice 4), `cef_run_message_loop`, `on_context_initialized`, then
+  `cef_browser_host_create_browser_sync` (slice 3): the browser source is where slice 2 ends.
+- Closing OBS's window: the loop quits, `cef_shutdown` runs, OBS exits with 0 and writes no crash report.
+
+The browser source shows nothing yet: that is slice 3.
