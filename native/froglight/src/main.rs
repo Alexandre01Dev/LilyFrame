@@ -43,6 +43,8 @@ mod heapprof;
 mod host;
 /// `--watch`: the page brought up to date at each save of its site's files.
 mod hotreload;
+/// `--hot <froglight_core.dll>`: FrogLight's code reloaded in this process after each build.
+mod hot;
 mod identity;
 mod inspector;
 mod js;
@@ -160,7 +162,12 @@ fn process_args() -> Vec<String> {
     if let Some(args) = android::args() {
         return args;
     }
-    std::env::args().collect()
+    // (`--hot <dll>` is the executable's, which hosts the DLL running this: not the page's.)
+    let mut args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--hot") {
+        args.drain(i..(i + 2).min(args.len()));
+    }
+    args
 }
 
 unsafe extern "C" fn on_key(_: *mut GlfwWindow, key: i32, _scancode: i32, action: i32, mods: i32) {
@@ -1621,7 +1628,21 @@ fn space_efficient_malloc() {
 
 /// FrogLight; a panic that ends it waits for its black box report first (blackbox::guard_main).
 fn main() {
+    // `--hot <froglight_core.dll>` (or FROGLIGHT_HOT): this executable only hosts the DLL, which runs FrogLight with these
+    // same arguments and is replaced by each newer build of it (hot.rs).
+    #[cfg(not(feature = "hot-core"))]
+    if let Some(dll) = hot_dll() {
+        hot::launch(&dll);
+    }
     lilyframe_host::blackbox::guard_main(froglight_main);
+}
+
+/// The DLL `--hot` names (FROGLIGHT_HOT otherwise), for the executable.
+#[cfg(not(feature = "hot-core"))]
+fn hot_dll() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let named = args.iter().position(|a| a == "--hot").and_then(|i| args.get(i + 1).cloned());
+    named.or_else(|| std::env::var("FROGLIGHT_HOT").ok()).filter(|p| !p.trim().is_empty())
 }
 
 fn froglight_main() {
@@ -1676,6 +1697,10 @@ fn froglight_main() {
         if let Err(e) = batch::run(args, &plan) {
             eprintln!("froglight: {e}");
             std::process::exit(1);
+        }
+        // (--hot: the batch left off for a newer build, which goes on from there: back to the executable.)
+        if hot::reloading() {
+            return;
         }
         std::process::exit(0);
     }
@@ -2288,25 +2313,30 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         _ => None,
     };
-    unsafe {
-        if (e.engine_init)() == 0 {
-            return Err("the engine did not start".into());
-        }
-        trace("engine initialized");
-        (e.font_init)();
-        // Text as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel pens), before the page's fonts
-        // are made; FROG_TEXT_RENDERING chooses otherwise (as the C# host since d3bc279a). An engine without text options
-        // draws its own text.
-        if std::env::var_os("FROG_TEXT_RENDERING").is_none_or(|v| v.is_empty())
-            && let Some(preset) = e.optional.font_set_render_preset
-        {
-            preset(engine::c("edge").as_ptr());
-        }
-        // Every window made hidden on macOS, and every Electron window: shown once a frame is in it (below and
-        // electron.rs), placed where it was asked first, AppKit's opening animation then showing the page, not an empty
-        // window (window_motion.rs).
-        if args.capture.is_some() || args.hidden || electron_start.is_some() || cfg!(target_os = "macos") {
-            (e.window_set_hidden_hint)(1);
+    // Under --hot (hot.rs), a DLL after the first: the engine and the window the first one started, adopted as they are
+    // (the window's id and its HWND), the page opened again in it with this build's code.
+    let adopted = crate::hot::kept_numbers("run.window").filter(|v| v.len() == 2);
+    if adopted.is_none() {
+        unsafe {
+            if (e.engine_init)() == 0 {
+                return Err("the engine did not start".into());
+            }
+            trace("engine initialized");
+            (e.font_init)();
+            // Text as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel pens), before the page's fonts
+            // are made; FROG_TEXT_RENDERING chooses otherwise (as the C# host since d3bc279a). An engine without text options
+            // draws its own text.
+            if std::env::var_os("FROG_TEXT_RENDERING").is_none_or(|v| v.is_empty())
+                && let Some(preset) = e.optional.font_set_render_preset
+            {
+                preset(engine::c("edge").as_ptr());
+            }
+            // Every window made hidden on macOS, and every Electron window: shown once a frame is in it (below and
+            // electron.rs), placed where it was asked first, AppKit's opening animation then showing the page, not an empty
+            // window (window_motion.rs).
+            if args.capture.is_some() || args.hidden || electron_start.is_some() || cfg!(target_os = "macos") {
+                (e.window_set_hidden_hint)(1);
+            }
         }
     }
     trace("engine set up");
@@ -2583,6 +2613,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         _ => None,
     };
     let mut hot: Option<hotreload::Pending> = None;
+    // (--hot: the loop woken when a new build lands, a hidden window's loop waiting up to seconds otherwise.)
+    crate::hot::wake_on_build(js::wake);
+    // (--hot: the page this build opened again, reported as a change once drawn, captured under --watch-capture, at the
+    // scroll the build before left.)
+    if crate::hot::generation() > 1 {
+        let scroll =
+            crate::hot::kept_numbers("run.scroll").and_then(|v| v.first().copied()).map_or(0.0, |b| f32::from_bits(b as u32));
+        let dll = vec![crate::hot::dll().unwrap_or_default()];
+        hot = Some(hotreload::Pending::new(hotreload::Kind::Engine, dll, Vec::new(), hotreload::Kept::scrolled(scroll)));
+    }
 
     // The app's name, id and icon (identity.rs), before its window: the id is a window hint (X11's WM_CLASS, Wayland's
     // app_id), Windows wants the AppUserModelID before a window shows, and the icon given to the application reaches the
@@ -2636,14 +2676,24 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let window = android::create_window(e, &title);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
+    let window = match &adopted {
+        Some(kept) => kept[0] as i32,
+        None => unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) },
+    };
     trace("engine window made");
     #[cfg(windows)]
     let main_hwnd = {
-        let hwnd = win_polish::find_new_thread_window(&before_hwnds);
+        let hwnd = match &adopted {
+            Some(kept) => kept[1] as usize as _,
+            None => win_polish::find_new_thread_window(&before_hwnds),
+        };
         win_polish::install_hook(hwnd);
         hwnd
     };
+    #[cfg(windows)]
+    crate::hot::keep_numbers("run.window", &[window.into(), main_hwnd as usize as i64]);
+    #[cfg(not(windows))]
+    crate::hot::keep_numbers("run.window", &[window.into(), 0]);
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
     if window < 0 {
         return Err("the engine could not open a window".into());
@@ -3793,9 +3843,17 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             match kind {
                 hotreload::Kind::Reload => reload_to = args.site.clone().map(|s| (s, args.page.clone())),
                 hotreload::Kind::Restyle | hotreload::Kind::Reopen => view.recompile_wanted = true,
+                hotreload::Kind::Engine => {}
             }
             hot = Some(hotreload::Pending::new(kind, files, restart, kept));
             settle = settle.max(3);
+        }
+        // --hot (hot.rs): a newer build of FrogLight ready, once nothing is being brought up: the page's scroll kept, the
+        // loop left, and the next build opens the page again in this window.
+        if hot.is_none() && crate::hot::newer() {
+            crate::hot::keep_numbers("run.scroll", &[i64::from(view.scroll_y().to_bits())]);
+            crate::hot::reload();
+            break;
         }
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
         // (A page host's frame that had no surface to draw into: drawn again soon, view_out.rs.)
@@ -4870,7 +4928,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if h.kept.is_some() && view.recompile_wanted {
                 settle = settle.max(h.frames + 1);
             } else if let Some(kept) = h.kept.take() {
-                let fields = hotreload::restore(&mut view, &kept, h.kind == hotreload::Kind::Reload);
+                let fields = hotreload::restore(&mut view, &kept, matches!(h.kind, hotreload::Kind::Reload | hotreload::Kind::Engine));
                 h.restored(fields);
                 settle = settle.max(h.frames + 1);
             } else {
@@ -4973,6 +5031,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if let Some(t) = shown_at.take() {
             println!("froglight: window shown again, its first frame in {:.1} ms (--resident)", t.elapsed().as_secs_f64() * 1000.0);
         }
+    }
+    // (--hot: the window, the engine and the page's place left as they are to the next build.)
+    if crate::hot::reloading() {
+        return Ok(());
     }
     // macOS: the window ordered out as it closes, AppKit's closing animation with it, played while the snapshot below is
     // taken (a window in full screen or in the Dock is left to AppKit's close).

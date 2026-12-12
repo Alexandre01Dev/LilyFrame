@@ -338,6 +338,52 @@ page, the endpoint's address, the capture's path), `build` (status, ms, the outp
 HOTRELOAD line), `log` (FrogLight's errors and warnings; all its lines with `--verbose`) and `exit`. Its tests:
 `node --test scripts/lily-dev.test.mjs` (with `FROGLIGHT` set, also against FrogLight).
 
+## Engine hot reload (`--hot`)
+
+`froglight --hot <froglight_core.dll> <the usual arguments>` runs FrogLight from a DLL and takes each new build of it
+in the same process: a fix to the compiler, the core's layout, the host's draw list or the renderer's paint seen
+without starting FrogLight again (`hot.rs`; `FROGLIGHT_HOT=<dll>` does the same for every FrogLight a script starts).
+The DLL is FrogLight itself, its very sources built as a library by `native/froglight-core`, in a profile made for
+editing (incremental, no link-time optimisation, optimised as release, so pictures and timings are release's):
+
+```
+cargo build --profile hot --manifest-path native/froglight-core/Cargo.toml   # → <target>/hot/froglight_core.dll
+```
+
+The executable must be a FrogLight that knows `--hot` (this one or later); it only hosts the DLL, copied aside first
+so that the next build can be written. The DLL asks whether a newer build is ready at its safe points: between two
+shots of `--batch`, and once a turn of the window's loop. A build is taken once it has not changed for 400 ms and
+loads (a build that does not is refused and said, `HOTCORE {"event":"failed",…}`, the running one going on). The
+old DLL then lets go of what it holds, its documents dropped by its own code, and the new one starts as `main` does,
+except that it adopts the engine, the window and its render target instead of starting them:
+
+| Mode | What the new build does | What stays |
+| --- | --- | --- |
+| `--batch <plan>` | goes on from the shot the old one stopped before | the engine, the hidden window, the render target |
+| A window (`--site`, with or without `--watch`) | opens the page again, reports it as a change (`HOTRELOAD`, `"kind":"engine"`, captured under `--watch-capture`) | the engine, the window, the page's scroll |
+
+The executable says each switch on stdout: `HOTCORE {"event":"reloaded","generation":2,"loadMs":…,"dll":…}`. What a
+build wants the next one to find it keeps through the executable as bytes (`hot::keep`, `hot::kept`), never as its own
+structs, which the next build may lay out differently: a compiled bundle (`Bundle`'s bytes) can be kept so. An old DLL
+is never unloaded (a thread it started may still run in it): a few MB of code a reload. Not under `--hot`: the
+inspector's port (`--inspect-port`, held by the first build), `--resident`.
+
+Measured 2026-12-12 on this machine (16 threads under a 50 % CPU cap, other builds running), for a change touching
+one file: release `froglight.exe` (thin LTO) 3 min 24 after a change to `lilyframe-ui`, 2 min 42 to `lilyframe-host`;
+the `hot` DLL 25 s, 11 s and 3 s (`lilyframe-ui`, `lilyframe-host`, FrogLight's own files); 3 min 06 from nothing
+(release: 4 min 33). Starting FrogLight again to capture a page took 1.1 to 1.4 s. Under `--hot`, a build is taken about 1 s after it
+lands (400 ms to settle, then the 14 MB DLL copied and loaded: 0.4 s on that disk, while the old build goes on); a
+window's page is then drawn and captured again in about 0.1 s, a batch goes on at its next shot (the first one
+after a reload 0.3 s, the engine's glyphs made again). Tested: 48 shots of a batch, the build switched at the 14th,
+none lost or drawn twice and every page's picture the same before and after; watch.mjs on a page, two builds taken
+in its window, the same share of pixels as Edge each time.
+
+`node scripts/fidelity/watch.mjs <site> --froglight froglight.exe --build native/froglight-core/Cargo.toml` is the loop
+for one page against Edge: the DLL built at start and again at each save of a `.rs` under `native/`, FrogLight taking
+each build in its window, Edge kept, a `FIDELITY` line a build (`--hot <dll>` instead, to build elsewhere). `node
+scripts/fidelity/all.mjs <config> --hot <dll> [--watch]` runs every suite's FrogLights from a copy of the DLL, and with
+`--watch` runs them again at each new build, each report compared with the run before.
+
 ## The pieces
 
 | Piece | Role |

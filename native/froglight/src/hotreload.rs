@@ -37,6 +37,9 @@ pub enum Kind {
     Restyle,
     Reopen,
     Reload,
+    /// FrogLight's own code, a newer build of it under `--hot` (hot.rs): the page opened again by the new code in the same
+    /// window, at its scroll. Never what a file of the site asks for.
+    Engine,
 }
 
 impl Kind {
@@ -45,6 +48,7 @@ impl Kind {
             Kind::Restyle => "restyle",
             Kind::Reopen => "reopen",
             Kind::Reload => "reload",
+            Kind::Engine => "engine",
         }
     }
 }
@@ -226,6 +230,13 @@ pub fn decide(files: &[String], scripts: bool, froglet: bool, bytecode: bool) ->
 pub struct Kept {
     scroll: f32,
     fields: Vec<(Option<String>, usize, Vec<char>)>,
+}
+
+impl Kept {
+    /// Only a scroll (what a build before this one kept, `--hot`).
+    pub fn scrolled(scroll: f32) -> Kept {
+        Kept { scroll, fields: Vec::new() }
+    }
 }
 
 pub fn keep(view: &View) -> Kept {
