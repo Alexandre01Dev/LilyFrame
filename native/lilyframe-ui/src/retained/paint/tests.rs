@@ -19222,6 +19222,9 @@ fn glyphs_past_the_budget_reach_no_sink() {
 /// Overflow by axis (`overflow-x` beside another `overflow-y`, lot 48).
 mod overflow_axes;
 
+/// Text in a vertical writing mode.
+mod vertical_text;
+
 /// A column flex item in a perpendicular writing mode: its main size is its inline size, its base size and its
 /// content-based minimum its own intrinsic inline sizes, a percentage inline size inside it unresolved where the
 /// container's height is indefinite, not the fallback room an orthogonal box is laid out in (Chromium 158,

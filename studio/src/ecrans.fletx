@@ -30,6 +30,7 @@ import design.{coteDesign, designCanvas, inspecteurDesign, entrerDesign};
 import serveur.{coteServeur, serveurCanvas, inspecteurServeur, entrerServeur, tiroirServeur, ongletServeur};
 import executer.{executerCanvas, entrerExecuter, reglerExecuter, plateformeExecuter, apercuExecuter, projetExecuter, quandOuvrirCode};
 import testsvue.{testsCanvas, entrerTests};
+import themesvue.{themesCanvas, entrerThemes};
 import panneaux.{CoteCablage, CoteCode, FicheSelection, fichierOuvert, fichierCourant};
 
 store {
@@ -134,6 +135,7 @@ fun brancherModules() {
     brancher("lily.server", fun(): Node { return serveurCanvas(); });
     brancher("lily.run", fun(): Node { return executerCanvas(); });
     brancher("lily.tests", fun(): Node { return testsCanvas(); });
+    brancher("lily.themes", fun(): Node { return themesCanvas(); });
     brancher("kassina", ka.KassinaSpec);
     modele.listen("kassina", fun(message: HostMessage) { ka.fromHost(hostMessageName(message), hostArg(message)); });
     ka.onModuleMessage(fun(name: String, arg: String) {
@@ -352,6 +354,9 @@ fun choisir(id: String) {
         if (id == "tests") {
             entrerTests();
         }
+        if (id == "themes") {
+            entrerThemes();
+        }
         if (id == "executer") {
             entrerExecuter();
         }
@@ -536,6 +541,9 @@ fun chemin(name: String): String {
     }
     if (name == "lily.editor" || name == "code") {
         return "M9 7l-5 5 5 5 M15 7l5 5-5 5";
+    }
+    if (name == "lily.themes" || name == "themes") {
+        return "M12 2a10 10 0 0 0 0 20c1 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.7 1.7-1.7H17a5 5 0 0 0 5-5C22 6 17.5 2 12 2z M7.5 10.5h.01 M12 7.5h.01 M16.5 10.5h.01";
     }
     if (name == "lily.tests" || name == "tests") {
         return "M9 3h6 M10 3v6L4 20a1 1 0 0 0 .9 1.5h14.2A1 1 0 0 0 20 20l-6-11V3";
@@ -791,7 +799,7 @@ fun titre(): Node {
     return <p class={st.title} id="title">
         <span class={st.titleMode}>{t.text("mode." + current)}</span>
         {" "}
-        <span class={st.titlePage}>{if (current == "serveur") ongletServeur() else if (current == "executer") projetExecuter() + " · " + plateformeExecuter() else if (current == "tests") projetExecuter() + " · " + t.text("tests.allPlatforms") else t.text("page." + page())}</span>
+        <span class={st.titlePage}>{if (current == "serveur") ongletServeur() else if (current == "executer") projetExecuter() + " · " + plateformeExecuter() else if (current == "tests") projetExecuter() + " · " + t.text("tests.allPlatforms") else if (current == "themes") projetExecuter() + " · " + t.text("themes.title") else t.text("page." + page())}</span>
     </p>;
 }
 
@@ -949,14 +957,14 @@ fun ouvrirFichier(chemin: String) {
 /// de droite n'apparaît que quand un connecteur est choisi.
 fun aGauche(): Bool {
     String m = modeActif();
-    return m != "serveur" && m != "executer" && m != "tests";
+    return m != "serveur" && m != "executer" && m != "tests" && m != "themes";
 }
 
 fun aDroite(): Bool {
     if (modeActif() == "serveur") {
         return tiroirServeur();
     }
-    return modeActif() != "executer" && modeActif() != "tests";
+    return modeActif() != "executer" && modeActif() != "tests" && modeActif() != "themes";
 }
 
 export fun Navigation(): Node {
@@ -1079,7 +1087,7 @@ fun barreCablage(): Node {
 
 export fun Espace(): Node {
     String m = modeActif();
-    return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1, flush: m == "design" || m == "serveur" || m == "executer" || m == "tests",
+    return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1, flush: m == "design" || m == "serveur" || m == "executer" || m == "tests" || m == "themes",
         wide: !aGauche(), full: !aDroite(), drawer: m == "serveur" && aDroite())} style={normal()}>{contenu()}</div>;
 }
 

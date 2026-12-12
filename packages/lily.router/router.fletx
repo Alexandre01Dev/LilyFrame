@@ -1,0 +1,455 @@
+/// lily.router — a router and nothing else: it matches addresses, navigates, and shows the current route's view.
+///
+/// ```froglet
+/// include std.dom;
+/// import lily.router.{Route, Match, Decision, route, startRouter, guard, go, param, intParam, RouterView, RouteLink};
+///
+/// fun routes(): List<Route> {
+///     return [
+///         route("/", fun(m: Match): Node { return <Home/>; }),
+///         route("/reservations/{id:int}", fun(m: Match): Node { return <Reservation id={intParam(m, "id")}/>; }),
+///         route("/docs/{*path}", fun(m: Match): Node { return <Doc path={param(m, "path")}/>; })
+///     ];
+/// }
+///
+/// export fun App(): Node {
+///     guard(fun(to: Match): Decision {
+///         return if (to.path.startsWith("/reservations") && !signedIn()) Decision.Redirect("/login") else Decision.Allow;
+///     });
+///     startRouter(routes());
+///     return <div><nav><RouteLink to="/">Home</RouteLink></nav><RouterView notFound={NotFound}/></div>;
+/// }
+/// ```
+///
+/// - **Patterns** ([`lily.router.paths`]): `{id}` takes a segment, `{id:int}` only a number, `{*path}` the rest. The
+///   most precise route wins, whatever the order they are given in.
+/// - **Navigation**: [`go`] adds a step to the history, [`replace`] rewrites the current one, [`back`] goes back; the
+///   browser's Back and Forward are followed. [`RouteLink`] is a link that navigates without reloading the page.
+/// - **Guards** ([`guard`]): asked before every navigation, in the order they were added; the first that does not
+///   answer `Allow` decides (`Redirect(address)` or `Block`). The router knows no role: a guard is any function.
+///   Add them before [`startRouter`], which checks the first address at once.
+/// - **Where the address lives** ([`routerMode`]): `Hash` (the default) keeps it after `#`, which works from a file, on any
+///   static host and in LilyFrame's native host; `Path` uses the real path (the server must answer every path with
+///   the page); `Memory` keeps it in the router alone (no history: tests, a host without one).
+/// - **Hooks**: [`onNavigated`] is called after each navigation (a title, a scroll, a log).
+///
+/// Records and functions only, so that it can run on every backend. Checked on the VM (`frog test`), the web build in
+/// Edge, and that build in FrogLight (examples/LilyRouterDemo).
+
+include std.dom;
+include std.ui;
+import lily.router.paths.{Pattern, Params, compile, matches, rank, splitAddress, normalize, parseQuery, noParams, get,
+    toInt, fill, params};
+
+/// A route: an address pattern and what to show there.
+export record Route { pattern: String, view: fun(Match): Node }
+
+/// A route for `pattern`, shown by `view`.
+export fun route(pattern: String, view: fun(Match): Node): Route {
+    return Route(pattern: pattern, view: view);
+}
+
+/// A navigation's destination: the address as asked, its path (normalized) and its query, the route that fits it
+/// (its index in the table, -1 when none does) with its pattern, and the parameters the pattern took.
+export record Match { address: String, path: String, query: Params, route: Int, pattern: String, params: Params }
+
+/// A guard's answer about a [`Match`].
+export enum Decision {
+    Allow,
+    /// Go to this address instead (it is resolved, and guarded, in its turn).
+    Redirect(String),
+    /// Stay where you are.
+    Block
+}
+
+/// What a navigation comes to.
+export enum Outcome {
+    /// Show this route.
+    Show(Match),
+    /// No route has this address (its `route` is -1).
+    NotFound(Match),
+    /// A guard said `Block`.
+    Blocked,
+    /// The guards redirected more than eight times; the address the navigation started from.
+    Loop(String)
+}
+
+/// The routes' patterns and the guards.
+export record Table { patterns: List<Pattern>, guards: List<fun(Match): Decision> }
+
+/// The most redirects one navigation follows.
+export fun maxRedirects(): Int {
+    return 8;
+}
+
+export fun table(): Table {
+    List<Pattern> patterns = [];
+    List<fun(Match): Decision> guards = [];
+    return Table(patterns: patterns, guards: guards);
+}
+
+/// Adds a route's pattern; answers why it cannot be read ("" when it can). A pattern that cannot be read keeps its
+/// place (the routes after it keep their index) and matches nothing.
+export fun addPattern(t: Table, source: String): String {
+    Pattern p = compile(source);
+    t.patterns.add(p);
+    return p.error;
+}
+
+/// Adds a guard, asked after those added before it.
+export fun addGuard(t: Table, guard: fun(Match): Decision) {
+    t.guards.add(guard);
+}
+
+/// The route that fits `address` best, with what it takes; `route` is -1 when none fits.
+export fun find(t: Table, address: String): Match {
+    var parts = splitAddress(address);
+    String path = normalize(parts.path);
+    Params query = parseQuery(parts.query);
+    Int best = -1;
+    Int bestRank = -1;
+    Params taken = noParams();
+    for (i in 0..t.patterns.length) {
+        Pattern p = t.patterns[i];
+        Params candidate = noParams();
+        if (matches(p, path, candidate)) {
+            Int r = rank(p);
+            if (r > bestRank) {
+                best = i;
+                bestRank = r;
+                taken = candidate;
+            }
+        }
+    }
+    String pattern = if (best >= 0) t.patterns[best].source else "";
+    return Match(address: address, path: path, query: query, route: best, pattern: pattern, params: taken);
+}
+
+/// The first answer of the guards that is not `Allow`, or `Allow`.
+export fun ask(t: Table, m: Match): Decision {
+    for (guard in t.guards) {
+        Decision d = guard(m);
+        if (!isAllow(d)) {
+            return d;
+        }
+    }
+    return Decision.Allow;
+}
+
+fun isAllow(d: Decision): Bool {
+    return match (d) {
+        Decision.Allow => true,
+        Decision.Redirect(to) => false,
+        Decision.Block => false
+    };
+}
+
+fun redirectOf(d: Decision): String {
+    return match (d) {
+        Decision.Allow => "",
+        Decision.Redirect(to) => to,
+        Decision.Block => ""
+    };
+}
+
+/// Where a navigation to `address` comes to, the guards asked and their redirects followed.
+export fun resolve(t: Table, address: String): Outcome {
+    String at = address;
+    for (step in 0..(maxRedirects() + 1)) {
+        Match m = find(t, at);
+        if (m.route < 0) {
+            return Outcome.NotFound(m);
+        }
+        Decision d = ask(t, m);
+        if (isAllow(d)) {
+            return Outcome.Show(m);
+        }
+        String to = redirectOf(d);
+        if (to == "") {
+            return Outcome.Blocked;
+        }
+        at = to;
+    }
+    return Outcome.Loop(address);
+}
+
+/// An outcome in a line, for tests and logs: "show /reservations/{id:int} /reservations/42", "not found /nope",
+/// "blocked", "loop /login".
+export fun describe(o: Outcome): String {
+    return match (o) {
+        Outcome.Show(m) => "show " + m.pattern + " " + m.address,
+        Outcome.NotFound(m) => "not found " + m.address,
+        Outcome.Blocked => "blocked",
+        Outcome.Loop(from) => "loop " + from
+    };
+}
+
+// ------------------------------------------------------------------------------------------------- reading a match
+
+/// The value `name` took in the path ("" when the route has no such parameter).
+export fun param(m: Match, name: String): String {
+    return get(m.params, name) ?? "";
+}
+
+/// The number `name` took in the path (a `{name:int}` parameter); 0 when it is not a number.
+export fun intParam(m: Match, name: String): Int {
+    return toInt(param(m, name));
+}
+
+/// The first value of `name` in the address's query, or null.
+export fun query(m: Match, name: String): String? {
+    return get(m.query, name);
+}
+
+/// The address a pattern gives with these values, each encoded: pathFor("/reservations/{id:int}", ["id"], ["42"]).
+export fun pathFor(pattern: String, names: List<String>, values: List<String>): String {
+    return fill(pattern, params(names, values));
+}
+
+// ------------------------------------------------------------------------------------------------------ the router
+
+/// Where the address lives.
+export enum Mode {
+    /// After `#` in the page's URL: page.html#/reservations/42.
+    Hash,
+    /// The URL's own path: /reservations/42 (the server answers every path with the page).
+    Path,
+    /// In the router alone: no URL, no browser history.
+    Memory
+}
+
+/// What [`startRouter`] was given: the routes' table, their views, the mode.
+export record Setup { table: Table, views: List<fun(Match): Node>, mode: Mode }
+
+store {
+    revision: Int = 0
+}
+
+// Module state, in one-element lists so that every backend can replace it.
+var setup: List<Setup> = [emptySetup()];
+var shown: List<Match> = [];
+var memory: List<String> = [];
+var memoryAt: List<Int> = [-1];
+var listened: List<fun(Match): Void> = [];
+var installed: List<Bool> = [false];
+
+fun emptySetup(): Setup {
+    List<fun(Match): Node> views = [];
+    return Setup(table: table(), views: views, mode: Mode.Hash);
+}
+
+/// Where the next [`startRouter`] keeps the address: `Mode.Hash` unless this says otherwise.
+export fun routerMode(mode: Mode) {
+    setup[0] = Setup(table: setup[0].table, views: setup[0].views, mode: mode);
+}
+
+/// Starts the router on these routes and shows the route of the current address. The mode is [`routerMode`]'s
+/// (`Hash` by default); guards added before stay. A pattern that cannot be read is reported on the console and
+/// matches nothing.
+export fun startRouter(routes: List<Route>) {
+    Mode mode = setup[0].mode;
+    List<Pattern> patterns = [];
+    Table t = Table(patterns: patterns, guards: setup[0].table.guards);
+    List<fun(Match): Node> views = [];
+    for (r in routes) {
+        String error = addPattern(t, r.pattern);
+        if (error != "") {
+            console.error("lily.router: " + error);
+        }
+        views.add(r.view);
+    }
+    setup[0] = Setup(table: t, views: views, mode: mode);
+    if (mode != Mode.Memory && !installed[0]) {
+        installed[0] = true;
+        window.addEventListener("popstate", fun(e: Event) {
+            navigate(locationAddress(), 2);
+        });
+    }
+    navigate(if (mode == Mode.Memory) "/" else locationAddress(), 3);
+}
+
+/// Adds a guard, asked before every navigation after those added before it.
+export fun guard(check: fun(Match): Decision) {
+    addGuard(setup[0].table, check);
+}
+
+/// Calls `listener` after each navigation, with where it went (a route of -1 when no route has the address).
+export fun onNavigated(listener: fun(Match): Void) {
+    listened.add(listener);
+}
+
+/// Goes to `address` ("/reservations/42?tab=lines"), as a new step of the history.
+export fun go(address: String) {
+    navigate(address, 0);
+}
+
+/// Goes to `address` in place of the current step of the history.
+export fun replace(address: String) {
+    navigate(address, 1);
+}
+
+/// Goes back one step, as the browser's Back.
+export fun back() {
+    if (setup[0].mode != Mode.Memory) {
+        history.back();
+        return;
+    }
+    if (memoryAt[0] > 0) {
+        memoryAt[0] = memoryAt[0] - 1;
+        navigate(memory[memoryAt[0]], 2);
+    }
+}
+
+/// Where the router is: the current match, or null before [`startRouter`]. A hole or an effect that reads it follows
+/// the navigations.
+export fun current(): Match? {
+    Int seen = revision();
+    if (seen < 0 || shown.length == 0) {
+        return null;
+    }
+    return shown[0];
+}
+
+/// The current path ("/" before [`startRouter`]); followed as [`current`] is.
+export fun currentPath(): String {
+    Match? m = current();
+    return if (m == null) "/" else m.path;
+}
+
+/// What a link to `address` writes in its `href`: "#/x" in `Hash` and `Memory` modes, "/x" in `Path` mode.
+export fun hrefOf(address: String): String {
+    String clean = if (address.startsWith("/")) address else "/" + address;
+    return if (setup[0].mode == Mode.Path) clean else "#" + clean;
+}
+
+/// The address in the page's URL, as the mode keeps it ("/" when there is none).
+fun locationAddress(): String {
+    if (setup[0].mode == Mode.Path) {
+        return location.pathname + location.search;
+    }
+    String hash = location.hash;
+    if (hash.startsWith("#/")) {
+        return hash.substring(1, hash.length - 1);
+    }
+    return "/";
+}
+
+// how: 0 a new step, 1 in place of the current step, 2 the history already moved (Back, Forward), 3 the first
+// address (start).
+fun navigate(address: String, how: Int) {
+    Outcome o = resolve(setup[0].table, address);
+    Int kind = kindOf(o);
+    if (kind == 0 || kind == 1) {
+        commit(matchOf(o), address, how);
+        return;
+    }
+    if (kind == 3) {
+        console.error("lily.router: the guards redirect '" + address + "' in a loop");
+    }
+    if (how == 3) {
+        // Nothing to stay on at the start: the address shows as one no route has.
+        Match nowhere = find(emptySetup().table, address);
+        commit(nowhere, address, how);
+        return;
+    }
+    if (how == 2) {
+        stay();
+    }
+}
+
+fun kindOf(o: Outcome): Int {
+    return match (o) {
+        Outcome.Show(m) => 0,
+        Outcome.NotFound(m) => 1,
+        Outcome.Blocked => 2,
+        Outcome.Loop(from) => 3
+    };
+}
+
+fun matchOf(o: Outcome): Match {
+    return match (o) {
+        Outcome.Show(m) => m,
+        Outcome.NotFound(m) => m,
+        Outcome.Blocked => find(emptySetup().table, "/"),
+        Outcome.Loop(from) => find(emptySetup().table, from)
+    };
+}
+
+// The history moved to an address a guard refused: the step the router is on comes back on top.
+fun stay() {
+    if (setup[0].mode == Mode.Memory) {
+        memoryAt[0] = memoryAt[0] + 1;
+        return;
+    }
+    if (shown.length > 0) {
+        history.pushState("lily.router", hrefOf(shown[0].address));
+    }
+}
+
+fun commit(m: Match, asked: String, how: Int) {
+    Mode mode = setup[0].mode;
+    if (mode == Mode.Memory) {
+        if (how == 0) {
+            while (memory.length > memoryAt[0] + 1) {
+                memory.removeAt(memory.length - 1);
+            }
+            memory.add(m.address);
+            memoryAt[0] = memory.length - 1;
+        } else if (how == 2) {
+            memory[memoryAt[0]] = m.address;
+        } else if (memoryAt[0] < 0) {
+            memory.add(m.address);
+            memoryAt[0] = 0;
+        } else {
+            memory[memoryAt[0]] = m.address;
+        }
+    } else {
+        String url = hrefOf(m.address);
+        if (how == 0) {
+            history.pushState("lily.router", url);
+        } else if (how == 1 || how == 3 || m.address != asked) {
+            history.replaceState("lily.router", url);
+        }
+    }
+    if (shown.length == 0) {
+        shown.add(m);
+    } else {
+        shown[0] = m;
+    }
+    setRevision(revision() + 1);
+    for (listener in listened) {
+        listener(m);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------ the views
+
+/// The current route's view; `notFound` when no route has the address.
+export fun RouterView(notFound: fun(): Node): Node {
+    return <div class="lily-router">{currentView(notFound)}</div>;
+}
+
+fun currentView(notFound: fun(): Node): Node {
+    Match? m = current();
+    if (m == null || m.route < 0 || m.route >= setup[0].views.length) {
+        return notFound();
+    }
+    return setup[0].views[m.route](m);
+}
+
+/// A link to `to` that navigates without reloading the page; with Ctrl, Cmd, Shift, Alt or another button than the
+/// main one, it is left to the browser (a new tab). It carries aria-current="page" while its address is the current
+/// path, for styles.
+export fun RouteLink(to: String, children: List<Node>): Node {
+    return <a href={hrefOf(to)} aria-current={currentMark(to)} onClick={fun(e: Event) {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button != 0) {
+            return;
+        }
+        e.preventDefault();
+        go(to);
+    }}>{children}</a>;
+}
+
+fun currentMark(to: String): String? {
+    return if (normalize(splitAddress(to).path) == currentPath()) "page" else null;
+}

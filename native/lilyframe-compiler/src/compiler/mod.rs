@@ -18,7 +18,7 @@ pub(crate) mod pseudo;
 mod states;
 mod structure;
 
-pub use structure::{DomChanges, REFUSED};
+pub use structure::{DomChanges, ASLEEP, REFUSED};
 pub mod transform;
 
 /// A CSS colour as straight 0xRRGGBBAA (the C# `HtmlCssCompiler.ParseColor`): what an SVG image's paints are read with.

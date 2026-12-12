@@ -514,6 +514,23 @@ async function evaluerDebug(demande) {
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
 let commandesSonde = [];
+// La sonde attend ses ordres (attente longue) : un ordre part dès qu'il arrive, sans tour de 300 ms. Le thème choisi
+// dans l'écran Thèmes est gardé et redonné à toute page qui se charge (?n=0), pour que l'app le garde au rechargement.
+let attentesSonde = [];
+let themeApp = null;
+setInterval(() => {
+    if (attentesSonde.length === 0) { return; }
+    const maintenant = Date.now();
+    const pret = commandesSonde.length > 0;
+    const c = pret ? commandesSonde : [];
+    if (pret) { commandesSonde = []; }
+    attentesSonde = attentesSonde.filter((x) => {
+        if (!pret && maintenant - x.depuis < 8000) { return true; }
+        x.res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        x.res.end(JSON.stringify(c));
+        return false;
+    });
+}, 5).unref();
 
 function pagePrincipale() {
     const src = path.join(sortie(), "src");
@@ -588,8 +605,13 @@ function repondreApp(req, res, debut) {
             });
             return;
         }
+        if (url.pathname === "/__lily/cmd" && url.searchParams.get("n") !== "0" && commandesSonde.length === 0 && !enregistre) {
+            attentesSonde.push({ res, depuis: Date.now() });
+            return;
+        }
         if (url.pathname === "/__lily/cmd") {
-            const c = enregistre ? [{ op: "enr", on: true }, ...commandesSonde] : commandesSonde;
+            const premiers = url.searchParams.get("n") === "0" && themeApp ? [{ op: "theme", ...themeApp }] : [];
+            const c = enregistre ? [{ op: "enr", on: true }, ...premiers, ...commandesSonde] : [...premiers, ...commandesSonde];
             commandesSonde = [];
             res.writeHead(200, { "content-type": types[".json"], "cache-control": "no-store" });
             res.end(JSON.stringify(c));
@@ -665,6 +687,15 @@ function verifierDesign() {
 function recuSonde(e) {
     if (e.t === "geste") {
         geste(e);
+        return;
+    }
+    if (e.t === "apres" && enregistre) {
+        // L'élément touché, tel qu'il est devenu après le geste (« Exporter » devient « Export… ») : « Vérifier »
+        // porte sur ce que la page montre maintenant, pas sur ce qu'elle montrait avant le clic.
+        const loc = localisateur(e);
+        // Avec un id, la vérification le vise : elle tient même quand le libellé dépend de la réponse de l'API (dans
+        // le navigateur, « Export… » redevient vite « Exporter » ; rejoué par FrogLight sans API, il reste « Export… »).
+        if (e.id) { derniereCible = `page.locator(${chaine("#" + e.id)})`; } else if (loc) { derniereCible = loc; }
         return;
     }
     if (e.t === "geo" && e.boites) {
@@ -743,8 +774,21 @@ function moteurFrog() {
     return fs.existsSync(d) ? d : "";
 }
 
+/// Le pont JS de FrogLight (lilyframe_jsbridge.dll) : --jsbridge, sinon FROG_JSBRIDGE, sinon à côté de froglight.exe.
+/// "" quand il n'est nulle part : les tests de bout en bout refusent alors de tourner, plutôt qu'un repli muet.
+function pontJs() {
+    const a = arg("--jsbridge", process.env.FROG_JSBRIDGE || "");
+    if (a && fs.existsSync(a)) { return a; }
+    const exe = froglight();
+    if (exe) {
+        const d = path.join(path.dirname(exe), "lilyframe_jsbridge.dll");
+        if (fs.existsSync(d)) { return d; }
+    }
+    return "";
+}
+
 const essais = creerTests({
-    PROJET, FROG, dire, journal, lancer, tuer, froglight, moteurFrog,
+    PROJET, FROG, dire, journal, lancer, tuer, froglight, moteurFrog, pontJs,
     dossierTravail: () => path.join(os.tmpdir(), "lily-run", path.basename(PROJET) + "-tests"),
 });
 
@@ -1137,6 +1181,27 @@ async function ordre(o) {
             }
             break;
         }
+        case "theme": {
+            // Le thème de l'écran Thèmes, posé en direct sur l'app lancée (ses jetons MOSS, --lf-…), sans recharger.
+            themeApp = { vars: o.vars || {}, mode: o.mode || "" };
+            commandesSonde.push({ op: "theme", ...themeApp });
+            break;
+        }
+        case "theme-exporter": {
+            // Les exports de l'écran Thèmes, écrits dans design/exports, puis relus depuis le disque pour le Studio.
+            const base = path.join(PROJET, "design", "exports");
+            const relus = [];
+            for (const f of Array.isArray(o.fichiers) ? o.fichiers : []) {
+                const cible = path.resolve(base, String(f.file || ""));
+                if (!cible.startsWith(base + path.sep)) { continue; }
+                fs.mkdirSync(path.dirname(cible), { recursive: true });
+                fs.writeFileSync(cible, String(f.texte || ""), "utf8");
+                relus.push({ file: String(f.file), chemin: path.relative(PROJET, cible).split(path.sep).join("/"), texte: fs.readFileSync(cible, "utf8") });
+            }
+            journal(`Thème exporté (${o.id}) : ${relus.map((x) => x.chemin).join(", ")}`, "", "");
+            dire({ t: "theme-exporte", id: String(o.id || ""), fichiers: relus });
+            break;
+        }
         case "fichiers":
             dire({ t: "fichiers", liste: lister(PROJET).map((f) => path.relative(PROJET, f).replace(/\\/g, "/")) });
             break;
@@ -1355,7 +1420,7 @@ const SONDE = `(() => {
     const el = e.target; el.style.outline = "2px solid #e0457b"; setTimeout(() => { el.style.outline = ""; }, 1600);
     P(infos(el));
   }, true);
-  let enr = false;
+  let enr = false, tours = 0;
   const roleDe = (el) => { const t = el.tagName.toLowerCase(), r = el.getAttribute("role"); if (r) return r; if (t === "button") return "button"; if (t === "a") return "link"; if (t === "input" && (el.type === "checkbox" || el.type === "radio")) return el.type; if (t === "input" || t === "textarea") return "textbox"; return ""; };
   const nomDe = (el) => (el.getAttribute("aria-label") || el.innerText || "").trim().replace(/\\s+/g, " ").slice(0, 60);
   document.addEventListener("click", (e) => {
@@ -1364,6 +1429,12 @@ const SONDE = `(() => {
     const role = roleDe(el);
     if (role === "textbox") return;
     P({ t: "geste", quoi: "click", role, nom: nomDe(el), texte: (el.textContent || "").trim().replace(/\\s+/g, " ").slice(0, 60), testid: el.getAttribute("data-testid") || "", id: el.id || "" });
+    const ident = el.id;
+    setTimeout(() => {
+      const x = (ident && document.getElementById(ident)) || el;
+      if (!x.isConnected) return;
+      P({ t: "apres", quoi: "click", role: roleDe(x), nom: nomDe(x), texte: (x.textContent || "").trim().replace(/\\s+/g, " ").slice(0, 60), testid: x.getAttribute("data-testid") || "", id: x.id || "" });
+    }, 250);
   }, true);
   document.addEventListener("change", (e) => {
     const el = e.target;
@@ -1403,7 +1474,7 @@ const SONDE = `(() => {
   };
   const cmd = async () => {
     try {
-      const c = await (await fetch("/__lily/cmd")).json();
+      const c = await (await fetch("/__lily/cmd?n=" + (tours++))).json();
       for (const x of c) {
         if (x.op === "pick") { vise = !!x.on; if (!vise && survol) { survol.style.outline = ""; } }
         if (x.op === "feval") {
@@ -1414,9 +1485,15 @@ const SONDE = `(() => {
         if (x.op === "reload") { garder(); location.reload(); return; }
         if (x.op === "geo") { geo(); }
         if (x.op === "enr") { enr = !!x.on; }
+        if (x.op === "theme") {
+          const s = document.documentElement.style;
+          for (const [k, v] of Object.entries(x.vars || {})) { s.setProperty(k, v); }
+          if (x.mode) { document.documentElement.setAttribute("data-lily-theme", x.mode); }
+          window.__lilyTheme = { quand: Date.now(), mode: x.mode || "", n: Object.keys(x.vars || {}).length };
+        }
       }
     } catch (e) {}
-    setTimeout(cmd, 300);
+    setTimeout(cmd, enr ? 300 : 0);
   };
   cmd();
   addEventListener("load", () => { setTimeout(rendre, 50); setTimeout(geo, 400); P({ t: "page", url: location.pathname, titre: document.title }); });
