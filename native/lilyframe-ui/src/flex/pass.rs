@@ -4359,7 +4359,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         0.0
                     };
             if flex_main {
-                let multi_line = style.wrap != FlexWrap::NoWrap;
+                // A wrapping column of indefinite height is one line (above).
+                let multi_line = style.wrap != FlexWrap::NoWrap && (row || inner_height.is_some());
                 let (capped, least) = self.flex_contribution(
                     &style,
                     child,
@@ -4447,6 +4448,35 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
         if minimum && multi_line {
             return Ok((contribution, 0.0));
+        }
+        // A column's block size is its line laid out: each item at its hypothetical main size, its definite flex basis
+        // within its maximum and its minimum, whether it grows or shrinks, for a minimum size as for a maximum one
+        // (Chromium lays a column of indefinite height out to size it; Edge 159: a `flex: 0 2 8px` item with 6 of
+        // padding and no content makes 8 of the automatic minimum height of the column it is in, not 6). A percentage
+        // basis of the column's indefinite height is `content` (§7.2.3), the item's content height, its own height
+        // ignored (Edge 159: a `flex-basis: 44%; height: 63px` item with 2 of padding and no content is 2 high in a
+        // column of automatic height, and makes 2 of its height).
+        if !row && !multi_line {
+            let basis = match dimension(style.basis, None, extra, &style) {
+                None if style.basis.has_percent() && reference.is_none() => Some(
+                    self.intrinsic_content(
+                        child,
+                        depth + 1,
+                        row,
+                        minimum,
+                        inner_width,
+                        inner_height,
+                        OWN_HEIGHT_INDEFINITE,
+                    )? + extra
+                        + scroll_gutter_block(&style),
+                ),
+                basis => basis,
+            };
+            if let Some(basis) = basis {
+                let maximum = dimension(style.max_height, reference, extra, &style).unwrap_or(INFINITY);
+                let least = self.minimum_main(child, depth + 1, row, inner_width, inner_height, cross)?;
+                return Ok((basis.min(maximum).max(least) + margins, 0.0));
+            }
         }
         // A wrapping row's max-content width is never below an item's min-content contribution, whatever the
         // margins take from the sum (Chromium `FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer`,

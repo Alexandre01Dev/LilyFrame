@@ -337,5 +337,35 @@
       { "id": "n", "style": { "display": "block", "height": 5 } }
     ] },
     "expected": { "root": [0,0,100,35], "p": [0,0,100,30], "c": [0,0,100,49], "n": [0,30,100,5] }
+  },
+  {
+    "name": "a column's automatic minimum height counts each item at its hypothetical size, a shrinking basis above its content too",
+    "tree": { "id": "root", "style": { "width": 200, "direction": "column" }, "children": [
+      { "id": "item", "style": { "direction": "column", "grow": 1, "shrink": 1, "basis": 20, "boxSizing": "border-box", "padding": { "top": 2, "bottom": 6 } }, "children": [
+        { "id": "a", "style": { "grow": 0, "shrink": 2, "basis": 8, "boxSizing": "border-box", "padding": { "top": 4, "bottom": 2 }, "margin": { "top": 2, "bottom": 6 } } },
+        { "id": "b", "style": { "grow": 0, "shrink": 0, "basis": 30 } }
+      ] }
+    ] },
+    "expected": { "root": [0,0,200,54], "item": [0,0,200,54], "a": [0,4,200,8], "b": [0,18,200,30] }
+  },
+  {
+    "name": "a percentage basis in a column of automatic height is the item's content, not its height, in the column's own height too",
+    "tree": { "id": "root", "style": { "width": 200, "alignItems": "flex-start" }, "children": [
+      { "id": "col", "style": { "direction": "column" }, "children": [
+        { "id": "a", "style": { "grow": 2, "shrink": 2, "basis": "44%", "height": 63, "padding": { "top": 2 }, "margin": { "top": 2, "bottom": 6 } } },
+        { "id": "b", "style": { "height": 10 } }
+      ] }
+    ] },
+    "expected": { "root": [0,0,200,20], "col": [0,0,0,20], "a": [0,2,0,2], "b": [0,10,0,10] }
+  },
+  {
+    "name": "an absolute box in a block container without block insets ends or centers its margin box on its static position by its align-self",
+    "tree": { "id": "root", "style": { "display": "block", "width": 100, "height": 100 }, "children": [
+      { "id": "a", "style": { "height": 20 } },
+      { "id": "b", "style": { "position": "absolute", "width": 10, "height": 30, "alignSelf": "flex-end", "margin": { "top": 2, "bottom": 4 } } },
+      { "id": "c", "style": { "position": "absolute", "width": 10, "height": 30, "alignSelf": "center", "inset": { "left": 50, "top": "auto", "right": "auto", "bottom": "auto" } } },
+      { "id": "d", "style": { "position": "absolute", "width": 10, "height": 30, "alignSelf": "flex-start", "margin": { "top": 3 }, "inset": { "left": 70, "top": "auto", "right": "auto", "bottom": "auto" } } }
+    ] },
+    "expected": { "root": [0,0,100,100], "a": [0,0,100,20], "b": [0,-14,10,30], "c": [50,5,10,30], "d": [70,23,10,30] }
   }
 ]
