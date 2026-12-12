@@ -408,6 +408,68 @@ pub fn probe(bundle: &Path, free: u64) -> Result<Source, String> {
     ))
 }
 
+/// The Electron fuse wire's sentinel (@electron/fuses): after it a version byte, the number of fuses, then one byte
+/// per fuse, the first RunAsNode ('1' on, '0' off, 'r' removed).
+const FUSE_SENTINEL: &[u8] = b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";
+
+/// The RunAsNode fuse of the executable `file`: Some(true) when it is an Electron that runs as a plain Node with
+/// ELECTRON_RUN_AS_NODE=1, Some(false) when its fuse is off or removed, None when it has no fuse wire.
+pub fn run_as_node_fuse(file: &Path) -> std::io::Result<Option<bool>> {
+    let mut input = std::fs::File::open(file)?;
+    let keep = FUSE_SENTINEL.len() + 2;
+    let mut window: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 4 << 20];
+    loop {
+        let read = input.read(&mut chunk)?;
+        window.extend_from_slice(&chunk[..read]);
+        if let Some(at) = window.windows(FUSE_SENTINEL.len()).position(|w| w == FUSE_SENTINEL) {
+            let mut fuses = window[at + FUSE_SENTINEL.len()..].to_vec();
+            // (The wire may end past this chunk: its version, its count and its first fuse are all it takes.)
+            while fuses.len() < 3 {
+                let mut byte = [0u8; 1];
+                if input.read(&mut byte)? == 0 {
+                    return Ok(None);
+                }
+                fuses.push(byte[0]);
+            }
+            return Ok(Some(fuses[1] >= 1 && fuses[2] == b'1'));
+        }
+        if read == 0 {
+            return Ok(None);
+        }
+        let cut = window.len().saturating_sub(keep);
+        window.drain(..cut);
+    }
+}
+
+/// The Electron executable of `bundle` (a Windows `.exe` beside `resources`, a macOS bundle's `Contents/MacOS`, a
+/// Linux executable without extension), the first with a fuse wire, and whether it runs as a plain Node. Its own Node
+/// has the ABI of the app's native modules (NODE_MODULE_VERSION), which no Node from nodejs.org has.
+pub fn app_electron(bundle: &Path) -> Option<(PathBuf, bool)> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for dir in [bundle.to_path_buf(), bundle.join("Contents").join("MacOS")] {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        files.sort();
+        for file in files {
+            let extension = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+            let fits = match extension.as_deref() {
+                Some("exe") => true,
+                None => true,
+                _ => false,
+            };
+            // (An Electron is tens of MB: a small file is a helper, its fuses not worth reading.)
+            if fits && std::fs::metadata(&file).map(|m| m.len() > (8 << 20)).unwrap_or(false) {
+                candidates.push(file);
+            }
+        }
+    }
+    candidates.into_iter().find_map(|file| match run_as_node_fuse(&file) {
+        Ok(Some(on)) => Some((file, on)),
+        _ => None,
+    })
+}
+
 /// A run's settings (scalpel-run-settings.cjs's runOf): FrogLight's arguments, for every window
 /// (UNBOUND_ELECTRON_FROGLIGHT_ARGS), and the main process's variables.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1055,7 +1117,6 @@ impl Job {
             ("UNBOUND_ELECTRON_PACKAGED", "1".to_owned()),
         ]);
         own_env.extend(isolated_env);
-        let plan = run_env(&|name| std::env::var(name).ok(), &own_env, request.settings.as_ref());
         if let Some(settings) = &request.settings {
             if !settings.args.is_empty() || !settings.env.is_empty() {
                 let mut words: Vec<String> = settings.args.clone();
@@ -1069,7 +1130,27 @@ impl Job {
                 short_path(&dir.join("vscode"))
             ));
         }
-        let mut command = Command::new(&self.node);
+        // (The app's own Electron, as a plain Node, loads its native modules, built for that Electron's ABI; Node from
+        // nodejs.org refuses them with a NODE_MODULE_VERSION error. An app that turned its RunAsNode fuse off
+        // leaves only that Node.)
+        let runner = match app_electron(&request.bundle) {
+            Some((exe, true)) => {
+                say(format!("its main process runs on its own Electron as Node ({}), whose native modules load", short_path(&exe)));
+                own_env.push(("ELECTRON_RUN_AS_NODE", "1".to_owned()));
+                exe
+            }
+            Some((exe, false)) => {
+                say(format!(
+                    "its main process runs on {}: {} has its RunAsNode fuse off, so the native modules built for it may not load",
+                    short_path(&self.node),
+                    short_path(&exe)
+                ));
+                self.node.clone()
+            }
+            None => self.node.clone(),
+        };
+        let plan = run_env(&|name| std::env::var(name).ok(), &own_env, request.settings.as_ref());
+        let mut command = Command::new(&runner);
         command
             .arg(&self.launcher)
             .arg(&app)
@@ -1418,6 +1499,37 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_as_node_fuse_reads_the_first_fuse_even_across_chunks() {
+        let dir = folder("fuses");
+        let wire = |fuses: &[u8], before: usize| {
+            let mut bytes = vec![b'x'; before];
+            bytes.extend_from_slice(FUSE_SENTINEL);
+            bytes.push(1);
+            bytes.push(fuses.len() as u8);
+            bytes.extend_from_slice(fuses);
+            bytes.extend_from_slice(&[0u8; 32]);
+            bytes
+        };
+        let on = dir.join("on.exe");
+        std::fs::write(&on, wire(b"101111011", 100)).unwrap();
+        assert_eq!(run_as_node_fuse(&on).unwrap(), Some(true));
+        let off = dir.join("off.exe");
+        std::fs::write(&off, wire(b"001000011", 100)).unwrap();
+        assert_eq!(run_as_node_fuse(&off).unwrap(), Some(false));
+        // The sentinel cut by the 4 MB read, and the wire ending right after it.
+        let across = dir.join("across.exe");
+        let mut bytes = vec![b'x'; (4 << 20) - 10];
+        bytes.extend_from_slice(FUSE_SENTINEL);
+        bytes.extend_from_slice(&[1, 9, b'1']);
+        std::fs::write(&across, bytes).unwrap();
+        assert_eq!(run_as_node_fuse(&across).unwrap(), Some(true));
+        let none = dir.join("none.exe");
+        std::fs::write(&none, vec![b'x'; 1000]).unwrap();
+        assert_eq!(run_as_node_fuse(&none).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lilyframe-unbound-{name}-{}", std::process::id()));
