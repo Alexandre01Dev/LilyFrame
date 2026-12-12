@@ -281,21 +281,37 @@ impl Compilation {
         }
         let by_id = self.elements_by_id.as_ref().unwrap();
         let mut referenced: Vec<String> = Vec::new();
-        fn references(dom: &crate::html::Dom, by_id: &std::collections::HashMap<String, ElementId>, e: ElementId, referenced: &mut Vec<String>) {
-            for &child in &dom[e].children {
+        // What the svg's elements point to: a use's href, and each `url(#id)` of their attributes and styles (a mask, a
+        // clip-path, a gradient's fill, a filter, a marker), and what those point to in turn. A page often keeps them in
+        // another svg: Discord's avatars mask their picture and their status dot with masks of one hidden svg of the
+        // page's, so the dot was drawn as an unmasked square and the picture's mask was lost.
+        // (A walk of its own, not a recursion: an svg may nest as deep as the parser lets it.)
+        fn references(dom: &crate::html::Dom, by_id: &std::collections::HashMap<String, ElementId>, root: ElementId, referenced: &mut Vec<String>) {
+            let mut walk: Vec<ElementId> = dom[root].children.iter().rev().copied().collect();
+            let mut ids: Vec<String> = Vec::new();
+            while let Some(child) = walk.pop() {
+                ids.clear();
                 if dom[child].tag == "use" {
                     let href = dom[child].attr("href").or_else(|| dom[child].attr("xlink:href"));
                     if let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) {
-                        let id = href[1..].to_string();
-                        if !referenced.contains(&id) {
-                            referenced.push(id.clone());
-                            if let Some(&target) = by_id.get(&id) {
-                                references(dom, by_id, target, referenced);
-                            }
+                        ids.push(href[1..].to_string());
+                    }
+                }
+                for (_, value) in &dom[child].attributes {
+                    url_ids(value, &mut ids);
+                }
+                // Its children first, then what it points to and theirs (as the recursion went).
+                let mut next: Vec<ElementId> = Vec::new();
+                for id in ids.drain(..) {
+                    if !referenced.contains(&id) {
+                        referenced.push(id.clone());
+                        if let Some(&target) = by_id.get(&id) {
+                            next.extend(dom[target].children.iter().copied());
                         }
                     }
                 }
-                references(dom, by_id, child, referenced);
+                walk.extend(dom[child].children.iter().rev().copied());
+                walk.extend(next.into_iter().rev());
             }
         }
         references(&self.dom, by_id, svg, &mut referenced);
@@ -332,8 +348,17 @@ impl Compilation {
             .collect();
         let root_page = root_page.join(";");
         let mut has_text = false;
+        // A foreignObject holding a picture alone (an img, in boxes holding nothing else): drawn as an SVG image of that
+        // picture, as the img's object-fit places it (`foreign_picture`). Other HTML in a foreignObject is not drawn.
+        let mut pictures: std::collections::HashMap<ElementId, (String, &'static str)> = std::collections::HashMap::new();
         while let Some(e) = walk.pop() {
-            if self.dom[e].is_text() || self.dom[e].tag == "script" || self.dom[e].tag == "foreignobject" {
+            if self.dom[e].tag == "foreignobject" {
+                if let Some(picture) = self.foreign_picture(e) {
+                    pictures.insert(e, picture);
+                }
+                continue;
+            }
+            if self.dom[e].is_text() || self.dom[e].tag == "script" {
                 continue;
             }
             has_text |= self.dom[e].tag == "text";
@@ -399,6 +424,7 @@ impl Compilation {
             custom: &crate::computed::CustomProperties,
             page_styles: &std::collections::HashMap<ElementId, String>,
             page_motion: &std::collections::HashMap<ElementId, String>,
+            pictures: &std::collections::HashMap<ElementId, (String, &'static str)>,
             markup: &mut String,
         ) {
             let el = &dom[e];
@@ -407,7 +433,29 @@ impl Compilation {
                 markup.push_str(&html_encode(el.text.as_deref().unwrap_or("")));
                 return;
             }
-            if el.tag == "script" || el.tag == "foreignobject" {
+            if el.tag == "foreignobject" {
+                // Its picture as an image in its place, with its own attributes (its mask, clip-path, opacity).
+                if let Some((address, aspect)) = pictures.get(&e) {
+                    markup.push_str("<image href=\"");
+                    markup.push_str(&html_encode(address));
+                    markup.push_str("\" preserveAspectRatio=\"");
+                    markup.push_str(aspect);
+                    markup.push('"');
+                    for (name, value) in &el.attributes {
+                        if matches!(name.as_str(), "href" | "xlink:href" | "preserveaspectratio" | "requiredextensions") {
+                            continue;
+                        }
+                        markup.push(' ');
+                        markup.push_str(name);
+                        markup.push_str("=\"");
+                        markup.push_str(&html_encode(&replace_current_color(&resolved(value, custom), color)));
+                        markup.push('"');
+                    }
+                    markup.push_str("/>");
+                }
+                return;
+            }
+            if el.tag == "script" {
                 return;
             }
             let tag = match el.tag.as_str() {
@@ -469,20 +517,20 @@ impl Compilation {
                 for id in referenced {
                     if let Some(&target) = by_id.get(id) {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, markup);
+                            write(dom, by_id, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, markup);
+                write(dom, by_id, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &root_style, &referenced, &custom, &page_styles, &page_motion, &mut markup);
+        write(&self.dom, by_id, svg, true, svg, &color, &root_style, &referenced, &custom, &page_styles, &page_motion, &pictures, &mut markup);
         if overflow_visible {
             // (First among its attributes: the page's rules win over its own overflow attribute.)
             const ROOT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"";
@@ -575,6 +623,41 @@ impl Compilation {
     }
 
     /// An image's address as Chromium picks it (`image_choice`); None for none.
+    /// The picture a foreignObject holds alone, as an SVG image draws it: the address its img's source resolves to and
+    /// the preserveAspectRatio its object-fit gives (cover: slice, contain and scale-down: meet, none: no scaling is
+    /// not one, fill and the rest: stretched). None when it holds anything else than boxes around one img: text, other
+    /// elements, a second picture. Discord's avatars are an img in a foreignObject, masked into a disc.
+    fn foreign_picture(&mut self, foreign: ElementId) -> Option<(String, &'static str)> {
+        let mut found = None;
+        let mut walk = self.dom[foreign].children.clone();
+        while let Some(e) = walk.pop() {
+            let el = &self.dom[e];
+            if el.is_text() {
+                if el.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                    return None;
+                }
+                continue;
+            }
+            match el.tag.as_str() {
+                "img" if found.is_none() => found = Some(e),
+                "div" | "span" | "picture" | "source" => walk.extend(el.children.iter().copied()),
+                _ => return None,
+            }
+        }
+        let img = found?;
+        let source = self.image_source(img).filter(|s| !s.is_empty())?;
+        let address = self.options.resolve_image.as_ref().and_then(|r| r(&source))?;
+        let inline = self.dom[img].attr("style").map(str::to_string);
+        let cascaded = self.cascade.cascade(&self.dom, img, inline.as_deref(), &mut Vec::new());
+        let fit = cascaded.iter().rev().find(|d| d.declaration.property == "object-fit").map(|d| d.declaration.value.trim().to_ascii_lowercase());
+        let aspect = match fit.as_deref() {
+            Some("cover") => "xMidYMid slice",
+            Some("contain" | "scale-down") => "xMidYMid meet",
+            _ => "none",
+        };
+        Some((address, aspect))
+    }
+
     pub(crate) fn image_source(&mut self, image: ElementId) -> Option<String> {
         self.image_choice(image).map(|(source, _)| source)
     }
@@ -1965,4 +2048,16 @@ pub(crate) fn object_fit(c: &Computed) -> (String, String) {
         _ => "100% 100%",
     };
     (size.into(), c.object_position.to_string())
+}
+
+/// The ids a value points to with `url(#id)` (quoted or not), in order.
+fn url_ids(value: &str, ids: &mut Vec<String>) {
+    let mut rest = value;
+    while let Some(at) = rest.find("url(") {
+        rest = &rest[at + 4..];
+        let inner = rest.split(')').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'');
+        if let Some(id) = inner.strip_prefix('#').filter(|id| !id.is_empty()) {
+            ids.push(id.to_string());
+        }
+    }
 }

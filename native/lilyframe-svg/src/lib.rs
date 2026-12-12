@@ -12,7 +12,7 @@
 //! through DirectWrite, dwrite.rs); `transform`; groups; `use`; the document's `<style>` rules by element, class and
 //! id, and `style` attributes, over presentation attributes; the root's `viewBox` and `preserveAspectRatio` (`none`, or
 //! aligned, contained or covering); patterns and masks (pattern.rs); filters (filter.rs: blur, offset, flood, colour matrix,
-//! blend, composite, merge, drop shadow). Embedded images are left out. Coverage is antialiased: five
+//! blend, composite, merge, drop shadow); `image` with the pictures the caller gives (`with_images`). Coverage is antialiased: five
 //! samples down each pixel row, exact spans across. The arithmetic is the C#'s: points and transforms in single
 //! precision (System.Numerics), opacities and compositing in double, rounding half to even; gradients in double.
 //!
@@ -1075,14 +1075,13 @@ fn render_counted(
     }
     // The view box into the pixels as preserveAspectRatio says (`pattern::aspect_fit`). An area past the box
     // (`render_area`): that area stretched into the pixels, which have its proportions.
-    let (mut sx, mut sy) = (w / b[2], h / b[3]);
-    let (mut tx, mut ty) = (0.0, 0.0);
-    if let Some(a) = area {
-        (sx, sy) = (w / (a[2] - a[0]), h / (a[3] - a[1]));
-        (tx, ty) = (-a[0] * sx + b[0] * sx, -a[1] * sy + b[1] * sy);
-    } else {
-        (sx, sy, tx, ty) = pattern::aspect_fit(b, w, h, root.attr("preserveAspectRatio"));
-    }
+    let (sx, sy, tx, ty) = match area {
+        Some(a) => {
+            let (sx, sy) = (w / (a[2] - a[0]), h / (a[3] - a[1]));
+            (sx, sy, -a[0] * sx + b[0] * sx, -a[1] * sy + b[1] * sy)
+        }
+        None => pattern::aspect_fit(b, w, h, root.attr("preserveAspectRatio")),
+    };
     let view = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32);
     let mut canvas = Canvas::new(width as usize, height as usize);
     let msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
@@ -1163,7 +1162,6 @@ fn is_unrendered(name: &str) -> bool {
             | "linearGradient"
             | "radialGradient"
             | "filter"
-            | "image"
             | "marker"
     )
 }
@@ -1340,6 +1338,9 @@ impl Context<'_> {
         if !paint.visible {
             return 0;
         }
+        if name == "image" {
+            return 1;
+        }
         let fills = name != "line" && solid(&paint.fill, &paint.color).is_some() || paint.fill.trim().starts_with("url(");
         let strokes = paint.stroke_width > 0.0 && (solid(&paint.stroke, &paint.color).is_some() || paint.stroke.trim().starts_with("url("));
         u32::from(fills) + u32::from(strokes)
@@ -1402,7 +1403,48 @@ impl Context<'_> {
             self.text(e, paint, local, canvas, viewport, clip);
             return;
         }
+        if name == "image" {
+            self.image(e, paint, local, canvas, viewport, clip);
+            return;
+        }
         self.draw_shape(e, paint, local, canvas, viewport, clip);
+    }
+
+    /// An `image` (SVG 2 §12.3): the picture its href names, as the caller's `with_images` gives it (none: nothing
+    /// drawn), placed in its x, y, width and height as its preserveAspectRatio says, cut to that area. A picture of
+    /// another SVG is not drawn.
+    fn image(&self, e: &Element, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, clip: Option<&Mask>) {
+        if !paint.visible {
+            return;
+        }
+        let Some(href) = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).filter(|h| !h.is_empty()) else { return };
+        let Some(area) = shape(e, viewport).as_ref().and_then(points_bbox) else { return };
+        let Some(picture) = IMAGES.with(|r| r.borrow().as_ref().and_then(|r| r(href))) else { return };
+        let (iw, ih, rgba) = picture;
+        if iw == 0 || ih == 0 {
+            return;
+        }
+        let (x, y, w, h) = (area[0] as f64, area[1] as f64, (area[2] - area[0]) as f64, (area[3] - area[1]) as f64);
+        let (sx, sy, tx, ty) = pattern::aspect_fit([0.0, 0.0, iw as f64, ih as f64], w, h, e.attr("preserveAspectRatio"));
+        // The picture's pixels to the canvas's.
+        let placed = gradient::D6 { a: sx, b: 0.0, c: 0.0, d: sy, e: x + tx, f: y + ty }.then(&gradient::D6::from(local));
+        let Some(inverse) = placed.inverse() else { return };
+        // Its area: the picture's, cut to the element's box (a slice reaches past it).
+        let (left, top) = ((x + tx).max(x), (y + ty).max(y));
+        let (right, bottom) = ((x + tx + iw as f64 * sx).min(x + w), (y + ty + ih as f64 * sy).min(y + h));
+        if right <= left || bottom <= top {
+            return;
+        }
+        let corners = [(left, top), (right, top), (right, bottom), (left, bottom)];
+        let contour: Vec<V2> = corners.iter().map(|&(px, py)| local.apply(v2(px as f32, py as f32))).collect();
+        let Some(shader) = pattern::PatternShader::picture(rgba.to_vec(), iw, ih, inverse) else { return };
+        let contours = vec![contour];
+        if !self.paint_charge(&contours, canvas.width, canvas.height()) {
+            return;
+        }
+        canvas.analytic = true;
+        canvas.paint(&contours, false, &Source::Pattern(shader), paint.opacity, clip);
+        canvas.analytic = false;
     }
 
     /// A nested svg (SVG 2 §5.1.2): a viewport at x, y of its width and height (100 % by default), its view box fitted in
@@ -1852,7 +1894,8 @@ fn shape(e: &Element, viewport: V2) -> Option<Shape> {
     };
     match e.name.as_str() {
         "path" => Some(parse_path(e.attr("d")?).into_iter().filter(|(p, _)| p.len() > 1).collect()),
-        "rect" => {
+        // (An image's box: its x, y, width and height, as a rect's; its rx and ry are not its.)
+        "rect" | "image" => {
             let (x, y, w, h) = (a("x"), a("y"), a("width"), a("height"));
             if w <= 0.0 || h <= 0.0 {
                 return None;
@@ -1925,6 +1968,23 @@ fn solid(paint: &str, current: &str) -> Option<u32> {
         return color::parse_color(&current.trim().to_lowercase());
     }
     color::parse_color(&lower)
+}
+
+/// A picture an `image` names: its width, its height and its pixels (straight RGBA).
+pub type Picture = (usize, usize, std::sync::Arc<[u8]>);
+
+thread_local! {
+    /// The pictures the SVGs drawn on this thread may show (`with_images`).
+    static IMAGES: std::cell::RefCell<Option<Box<dyn Fn(&str) -> Option<Picture>>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (a `render…` call) with `images` giving the pictures the SVG's `image` elements name, by their href; an
+/// `image` whose picture it does not give draws nothing, as all of them do outside it.
+pub fn with_images<R>(images: Box<dyn Fn(&str) -> Option<Picture>>, f: impl FnOnce() -> R) -> R {
+    let before = IMAGES.with(|r| r.borrow_mut().replace(images));
+    let result = f();
+    IMAGES.with(|r| *r.borrow_mut() = before);
+    result
 }
 
 /// What a fill or a stroke paints with.
@@ -2848,6 +2908,23 @@ mod tests {
         let bottom = render(&svg("xMinYMax meet"), 4, 4).unwrap();
         assert_eq!(px(&bottom, 0, 3)[2], 255);
         assert_eq!(px(&bottom, 0, 1)[2], 0);
+    }
+
+    #[test]
+    fn an_image_draws_the_picture_given_masked_and_sliced() {
+        // A 2 by 1 picture, red then blue, sliced into 4 by 4 from the left and masked by a disc (Discord's avatars).
+        let picture: Picture = (2, 1, std::sync::Arc::from(vec![255u8, 0, 0, 255, 0, 0, 255, 255]));
+        let svg = "<svg width='4' height='4'><defs><mask id='m' maskContentUnits='objectBoundingBox'><circle fill='white' cx='0.5' cy='0.5' r='0.5'/></mask></defs><image href='a.png' width='4' height='4' preserveAspectRatio='xMinYMid slice' mask='url(#m)'/></svg>";
+        let px = |rgba: &[u8], x: usize, y: usize| [rgba[(y * 4 + x) * 4], rgba[(y * 4 + x) * 4 + 2], rgba[(y * 4 + x) * 4 + 3]];
+        let given = picture.clone();
+        let rgba = with_images(Box::new(move |href| (href == "a.png").then(|| given.clone())), || render(svg, 4, 4)).unwrap();
+        // The left half of the picture only (red), in the disc; its corner outside it.
+        let red = |p: [u8; 3]| p[0] > 200 && p[1] < 64 && p[2] == 255;
+        assert!(red(px(&rgba, 1, 1)) && red(px(&rgba, 2, 2)), "{:?} {:?}", px(&rgba, 1, 1), px(&rgba, 2, 2));
+        assert!(px(&rgba, 0, 0)[2] < 128, "the corner, mostly outside the disc: {:?}", px(&rgba, 0, 0));
+        // Not given: nothing.
+        let none = render(svg, 4, 4).unwrap();
+        assert_eq!(none[(1 * 4 + 1) * 4 + 3], 0);
     }
 
     #[test]
