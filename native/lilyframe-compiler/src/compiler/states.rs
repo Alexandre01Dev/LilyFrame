@@ -844,7 +844,7 @@ impl Compilation {
             // The canvas's images stay where the viewport put them (the root element's).
             let background = if self.moved_to_viewport.get(&old).is_some_and(|m| m.1) { &o.background } else { &f.background };
             if o.image != f.image || o.background != *background || o.radii_percent != f.radii_percent || o.radii_y_percent != f.radii_y_percent || o.mask != f.mask {
-                let (image, background, radii, radii_y, mask) = (f.image.clone(), background.clone(), f.radii_percent, f.radii_y_percent, f.mask.clone());
+                let (image, background, radii, radii_y, mask) = (f.image.clone(), background.clone(), f.radii_percent.clone(), f.radii_y_percent.clone(), f.mask.clone());
                 let o = &mut self.tree[old];
                 (o.image, o.background, o.radii_percent, o.radii_y_percent, o.mask) = (image, background, radii, radii_y, mask);
                 changed = true;

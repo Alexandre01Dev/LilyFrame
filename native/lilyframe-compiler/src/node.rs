@@ -548,10 +548,12 @@ pub struct Node {
     /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44).
     pub date_input: Option<Box<crate::dates::DateInput>>,
     pub shadows: Option<Vec<Shadow>>,
-    pub radii_percent: UiCorners,
+    /// The corners' horizontal radii's percentages of the border box's width (RADII_PERCENT): None for none (boxed,
+    /// with the vertical ones: most boxes have none, and a node of a page of 60,000 elements was 776 bytes).
+    pub radii_percent: Option<Box<UiCorners>>,
     /// The corners' vertical radii's percentages of the border box's height (document ABI 45, RADII_Y_PERCENT), as
     /// written: the horizontal ones' for a circular corner (`border-radius: 50%` is an ellipse on a rectangle).
-    pub radii_y_percent: UiCorners,
+    pub radii_y_percent: Option<Box<UiCorners>>,
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
     pub click: bool,
@@ -686,8 +688,8 @@ impl Node {
             radio_name: None,
             label_for: None,
             shadows: None,
-            radii_percent: UiCorners::default(),
-            radii_y_percent: UiCorners::default(),
+            radii_percent: None,
+            radii_y_percent: None,
             hover_rgba: 0,
             pressed_rgba: 0,
             click: false,
@@ -768,6 +770,16 @@ pub const BACKGROUND_CLIP_CONTENT_BOX: u8 = 2;
 pub const BACKGROUND_CLIP_TEXT: u8 = 3;
 
 /// The nodes a compilation makes.
+/// Corners as a node keeps them (`Node::radii_percent`): None for none.
+pub fn boxed_corners(corners: UiCorners) -> Option<Box<UiCorners>> {
+    (corners != UiCorners::default()).then(|| Box::new(corners))
+}
+
+/// A node's corners (`Node::radii_percent`), none as zeros.
+pub fn corners_of(corners: &Option<Box<UiCorners>>) -> UiCorners {
+    corners.as_deref().copied().unwrap_or_default()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub nodes: Vec<Node>,

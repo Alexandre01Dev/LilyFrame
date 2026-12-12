@@ -325,10 +325,10 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         add(prop::MASK, &|b| image(b, mask));
     }
     if n.radii_percent != Default::default() {
-        add(prop::RADII_PERCENT, &|b| write_corners(b, &n.radii_percent));
+        add(prop::RADII_PERCENT, &|b| write_corners(b, &crate::node::corners_of(&n.radii_percent)));
     }
     if n.radii_y_percent != Default::default() || n.radii_percent != Default::default() {
-        add(prop::RADII_Y_PERCENT, &|b| write_corners(b, &n.radii_y_percent));
+        add(prop::RADII_Y_PERCENT, &|b| write_corners(b, &crate::node::corners_of(&n.radii_y_percent)));
     }
     if n.hover_rgba != 0 {
         add(prop::HOVER, &|b| b.u32(n.hover_rgba));

@@ -281,12 +281,14 @@ pub struct Node {
     pub corner_radius: f32,
     pub image: Option<Box<Image>>,
     pub background: Option<Box<Image>>,
-    pub radii_percent: [f64; 4],
+    /// The corners' radii's percentages of the border box's side (RADII_PERCENT): None when none has one (boxed, as
+    /// the rare members below: a node of a page of 57,000 was 808 bytes).
+    pub radii_percent: Option<Box<[f64; 4]>>,
     /// The corners' vertical radii's percentages of the border box's height (document ABI 45, RADII_Y_PERCENT, bundle
     /// format 14): written beside RADII_PERCENT whenever the box has a percentage on either axis, absent otherwise (and
     /// in older bundles). A corner's vertical radius is `radii_y`'s px, or its horizontal px when `radii_y` is 0 and its
     /// vertical percentage is its horizontal one (a circular corner), plus this percentage of the height.
-    pub radii_y_percent: Option<[f64; 4]>,
+    pub radii_y_percent: Option<Box<[f64; 4]>>,
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
     pub counter: Option<Box<Counter>>,
@@ -358,10 +360,10 @@ pub struct Node {
     pub background_boxes: Vec<[u8; 2]>,
     /// A MathML box's layout (MATH, document ABI 42): its kind, flags and parameters in points, which the core lays it
     /// out by; None for any other node.
-    pub math: Option<crate::core::Math>,
+    pub math: Option<Box<crate::core::Math>>,
     /// Its columns (MULTICOL, document ABI 44): a multi-column container's count, width, fill and rule, or a child's
     /// breaks, sent with `LF_UI_EXTRA_MULTICOL`; None for a box without (or a record out of the core's domain).
-    pub multicol: Option<crate::core::Multicol>,
+    pub multicol: Option<Box<crate::core::Multicol>>,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
     pub line_height_fixed: bool,
     /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
@@ -663,8 +665,11 @@ impl Node {
             prop::CORNER_RADIUS => self.corner_radius = r.f32()?,
             prop::IMAGE => self.image = Some(Box::new(image(&mut r)?)),
             prop::BACKGROUND => self.background = Some(Box::new(image(&mut r)?)),
-            prop::RADII_PERCENT => self.radii_percent = [r.f64()?, r.f64()?, r.f64()?, r.f64()?],
-            prop::RADII_Y_PERCENT => self.radii_y_percent = Some([r.f64()?, r.f64()?, r.f64()?, r.f64()?]),
+            prop::RADII_PERCENT => {
+                let pct = [r.f64()?, r.f64()?, r.f64()?, r.f64()?];
+                self.radii_percent = (pct != [0.0; 4]).then(|| Box::new(pct));
+            }
+            prop::RADII_Y_PERCENT => self.radii_y_percent = Some(Box::new([r.f64()?, r.f64()?, r.f64()?, r.f64()?])),
             prop::HOVER => self.hover_rgba = r.u32()?,
             prop::PRESSED => self.pressed_rgba = r.u32()?,
             prop::COUNTER => {
@@ -950,7 +955,7 @@ impl Node {
                 for value in &mut params {
                     *value = r.f32()?;
                 }
-                self.math = Some(crate::core::Math { kind, flags, params });
+                self.math = Some(Box::new(crate::core::Math { kind, flags, params }));
             }
             prop::MULTICOL => {
                 let m = crate::core::Multicol {
@@ -964,7 +969,7 @@ impl Node {
                     column_height: 0.0,
                 };
                 // A record the core would refuse (the whole batch with it) is left out: the box laid out without columns.
-                self.multicol = m.valid().then_some(m);
+                self.multicol = m.valid().then(|| Box::new(m));
             }
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
@@ -1174,8 +1179,8 @@ impl Node {
             prop::BLEND => self.blend = from.blend,
             prop::SCROLLBAR => self.scrollbar = from.scrollbar.clone(),
             prop::TEXT_OVERFLOW => self.text_overflow = from.text_overflow,
-            prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
-            prop::RADII_Y_PERCENT => self.radii_y_percent = from.radii_y_percent,
+            prop::RADII_PERCENT => self.radii_percent = from.radii_percent.clone(),
+            prop::RADII_Y_PERCENT => self.radii_y_percent = from.radii_y_percent.clone(),
             prop::HOVER => self.hover_rgba = from.hover_rgba,
             prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
             prop::COUNTER => self.counter = from.counter.clone(),
@@ -1207,8 +1212,8 @@ impl Node {
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
             prop::BACKGROUND_BOXES => self.background_boxes = from.background_boxes.clone(),
             prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
-            prop::MATH => self.math = from.math,
-            prop::MULTICOL => self.multicol = from.multicol,
+            prop::MATH => self.math = from.math.clone(),
+            prop::MULTICOL => self.multicol = from.multicol.clone(),
             _ => {}
         }
     }
@@ -1324,14 +1329,14 @@ impl Node {
     /// Whether a corner's radius has a percentage, across (`radii_percent`) or down (`radii_y_percent`): the host
     /// resolves such a box's corners in its border box (`radii_in`, `radii_xy`).
     pub fn radii_have_percent(&self) -> bool {
-        self.radii_percent != [0.0; 4] || self.radii_y_percent.is_some_and(|p| p != [0.0; 4])
+        self.radii_percent.is_some() || self.radii_y_percent.as_deref().is_some_and(|p| *p != [0.0; 4])
     }
 
     /// The radii drawn in a border box of this size: its own and its percentages, scaled down together where they overlap.
     pub fn radii_in(&self, width: f64, height: f64) -> [f64; 4] {
         let side = width.min(height);
         let px = self.style.radii();
-        let pct = self.radii_percent;
+        let pct = self.radii_percent.as_deref().copied().unwrap_or_default();
         let r: Vec<f64> = (0..4).map(|i| px[i] + pct[i] / 100.0 * side).collect();
         let mut f = 1.0f64;
         for (length, sum) in [(width, r[0] + r[1]), (width, r[3] + r[2]), (height, r[0] + r[3]), (height, r[1] + r[2])] {
@@ -1354,8 +1359,8 @@ impl Node {
     /// wrote one percentage a corner: it is taken both ways. A corner with no radius one way is square.
     pub fn radii_xy(&self, width: f64, height: f64) -> ([f64; 4], [f64; 4]) {
         let (px, raw) = (self.style.radii(), self.style.radii_y_raw());
-        let pct = self.radii_percent;
-        let pct_y = self.radii_y_percent.unwrap_or(pct);
+        let pct = self.radii_percent.as_deref().copied().unwrap_or_default();
+        let pct_y = self.radii_y_percent.as_deref().copied().unwrap_or(pct);
         let mut rx: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * width);
         let mut ry: [f64; 4] = std::array::from_fn(|i| (if raw[i] == 0.0 && pct_y[i] == pct[i] { px[i] } else { raw[i] }) + pct_y[i] / 100.0 * height);
         for i in 0..4 {
@@ -1779,6 +1784,11 @@ impl Page {
         for map in [&mut self.hover, &mut self.active, &mut self.focus_visible, &mut self.focus_hidden] {
             map.clear();
             map.resize(change.count, -1);
+        }
+        // The room a splice of many nodes left past the end given back (Vec::splice grows as push does: a script that
+        // built 57,000 nodes left a block of 77,000, 16 MB of 808-byte nodes never used); a little left as it is.
+        if self.nodes.capacity() > self.nodes.len() + self.nodes.len() / 8 + 64 {
+            self.nodes.shrink_to_fit();
         }
         Ok(())
     }
