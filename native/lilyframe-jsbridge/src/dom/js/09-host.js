@@ -1879,8 +1879,8 @@
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
         frameCrossOrigin = frameWorld && !!m.crossOrigin;
-        // (An opaque origin's page: no storage, no cookies, no caches. This bridge has no CacheStorage; such a page
-        // finds the caches Chromium gives it, a SecurityError to read, as it is in Chromium.)
+        // (An opaque origin's page: no storage, no cookies, no caches. Its `caches` (0868-cache-storage.js) is
+        // replaced by what Chromium gives it, a SecurityError to read, as it is in Chromium.)
         opaqueOrigin = m.opaque === true;
         if (opaqueOrigin) {
           Object.defineProperty(G, 'caches', {

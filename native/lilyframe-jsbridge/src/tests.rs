@@ -3538,6 +3538,42 @@ fn settle(w: &World, body: &str) -> String {
     panic!("the script never settled");
 }
 
+/// The page's cache storage (caches, Cache): responses put and matched again, by URL (its query ignored when asked),
+/// listed, deleted; a name opened twice is the same cache; only GET requests over HTTP(S) are stored.
+#[test]
+fn caches_keep_the_responses_a_page_puts_for_as_long_as_the_page() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("typeof caches + ' ' + Object.prototype.toString.call(caches)"), "object [object CacheStorage]");
+    let out = settle(
+        &w,
+        r#"
+        const c = await caches.open('v1');
+        const same = (await caches.open('v1')) === c;
+        await c.put('https://a.example/x?q=1#frag', new Response('hello', { status: 201, headers: { 'x-k': 'v' } }));
+        const hit = await c.match('https://a.example/x?q=1');
+        const text = await hit.text();
+        const again = await (await c.match('https://a.example/x?q=1')).text();
+        const miss = await c.match('https://a.example/x');
+        const loose = await c.match('https://a.example/x', { ignoreSearch: true });
+        const viaStorage = await caches.match('https://a.example/x?q=1', { cacheName: 'v1' });
+        const keys = (await c.keys()).map((r) => r.url);
+        let refused = '';
+        try { await c.put(new Request('https://a.example/p', { method: 'POST' }), new Response('')); } catch (e) { refused = e.name; }
+        const deleted = await c.delete('https://a.example/x?q=1');
+        const names = await caches.keys();
+        const dropped = await caches.delete('v1');
+        return [same, text, again, hit.status, hit.headers.get('x-k'), miss === undefined, loose !== undefined,
+          viaStorage !== undefined, keys, refused, deleted, (await c.keys()).length, names, dropped, await caches.has('v1')];
+        "#,
+    );
+    assert_eq!(
+        out,
+        r#"[true,"hello","hello",201,"v",true,true,true,["https://a.example/x?q=1"],"TypeError",true,0,["v1"],true,false]"#
+    );
+}
+
 /// An import map a script inserts resolves the imports after it, and a blob: module's source is the page's own bytes:
 /// VS Code's workbench (in development) maps each style sheet it imports to a blob: module that adds its <link> so.
 /// One with src is not registered.

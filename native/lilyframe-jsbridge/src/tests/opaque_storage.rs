@@ -87,15 +87,15 @@ fn a_data_pages_storage_cookies_and_caches_are_refused_in_chromiums_words_for_da
 }
 
 /// The same frame of an origin of its own (not opaque) keeps them all, and its address's session cookies (an Electron
-/// window's iframe of a page from the web); this bridge has no CacheStorage there.
+/// window's iframe of a page from the web), its cache storage too.
 #[test]
 fn a_frame_whose_origin_is_not_opaque_keeps_its_storage_and_cookies() {
     let w = loaded(&frame_load("https://other.example/frame.html", false));
     let lines: Vec<String> = w.eval(ACCESSES).lines().map(str::to_owned).collect();
-    assert_eq!(lines[..6], ["ok 0", "ok 0", "ok session=secret", "ok set", "ok undefined", "ok object"]);
+    assert_eq!(lines[..6], ["ok 0", "ok 0", "ok session=secret", "ok set", "ok object", "ok object"]);
     assert!(w.host.asked.iter().any(|(op, arg)| op == "cookie.get" && arg == "https://other.example/frame.html"), "{:?}", w.host.asked);
     assert_eq!(w.eval("localStorage.setItem('k', 'v'); sessionStorage.setItem('k', 'w'); localStorage.getItem('k') + sessionStorage.getItem('k')"), "vw");
-    assert_eq!(w.eval("String('caches' in window)"), "false");
+    assert_eq!(w.eval("String('caches' in window)"), "true");
 }
 
 /// The host's word is read once, at its first load: neither the page nor a later load turns an opaque page into one
