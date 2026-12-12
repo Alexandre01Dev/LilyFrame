@@ -384,7 +384,9 @@ after a reload 0.3 s, the engine's glyphs made again). Tested: 48 shots of a bat
 none lost or drawn twice and every page's picture the same before and after; watch.mjs on a page, two builds taken
 in its window, the same share of pixels as Edge each time; `watch.mjs --build` with a real edit of the renderer
 (red and blue swapped) saved: built in 27 s, taken and compared 31 s after the save (100 % to 96.02 % of pixels
-within 8 of Edge), the edit undone: back to 100 % 14 s after the save.
+within 8 of Edge), the edit undone: back to 100 % 14 s after the save. One difference seen: after a reload, one pixel of
+`vertical-text` came out 8 levels apart on one channel from what a fresh process draws (the engine, its glyphs and
+faces, stays from build to build); a run of `all.mjs --hot` never switches builds midway, its copy of the DLL fixed.
 
 `node scripts/fidelity/watch.mjs <site> --froglight froglight.exe --build native/froglight-core/Cargo.toml` is the loop
 for one page against Edge: the DLL built at start and again at each save of a `.rs` under `native/`, FrogLight taking
