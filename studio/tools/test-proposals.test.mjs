@@ -31,7 +31,7 @@ test("Tests sends a reviewed failure to Kassina and leaves the proposal pending"
     const before = await contents();
     const frog = process.env.STUDIO_TEST_FROG;
     if (frog) {
-        // A failing fixture in the isolated copy. The real runner listens on Studio's fixed port.
+        // A failing fixture in the isolated copy.
         await fs.writeFile(path.join(project, "project.pad"), "project { include std }\n", { flag: "wx" });
         await fs.writeFile(path.join(project, "lecture_test.flet"),
             'fun testReadEmptyFile() { panic("Expected zero rows, got one"); }\n', { flag: "wx" });
@@ -69,8 +69,14 @@ test("Tests sends a reviewed failure to Kassina and leaves the proposal pending"
     }
     assert.ok(address, "Kassina server unavailable");
     if (frog) {
+        const port = Number(process.env.STUDIO_TEST_RUNNER_PORT || "8770");
+        assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
+        const entry = path.join(dist, "studio", "src", "studio.html");
+        const original = await fs.readFile(entry, "utf8");
+        assert.ok(original.includes("127.0.0.1:8770/message"));
+        await fs.writeFile(entry, original.replace("127.0.0.1:8770/message", "127.0.0.1:" + port + "/message"));
         const runner = spawn(process.execPath, [path.join(import.meta.dirname, "lily-run.mjs"),
-            "--projet", project, "--frog", frog], {
+            "--projet", project, "--frog", frog, "--port", String(port)], {
             cwd: dir, windowsHide: true, env: { ...process.env, LILY_RUN_ORIGINS: address.origin }
         });
         t.after(() => runner.kill());
@@ -93,6 +99,21 @@ test("Tests sends a reviewed failure to Kassina and leaves the proposal pending"
     });
     const base = address.origin + "/studio/src/studio.html?theme=nuit";
     if (frog) {
+        await page.setViewportSize({ width: 1194, height: 614 });
+        await page.goto(base + "&mode=spec" + address.hash);
+        const spec = page.frameLocator("#studio-kassina");
+        await spec.locator('[data-fid="card.e-lire.kc"]').click();
+        await shot("spec-detail");
+        await page.getByText("Design", { exact: true }).first().click();
+        await page.locator('[data-copy="pageOrders"]').first().waitFor();
+        assert.equal(await page.locator("#studio-kassina").isVisible(), false);
+        await page.getByText("Spec", { exact: true }).first().click();
+        await page.waitForSelector("#studio-kassina");
+        assert.match(await spec.locator('[data-fid="aside"]').innerText(), /Lire/);
+        assert.equal(await page.locator("#studio-kassina").count(), 1);
+        assert.equal(calls.length, 0);
+        assert.deepEqual(await contents(), before);
+        await page.setViewportSize({ width: 1520, height: 924 });
         await page.goto(base + address.hash);
         await page.click('#tout-tester[aria-disabled="false"]');
         await page.click('#corriger[aria-disabled="false"]', { timeout: 60000 });

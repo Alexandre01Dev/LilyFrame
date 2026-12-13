@@ -1,8 +1,5 @@
-// Le style du mode Design : le panneau des pages et des calques (et la carte Kassina), la barre du canevas (formats,
-// boutons UX et UI et leur menu de skills, pastilles de ce qui est appliqué), l'aperçu de la page Commandes dans un
-// navigateur ou un téléphone, la chaîne de ce qui est branché, et l'inspecteur (onglets, propriétés, lois UX,
-// changements, assistant). Tout ressort au ressort (0.34, 1.56, 0.64, 1), en moins de 450 ms, et s'arrête sous
-// « moins de mouvement ».
+// Keep editor controls on the workspace palette. The page under design owns its colors.
+// The zoom controls and movable tool strip share the lower edge of the canvas.
 
 @keyframes dRise {
     from {
@@ -141,9 +138,7 @@ style mono {
 }
 
 style lbl {
-    font-size: 10.5px
-    letter-spacing: 0.11em
-    text-transform: uppercase
+    font-size: 12px
     color: var(muted)
     font-weight: 600
 }
@@ -152,8 +147,8 @@ style chip {
     display: inline-flex
     align: center
     gap: 5px
-    font-size: 11.5px
-    padding: 3px 9px
+    font-size: 12px
+    padding: 2px 6px
     radius: 8px
     white-space: nowrap
     font-weight: 500
@@ -212,10 +207,9 @@ style x {
 
 style card {
     display: block
-    background: var(elev)
+    background: var(page)
     border: 1px solid var(bd)
-    radius: 16px
-    shadow: inset 0 1px 0 var(hi)
+    radius: 8px
 }
 
 // Les boutons des maquettes : .btn, .btn.p (plein), .btn.s (verre), .btn.q (discret), .btn.sm (petit).
@@ -223,13 +217,13 @@ style b {
     display: inline-flex
     align: center
     justify: center
-    gap: 7px
+    gap: 8px
     box-sizing: border-box
     height: 38px
     padding: 0 16px
     margin: 0
     border: 0
-    radius: 12px
+    radius: 8px
     font-family: inherit
     font-size: 13.5px
     font-weight: 600
@@ -248,16 +242,15 @@ style b {
     @reduced-motion { transition: none }
     variant kind: p | s | q {
         p {
-            background: linear-gradient(180deg, var(acc), var(acc-hover))
+            background: var(acc)
             color: var(on-acc)
-            shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 8px 24px -10px var(acc)
-            :hover { transform: translateY(-1.5px) }
+            :hover { background: var(acc-hover) }
         }
         s {
             background: var(text7)
             color: var(text)
             shadow: inset 0 0 0 1px var(bd), inset 0 1px 0 var(hi)
-            :hover { transform: translateY(-1px) }
+            :hover { background: var(hover) }
         }
         q {
             color: var(text)
@@ -266,14 +259,14 @@ style b {
     }
     variant sm {
         height: 32px
-        padding: 0 12px
+        padding: 0 8px
         font-size: 12.5px
-        radius: 10px
+        radius: 8px
     }
     // Les boutons UX et UI de la barre (« .skb ») : gras, un peu espacés.
     variant skill {
         font-weight: 600
-        letter-spacing: 0.02em
+        letter-spacing: 0
     }
     // « Voir dans le câblage » : poussé à droite, en accent.
     variant push {
@@ -459,33 +452,31 @@ style canvas {
 }
 
 style glassBar {
-    background: var(surf)
-    border: 1px solid var(bd)
-    radius: 16px
-    shadow: inset 0 1px 0 var(hi), var(shadow)
-    backdrop-filter: var(glass-blur)
+    background: var(solid)
+    border-bottom: 1px solid var(bd)
 }
 
 style bar {
     position: relative
     z-index: 5
-    height: 52px
+    min-height: 46px
+    wrap: wrap
     flex: none
     display: flex
     align: center
-    gap: 10px
+    gap: 4px
     box-sizing: border-box
-    padding: 0 10px 0 8px
-    margin-bottom: 4px
+    padding: 4px 8px
+    margin-bottom: 0
     white-space: nowrap
 }
 
 style segs {
     display: inline-flex
     gap: 2px
-    padding: 3px
-    radius: 12px
-    background: var(text6)
+    padding: 4px
+    radius: 8px
+    background: var(page)
     shadow: inset 0 0 0 1px var(bd)
 }
 
@@ -494,9 +485,9 @@ style seg {
     align: center
     gap: 6px
     height: 28px
-    padding: 0 11px
+    padding: 0 8px
     margin: 0
-    radius: 9px
+    radius: 6px
     border: 0
     background: none
     color: var(muted)
@@ -506,11 +497,13 @@ style seg {
     letter-spacing: inherit
     line-height: inherit
     cursor: pointer
+    :focus { outline: 2px solid var(acc); outline-offset: -2px }
     transition: background 180ms ease, color 180ms ease, transform 200ms ease-out
-    :active { transform: scale(0.94) }
+    :hover { background: var(hover); color: var(text) }
+    :active { background: var(acc10) }
     variant sel {
-        background: var(acc)
-        color: var(on-acc)
+        background: var(acc11)
+        color: var(sel-t)
         font-weight: 600
     }
     @reduced-motion { transition: none }
@@ -567,8 +560,7 @@ style board {
     flex: 1
     display: block
     min-height: 0
-    radius: 16px
-    shadow: inset 0 0 0 1px var(bd)
+    radius: 0
     overflow: hidden
     background: radial-gradient(circle, var(text12) 1px, transparent 1.4px)
     cursor: default
@@ -633,39 +625,47 @@ style frameTitle {
 style hud {
     position: absolute
     right: 12px
-    bottom: 12px
+    bottom: 8px
+    max-width: calc(100% - 300px)
+    box-sizing: border-box
     display: flex
     align: center
     gap: 4px
     padding: 4px 4px 4px 12px
-    radius: 12px
+    radius: 8px
     background: var(solid)
     border: 1px solid var(bd)
-    shadow: inset 0 1px 0 var(hi), var(shadow)
+    shadow: none
     font-size: 12.5px
     color: var(text)
 }
 
 style hudHint {
-    font-size: 11px
+    min-width: 0
+    overflow: hidden
+    white-space: nowrap
+    text-overflow: ellipsis
+    font-size: 12px
     color: var(muted)
     margin-right: 6px
 }
 
 style hudBtn {
     display: flex
+    flex: none
     align: center
     justify: center
     gap: 6px
     min-width: 30px
     height: 30px
     padding: 0 8px
-    radius: 9px
+    radius: 6px
     border: 0
     background: transparent
     color: inherit
     font: inherit
     cursor: pointer
+    :focus { outline: 2px solid var(acc); outline-offset: -2px }
     transition: background 160ms ease, transform 200ms ease-out
     :hover { background: var(text7) }
     :active { transform: scale(0.94) }
@@ -695,8 +695,8 @@ style browser {
     min-width: 0
     background: var(shop-paper)
     color: var(shop-text)
-    radius: 18px
-    shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 50px 90px -40px rgba(0, 0, 0, 0.85), 0 0 80px -30px var(lime50)
+    radius: 8px
+    shadow: var(preview-shadow)
     overflow: hidden
     variant narrow { }
 }
@@ -1034,11 +1034,12 @@ style prepare {
 
 style wired {
     margin: 0
-    padding: 10px 14px
-    radius: 16px
+    padding: 4px 8px
+    border-top: 1px solid var(bd)
+    radius: 0
     display: flex
     align: center
-    gap: 8px
+    gap: 4px
     font-size: 12.5px
     wrap: wrap
 }
@@ -1066,7 +1067,7 @@ style tabs {
     flex: none
     display: flex
     align: stretch
-    padding: 0 8px
+    padding: 0 4px
     border-bottom: 1px solid var(bd)
 }
 
@@ -1075,8 +1076,8 @@ style tab {
     align: center
     gap: 7px
     box-sizing: border-box
-    height: 32px
-    padding: 0 9px
+    height: 46px
+    padding: 0 8px
     margin: 0
     border: 0
     background: none
@@ -1086,16 +1087,18 @@ style tab {
     letter-spacing: inherit
     line-height: inherit
     color: var(muted)
-    radius: 10px
+    radius: 0
+    border-bottom: 2px solid transparent
     cursor: pointer
+    :focus { outline: 2px solid var(acc); outline-offset: -2px }
     :hover {
         color: var(text)
         background: var(hover)
     }
     variant sel {
         color: var(text)
-        background: var(text8)
-        shadow: inset 0 1px 0 var(hi)
+        border-bottom: 2px solid var(acc)
+        font-weight: 600
     }
 }
 
@@ -1105,16 +1108,16 @@ style tabIcon {
 }
 
 style body {
-    padding: 14px
+    padding: 12px
     display: flex
     direction: column
-    gap: 10px
+    gap: 12px
 }
 
 style compHead {
     display: flex
     align: center
-    gap: 10px
+    gap: 8px
 }
 
 style compIcon {
@@ -1144,10 +1147,7 @@ style compSub {
 }
 
 style stripe {
-    display: block
-    border-top: var(stripe-size) dotted var(acc)
-    width: 44px
-    opacity: 0.9
+    display: none
 }
 
 style props {
@@ -1159,7 +1159,7 @@ style prop {
     display: flex
     align: center
     justify: space-between
-    min-height: 40px
+    min-height: 36px
     font-size: 13px
     border-bottom: 1px solid var(bd)
     variant last { border-bottom: 0 }
@@ -2262,17 +2262,18 @@ style guide {
 // La barre d'outils flottante, en bas au centre de la planche ; sa poignée la déplace.
 style toolbar {
     position: absolute
-    left: 50%
-    bottom: 64px
+    // Initial center of the 260px tool strip, before any user drag.
+    left: 142px
+    bottom: 8px
     z-index: 8
     display: flex
     align: center
     gap: 2px
     padding: 4px
-    radius: 14px
+    radius: 8px
     background: var(solid)
     border: 1px solid var(bd)
-    shadow: inset 0 1px 0 var(hi), var(shadow)
+    shadow: none
     transition: opacity 240ms ease
     variant off {
         opacity: 0.45
@@ -2298,7 +2299,7 @@ style toolBtn {
     width: 36px
     height: 36px
     border: 0
-    radius: 10px
+    radius: 6px
     background: transparent
     color: var(text)
     cursor: pointer
@@ -2313,8 +2314,8 @@ style toolBtn {
         outline-offset: -2px
     }
     variant sel {
-        background: var(acc)
-        color: var(on-acc)
+        background: var(acc11)
+        color: var(sel-t)
     }
     variant later {
         color: var(faint)
@@ -2341,10 +2342,10 @@ style geoField {
     display: flex
     align: center
     gap: 8px
-    height: 40px
-    padding: 0 12px
-    radius: 12px
-    background: var(solid)
+    height: 36px
+    padding: 0 8px
+    radius: 6px
+    background: var(page)
     border: 1px solid var(bd)
     transition: border-color 160ms ease
     :hover { border: 1px solid var(bd2) }
@@ -2381,8 +2382,8 @@ style consRow {
 
 style cons {
     height: 30px
-    padding: 0 11px
-    radius: 9px
+    padding: 0 8px
+    radius: 6px
     border: 1px solid var(bd)
     background: var(hover)
     color: var(text)

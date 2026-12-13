@@ -1877,6 +1877,15 @@ export fun text(key: String): String {
     if (key == "spec.source") {
         return specSource();
     }
+    if (key == "spec.loading") {
+        return specLoading();
+    }
+    if (key == "spec.failed") {
+        return specFailed();
+    }
+    if (key == "spec.retry") {
+        return specRetry();
+    }
     if (key == "spec.scope") {
         return specScope();
     }
@@ -6984,9 +6993,9 @@ export fun topPreview(): String {
 export fun topPublish(): String {
     String current = locale();
     if (current == "en") {
-        return "Publish";
+        return "Simulate publish";
     }
-    return "Publier";
+    return "Simuler la publication";
 }
 
 /// board.intro
@@ -9113,6 +9122,33 @@ export fun specSource(): String {
     return "Spécification locale";
 }
 
+/// spec.loading
+export fun specLoading(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Opening the project in Kassina…";
+    }
+    return "Ouverture du projet dans Kassina…";
+}
+
+/// spec.failed
+export fun specFailed(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina did not respond. Check that the project launcher is still running.";
+    }
+    return "Kassina ne répond pas. Vérifie que le lanceur du projet est toujours ouvert.";
+}
+
+/// spec.retry
+export fun specRetry(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Try again";
+    }
+    return "Réessayer";
+}
+
 /// spec.scope
 export fun specScope(): String {
     String current = locale();
@@ -9351,18 +9387,18 @@ export fun topRetryRules(): String {
 export fun publishOverline(): String {
     String current = locale();
     if (current == "en") {
-        return "Publish boutique-demo";
+        return "Local simulation · boutique-demo";
     }
-    return "Publier boutique-demo";
+    return "Simulation locale · boutique-demo";
 }
 
 /// publish.title
 export fun publishTitle(): String {
     String current = locale();
     if (current == "en") {
-        return "Publish";
+        return "Publish simulation";
     }
-    return "Publier";
+    return "Simulation de publication";
 }
 
 /// publish.close
@@ -9567,18 +9603,18 @@ export fun publishChkSecrets(): String {
 export fun publishPublishTo(): String {
     String current = locale();
     if (current == "en") {
-        return "Publish to";
+        return "Simulate in";
     }
-    return "Publier en";
+    return "Simuler en";
 }
 
 /// publish.publishing
 export fun publishPublishing(): String {
     String current = locale();
     if (current == "en") {
-        return "Publishing…";
+        return "Simulating…";
     }
-    return "Publication en cours…";
+    return "Simulation en cours…";
 }
 
 /// publish.phase0
@@ -9630,9 +9666,9 @@ export fun publishOk(): String {
 export fun publishLogStart(): String {
     String current = locale();
     if (current == "en") {
-        return "Publishing to";
+        return "Simulation for";
     }
-    return "Publication vers";
+    return "Simulation vers";
 }
 
 /// publish.targetsWord
@@ -9684,36 +9720,36 @@ export fun publishLog(): String {
 export fun publishHistory(): String {
     String current = locale();
     if (current == "en") {
-        return "Recent publications";
+        return "Recent simulations";
     }
-    return "Publications récentes";
+    return "Simulations récentes";
 }
 
 /// publish.emptyTitle
 export fun publishEmptyTitle(): String {
     String current = locale();
     if (current == "en") {
-        return "Pick your targets, then publish";
+        return "Choose targets to simulate";
     }
-    return "Choisis tes cibles, puis publie";
+    return "Choisissez les cibles à simuler";
 }
 
 /// publish.emptySay
 export fun publishEmptySay(): String {
     String current = locale();
     if (current == "en") {
-        return "Each target goes through build, test, package and ship. Nothing leaves without checks.";
+        return "Steps and results are examples. No files will be sent.";
     }
-    return "Chaque cible passe par compiler, tester, empaqueter et envoyer. Rien ne part sans vérifications.";
+    return "Les étapes et les résultats sont des exemples. Aucun fichier ne sera envoyé.";
 }
 
 /// Publier
 export fun publier(): String {
     String current = locale();
     if (current == "en") {
-        return "Publish";
+        return "Simulate publish";
     }
-    return "Publier";
+    return "Simuler la publication";
 }
 
 /// ext.on

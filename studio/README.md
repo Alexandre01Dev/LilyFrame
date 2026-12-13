@@ -72,6 +72,13 @@ terminal. It holds a local session token in its fragment. Keep it private. After
 that link again to reconnect. Ctrl+C stops both services. The temporary builds remain on disk.
 The standalone Studio site still works without Kassina.
 
+With the paired launcher, **Spec** opens the full Kassina project in Studio. Switch to Design
+and back to resume the same selection. For a direct link insert `?mode=spec` just before the
+fragment in the private URL. Never share that URL. If the panel cannot load, use Retry.
+The disconnected checker below reads only the text supplied to it.
+To test alongside an open runner, choose an unused loopback port in `STUDIO_TEST_RUNNER_PORT`.
+The browser test updates only its temporary build and runs its own fixture on that port.
+
 Run the tests and choose **Explain** or **Fix with Kassina** on a failure. The banner groups failures
 in a single request. Edit the preview to remove sensitive details before sending it to the configured
 model. Only the displayed text goes into the request, capped at 8,000 characters. Kassina can consult
@@ -152,7 +159,8 @@ To test the built editor, set `STUDIO_SITE` to the web build directory and point
 existing `playwright-core` installation. Run `node --test tools/spec-tools.test.mjs` from `studio/`.
 
 The checker uses `frogengine.hyla` directly. It does not read files, load proofs or use a custom project
-profile. Full Kassina project editing remains separate. See `src/spec_check.flet` and `spec_check_test.flet`.
+profile. The paired session uses Kassina's own graph, proposals and verification controls.
+See `src/spec_check.flet` and `spec_check_test.flet` for the standalone fallback.
 
 ## Le mode Design
 

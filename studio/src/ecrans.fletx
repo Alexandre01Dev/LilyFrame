@@ -3,7 +3,6 @@
 include std.dom;
 include std.ui;
 include "studio.moss" as st;
-include "serveur.moss" as sv;
 include gen.strings as t;
 include gen.model as modele;
 import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes, Publier, Plugins};
@@ -14,7 +13,7 @@ import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, hostMessageName,
 include tadpole.studio as tp;
 // Local Markdown checks use hyla directly while the project-backed Kassina module is offline.
 include kassina_attente as ka;
-import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
+import hote.{Hote, newHote, Mode, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
     setLocale, railEntries, viewModule, receive, modeOfAddress, themeOfQuery, langOfQuery, withLang, hostArg};
 import cablage.{Cablage, CNode, specOf, codeAt, read};
 import cablagevue.{CablageVue};
@@ -48,8 +47,8 @@ store {
     menuProjet: Bool = false
     /// Combien de fois le mode a changé : l'espace rejoue son entrée (deux noms d'animation en alternance).
     entrees: Int = 0
-    /// La place du mode d'où la pilule du rail part (-1 : elle ne bouge pas).
-    railDe: Int = -1
+    // Keep every workspace reachable when zoom reduces the available height.
+    shortRail: Bool = false
     /// Les entrées jouent (au démarrage et au changement de mode, 450 ms) ; ensuite tout est posé, sans animation :
     /// redessiner ne rejoue rien, et un onglet en arrière-plan ne reste jamais à mi-opacité.
     anime: Bool = true
@@ -132,7 +131,7 @@ export fun depuisModule(from: String, message: ModuleMessage): Bool {
         PluginInfo p = found;
         modele.request(p, message);
     }
-    if (hote.mode[0] != mode() && layout() >= 2) { foldPanels(); }
+    if (hote.mode[0] != mode()) { arrangePanels(hote.mode[0]); }
     setMode(hote.mode[0]);
     setSelection(hote.selection[0]);
     noteSent();
@@ -312,13 +311,13 @@ fun derivees(): List<String> {
         "acc13", "color-mix(in srgb, var(--acc) 13%, transparent)",
         "ok55", "color-mix(in srgb, var(--ok) 60%, transparent)",
         "acc16", "color-mix(in srgb, var(--acc) 16%, transparent)",
-        // L'aperçu du Design : son ombre et un halo lime léger, en Nuit comme en Neutre.
-        "preview-shadow", "0 30px 60px -30px rgb(0 0 0 / .55), 0 0 0 1px rgb(0 0 0 / .06), 0 0 46px -16px var(--lime)",
+        // Separate the document from the canvas without tinting its edges.
+        "preview-shadow", "0 0 0 1px var(--bd2)",
         "bd-dash", "1.5px dashed var(--bd2)",
-        "halo-active", "0 0 22px -8px var(--acc)",
-        "logo-halo", "0 10px 30px -10px var(--lime)",
-        "primary-shadow", "inset 0 1px 0 rgb(255 255 255 / .35), 0 8px 24px -10px var(--acc)",
-        "glass-blur", "blur(18px) saturate(1.2)",
+        "halo-active", "none",
+        "logo-halo", "none",
+        "primary-shadow", "none",
+        "glass-blur", "none",
         "dot-grid", "radial-gradient(var(--dot) 1px, transparent 1px) 0 0 / 22px 22px",
         // Les fonds des vignettes de la Bibliothèque : points, quadrillage, hachures.
         "fx-dots", "radial-gradient(color-mix(in srgb, var(--text) 45%, transparent) 1.2px, transparent 1.4px) 0 0 / 11px 11px",
@@ -329,8 +328,8 @@ fun derivees(): List<String> {
         "disabled", "color-mix(in srgb, var(--text) 10%, transparent)",
         "glass-hover", "color-mix(in srgb, var(--acc) 8%, var(--solid))",
         "on-acc30", "color-mix(in srgb, var(--on-acc) 30%, transparent)",
-        "btn-primary-shadow", "inset 0 1px 0 rgb(255 255 255 / .35), 0 8px 24px -10px var(--acc)",
-        "btn-primary-hover", "inset 0 1px 0 rgb(255 255 255 / .24), 0 10px 22px -10px var(--acc)",
+        "btn-primary-shadow", "none",
+        "btn-primary-hover", "none",
         "btn-primary-press", "inset 0 1px 2px rgb(0 0 0 / .22)",
         "btn-glass-shadow", "inset 0 0 0 1px var(--bd), inset 0 1px 0 var(--hi)",
         "btn-glass-hover", "inset 0 0 0 1px var(--bd2), 0 6px 14px -8px rgb(0 0 0 / .2)",
@@ -367,19 +366,6 @@ fun noteSent() {
     setSent(hote.last[0] + (if (at >= 0) to.substring(at, to.length - at) else ""));
 }
 
-/// La place d'un mode dans le rail (-1 quand aucun module ne l'apporte).
-fun rangMode(id: String): Int {
-    Int i = 0;
-    for (m in modesOf(actifs(plugins()))) {
-        if (m.id == "executer") { continue; }
-        if (m.id == id) {
-            return i;
-        }
-        i = i + 1;
-    }
-    return -1;
-}
-
 /// Rejoue les entrées pendant 450 ms (260 ms par élément, décalage de 25 ms plafonné au 7e).
 fun entrer() {
     setAnime(true);
@@ -401,13 +387,10 @@ fun choisir(id: String) {
             tp.fromHost("focus", vueCab());
         }
         if (avant != id) {
-            if (layout() >= 2) { foldPanels(); }
+            arrangePanels(id);
             setPanneau(if (id == "kassina.spec" || id == "spec") "kassina.regles" else "");
             setEntrees(entrees() + 1);
             entrer();
-            setRailDe(rangMode(avant));
-            // Une fois arrivée, la pilule part de sa place : redessiner le rail ne la fait plus glisser.
-            setTimeout(fun() { setRailDe(rangMode(id)); }, 420);
         }
         noteSent();
         adresseMode(id);
@@ -685,40 +668,16 @@ fun libelleFenetre(id: String): String {
     return t.railSettings();
 }
 
-/// La rayure pixel sous l'onglet actif du rail (rien sous les autres).
-fun rayureOnglet(actif: Bool): List<Node> {
-    List<Node> out = [];
-    if (actif) {
-        out.add(<span class={st.railStripe} aria-hidden="true"></span>);
-    }
-    return out;
-}
-
 /// Mode icons stay unbadged until modules provide live counts.
 fun teteRail(id: String, actif: Bool): Node {
     return <span class={st.railIconBox}>{iconeRail(id, actif)}</span>;
 }
 
-/// La pilule de l'onglet actif : une seule, qui glisse (ressort) de la place du mode quitté à celle du mode choisi,
-/// 60 px par bouton, gap compris. Le rail est redessiné à chaque changement : le glissement est une animation de
-/// --pill-from à --pill-to, pas une transition.
-fun piluleRail(index: Int): List<Node> {
-    List<Node> out = [];
-    if (index >= 0) {
-        Int de = if (railDe() >= 0) railDe() else index;
-        out.add(<span class={st.railPill(moving: de != index)} aria-hidden="true"
-            style={{"--pill-from": str(de * 60) + "px", "--pill-to": str(index * 60) + "px",
-                "transform": "translateY(" + str(index * 60) + "px)"}}></span>);
-    }
-    return out;
-}
-
-/// Les modes des modules, sur la pilule qui glisse, puis un séparateur, Biblio et Plugins, puis, en bas, Réglages.
+/// The current mode owns its marker, even when the rail reflows or scrolls.
 fun boutonsRail(): List<Node> {
     String current = modeActif();
     List<Node> modes = [];
     List<Node> out = [];
-    Int index = -1;
     for (entry in railEntries(actifs(plugins()))) {
         String id = entry;
         // Exécuter vit dans le Design (Lancer sur le canevas) ; sa page plein écran reste, par #/executer ou le bouton
@@ -728,26 +687,24 @@ fun boutonsRail(): List<Node> {
         }
         if (moduleOf(plugins(), id) != "") {
             Bool actif = id == current;
-            if (actif) {
-                index = modes.length;
-            }
-            modes.add(<button class={st.railButton(active: actif)} id={"rail-" + id}
+            modes.add(<button type="button" class={st.railButton(active: actif, compact: shortRail())} id={"rail-" + id}
+                title={t.text("mode." + id + ".hint")}
                 aria-current={if (actif) "page" else "false"}
                 onClick={fun(e: Event) { choisir(id); }}>
                 {teteRail(id, actif)}
                 <span>{t.text("mode." + id)}</span>
-                {rayureOnglet(actif)}
+                {if (actif) <span class={st.railStripe} aria-hidden="true"></span>}
             </button>);
             continue;
         }
         if (id == "bibliotheque") {
-            out.add(<div class={st.railModes}>{piluleRail(index)}{modes}</div>);
+            out.add(<div class={st.railModes}>{modes}</div>);
             out.add(<span class={st.railSep} aria-hidden="true"></span>);
         }
         if (id == "parametres") {
             out.add(<span class={st.railSpacer}></span>);
         }
-        out.add(<button class={st.railButton} id={"open-" + id}
+        out.add(<button type="button" class={st.railButton(compact: shortRail())} id={"open-" + id}
             onClick={fun(e: Event) { ouvrirFenetre(id); }}>
             {teteRail(id, false)}
             <span>{libelleFenetre(id)}</span>
@@ -843,17 +800,27 @@ fun fusionner() {
 
 // ---- La barre du haut. ----
 
-/// Le titre en deux tons : le mode, puis la page en cours (« Design Commandes »).
+/// Only show a page or file when it belongs to this editor.
+fun contextName(current: String): String {
+    if (current == "code") { return fichierCourant(); }
+    if (current == "serveur") { return ongletServeur(); }
+    if (current == "executer") { return plateformeExecuter(); }
+    if (current == "design" || current == "cablage") { return t.text("page." + page()); }
+    return "";
+}
+
 fun titre(): Node {
     String current = modeActif();
     if (current == "") {
         return <p class={st.title}><span class={st.titleMode}>{t.appTitle()}</span></p>;
     }
-    return <p class={st.title} id="title">
+    String context = contextName(current);
+    return <h1 class={st.title} id="title">
         <span class={st.titleMode}>{t.text("mode." + current)}</span>
-        {" "}
-        <span class={st.titlePage}>{if (current == "serveur") ongletServeur() else if (current == "executer") plateformeExecuter() else if (current == "tests") t.text("tests.allPlatforms") else if (current == "themes") t.text("themes.title") else t.text("page." + page())}</span>
-    </p>;
+        {if (context != "") <span class={st.titlePage} title={context}>
+            <span class={st.pathSeparator} aria-hidden="true">/</span>{context}
+        </span>}
+    </h1>;
 }
 
 export fun projets(): List<String> {
@@ -909,18 +876,32 @@ fun foldPanels() {
     setInspectorOpen(false);
 }
 
+// Code opens with files, Design with properties. Keep both when there is room.
+fun arrangePanels(current: String) {
+    if (layout() >= 2) { foldPanels(); return; }
+    Bool code = current == "code";
+    setNavigationOpen(layout() == 0 || code);
+    setInspectorOpen(!code || (layout() == 0 && selection() != ""));
+}
+
 fun resizeWorkspace() {
     Int width = window.innerWidth;
+    setShortRail(window.innerHeight < 740);
     Int next = if (width < 720) 3 else if (width < 1080) 2 else if (width < 1360) 1 else 0;
     if (layout() != next) {
         setLayout(next);
-        setNavigationOpen(next == 0);
-        setInspectorOpen(next < 2);
+        arrangePanels(modeActif());
     }
+}
+
+fun liveSpec(): Bool {
+    String current = modeActif();
+    return (current == "spec" || current == "kassina.spec") && document.documentElement.hasAttribute("data-test-proposals");
 }
 
 fun pairedPanels(): Bool {
     String current = modeActif();
+    if (liveSpec()) { return false; }
     return current != "serveur" && current != "executer" && current != "tests" && current != "themes";
 }
 
@@ -937,7 +918,7 @@ fun togglePanel(left: Bool) {
 fun panelButton(left: Bool): Node {
     String label = if (left) t.text("top.navigation") else t.inspectorTitle();
     Bool visible = if (left) aGauche() else aDroite();
-    return <button type="button" class={st.btnQuiet} title={label} aria-label={label}
+    return <button type="button" class={st.panelToggle} title={label} aria-label={label}
         aria-controls={if (left) "side" else "inspector"} aria-pressed={if (visible) "true" else "false"}
         id={if (left) "toggle-side" else "toggle-inspector"} onClick={fun(e: Event) { togglePanel(left); }}>
         <svg class={st.iconB} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
@@ -950,7 +931,7 @@ fun panelButton(left: Bool): Node {
 fun runnerLive(): Bool {
     String mode = modeActif();
     Bool modes = mode == "serveur" && projectModesActive();
-    return (mode == "tests" || mode == "executer" || mode == "themes" || modes) && lanceurConnecte() && projetExecuter() != "";
+    return (liveSpec() || mode == "tests" || mode == "executer" || mode == "themes" || modes) && lanceurConnecte() && projetExecuter() != "";
 }
 
 export fun Entete(): Node {
@@ -959,9 +940,8 @@ export fun Entete(): Node {
         <nav class={st.rail} aria-label={t.railModes()} style={normal()}>
             <span class={st.logo} title={t.appTitle()}>{logo()}</span>
             {boutonsRail()}
-            <span class={st.avatar} role="img" aria-label={t.railAccount()}>A</span>
         </nav>
-        <div class={st.bar} style={normal()}>
+        <div class={st.bar(embedded: liveSpec())} style={normal()}>
             {if (runnerLive()) <span class={st.runnerProject} id="runner-project" title={projetExecuter()}>
                 {iconeS("projet")}<span class={st.runnerName}>{projetExecuter()}</span>
             </span> else <button type="button" class={st.projectPill(open: menuProjet())} id="project-pill" aria-label={t.topProjectMenu()}
@@ -974,10 +954,12 @@ export fun Entete(): Node {
             </button>}
             {menuProjetOuvert(runnerLive())}
             {if (!runnerLive() && layout() < 3) <span class={st.mutedText}>{t.text("top.demo")}</span>}
-            {if (pairedPanels()) panelButton(true)}
-            {if (pairedPanels()) panelButton(false)}
             {if (layout() < 3) titre()}
             <div class={st.barEnd}>
+            {if (pairedPanels()) <div class={st.panelTools} role="group" aria-label={t.text("top.navigation")}>
+                {panelButton(true)}
+                {panelButton(false)}
+            </div>}
             <button class={st.search(compact: layout() > 0)} id="open-palette" title={t.headerPalette()} aria-label={t.headerPalette()}
                 onClick={fun(e: Event) { open(Commandes()); }}>
                 {iconeS("loupe")}
@@ -1107,6 +1089,15 @@ fun panneaux(p: PluginInfo): List<Node> {
 
 fun contenu(): Node {
     String current = modeActif();
+    if (liveSpec()) {
+        return <section class={st.moduleView} id="kassina-workspace" data-mode={current} data-module="kassina"
+            data-loading={t.text("spec.loading")} data-failure={t.text("spec.failed")} data-retry={t.text("spec.retry")}>
+            <div class={st.empty} id="kassina-wait">
+                <p class={st.emptyText} role="status">{t.text("spec.loading")}</p>
+                <button type="button" class={st.btnQuiet} id="kassina-retry" hidden="hidden">{t.text("spec.retry")}</button>
+            </div>
+        </section>;
+    }
     if (current == "") {
         return <section class={st.empty} id="empty-state">
             <div class={st.tile}>{grandeIcone("modules")}</div>
@@ -1160,14 +1151,14 @@ fun voirCablage(vue: String) {
 
 fun boutonVue(vue: String): Node {
     Bool la = vueCab() == vue;
-    return <button type="button" class={sv.segBtn(sel: la)} id={"vue-" + vue} aria-pressed={if (la) "true" else "false"}
+    return <button type="button" class={st.viewTab} id={"vue-" + vue} aria-pressed={if (la) "true" else "false"}
         onClick={fun(e: Event) { voirCablage(vue); }}>{t.text("cab.view." + vue)}</button>;
 }
 
 /// The pinned Tadpole now supports all three views.
 fun barreCablage(): Node {
     return <div class={st.cabBar}>
-        <div class={sv.seg} role="group" aria-label={t.text("cab.view")}>
+        <div class={st.viewTabs} role="group" aria-label={t.text("cab.view")}>
             {boutonVue("cablage")}{boutonVue("sequence")}{boutonVue("schema")}
         </div>
         <span class={st.cabBarSay}>{t.text("cab.view." + vueCab() + ".say")}</span>
@@ -1177,7 +1168,7 @@ fun barreCablage(): Node {
 export fun Espace(): Node {
     return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1, flush: modeActif() == "design" || !pairedPanels(),
         wide: !aGauche() || layout() >= 2, full: !aDroite() || layout() >= 2,
-        drawer: modeActif() == "serveur" && aDroite() && layout() < 2)} style={normal()}>{contenu()}</div>;
+        embedded: liveSpec(), drawer: modeActif() == "serveur" && aDroite() && layout() < 2)} style={normal()}>{contenu()}</div>;
 }
 
 // ---- L'inspecteur : la sélection de l'hôte. ----
@@ -1219,17 +1210,17 @@ fun panneauxDuMode(): List<Panneau> {
 
 /// La rangée des panneaux : « Sélection », puis un bouton par panneau branché ; un clic l'ouvre à la place de la fiche.
 fun rangeePanneaux(liste: List<Panneau>, ouvert: String): Node {
-    List<Node> boutons = [<button type="button" class={sv.segBtn(sel: ouvert == "")} id="panneau-selection"
+    List<Node> boutons = [<button type="button" class={st.viewTab} id="panneau-selection"
         aria-pressed={if (ouvert == "") "true" else "false"} onClick={fun(e: Event) { setPanneau(""); }}>{t.inspectorSelection()}</button>];
     for (b in liste) {
         String panel = b.panel;
         Bool la = ouvert == panel;
-        boutons.add(<button type="button" class={sv.segBtn(sel: la)} id={"panneau-" + panel} data-panel={panel}
+        boutons.add(<button type="button" class={st.viewTab} id={"panneau-" + panel} data-panel={panel}
             aria-pressed={if (la) "true" else "false"} onClick={fun(e: Event) { setPanneau(panel); }}>
             {t.text("panel." + panel)}
         </button>);
     }
-    return <div class={sv.seg} role="group" aria-label={t.text("inspector.panels")}>{boutons}</div>;
+    return <div class={st.viewTabs} role="group" aria-label={t.text("inspector.panels")}>{boutons}</div>;
 }
 
 /// Le Design a son inspecteur (le calque choisi) ; les autres modes la fiche de la sélection, ou le panneau de leur

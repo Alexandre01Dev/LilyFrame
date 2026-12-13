@@ -5,7 +5,8 @@
         location.pathname !== "/studio/src/studio.html" || window.top !== window) return;
     const token = new URLSearchParams(location.hash.slice(1)).get("token");
     if (!/^[\w-]{43}$/.test(token || "")) return;
-    const start = new URLSearchParams(location.search).get("mode") === "design" ? "design" : "tests";
+    const mode = new URLSearchParams(location.search).get("mode");
+    const start = ["design", "spec"].includes(mode) ? mode : "tests";
     history.replaceState(null, "", location.pathname + location.search + "#/" + start);
     document.documentElement.setAttribute("data-test-proposals", "");
 
@@ -17,6 +18,73 @@
         return node;
     }
 
+    // Keep one live project across route changes. Reparenting an iframe reloads its document.
+    let panel, slot, deadline, ready = false, failed = false;
+    function place() {
+        if (!panel) return;
+        const bounds = slot?.getBoundingClientRect();
+        const visible = ready && bounds?.width > 0 && bounds?.height > 0;
+        panel.style.display = visible ? "block" : "none";
+        if (!bounds) return;
+        Object.assign(panel.style, { left: bounds.left + "px", top: bounds.top + "px",
+            width: bounds.width + "px", height: bounds.height + "px" });
+        slot.querySelector("#kassina-wait").style.display = ready ? "none" : "";
+        const retry = slot.querySelector("#kassina-retry");
+        retry.hidden = !failed;
+        retry.style.display = failed ? "" : "none";
+        const status = slot.querySelector("[role=status]");
+        const text = failed ? slot.dataset.failure : slot.dataset.loading;
+        if (status.textContent !== text) status.textContent = text;
+    }
+    function connect() {
+        ready = failed = false;
+        panel?.remove();
+        clearTimeout(deadline);
+        const frame = panel = document.createElement("iframe");
+        frame.id = "studio-kassina";
+        frame.title = "Kassina";
+        frame.style.cssText = "position:fixed;display:none;border:0;z-index:3";
+        deadline = setTimeout(() => {
+            if (panel === frame && !ready) { failed = true; place(); }
+        }, 12000);
+        frame.onload = () => {
+            if (panel !== frame) return;
+            const doc = frame.contentDocument;
+            if (!doc?.body) { failed = true; place(); return; }
+            const observer = new MutationObserver(mounted);
+            function mounted() {
+                if (panel !== frame) { observer.disconnect(); return; }
+                if (!doc.querySelector("[data-kroot] [data-fid='top.views']")) return;
+                observer.disconnect();
+                clearTimeout(deadline);
+                ready = true;
+                failed = false;
+                place();
+            }
+            observer.observe(doc.body, { childList: true, subtree: true });
+            mounted();
+        };
+        const theme = document.documentElement.dataset.theme === "dark" ? "nd_olive" : "nl_olive";
+        const lang = document.documentElement.lang === "en" ? "en" : "fr";
+        frame.src = "/embed.html#token=" + token + "&screen=spec&view=noeuds&theme=" + theme + "&lang=" + lang;
+        document.body.append(frame);
+        place();
+    }
+    const measure = new ResizeObserver(place);
+    new MutationObserver(() => {
+        const next = document.getElementById("kassina-workspace");
+        if (slot === next) return;
+        measure.disconnect();
+        slot = next;
+        if (next) {
+            measure.observe(next);
+            next.querySelector("#kassina-retry").onclick = connect;
+            if (!panel) connect();
+        }
+        place();
+    }).observe(document.body, { subtree: true, childList: true });
+    window.addEventListener("resize", place);
+    document.addEventListener("animationend", place);
     // Keep the frame alive on dismissal so a pending or completed proposal remains reviewable.
     let active;
     document.addEventListener("click", event => {

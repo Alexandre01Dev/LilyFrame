@@ -14,7 +14,7 @@ style chrome {
     display: contents
 }
 
-// ---- Le rail : logo, un bouton par mode, les fenêtres, les réglages et l'avatar. ----
+// A single vertical tool strip for editors, resources and settings.
 
 style rail {
     position: fixed
@@ -29,7 +29,9 @@ style rail {
     align: center
     gap: 4px
     box-sizing: border-box
-    padding: 12px 0 14px
+    padding: 8px 0
+    background: var(solid)
+    border-right: 1px solid var(bd)
     color: var(text)
     font-family: var(font-ui)
     font-size: 16px
@@ -43,10 +45,10 @@ style logo {
     flex: none
     width: 44px
     height: 44px
-    radius: 14px
+    radius: 12px
     background: var(lime)
     border: 1px solid var(bd)
-    margin-bottom: 14px
+    margin-bottom: 8px
 }
 
 style railButton {
@@ -55,19 +57,19 @@ style railButton {
     direction: column
     align: center
     justify: center
-    gap: 5px
+    gap: 4px
     flex: none
     box-sizing: border-box
-    width: 66px
+    width: 76px
     min-height: 56px
     margin: 0
-    padding: 7px 0 6px
-    radius: 14px
-    border: 1px solid transparent
+    padding: 4px 0
+    radius: 6px
+    border: 0
     background: none
     color: var(muted)
     font-family: inherit
-    font-size: 11px
+    font-size: 12px
     font-weight: 500
     letter-spacing: inherit
     line-height: inherit
@@ -77,13 +79,19 @@ style railButton {
         color: var(text)
     }
     :focus { outline: 2px solid var(acc) }
+    :active { background: var(acc11) }
+    variant compact {
+        min-height: 44px
+        gap: 2px
+    }
     variant active {
-        color: var(text)
-        :hover { background: none }
+        color: var(sel-t)
+        font-weight: 600
+        background: var(acc10)
+        :hover { background: var(acc11) }
     }
 }
 
-// Les modes, sur la pilule de l'onglet actif : une seule pilule, qui glisse (ressort) d'un mode à l'autre.
 style railModes {
     position: relative
     display: flex
@@ -93,28 +101,6 @@ style railModes {
     flex: none
 }
 
-style railPill {
-    position: absolute
-    top: 0
-    left: 0
-    width: 66px
-    height: 56px
-    box-sizing: border-box
-    radius: 14px
-    background: var(acc10)
-    border: 1px solid var(acc55)
-    shadow: none
-    pointer-events: none
-    variant moving { animation: pillSlide 200ms ease-out both }
-    @reduced-motion { animation: none }
-}
-
-@keyframes pillSlide {
-    from { transform: translateY(var(pill-from)) }
-    to { transform: translateY(var(pill-to)) }
-}
-
-// L'icône d'une entrée et sa pastille chiffrée ; l'icône gonfle à 1,08 sous le pointeur.
 style railIconBox {
     position: static
     display: flex
@@ -125,10 +111,7 @@ style railIcon {
     width: 20px
     height: 20px
     flex: none
-    transition: transform 200ms ease-out
-    when in railButton:hover { transform: scale(1.08) }
     variant active { color: var(acc) }
-    @reduced-motion { transition: none }
 }
 
 style railSep {
@@ -143,22 +126,7 @@ style railSpacer {
     flex: 1
 }
 
-style avatar {
-    display: flex
-    align: center
-    justify: center
-    flex: none
-    width: 32px
-    height: 32px
-    margin-top: 6px
-    radius: 11px
-    background: var(solid)
-    color: var(text)
-    font-size: 12px
-    font-weight: 600
-}
-
-// ---- La barre du haut, sans fond. ----
+// One command strip. Project and location precede the layout and run controls.
 
 style bar {
     position: fixed
@@ -172,11 +140,14 @@ style bar {
     align: center
     gap: 12px
     box-sizing: border-box
-    padding: 0 14px 0 2px
+    padding: 0 12px
+    background: var(solid)
+    border-bottom: 1px solid var(bd)
     color: var(text)
     font-family: var(font-ui)
     font-size: 16px
     letter-spacing: 0px
+    variant embedded { display: none }
 }
 
 style projectPill {
@@ -187,19 +158,18 @@ style projectPill {
     box-sizing: border-box
     height: 38px
     margin: 0
-    padding: 0 13px
-    radius: 12px
-    background: var(surf)
-    border: 1px solid var(bd)
-    shadow: inset 0 1px 0 var(hi)
-    backdrop-filter: blur(14px)
+    padding: 0 8px
+    radius: 6px
+    background: none
+    border: 1px solid transparent
     color: var(text)
     font-family: inherit
     font-size: 13px
     letter-spacing: inherit
     line-height: inherit
     cursor: pointer
-    :hover { border: 1px solid var(bd2) }
+    :hover { background: var(hover) }
+    :active { background: var(acc10) }
     :focus { outline: 2px solid var(acc) }
     variant open { border: 1px solid var(acc35) }
 }
@@ -231,7 +201,9 @@ style menu {
     gap: 2px
     width: 240px
     padding: 8px
-    radius: 16px
+    radius: 12px
+    max-height: 75vh
+    overflow: auto
     background: var(solid)
     border: 1px solid var(bd2)
     shadow: var(glass-shadow)
@@ -328,7 +300,11 @@ style mutedText {
 style title {
     flex: 1
     min-width: 0
-    text-align: center
+    text-align: left
+    padding-left: 16px
+    border-left: 1px solid var(bd2)
+    line-height: 1.5
+    font-weight: 400
     overflow: hidden
     text-overflow: ellipsis
     margin: 0
@@ -337,11 +313,45 @@ style title {
 }
 
 style titleMode {
-    font-weight: 650
+    font-weight: 600
 }
 
 style titlePage {
     color: var(muted)
+}
+
+style pathSeparator {
+    margin: 0 8px
+    color: var(muted)
+}
+
+style panelTools {
+    display: flex
+    align: center
+    gap: 4px
+    padding-right: 8px
+    border-right: 1px solid var(bd)
+}
+
+style panelToggle {
+    display: inline-flex
+    align: center
+    justify: center
+    box-sizing: border-box
+    width: 38px
+    height: 38px
+    border: 0
+    radius: 6px
+    background: transparent
+    color: var(muted)
+    cursor: pointer
+    [aria-pressed=true] {
+        color: var(acc)
+        background: var(acc10)
+    }
+    :hover { color: var(text); background: var(hover) }
+    :active { background: var(acc11) }
+    :focus { outline: 2px solid var(acc) }
 }
 
 style search {
@@ -354,12 +364,10 @@ style search {
     variant compact { width: 38px; padding: 0; justify: center }
     height: 38px
     margin: 0
-    padding: 0 13px
-    radius: 12px
+    padding: 0 12px
+    radius: 8px
     border: 1px solid var(bd)
-    background: var(surf)
-    shadow: inset 0 1px 0 var(hi)
-    backdrop-filter: blur(14px)
+    background: var(page)
     color: var(muted)
     font-family: inherit
     font-size: 13px
@@ -368,6 +376,7 @@ style search {
     text-align: left
     cursor: pointer
     :hover { border: 1px solid var(bd2) }
+    :active { background: var(acc10) }
     :focus { outline: 2px solid var(acc) }
 }
 
@@ -526,8 +535,8 @@ style btn {
     height: 38px
     padding: 0 16px
     border: 0
-    radius: 12px
-    gap: 7px
+    radius: 8px
+    gap: 8px
     font-family: var(font-ui)
     font-size: 13.5px
     font-weight: 600
@@ -833,7 +842,7 @@ style icon {
     flex: none
 }
 
-// ---- Les panneaux de verre. ----
+// Docked panels share an edge with the document. Float only in a narrow window.
 
 style glass {
     position: fixed
@@ -841,11 +850,11 @@ style glass {
     display: flex
     direction: column
     background: var(solid)
-    border: 1px solid var(bd)
-    radius: 12px
     variant floating {
         z-index: 3
         shadow: var(shadow)
+        border: 1px solid var(bd2)
+        radius: 12px
     }
     color: var(text)
     font-family: var(font-ui)
@@ -857,7 +866,8 @@ style glass {
 style side extends glass {
     top: 60px
     left: 84px
-    bottom: 12px
+    bottom: 0
+    border-right: 1px solid var(bd)
     width: 256px
     box-sizing: border-box
     padding: 14px 10px 12px
@@ -869,9 +879,9 @@ style side extends glass {
 style stage {
     position: fixed
     top: 60px
-    left: 352px
-    right: 364px
-    bottom: 12px
+    left: 340px
+    right: 340px
+    bottom: 0
     z-index: 2
     variant enter { animation: modeIn 200ms ease-out both }
     variant alt { }
@@ -880,7 +890,7 @@ style stage {
     display: flex
     align: center
     justify: center
-    padding: 24px
+    padding: 8px
     color: var(text)
     font-family: var(font-ui)
     font-size: 14px
@@ -894,18 +904,25 @@ style stage {
     // Pas de colonne de gauche : le centre part du rail.
     variant wide { left: 84px }
     // Pas de colonne de droite : le centre va jusqu'au bord.
-    variant full { right: 12px }
+    variant full { right: 0 }
     // Le tiroir de 380 px à droite.
-    variant drawer { right: 404px }
+    variant drawer { right: 380px }
+    variant embedded {
+        top: 0
+        right: 0
+        bottom: 0
+        animation: none
+    }
 }
 
 style inspector extends glass {
     top: 60px
-    right: 12px
-    bottom: 12px
+    right: 0
+    bottom: 0
+    border-left: 1px solid var(bd)
     width: 340px
     box-sizing: border-box
-    padding: 18px 16px
+    padding: 12px 16px
     gap: 14px
     variant flush {
         padding: 0
@@ -1036,17 +1053,43 @@ style cabBar {
     gap: 8px
     wrap: wrap
     flex: none
-    margin: 0 0 12px
-    padding: 8px 10px
-    border: 1px solid var(bd)
-    radius: 18px
-    background: var(surf)
-    animation: cabBarIn 200ms ease-out both
-    @reduced-motion { animation: none }
+    margin: 0 0 8px
+    padding: 0 4px
+    border-bottom: 1px solid var(bd)
+}
+
+style viewTabs {
+    display: flex
+    flex: none
+    align: center
+    gap: 4px
+}
+
+style viewTab {
+    display: inline-flex
+    align: center
+    justify: center
+    margin: 0
+    box-sizing: border-box
+    height: 38px
+    padding: 0 10px
+    font: 600 13px 1.5 var(font-ui)
+    border: 0
+    border-bottom: 2px solid transparent
+    background: transparent
+    color: var(muted)
+    cursor: pointer
+    [aria-pressed=true] {
+        color: var(text)
+        border-bottom: 2px solid var(acc)
+    }
+    :hover { color: var(text); background: var(hover) }
+    :active { background: var(acc10) }
+    :focus { outline: 2px solid var(acc) }
 }
 
 style cabBarSay {
-    font-size: 14px
+    font-size: 13px
     color: var(muted)
 }
 
@@ -1056,11 +1099,6 @@ style cabVue {
     display: flex
     direction: column
     position: relative
-}
-
-@keyframes cabBarIn {
-    from { opacity: 0; transform: translateY(-6px) }
-    to { opacity: 1; transform: none }
 }
 
 // ---- Le mode Câblage : quatre couloirs, des cartes, les fils derrière. ----
@@ -1615,12 +1653,11 @@ style grain {
 
 style railStripe {
     position: absolute
-    bottom: -1px
-    left: 50%
-    transform: translateX(-50%)
-    width: 22px
-    height: 0
-    border-top: var(stripe-size) dotted var(acc)
+    top: 8px
+    bottom: 8px
+    left: 0
+    width: 2px
+    background: var(acc)
 }
 
 style barEnd {

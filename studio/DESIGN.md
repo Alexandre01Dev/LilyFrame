@@ -220,3 +220,14 @@ Don't (anti-AI-slop ban list, after https://github.com/Laith0003/ux-skill/wiki/A
 - Don't wrap everything in a card, or put a divider between every element.
 - Don't ship default library styling for charts, toasts, modals or spinners.
 - Don't imply that a local check has scanned the project or saved its sources.
+
+## Paired project workspace
+
+When a trusted project is connected, let Kassina own the Spec area. Keep one Studio rail
+and a horizontal row of Kassina tools. Preserve selection when changing modes. The preview
+project must never replace a connected project in this area. Show loading, failure and retry
+in the same slot. Without a local connection, identify the scope of the text checker.
+
+At 1194 × 614 keep all mode switches reachable. Give Code its file list and editor width.
+Keep Tests actions beside their result and give the server connector a visible state.
+The compact inspector must have a keyboard-accessible toggle.
