@@ -2813,6 +2813,12 @@ export fun text(key: String): String {
     if (key == "tests.passed") {
         return testsPassed();
     }
+    if (key == "tests.passedOne") {
+        return testsPassedOne();
+    }
+    if (key == "tests.failedOne") {
+        return testsFailedOne();
+    }
     if (key == "tests.failed") {
         return testsFailed();
     }
@@ -2860,6 +2866,36 @@ export fun text(key: String): String {
     }
     if (key == "tests.kassinaOff") {
         return testsKassinaOff();
+    }
+    if (key == "tests.review") {
+        return testsReview();
+    }
+    if (key == "tests.closeRequest") {
+        return testsCloseRequest();
+    }
+    if (key == "tests.sendRequest") {
+        return testsSendRequest();
+    }
+    if (key == "tests.waiting") {
+        return testsWaiting();
+    }
+    if (key == "tests.proposalReady") {
+        return testsProposalReady();
+    }
+    if (key == "tests.proposalError") {
+        return testsProposalError();
+    }
+    if (key == "tests.proposalBusy") {
+        return testsProposalBusy();
+    }
+    if (key == "tests.proposalOffline") {
+        return testsProposalOffline();
+    }
+    if (key == "tests.proposalTimeout") {
+        return testsProposalTimeout();
+    }
+    if (key == "tests.proposalSettings") {
+        return testsProposalSettings();
     }
     if (key == "tests.families") {
         return testsFamilies();
@@ -11699,6 +11735,24 @@ export fun testsPassed(): String {
     return "réussis";
 }
 
+/// tests.passedOne
+export fun testsPassedOne(): String {
+    String current = locale();
+    if (current == "en") {
+        return "passed";
+    }
+    return "réussi";
+}
+
+/// tests.failedOne
+export fun testsFailedOne(): String {
+    String current = locale();
+    if (current == "en") {
+        return "failed";
+    }
+    return "échec";
+}
+
 /// tests.failed
 export fun testsFailed(): String {
     String current = locale();
@@ -11820,27 +11874,117 @@ export fun testsExplain(): String {
 export fun testsNotWired(): String {
     String current = locale();
     if (current == "en") {
-        return "not wired";
+        return "offline";
     }
-    return "non branché";
+    return "hors ligne";
 }
 
 /// tests.kassinaOffTitle
 export fun testsKassinaOffTitle(): String {
     String current = locale();
     if (current == "en") {
-        return "Kassina is not wired into the Studio yet";
+        return "Kassina is disconnected";
     }
-    return "Kassina n'est pas encore branché dans le Studio";
+    return "Kassina n’est pas connecté";
 }
 
 /// tests.kassinaOff
 export fun testsKassinaOff(): String {
     String current = locale();
     if (current == "en") {
-        return "Fix and Explain will go through a Kassina proposal (proposal-ready) to approve before anything is written. Today the Studio only holds a placeholder for Kassina: nothing is proposed, nothing is written.";
+        return "Open Studio from the Kassina server to request a proposal. No files have changed.";
     }
-    return "Corriger et Expliquer passeront par une proposition de Kassina (proposal-ready) à valider avant toute écriture. Le Studio n'embarque aujourd'hui qu'une attente de Kassina : rien n'est proposé, rien n'est écrit.";
+    return "Ouvrez Studio depuis le serveur de Kassina pour demander une proposition. Aucun fichier n’a changé.";
+}
+
+/// tests.review
+export fun testsReview(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Review the test details before sending them to the model configured in Kassina. Remove confidential information. You can decide which changes to apply in Kassina.";
+    }
+    return "Relisez les données du test avant de les envoyer au modèle configuré dans Kassina. Retirez les informations confidentielles. Vous déciderez ensuite dans Kassina des changements à appliquer.";
+}
+
+/// tests.closeRequest
+export fun testsCloseRequest(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Close";
+    }
+    return "Fermer";
+}
+
+/// tests.sendRequest
+export fun testsSendRequest(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Send to Kassina";
+    }
+    return "Envoyer à Kassina";
+}
+
+/// tests.waiting
+export fun testsWaiting(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina is preparing a proposal…";
+    }
+    return "Kassina prépare une proposition…";
+}
+
+/// tests.proposalReady
+export fun testsProposalReady(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Review in Kassina · Proposal";
+    }
+    return "Proposition à examiner dans Kassina";
+}
+
+/// tests.proposalError
+export fun testsProposalError(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina could not prepare a proposal. Check the connection and try again.";
+    }
+    return "Kassina n’a pas pu préparer la proposition. Vérifiez la connexion et réessayez.";
+}
+
+/// tests.proposalBusy
+export fun testsProposalBusy(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina is already handling a request. Wait for it to finish and try again.";
+    }
+    return "Une demande est déjà en cours dans Kassina. Attendez sa fin avant de réessayer.";
+}
+
+/// tests.proposalOffline
+export fun testsProposalOffline(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No model is connected. Choose a model in Kassina settings.";
+    }
+    return "Aucun modèle connecté. Choisissez un modèle dans les réglages de Kassina.";
+}
+
+/// tests.proposalTimeout
+export fun testsProposalTimeout(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina did not respond. Check its activity before sending the request again.";
+    }
+    return "Kassina n’a pas répondu. Vérifiez son activité avant de renvoyer la demande.";
+}
+
+/// tests.proposalSettings
+export fun testsProposalSettings(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Choose a model";
+    }
+    return "Choisir un modèle";
 }
 
 /// tests.families

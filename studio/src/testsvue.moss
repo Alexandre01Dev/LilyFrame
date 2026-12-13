@@ -1,8 +1,4 @@
-// L'écran Tests : la barre (Tout tester, comptes, À chaque sauvegarde, plateformes, Enregistrer), le bandeau des
-// échecs, puis trois colonnes : les familles, la liste par fichier, le détail (Étapes, Captures, Code, Journal).
-// Texte de 13 px au moins, cibles de 24 px au moins (44 pour les lignes), tout entre au ressort et s'arrête sous
-// « moins de mouvement ».
-
+// The Tests workspace uses the shell easing and respects reduced motion.
 @keyframes tIn {
     from {
         opacity: 0
@@ -75,7 +71,7 @@ style go {
     white-space: nowrap
     background: var(acc)
     color: var(on-acc)
-    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 150ms ease
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease
     :hover { transform: translateY(-1px) }
     :active { transform: scale(0.96) }
     @reduced-motion { transition: none }
@@ -138,7 +134,7 @@ style bouton {
     height: 16px
     radius: 50%
     background: var(solid)
-    transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1)
     @reduced-motion { transition: none }
     variant actif { transform: translateX(16px) }
 }
@@ -205,7 +201,7 @@ style bandeau {
     radius: 18px
     background: var(acc11)
     border: 1px solid var(acc35)
-    animation: tIn 380ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    animation: tIn 380ms cubic-bezier(0.22, 1, 0.36, 1)
     @reduced-motion { animation: none }
     variant info {
         background: var(surf)
@@ -274,6 +270,43 @@ style kassina {
     }
 }
 
+style proposal {
+    width: min(94vw, 680px)
+    max-height: 92vh
+    padding: 18px
+    radius: 14px
+    border: 1px solid var(bd)
+    background: var(solid)
+    color: var(text)
+    font: inherit
+    font-size: 15px
+    line-height: 1.5
+    overflow: auto
+    variant expanded { width: min(96vw, 1380px) }
+}
+
+style preview {
+    display: block
+    width: 100%
+    height: 24vh
+    margin: 14px 0
+    padding: 12px
+    radius: 8px
+    border: 1px solid var(bd)
+    background: var(sunk)
+    color: var(text)
+    font: inherit
+    :focus { border-color: var(acc) }
+}
+
+style proposalFrame {
+    width: 100%
+    height: 78vh
+    min-height: 700px
+    border: 0
+    margin-top: 12px
+}
+
 style nonBranche {
     padding: 2px 7px
     radius: 7px
@@ -293,7 +326,7 @@ style kassinaNote {
     background: var(warn-s)
     color: var(text)
     font-size: 13.5px
-    animation: tIn 300ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    animation: tIn 300ms cubic-bezier(0.22, 1, 0.36, 1)
     @reduced-motion { animation: none }
 }
 
@@ -349,7 +382,7 @@ style famille {
     font: inherit
     text-align: left
     cursor: pointer
-    transition: background 160ms ease, border-color 160ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    transition: background 160ms ease, border-color 160ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1)
     :hover { background: var(hover) }
     :active { transform: scale(0.985) }
     @reduced-motion { transition: none }
@@ -393,7 +426,7 @@ style jaugeOk {
     height: 100%
     radius: 2px
     background: var(ok)
-    transition: width 500ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    transition: width 500ms cubic-bezier(0.22, 1, 0.36, 1)
     @reduced-motion { transition: none }
     variant ko { background: var(warn) }
 }
@@ -507,7 +540,7 @@ style test {
     font-size: 14.5px
     text-align: left
     cursor: pointer
-    animation: tIn 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: tIn 320ms cubic-bezier(0.22, 1, 0.36, 1) both
     transition: background 140ms ease, border-color 140ms ease
     :hover { background: var(hover) }
     @reduced-motion { animation: none }
@@ -704,7 +737,7 @@ style etape {
     padding: 10px 12px
     radius: 12px
     background: var(text6)
-    animation: tIn 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: tIn 300ms cubic-bezier(0.22, 1, 0.36, 1) both
     @reduced-motion { animation: none }
     variant ok { }
     variant ko {
@@ -798,7 +831,7 @@ style ligneCode {
     variant ko { background: var(err-s) }
     variant neuf {
         background: var(acc11)
-        animation: tIn 260ms cubic-bezier(0.34, 1.56, 0.64, 1)
+        animation: tIn 260ms cubic-bezier(0.22, 1, 0.36, 1)
         @reduced-motion { animation: none }
     }
 }
@@ -859,7 +892,7 @@ style action {
     font-weight: 600
     cursor: pointer
     white-space: nowrap
-    transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1)
     :hover { border-color: var(bd2) }
     :active { transform: scale(0.97) }
     @reduced-motion { transition: none }

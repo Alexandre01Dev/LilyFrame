@@ -156,6 +156,15 @@ synchronous. Invalidate stale diagnostics on edit. Distinguish an empty or malfo
 a failed gate, advisory findings and an unavailable backend. Show a loading state only during a pending
 request. Separate the local spec results from Tadpole's code report, which requires pond.
 
+## Test proposals
+
+Keep the failure and its source visible until the user opens a proposal. Offer the individual actions
+beside the result and a grouped action in the failure summary. An opaque, keyboard-accessible dialog
+previews exactly what will be sent. Allow edits and dismissal before contacting the module. Preserve
+the active language and light or dark theme on first entry. The expanded dialog reserves space for
+Kassina's own review controls. Keep the close button outside the frame. An unavailable model links to
+Kassina settings. With no module, explain how to connect without suggesting a change was made.
+
 ## Do's and Don'ts
 
 Do:

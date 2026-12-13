@@ -24,7 +24,7 @@ import bibliotheque.{poserCote, montrerCote};
 import fichiers.{repondre};
 import design.{coteDesign, designCanvas, inspecteurDesign, entrerDesign};
 import serveur.{coteServeur, serveurCanvas, inspecteurServeur, entrerServeur, tiroirServeur, ongletServeur};
-import executer.{executerCanvas, entrerExecuter, reglerExecuter, plateformeExecuter, apercuExecuter, projetExecuter, quandOuvrirCode};
+import executer.{executerCanvas, entrerExecuter, reglerExecuter, plateformeExecuter, apercuExecuter, projetExecuter, quandOuvrirCode, lanceurConnecte};
 import testsvue.{testsCanvas, entrerTests};
 import themesvue.{themesCanvas, entrerThemes};
 import panneaux.{CoteCablage, CoteCode, FicheSelection, fichierOuvert, fichierCourant};
@@ -852,7 +852,7 @@ fun titre(): Node {
     return <p class={st.title} id="title">
         <span class={st.titleMode}>{t.text("mode." + current)}</span>
         {" "}
-        <span class={st.titlePage}>{if (current == "serveur") ongletServeur() else if (current == "executer") projetExecuter() + " · " + plateformeExecuter() else if (current == "tests") projetExecuter() + " · " + t.text("tests.allPlatforms") else if (current == "themes") projetExecuter() + " · " + t.text("themes.title") else t.text("page." + page())}</span>
+        <span class={st.titlePage}>{if (current == "serveur") ongletServeur() else if (current == "executer") plateformeExecuter() else if (current == "tests") t.text("tests.allPlatforms") else if (current == "themes") t.text("themes.title") else t.text("page." + page())}</span>
     </p>;
 }
 
@@ -879,9 +879,9 @@ fun choixMenu(valeur: String, choisi: Bool, quoi: String): Node {
 }
 
 /// Le menu de la pilule projet : les projets, puis les branches du projet ouvert.
-fun menuProjetOuvert(): List<Node> {
+fun menuProjetOuvert(live: Bool): List<Node> {
     List<Node> out = [];
-    if (!menuProjet()) {
+    if (live || !menuProjet()) {
         return out;
     }
     List<Node> items = [];
@@ -947,6 +947,11 @@ fun panelButton(left: Bool): Node {
     </button>;
 }
 
+fun runnerLive(): Bool {
+    String mode = modeActif();
+    return (mode == "tests" || mode == "executer" || mode == "themes") && lanceurConnecte() && projetExecuter() != "";
+}
+
 export fun Entete(): Node {
     return <div class={st.chrome}>
         <div class={st.fond} aria-hidden="true"></div>
@@ -956,16 +961,18 @@ export fun Entete(): Node {
             <span class={st.avatar} role="img" aria-label={t.railAccount()}>A</span>
         </nav>
         <div class={st.bar} style={normal()}>
-            <button type="button" class={st.projectPill(open: menuProjet())} id="project-pill" aria-label={t.topProjectMenu()}
+            {if (runnerLive()) <span class={st.runnerProject} id="runner-project" title={projetExecuter()}>
+                {iconeS("projet")}<span class={st.runnerName}>{projetExecuter()}</span>
+            </span> else <button type="button" class={st.projectPill(open: menuProjet())} id="project-pill" aria-label={t.topProjectMenu()}
                 aria-haspopup="menu" aria-expanded={if (menuProjet()) "true" else "false"}
                 onClick={fun(e: Event) { setMenuProjet(!menuProjet()); }}>
                 {iconeS("projet")}
                 {if (layout() < 3) <span class={st.projectName}>{projet()}</span>}
                 {if (layout() < 2) <span class={st.branch}>{iconeS("branche")}{branche()}</span>}
                 <span class={st.chevron(open: menuProjet())}>{iconeS("chevron")}</span>
-            </button>
-            {menuProjetOuvert()}
-            {if (layout() < 3) <span class={st.mutedText}>{t.text("top.demo")}</span>}
+            </button>}
+            {menuProjetOuvert(runnerLive())}
+            {if (!runnerLive() && layout() < 3) <span class={st.mutedText}>{t.text("top.demo")}</span>}
             {if (pairedPanels()) panelButton(true)}
             {if (pairedPanels()) panelButton(false)}
             {if (layout() < 3) titre()}

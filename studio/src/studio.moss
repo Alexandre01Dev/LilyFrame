@@ -286,6 +286,24 @@ style menuMono {
     font-size: 12px
 }
 
+style runnerProject {
+    display: inline-flex
+    align: center
+    gap: 8px
+    max-width: 24vw
+    min-width: 0
+    color: var(text)
+    font-size: 14px
+    font-weight: 600
+}
+
+style runnerName {
+    min-width: 0
+    overflow: hidden
+    white-space: nowrap
+    text-overflow: ellipsis
+}
+
 style projectName {
     font-weight: 600
     white-space: nowrap

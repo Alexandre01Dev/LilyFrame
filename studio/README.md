@@ -5,6 +5,36 @@ LilyFrame Studio, the visual builder for LilyFrame documents, lives in this fold
 workspace that never changes page, whose modes come from the modules it carries, written on
 [lily.app](../packages/lily.app) exactly as [examples/LilyAppDemo](../examples/LilyAppDemo) is.
 
+## Reviewing failing tests with Kassina on Windows
+
+Run Node 22 or later with two trusted, prebuilt web sites and a local project containing both
+`project.pad` and `spec/`. The Studio site contains `src/studio.html`, the Kassina site contains
+`embed.html`. Use a Kassina version with R171. From the repository root run
+
+```powershell
+node studio/tools/with-kassina.mjs $Project $StudioSite $KassinaSite $KassinaCore $Frog
+```
+
+The launcher copies just the web builds to a fresh temporary directory. It starts lily-run on
+127.0.0.1 port 8770 and Kassina on 127.0.0.1 port 8766. Open the private link printed in the
+terminal. It holds a local session token in its fragment. Keep it private. After a reload, open
+that link again to reconnect. Ctrl+C stops both services. The temporary builds remain on disk.
+The standalone Studio site still works without Kassina.
+
+Run the tests and choose **Explain** or **Fix with Kassina** on a failure. The banner groups failures
+in a single request. Edit the preview to remove sensitive details before sending it to the configured
+model. Only the displayed text goes into the request, capped at 8,000 characters. Kassina can consult
+the project's specification using its own provider. Review the proposal inside Kassina before accepting
+or rejecting it. Studio never issues a validation command. A proposal concerns specification changes,
+not an automatic patch to the failing program.
+
+For browser integration tests set `STUDIO_SITE`, `KASSINA_SITE`, `KASSINA_CORE`, `KASSINA_FIXTURE`
+(Kassina's tests/fixtures/mini directory), and `NODE_PATH` for playwright-core. Run
+`node --test studio/tools/test-proposals.test.mjs`. Set `STUDIO_TEST_FROG` to the Frog executable
+to exercise the real launcher with an intentionally failing test in an isolated copy. Leave it unset
+to exercise both requests, grouping, editing, disconnected mode and an unavailable provider. Both
+variants use the real Kassina core and an isolated local model fixture.
+
 ## Ce qui existe
 
 - `app.flet` (`use lily.app;`) : l'app **Studio**, rôles `proprietaire` et `membre`, thème `#c3e46a` (le citron vert de Kassina ; lily l'accepte, en clair il descend
