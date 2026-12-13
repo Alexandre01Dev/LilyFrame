@@ -452,7 +452,11 @@ impl View {
                     self.doc.set_background(p, rgba);
                     // Preserve native press cleanup, but never flip a DOM checkbox a second time.
                     if Some(p) == over && !(dom_release && self.toggle_of(p).is_some()) {
-                        self.activate(p);
+                        if let Some(player) = self.audio_player(p) {
+                            player.audio_click(e.x, e.y);
+                        } else {
+                            self.activate(p);
+                        }
                     }
                 }
             }
@@ -1039,6 +1043,7 @@ impl View {
                 if e.button == 0
                     && !over.is_some_and(|o| {
                         self.page.nodes[o].is_clickable()
+                            || self.page.nodes[o].audio_controls()
                             || matches!(
                                 self.page.nodes[o].control,
                                 Control::Checkbox | Control::Radio | Control::Select | Control::ListBox | Control::ListOption
@@ -1574,6 +1579,14 @@ impl View {
             return;
         }
         if self.list_box_key(key) {
+            return;
+        }
+        if mods & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0
+            && let Some(n) = self.doc.focused().0
+            && let Some(player) = self.audio_player(n)
+            && player.audio_key(key, action == PRESS)
+        {
+            self.swallow_text = true;
             return;
         }
         let shift = mods & MOD_SHIFT != 0;

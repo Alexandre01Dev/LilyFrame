@@ -250,8 +250,12 @@ impl Compilation {
         self.natural = None;
         // An editable field: a box of its own around the text it shows (its value, or its placeholder).
         let field = if inside { None } else { self.field_of(element, &mut style, &c, parent) };
-        // A video: played by the platform's player, its pictures and controls drawn by the host.
-        let media = if !inside && tag == "video" { Some(self.video_of(element, &mut style)) } else { None };
+        // Audio and video share the same local-only media resolver.
+        let media = if !inside && matches!(tag.as_str(), "video" | "audio") {
+            Some(self.media_of(element, &mut style))
+        } else {
+            None
+        };
         // An iframe: a page of its own in its content box, shown by the host (FrogLight does not show it yet).
         // One not rendered (display: none, or under an element that is not) keeps its record, no box: a browser loads and
         // runs its page all the same (the host does, undrawn: a frame that only does work).
@@ -483,11 +487,22 @@ impl Compilation {
         }
         // A list box: its options in rows (a group's label in bold, its options 20 px in).
         if !inside && tag == "select" && is_list_box(&self.dom, element) && !own.contains("<select>") {
-            let row = self.list_box_row(&c);
             let mut text = c.clone();
             text.white_space = "pre".into();
             text.selectable = false;
-            self.list_rows(element, node, row, &text, elements);
+            let (width, height) = self.list_rows(element, node, &text, elements);
+            let row = if height > 0.0 { height } else { self.list_line_height(&text) + 1.0 };
+            let style = &mut self.tree[node].style;
+            let border_box = style.box_sizing == UiBoxSizing::BorderBox;
+            if style.width.unit == UiLengthUnit::Auto {
+                let edges = points(style.padding.left) + points(style.padding.right) + style.border.left + style.border.right;
+                let gutter = if lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
+                style.width = UiLength::Points(width + gutter + if border_box { edges } else { 0.0 });
+            }
+            if style.height.unit == UiLengthUnit::Auto {
+                let edges = points(style.padding.top) + points(style.padding.bottom) + style.border.top + style.border.bottom;
+                style.height = UiLength::Points(list_box_rows(&self.dom, element) as f64 * row + if border_box { edges } else { 0.0 });
+            }
             return Err(Opened::Done(node));
         }
         // A drop-down list: its chosen option's text on one line; its options are elements without a box.
@@ -548,6 +563,10 @@ impl Compilation {
     /// A drop-down list's box: its chosen option's text on one line; its options are elements without a box.
     fn drop_down_text(&mut self, element: ElementId, node: NodeId, c: &Computed, options: Option<&[String]>, selected: i32, elements: &mut Vec<CompiledElement>) {
         let mut text = c.clone();
+        if c.appearance != "none" {
+            text.line_height_kind = LineHeightKind::Normal;
+            text.line_height = 0.0;
+        }
         text.white_space = "pre".into();
         text.selectable = false;
         let shown = match options {
@@ -555,6 +574,12 @@ impl Compilation {
             _ => String::new(),
         };
         let leaf = self.text_leaf(if shown.is_empty() { " " } else { &shown }, &text);
+        if text.line_height_kind == LineHeightKind::Normal
+            && let Some(face) = self.tree[leaf].text_style.face.as_deref()
+            && let Some(height) = crate::site::caption_height(face, text.font_size)
+        {
+            self.tree[leaf].style.height = UiLength::Points(height);
+        }
         self.tree.add(node, &[leaf]);
         for option in descendants(&self.dom, element) {
             let mut n = Node::new(UiStyle { display: UiDisplay::None, ..UiStyle::initial() });
@@ -576,47 +601,28 @@ impl Compilation {
         let mut shown = c.clone();
         shown.white_space = "pre".into();
         shown.selectable = false;
-        let px = UiLength::Points;
-        let mut face = Node::new(UiStyle {
-            display: UiDisplay::InlineFlex,
-            justify_content: UiJustifyContent::Center,
-            align_items: UiAlign::Center,
-            shrink: 0.0,
-            box_sizing: UiBoxSizing::BorderBox,
-            padding: UiEdgeLengths::new(px(6.0), px(1.0), px(6.0), px(1.0)),
-            border: UiEdges::new(2.0, 2.0, 2.0, 2.0),
-            border_rgba: 0x0000_00FF,
-            rgba: 0xF0F0_F0FF,
-            margin: UiEdgeLengths::new(px(0.0), px(0.0), px(4.0), px(0.0)),
-            ..UiStyle::initial()
-        });
-        face.name = Some("::file-selector-button".into());
-        face.control = Control::Button;
-        let mut label = shown.clone();
+        // Keep the UA declarations in the same cascade as the author's pseudo-element
+        // rules so setting just a colour doesn't reset the native font or padding.
         let declarations: Vec<_> = self.pseudo_of.get(&element).into_iter().flatten()
             .filter(|(name, _)| matches!(name.as_str(), "file-selector-button" | "-webkit-file-upload-button"))
             .map(|(_, item)| item.declaration.clone()).collect();
-        if !declarations.is_empty() {
-            let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
-            let mut button = Computed::inherit(c);
-            button.line_height_kind = LineHeightKind::Normal;
-            button.line_height = 0.0;
-            let rules = super::compute::expand(declarations, &mut sink, &mut self.warnings);
-            self.apply_declarations(&mut button, c, &rules, &mut sink, &mut not_drawn, false);
-            let mut style = self.finish(&mut button, c, false, "::file-selector-button", &mut sink, self.options.best_effort);
-            let backdrop = self.backdrop(&button, &mut not_drawn);
-            self.finish_paint(&mut style, &button, &mut not_drawn, backdrop.is_some());
+        let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
+        let mut label = Computed::inherit(c);
+        let rules = super::compute::expand(declarations, &mut sink, &mut self.warnings);
+        self.apply_declarations(&mut label, c, &rules, &mut sink, &mut not_drawn, false);
+        let mut style = self.finish(&mut label, c, false, "::file-selector-button", &mut sink, self.options.best_effort);
+        let backdrop = self.backdrop(&label, &mut not_drawn);
+        self.finish_paint(&mut style, &label, &mut not_drawn, backdrop.is_some());
+        if style.display != UiDisplay::None {
             style.display = UiDisplay::InlineFlex;
             style.justify_content = UiJustifyContent::Center;
             style.align_items = UiAlign::Center;
             style.shrink = 0.0;
-            style.margin.right = px(4.0);
-            face.style = style.into();
-            face.background = backdrop.map(Box::new);
-            face.shadows = shadows_of(&button);
-            face.control = Control::None;
-            label = button;
         }
+        let mut face = Node::new(style);
+        face.name = Some("::file-selector-button".into());
+        face.background = backdrop.map(Box::new);
+        face.shadows = shadows_of(&label);
         face.strut = Some(Box::new(self.strut_of(&label)));
         face.cursor = label.cursor.clone().unwrap_or_default();
         let face = self.tree.add_node(face);
@@ -1076,6 +1082,9 @@ impl Compilation {
         node.disabled = selector::disabled(&self.dom, element);
         if !inside {
             node.gauge = gauge_of(&self.dom, element).map(Box::new);
+            if tag == "audio" {
+                node.control_dark = self.used_dark(c);
+            }
             if !node.page_look && matches!(node.control, Control::Checkbox | Control::Radio | Control::Progress | Control::Range | Control::Meter) {
                 node.mixed = node.control == Control::Checkbox && e.indeterminate;
                 node.control_accent = c.accent_color.map(|colour| colour.unwrap_or(c.color));
@@ -1335,7 +1344,6 @@ impl Compilation {
         out
     }
 
-    /// A `<video>`: its source, its poster, its attributes; sized as Chromium sizes one before its metadata.
     /// An `<iframe>`'s page and how it is shown (the C# `IframeOf`; its box is sized where it is built).
     fn iframe_of(&self, element: ElementId) -> crate::node::Iframe {
         let e = &self.dom[element];
@@ -1394,7 +1402,7 @@ impl Compilation {
             .and_then(|(s, _)| s)
     }
 
-    fn video_of(&mut self, element: ElementId, s: &mut UiStyle) -> Media {
+    fn media_of(&mut self, element: ElementId, s: &mut UiStyle) -> Media {
         let e = &self.dom[element];
         let mut src = e.attr("src").map(|v| v.trim().to_string());
         if src.as_deref().is_none_or(str::is_empty) {
@@ -1407,6 +1415,33 @@ impl Compilation {
             (Some(s), Some((root, directory))) if !s.is_empty() => crate::site::resolve(root, directory, s),
             _ => None,
         };
+        let mut controls_list = distinct_words(&e.attr("controlslist").unwrap_or("").lower_invariant());
+        if s.rgba & 0xFF == 0 {
+            s.rgba = FILL_MARKER;
+        }
+        if e.tag == "audio" {
+            // Audio controls have independent intrinsic dimensions. A decoder's
+            // video frame size, width/height attributes and posters don't apply.
+            if s.width.unit == UiLengthUnit::Auto {
+                s.width = UiLength::Points(300.0);
+            }
+            if s.height.unit == UiLengthUnit::Auto {
+                s.height = UiLength::Points(54.0);
+            }
+            if !controls_list.iter().any(|token| token == "nofullscreen") {
+                controls_list.push("nofullscreen".into());
+            }
+            return Media {
+                address,
+                controls: e.has_attr("controls"),
+                autoplay: e.has_attr("autoplay"),
+                looping: e.has_attr("loop"),
+                muted: e.has_attr("muted"),
+                controls_list,
+                no_picture_in_picture: true,
+                ..Media::default()
+            };
+        }
         let resolve = self.options.resolve_image.clone();
         let poster_source = e.attr("poster").map(|v| v.trim().to_string());
         let poster = match &poster_source {
@@ -1428,10 +1463,6 @@ impl Compilation {
         } else if auto_width || auto_height {
             s.aspect_ratio = 2.0;
         }
-        if s.rgba & 0xFF == 0 {
-            s.rgba = FILL_MARKER;
-        }
-        let controls_list = distinct_words(&e.attr("controlslist").unwrap_or("").lower_invariant());
         Media {
             address,
             controls: e.has_attr("controls"),
@@ -1522,9 +1553,6 @@ pub fn input_type(dom: &crate::html::Dom, element: ElementId) -> Option<String> 
     (dom[element].tag == "input").then(|| dom[element].attr("type").unwrap_or("").trim().lower_invariant())
 }
 
-/// Chromium's list box: the scrollbar's width it always keeps.
-pub const LIST_BOX_SCROLLBAR: f64 = 15.0;
-
 /// A select shown as a list box: multiple, or a size over one.
 pub fn is_list_box(dom: &crate::html::Dom, select: ElementId) -> bool {
     let e = &dom[select];
@@ -1581,10 +1609,10 @@ pub fn gauge_of(dom: &crate::html::Dom, element: ElementId) -> Option<crate::nod
 }
 
 impl Compilation {
-    /// A list box's row: its font's normal line height and 2 px, as Edge 158 lays one out.
-    pub(crate) fn list_box_row(&self, c: &Computed) -> f64 {
+    /// A list item's line box uses its own font, independent of the select's line-height.
+    fn list_line_height(&self, c: &Computed) -> f64 {
         let face = self.face_of(c);
-        self.options.font_metrics.as_ref().and_then(|m| m(&face, c.font_size)).map_or((c.font_size * 1.15).round_ties_even(), |m| m.1) + 2.0
+        self.options.font_metrics.as_ref().and_then(|m| m(&face, c.font_size)).map_or((c.font_size * 1.15).round_ties_even(), |m| m.1)
     }
 
     /// The natural size of the image an object shows (its data's file); None for none or another kind of data.
@@ -1615,46 +1643,73 @@ impl Compilation {
         self.tree.add(b, &[label]);
     }
 
-    /// Use the inactive selection colours of the current scheme for a list box.
-    fn option_row_text(&mut self, item: ElementId, b: NodeId, selected: bool, text: &Computed) {
-        let mut look = text.clone();
-        if selected {
-            let dark = self.used_dark(text);
-            self.tree[b].style.rgba = if dark { 0x545454FF } else { 0xCECECEFF };
-            look.color = if dark { 0xFFFFFFFF } else { 0x000000FF };
-        }
-        let shown = crate::values::collapse(&self.dom[item].attr("label").map(str::to_string).unwrap_or_else(|| text_content(&self.dom, item)));
-        let leaf = self.text_leaf(if shown.is_empty() { " " } else { &shown }, &look);
-        self.tree.add(b, &[leaf]);
-    }
-
-    /// A list box's options and groups under `parent_node`, a row each (a group's label in bold).
-    fn list_rows(&mut self, parent_element: ElementId, parent_node: NodeId, row: f64, text: &Computed, elements: &mut Vec<CompiledElement>) {
-        let items: Vec<ElementId> = self.dom.elements(parent_element).filter(|&e| matches!(self.dom[e].tag.as_str(), "option" | "optgroup")).collect();
-        let grouped = self.dom[parent_element].tag == "optgroup";
-        let parent_disabled = self.dom[parent_element].has_attr("disabled");
+    /// Build the visible list rows with their own cascade. Return the widest label
+    /// and tallest row for a list box with an intrinsic width or height.
+    fn list_rows(&mut self, parent: ElementId, parent_node: NodeId, text: &Computed, elements: &mut Vec<CompiledElement>) -> (f64, f64) {
+        let items: Vec<_> = self.dom.elements(parent).filter(|&e| matches!(self.dom[e].tag.as_str(), "option" | "optgroup")).collect();
+        let mut widest = 0.0_f64;
+        let mut tallest = 0.0_f64;
         for item in items {
-            let group = self.dom[item].tag == "optgroup";
-            let mut n = Node::new(list_row_style(group, grouped, row));
-            {
-                let e = &self.dom[item];
-                n.name = Some(e.id().unwrap_or(&e.tag).to_string());
-                n.tag = Some(e.tag.clone());
-                n.control = if group { Control::None } else { Control::ListOption };
-                n.checked = !group && e.has_attr("selected");
-                n.disabled = e.has_attr("disabled") || parent_disabled;
+            let tag = self.dom[item].tag.clone();
+            let group = tag == "optgroup";
+            let (mut unsupported, mut paint) = (HashSet::new(), HashSet::new());
+            let mut row = self.compute(item, text, &mut unsupported, &mut paint);
+            row.white_space = "pre".into();
+            row.selectable = false;
+            row.line_height_kind = LineHeightKind::Normal;
+            row.line_height = 0.0;
+            let mut style = self.finish(&mut row, text, false, &tag, &mut unsupported, self.options.best_effort);
+            let backdrop = self.backdrop(&row, &mut paint);
+            self.finish_paint(&mut style, &row, &mut paint, backdrop.is_some());
+            let normal = self.list_line_height(&row);
+            let edges = points(style.padding.top) + points(style.padding.bottom) + style.border.top + style.border.bottom;
+            let inside = style.box_sizing == UiBoxSizing::BorderBox;
+            if !group && style.height.unit == UiLengthUnit::Auto {
+                style.height = UiLength::Points(normal + if inside { edges } else { 0.0 });
             }
-            let selected = !group && self.dom[item].has_attr("selected");
+            let shown = crate::values::collapse(&self.dom[item].attr("label").map(str::to_string)
+                .unwrap_or_else(|| if group { String::new() } else { text_content(&self.dom, item) }));
+            if style.display != UiDisplay::None {
+                let face = self.face_of(&row);
+                let width = self.options.text_width.as_ref()
+                    .and_then(|tw| tw(&face, row.font_size, &shown)).unwrap_or(0.0);
+                let inset = points(style.padding.left) + points(style.padding.right) + style.border.left + style.border.right;
+                widest = widest.max(width + inset + if group { 4.0 } else { 0.0 });
+                let height = points(style.height).max(points(style.min_height));
+                tallest = tallest.max(if group { normal + 1.0 } else if inside { height } else { height + edges });
+            }
+            style.shrink = 0.0;
+            let mut n = Node::new(style);
+            let e = &self.dom[item];
+            n.name = Some(e.id().unwrap_or(&tag).to_string());
+            n.tag = Some(tag.clone());
+            n.control = if group { Control::None } else { Control::ListOption };
+            n.checked = !group && e.has_attr("selected");
+            n.disabled = e.has_attr("disabled") || self.tree[parent_node].disabled;
+            n.background = backdrop.map(Box::new);
+            n.shadows = shadows_of(&row);
             let b = self.tree.add_node(n);
             self.tree.add(parent_node, &[b]);
-            elements.push(CompiledElement { tag: self.dom[item].tag.clone(), node: b, unsupported: Vec::new(), not_drawn: Vec::new() });
+            self.unsupported.extend(unsupported.iter().cloned());
+            self.not_drawn.extend(paint.iter().cloned());
+            let mut unsupported = Vec::from_iter(unsupported);
+            let mut not_drawn = Vec::from_iter(paint);
+            unsupported.sort();
+            not_drawn.sort();
+            elements.push(CompiledElement { tag, node: b, unsupported, not_drawn });
             if group {
-                self.group_label_row(item, b, row, text);
-                self.list_rows(item, b, row, text, elements);
+                self.group_label_row(item, b, normal + 1.0, &row);
+                let (width, height) = self.list_rows(item, b, &row, elements);
+                if self.tree[b].style.display != UiDisplay::None {
+                    widest = widest.max(width);
+                    tallest = tallest.max(height);
+                }
             } else {
-                self.option_row_text(item, b, selected, text);
+                let leaf = self.text_leaf(if shown.is_empty() { " " } else { &shown }, &row);
+                self.tree.add(b, &[leaf]);
             }
         }
+        (widest, tallest)
     }
 }
 
@@ -1694,27 +1749,6 @@ pub(super) struct Open {
 pub(super) enum Opened {
     Done(NodeId),
     Math(Box<Computed>, NodeId, HashSet<String>),
-}
-
-/// A list box row's box: an option's row less its 1 px at the bottom, 2 px on each side (20 before it in a group); a
-/// group's as tall as its rows.
-fn list_row_style(group: bool, grouped: bool, row: f64) -> UiStyle {
-    UiStyle {
-        display: UiDisplay::Block,
-        height: if group { UiLength::Auto } else { UiLength::Points(row - 1.0) },
-        padding: if group {
-            UiEdgeLengths::default()
-        } else {
-            UiEdgeLengths {
-                left: UiLength::Points(if grouped { 20.0 } else { 2.0 }),
-                top: UiLength::Points(0.0),
-                right: UiLength::Points(2.0),
-                bottom: UiLength::Points(1.0),
-            }
-        },
-        shrink: 0.0,
-        ..UiStyle::initial()
-    }
 }
 
 /// The kind of editable field an element is, if it is one.

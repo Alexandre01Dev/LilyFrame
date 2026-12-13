@@ -36,7 +36,8 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, 
 [hidden]:not([hidden=until-found i]) { display: none; }
 dialog:not([open]), [popover]:not(:popover-open) { display: none; }
 [popover]:popover-open { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto;
-  padding: 4px; background: white; color: black; border: 1px solid; z-index: 2147483647; }
+  padding: 4px; background: light-dark(white, #121212); color: CanvasText; border: 1px solid; z-index: 2147483647; }
+audio:not([controls]) { display: none; }
 html { line-height: normal; }
 [dir]:dir(ltr), bdi:dir(ltr) { direction: ltr; }
 [dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
@@ -88,10 +89,21 @@ a:any-link:focus-visible { outline-offset: 1px; }
 input[type="hidden" i] { display: none; }
 input[type="image" i] { padding: initial; border: initial; background-color: transparent; cursor: pointer; }
 input[type="file" i] { overflow: hidden; padding: initial; border: initial; background-color: transparent; white-space: pre; cursor: default; }
+input[type="file" i]::file-selector-button {
+  font-family: Arial; font-weight: normal; font-style: normal; line-height: normal;
+  letter-spacing: normal; word-spacing: normal; text-transform: none;
+  color: CanvasText; background-color: light-dark(#efefef, #6b6b6b);
+  box-sizing: border-box; border: 2px outset currentColor; padding: 1px 6px; margin-right: 4px;
+}
 input[type="date" i], input[type="datetime-local" i], input[type="month" i], input[type="time" i], input[type="week" i] { font-family: monospace; padding: 0 0 0 1px; white-space: pre; cursor: default; }
 input[type="date" i]:disabled, input[type="datetime-local" i]:disabled, input[type="month" i]:disabled, input[type="time" i]:disabled, input[type="week" i]:disabled { color: rgb(84, 84, 84); background-color: rgba(239, 239, 239, 0.3); }
-select { display: inline-block; box-sizing: border-box; padding: 1px 16px 1px 4px; border: 1px solid #767676; background-color: #ffffff; white-space: pre; }
-select[multiple], select[size]:not([size="0"]):not([size="1"]) { padding: 0; vertical-align: text-bottom; overflow: hidden; }
+select { display: inline-block; box-sizing: border-box; padding: 0; border: 1px solid #767676; background-color: #ffffff; white-space: pre; }
+select[multiple], select[size]:not([size="0"]):not([size="1"]) { padding: 0; vertical-align: text-bottom; overflow-x: hidden; overflow-y: scroll; }
+optgroup, option { display: block; line-height: normal; white-space: pre; }
+optgroup { font-weight: bold; }
+option { font-weight: normal; padding: 0 2px 1px; min-height: 1.2em; }
+option:checked { background: light-dark(#cecece, #545454); color: CanvasText; }
+optgroup > option { padding-inline-start: 20px; }
 select:disabled { color: rgba(16, 16, 16, 0.3); border-color: rgba(118, 118, 118, 0.3); }
 input[type="checkbox" i] { margin: 3px 3px 3px 4px; box-sizing: border-box; padding: initial; border: initial; }
 input[type="radio" i] { margin: 3px 3px 0px 5px; box-sizing: border-box; padding: initial; border: initial; }

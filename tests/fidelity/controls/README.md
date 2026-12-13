@@ -20,6 +20,7 @@ $env:CHROMIUM = (Get-ChildItem "$env:LOCALAPPDATA\ms-playwright\chromium-*\chrom
 $env:CONTROL_LOCALE = 'fr-BE'
 & $env:FROGLIGHT --site tests/fidelity/controls --page index.html --size 1200x840 --color-scheme light
 node tests/fidelity/controls/compare.cjs "$env:TEMP\lf-controls-current"
+node tests/fidelity/controls/baselines.cjs "$env:TEMP\lf-captions" --exact
 Start-Process "$env:TEMP\lf-controls-current\report.html"
 ```
 
@@ -40,7 +41,8 @@ fails to repaint after a click. It still writes the two reports of state changes
 and the visual report. Differences remain visible for inspection. This is a diagnostic suite with no
 acceptance threshold on the number of differing pixels.
 
-The deliberately missing image source tests alternative text. Paint includes\nasymmetric borders to exercise per-edge drawing. A changed pixel has at least one absolute RGB channel difference of 24 or more
+The deliberately missing image source tests alternative text. Paint includes
+asymmetric borders to exercise per-edge drawing. A changed pixel has at least one absolute RGB channel difference of 24 or more
 out of 255. The summary describes the area affected, including whitespace.
 Small symbols can be wrong even at a very low percentage. Compare the crops and
 the full pages. Text rasterisation and native translations can differ by platform.
@@ -49,3 +51,19 @@ the page, so both that area and its trigger are measured. Inspect functionality
 separately, especially native pickers, media playback, accessibility APIs,
 other viewport sizes and keyboard-only use. This page samples HTML and CSS.
 It cannot establish conformance to the entire platform.
+
+## Caption alignment
+
+The second command checks the text inside 216 fields at 1536 × 900. Each row
+combines a font family, font size and field height. The columns vary the line
+height for a text input, a native select and a select with appearance removed.
+The test measures the four edges of the text in each image. The border and
+arrow are outside that measurement. Compare chromium.png and froglight.png
+alongside bounds.json. Exact mode fails for any differing edge. Omit
+`--exact` for a diagnostic run on a system with different font metrics.
+
+The audio example has no source. For local playback on Windows, run
+`cargo test --manifest-path native/froglight/Cargo.toml --bin froglight local_pcm_audio`.
+It generates a silent PCM WAV in the build output and checks the player
+without requiring a network connection. A focused player accepts Space for
+play or pause, M to mute, left and right to seek and up and down for volume.

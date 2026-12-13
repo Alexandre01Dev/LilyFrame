@@ -42,7 +42,15 @@ impl Compilation {
     pub(crate) fn field_text(&mut self, node: NodeId, c: &Computed) -> NodeId {
         let field = self.tree[node].field.clone().unwrap();
         let mut text = c.clone();
-        text.white_space = if field.kind == crate::node::FieldKind::TextArea { "pre-wrap".into() } else { "pre".into() };
+        let multiline = field.kind == crate::node::FieldKind::TextArea;
+        text.white_space = if multiline { "pre-wrap".into() } else { "pre".into() };
+        // A single-line editor centres the font's ink in its available box.
+        // Rounding both a custom line box and its inner leading moves odd-sized
+        // fonts up a pixel. An auto-height field still needs the declared line box.
+        if !multiline && self.tree[node].style.height.unit != UiLengthUnit::Auto {
+            text.line_height_kind = crate::computed::LineHeightKind::Normal;
+            text.line_height = 0.0;
+        }
         text.color = if field.shows_placeholder() { field.placeholder_rgba } else { field.value_rgba };
         text.visible = true;
         text.opacity = 1.0;
@@ -61,58 +69,43 @@ impl Compilation {
             (s.width, s.height) = (UiLength::Percent(100.0), UiLength::Zero);
         }
         if tag == "select" && super::build::is_list_box(&self.dom, element) {
-            // Chromium's list box, measured in Edge 158: rows of the normal line height and 2 px, as many as its size (4
-            // for multiple), its border; as wide as its widest option with its 2 px on each side (20 px before one in a
-            // group, a group's label in bold), the scrollbar's 15 px always kept, its border.
-            let face = self.face_of(c);
-            let row = self.list_box_row(c);
-            let mut widest: f64 = 0.0;
-            let items: Vec<ElementId> = super::build::descendants(&self.dom, element)
-                .into_iter()
-                .filter(|&e| matches!(self.dom[e].tag.as_str(), "option" | "optgroup"))
-                .collect();
-            for item in items {
-                if self.dom[item].tag == "optgroup" {
-                    let label = self.dom[item].attr("label").unwrap_or("").to_string();
-                    let mut bold = c.clone();
-                    bold.font_weight = 700;
-                    let bold_face = self.face_of(&bold);
-                    let width = self.options.text_width.as_ref().and_then(|tw| tw(&bold_face, c.font_size, &label)).unwrap_or(0.0);
-                    widest = widest.max(width + 4.0);
-                    continue;
-                }
-                let grouped = self.dom[item].parent.is_some_and(|p| self.dom[p].tag == "optgroup");
-                let text = crate::values::collapse(&self.dom[item].attr("label").map(str::to_string).unwrap_or_else(|| super::build::text_content(&self.dom, item)));
-                let width = self.options.text_width.as_ref().and_then(|tw| tw(&face, c.font_size, &text)).unwrap_or(0.0);
-                widest = widest.max(width + if grouped { 22.0 } else { 4.0 });
-            }
-            if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(widest + super::build::LIST_BOX_SCROLLBAR + s.border.left + s.border.right);
-            }
-            if s.height.unit == UiLengthUnit::Auto {
-                s.height = UiLength::Points(super::build::list_box_rows(&self.dom, element) as f64 * row + s.border.top + s.border.bottom);
-            }
-            // The scrollbar's room: the options end before it.
-            s.padding = UiEdgeLengths { right: UiLength::Points(super::build::LIST_BOX_SCROLLBAR), ..s.padding };
+            // The list's intrinsic dimensions depend on the computed style of each row.
+            // Finish them once, as the rows are built.
             return None;
         }
         if tag == "select" {
-            // Vertically centre the sole caption as for a single-line text field.
-            // A page that removes the native appearance controls the alignment itself.
-            if c.appearance != "none" && matches!(s.display, UiDisplay::InlineBlock | UiDisplay::Block) {
+            // Removing the native arrow still leaves a vertically centred caption.
+            if matches!(s.display, UiDisplay::InlineBlock | UiDisplay::Block) {
                 s.display = if s.display == UiDisplay::InlineBlock { UiDisplay::InlineFlex } else { UiDisplay::Flex };
                 super::finish::inline_box_only(s);
                 s.direction = UiFlexDirection::Row;
-                s.align_items = UiAlign::Center;
+                s.align_items = UiAlign(UiAlign::Center.0 | UiAlign::Safe.0);
             }
-            // Chromium's menu list: its widest option's text, 4 px before it and 16 px after (the arrow), its border.
+            // The caption and arrow are inside the native control, in addition
+            // to the author's padding. Keep percentage padding responsive.
+            if c.appearance != "none" {
+                let add = |v: UiLength, extra: f64| match v.unit {
+                    UiLengthUnit::Percent => UiLength::Calc(extra as f32, v.value as f32),
+                    UiLengthUnit::Calc => UiLength::Calc((extra + v.value) as f32, v.calc_percent()),
+                    _ => UiLength::Points(extra + super::build::points(v)),
+                };
+                let (left, right) = if c.direction == "rtl" { (16.0, 4.0) } else { (4.0, 16.0) };
+                s.padding.left = add(s.padding.left, left);
+                s.padding.right = add(s.padding.right, right);
+                s.padding.top = add(s.padding.top, 1.0);
+                s.padding.bottom = add(s.padding.bottom, 1.0);
+            }
             let face = self.face_of(c);
             let widest = option_texts(&self.dom, element)
                 .iter()
                 .map(|t| self.options.text_width.as_ref().and_then(|tw| tw(&face, c.font_size, t)).unwrap_or(0.0))
                 .fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.max(w))))
                 .unwrap_or(0.0);
-            let across = s.padding.left.value + s.padding.right.value + s.border.left + s.border.right;
+            let across = if s.box_sizing == UiBoxSizing::BorderBox {
+                s.padding.left.value + s.padding.right.value + s.border.left + s.border.right
+            } else {
+                0.0
+            };
             let total = (widest + across).ceil();
             if s.width.unit == UiLengthUnit::Auto {
                 s.width = UiLength::Points(total);
@@ -1419,8 +1412,8 @@ impl Compilation {
 
     /// A query container's content box as its style and its ancestors' give it (CSS Conditional 5 §2), before any
     /// layout: a width in pixels, or a percentage of its containing block's (its parent's content box, from the
-    /// viewport down), or auto (that width less its margins, borders and padding, as a block in flow has it; a flex or
-    /// grid item, a float or a positioned box is taken so too), within min-width and max-width. Its height: a size
+    /// viewport down, including grid tracks when their sizes are known), or auto
+    /// (the width less margins, borders and padding), within min-width and max-width. Its height: a size
     /// container's auto height is 0 (size containment); otherwise as its style gives it, NaN where unknown.
     pub(crate) fn query_box(&self, element: ElementId, c: &Computed) -> (f64, f64) {
         let mut chain = Vec::new();
@@ -1435,8 +1428,12 @@ impl Compilation {
             e = self.dom[p].parent;
         }
         let (mut w, mut h) = (self.viewport_width, self.viewport_height);
-        for pc in chain.iter().rev() {
+        for (i, pc) in chain.iter().enumerate().rev() {
             (w, h) = content_box(pc, w, h, pc.container_type == 2);
+            let child = if i == 0 { c } else { &chain[i - 1] };
+            if let Some(area) = super::grid::query_area_width(pc, child, w) {
+                w = area;
+            }
         }
         content_box(c, w, h, c.container_type == 2)
     }

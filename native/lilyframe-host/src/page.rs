@@ -302,7 +302,7 @@ pub struct Node {
     pub z_index: Option<i32>,
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
-    /// A `<video>` (bundle prop MEDIA): what it plays and how (the C# `LilyMedia`).
+    /// A video or audio element (bundle prop MEDIA).
     pub media: Option<Box<MediaSpec>>,
     /// A replaced element's natural size (bundle format 5): the core measures its leaf by it.
     pub natural: Option<Box<(f64, f64)>>,
@@ -1323,8 +1323,13 @@ impl Node {
         self.click || self.counter.is_some() || self.href.is_some()
     }
 
+    pub(crate) fn audio_controls(&self) -> bool {
+        self.tag.as_deref() == Some("audio") && self.media.as_deref().is_some_and(|m| m.controls)
+    }
+
     pub fn is_focusable(&self) -> bool {
         self.is_clickable()
+            || self.audio_controls()
             || self.field.as_ref().is_some_and(|f| !f.disabled)
             || self.control == Control::Button
             || self.tab_index.is_some()
@@ -1332,6 +1337,7 @@ impl Node {
 
     pub fn is_interactive(&self) -> bool {
         self.hover_rgba != 0
+            || self.audio_controls()
             || self.pressed_rgba != 0
             || self.is_clickable()
             || self.field.is_some()

@@ -267,3 +267,101 @@ fn closed_popovers_are_hidden_without_an_extra_attribute() {
     assert_eq!(node(&p, "tip").style.display, UiDisplay::None);
     assert!(has(&p, "target"));
 }
+
+#[test]
+fn list_boxes_keep_css_padding_and_options_use_their_own_font_and_box() {
+    let p = compile(
+        "<!doctype html><style>
+          select {padding:4px 7px; font:16px/28px Arial; scrollbar-width:none}
+          #more {padding: 3px 8px; background:#acbbcc; color:#213243}
+         </style><select multiple id=worlds size=3>
+          <option id=start>Start</option><option id=more>More</option>
+         </select>",
+        CompileOptions {
+            best_effort: true,
+            font_metrics: Some(std::rc::Rc::new(|_, _| Some((8.0, 21.0)))),
+            text_width: Some(std::rc::Rc::new(|_, _, text| Some(text.len() as f64 * 8.0))),
+            ..CompileOptions::default()
+        },
+    );
+    let list = node(&p, "worlds");
+    assert_eq!(list.style.padding.right, UiLength::Points(7.0));
+    assert_eq!(list.style.height, UiLength::Points(3.0 * 27.0 + 8.0 + 2.0));
+    let start = node(&p, "start");
+    assert_eq!(start.style.padding.bottom, UiLength::Points(1.0));
+    assert_eq!(start.style.height, UiLength::Points(21.0));
+    let option = node(&p, "more");
+    assert_eq!(option.style.padding.left, UiLength::Points(8.0));
+    assert_eq!(option.style.rgba, 0xACBBCCFF);
+    assert_eq!(p.tree[option.children[0]].text_style.rgba, 0x213243FF);
+}
+
+#[test]
+fn file_button_has_platform_defaults_and_accepts_explicit_font_and_margin() {
+    for (css, family, margin) in [
+        ("color:#223344", "arial", 4.0),
+        ("font-family:Consolas;margin-right:11px", "consolas", 11.0),
+    ] {
+        let p = compile(
+            &format!("<!doctype html><style>input {{font:italic 600 18px/30px Georgia}} input::file-selector-button {{{css}}}</style><input type=file>"),
+            CompileOptions {
+                best_effort: true,
+                font_faces: Some(["arial".to_string(), "consolas".to_string()].into_iter().collect()),
+                ..CompileOptions::default()
+            },
+        );
+        let button = node(&p, "::file-selector-button");
+        let label = &p.tree[button.children[0]].text_style;
+        assert_eq!(label.face.as_deref(), Some(family));
+        assert_eq!(label.font_size, 18.0);
+        assert_eq!(button.style.box_sizing, lilyframe_compiler::ui::UiBoxSizing::BorderBox);
+        assert_eq!(button.style.margin.right, UiLength::Points(margin));
+        assert_eq!(button.style.padding.left, UiLength::Points(6.0));
+    }
+}
+
+#[test]
+fn audio_controls_keep_their_intrinsic_height_when_width_is_styled() {
+    let p = page(
+        "body {color-scheme:dark} #narrow {width:180px} #tall {height:68px}",
+        "<audio controls id=empty></audio><audio id=narrow controls muted loop>
+            <source src=sample.wav>Fallback</audio><audio controls id=tall></audio><audio id=silent></audio>",
+    );
+    for (id, w, h) in [("empty", 300.0, 54.0), ("narrow", 180.0, 54.0), ("tall", 300.0, 68.0)] {
+        let n = node(&p, id);
+        assert_eq!(n.style.width, UiLength::Points(w));
+        assert_eq!(n.style.height, UiLength::Points(h));
+        assert!(n.control_dark);
+        let media = n.media.as_ref().unwrap();
+        assert!(media.controls && !media.auto_width && !media.auto_height);
+        assert!(media.no_picture_in_picture);
+        assert!(media.controls_list.iter().any(|token| token == "nofullscreen"));
+        assert!(n.children.is_empty());
+    }
+    let track = node(&p, "narrow").media.as_ref().unwrap();
+    assert!(track.muted && track.looping);
+    assert_eq!(node(&p, "silent").style.display, UiDisplay::None);
+}
+
+#[test]
+fn a_container_query_in_a_grid_uses_the_track_width_and_gaps() {
+    for (tracks, placement, expected) in [
+        ("repeat(3,minmax(0,1fr))", "auto", true),
+        ("repeat(3,minmax(0,1fr))", "span 2", false),
+        ("repeat(2,1fr)", "auto", false),
+        ("1fr 1fr 1fr", "auto", true),
+        ("120px 1fr", "1", true),
+        ("120px 1fr", "2", false),
+    ] {
+        let p = page(
+            &format!(
+                "main {{display:grid; width:1110px; gap:15px; grid-template-columns:{tracks}}}
+                 section {{grid-column:{placement}; padding:10px}}
+                 aside {{container-type:inline-size; width:100%}}
+                 @container (max-width:340px) {{#item {{background:#abcdef}}}}"
+            ),
+            "<main><section><aside><span id=item>Inside</span></aside></section></main>",
+        );
+        assert_eq!(node(&p, "item").style.rgba == 0xABCDEFFF, expected, "{tracks}, {placement}");
+    }
+}

@@ -4,6 +4,8 @@
 //! its controls as Edge 158 draws them: the C# host's `LilyFrameView.Media` (its geometry, colours and gradient,
 //! measured on Edge's screenshots), at rest. Not yet here: the pointer and keys on the controls, their fading, the menu,
 //! full screen (the C# host has them).
+//! Audio uses the platform decoder without frame textures, and an independent
+//! single row of native controls with pointer and keyboard input.
 
 use crate::draw::{DrawList, Rect};
 use crate::page::MediaSpec;
@@ -92,6 +94,18 @@ pub const OPEN_DISTANCE: f32 = crate::frames::LAZY_DISTANCE;
 /// `site_root`'s folder: `\tmp\site\clip.mp4` off Windows, its `\` a separator), read as the system's
 /// (`site::os_path`); the containment is then on the system's own paths (`site::native_within_root`).
 pub fn playable(address: &str, root: &str) -> Result<PathBuf, &'static str> {
+    let file = site_file(address, root)?;
+    container(&file)?;
+    Ok(plain(file))
+}
+
+pub(crate) fn playable_audio(address: &str, root: &str) -> Result<PathBuf, &'static str> {
+    let file = site_file(address, root)?;
+    audio_container(&file)?;
+    Ok(plain(file))
+}
+
+fn site_file(address: &str, root: &str) -> Result<PathBuf, &'static str> {
     let a = address.trim();
     if a.is_empty() || a.len() > 32_767 || a.contains('\0') {
         return Err("no address");
@@ -118,19 +132,27 @@ pub fn playable(address: &str, root: &str) -> Result<PathBuf, &'static str> {
     if file == base || !lilyframe_compiler::site::native_within_root(&folder, &inside) {
         return Err("outside the site");
     }
-    container(&file)?;
-    Ok(plain(file))
+    Ok(file)
 }
 
 /// The host's own check before its player (FrogLight's `open_video`), what it can see without the page's folder: an
 /// absolute local path to an MP4 or WebM file, not on a share (`playable`'s checks but the folder's).
 pub fn local_file(address: &str) -> Result<PathBuf, &'static str> {
+    checked_file(address, container)
+}
+
+/// Repeat the container and local path checks before opening the platform audio player.
+pub fn local_audio_file(address: &str) -> Result<PathBuf, &'static str> {
+    checked_file(address, audio_container)
+}
+
+fn checked_file(address: &str, check: fn(&Path) -> Result<(), &'static str>) -> Result<PathBuf, &'static str> {
     let a = address.trim();
     if a.is_empty() || a.len() > 32_767 || a.contains('\0') {
         return Err("no address");
     }
     let file = canonical_file(a)?;
-    container(&file)?;
+    check(&file)?;
     Ok(plain(file))
 }
 
@@ -246,6 +268,30 @@ pub fn container(path: &Path) -> Result<(), &'static str> {
     }
 }
 
+/// Only audio elements may additionally play canonical little-endian PCM WAV.
+/// Check the declared sample layout and both chunk lengths before decoding.
+fn audio_container(path: &Path) -> Result<(), &'static str> {
+    use std::io::Read;
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+        return container(path);
+    }
+    let mut file = std::fs::File::open(path).map_err(|_| "unreadable")?;
+    let length = file.metadata().map_err(|_| "unreadable")?.len();
+    let mut h = [0; 44];
+    file.read_exact(&mut h).map_err(|_| "missing WAV header")?;
+    if valid_pcm(&h, length) { Ok(()) } else { Err("invalid or unsupported PCM WAV") }
+}
+
+fn valid_pcm(h: &[u8; 44], length: u64) -> bool {
+    let word = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]) as u32;
+    let dword = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
+    let (channels, rate, stride, bits, size) = (word(22), dword(24), word(32), word(34), dword(40));
+    &h[..4] == b"RIFF" && u64::from(dword(4)) + 8 == length && &h[8..16] == b"WAVEfmt "
+        && dword(16) == 16 && word(20) == 1 && matches!(channels, 1 | 2) && matches!(bits, 8 | 16 | 24 | 32)
+        && (8000..=192000).contains(&rate) && stride == channels * (bits / 8) && dword(28) == rate * stride
+        && &h[36..40] == b"data" && size > 0 && size % stride == 0 && u64::from(size) + 44 == length
+}
+
 /// The major brands of the MP4 files a video may be (ISO base media, MP4 and its H.264, DASH and Apple's M4V).
 const MP4_BRANDS: [&[u8; 4]; 14] =
     [b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"iso8", b"mp41", b"mp42", b"avc1", b"M4V ", b"dash", b"mmp4", b"msnv"];
@@ -253,8 +299,21 @@ const MP4_BRANDS: [&[u8; 4]; 14] =
 /// Each video's texture key its own (the video audit's M2: a key by node index was shared after the page's tree changed).
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 
-/// A video's player, opened by the host. Times in seconds.
+/// Native audio controls operate on the platform player. Times in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AudioCommand {
+    Play,
+    Pause,
+    Seek(f64),
+    Muted(bool),
+    Volume(f64),
+    Rate(f64),
+}
+
+/// A media player, opened by the host. Times in seconds.
 pub trait VideoPlayer {
+    fn audio_command(&mut self, _command: AudioCommand) -> bool { false }
+    fn playback_rate(&self) -> f64 { 1.0 }
     /// Its picture's size in pixels, None until its metadata is in.
     fn video_size(&self) -> Option<(u32, u32)>;
     /// Its length, NaN until its metadata is in, infinity for a live stream.
@@ -281,6 +340,9 @@ pub fn fits(width: u32, height: u32) -> bool {
 pub(crate) struct Video {
     /// The address it was opened for (MEDIA's): another one makes another video.
     pub(crate) address: String,
+    pub(crate) audio: bool,
+    panel: AudioPanel,
+    rates_open: bool,
     player: Option<Box<dyn VideoPlayer>>,
     /// Its place in the process's cap and budget while its player is open.
     slot: Option<Slot>,
@@ -350,6 +412,9 @@ impl Video {
         let slot = if player.is_some() { slot } else { None };
         Video {
             address: address.to_string(),
+            audio: false,
+            panel: AudioPanel::default(),
+            rates_open: false,
             player,
             slot,
             opened_at: Instant::now(),
@@ -435,15 +500,19 @@ impl Video {
         }
     }
 
-    /// Whether its player neither failed nor gave its size in the time the window waits (a source that never answers,
+    /// Whether its player neither failed nor gave metadata in the time the window waits (a source that never answers,
     /// F5): it is let go then.
     pub(crate) fn stalled(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| !p.failed() && p.video_size().is_none() && self.opened_at.elapsed() >= loading_wait())
+        self.player.as_ref().is_some_and(|p| !p.failed() && self.waiting(p.as_ref()) && self.opened_at.elapsed() >= loading_wait())
     }
 
-    /// Whether the window waits for it: its first picture still coming (for at most five seconds).
+    fn waiting(&self, player: &dyn VideoPlayer) -> bool {
+        if self.audio { !player.duration().is_finite() } else { player.video_size().is_none() }
+    }
+
+    /// Wait for audio metadata or the first video picture, up to the configured timeout.
     pub(crate) fn loading(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| self.texture == 0 && !p.failed() && self.opened_at.elapsed() < loading_wait())
+        self.player.as_ref().is_some_and(|p| !p.failed() && self.texture == 0 && (!self.audio || self.waiting(p.as_ref())) && self.opened_at.elapsed() < loading_wait())
     }
 
     /// Whether it keeps the window drawing: playing, or loading.
@@ -530,6 +599,157 @@ impl Video {
     }
 }
 
+// Chromium's single-row audio bar. Share the last painted geometry with
+// pointer input, including a CSS width, page scroll and the control's insets.
+#[derive(Clone, Copy, Default)]
+struct AudioPanel {
+    bounds: Rect,
+    play: f32,
+    time: Option<f32>,
+    track: Rect,
+    volume: Option<f32>,
+    speed: Option<f32>,
+}
+
+const RATES: [f64; 4] = [0.5, 1.0, 1.5, 2.0];
+const RATE_LABELS: [&str; 4] = ["0.5x", "1x", "1.5x", "2x"];
+
+impl AudioPanel {
+    fn new(bounds: Rect, show_speed: bool, time_width: f32) -> Self {
+        let centre = bounds.y + bounds.h / 2.0;
+        let play = bounds.x + (bounds.w / 2.0).min(26.0);
+        let speed = (show_speed && bounds.w >= 200.0).then_some(bounds.right() - 26.0);
+        let volume = (bounds.w >= 105.0).then_some(speed.map_or(bounds.right() - 26.0, |x| x - 32.0));
+        let end = volume.map_or(bounds.right() - 16.0, |x| x - 32.0);
+        let time = (end - bounds.x >= time_width + 92.0).then_some(bounds.x + 47.0);
+        let start = time.map_or(play + 24.0, |x| x + time_width + 16.0);
+        let track = Rect::new(start, centre - 2.0, (end - start).max(0.0), 4.0);
+        Self { bounds, play, time, track, volume, speed }
+    }
+
+    fn rate_cell(&self) -> f32 {
+        (self.bounds.w - 48.0) / RATES.len() as f32
+    }
+}
+
+impl Video {
+    fn ready_audio(&self) -> Option<&dyn VideoPlayer> {
+        self.player.as_deref().filter(|p| self.audio && !p.failed() && p.duration().is_finite() && p.duration() > 0.0)
+    }
+
+    fn send_audio(&mut self, command: AudioCommand) {
+        if let Some(player) = self.player.as_mut() {
+            player.audio_command(command);
+        }
+    }
+
+    pub(crate) fn audio_click(&mut self, x: f32, y: f32) {
+        let panel = self.panel;
+        let Some(player) = self.ready_audio() else { return };
+        if !panel.bounds.contains(x, y) {
+            return;
+        }
+        if panel.speed.is_some_and(|cx| (x - cx).abs() <= 16.0) {
+            self.rates_open = !self.rates_open;
+        } else if self.rates_open {
+            let i = ((x - panel.bounds.x) / panel.rate_cell()) as usize;
+            if let Some(rate) = RATES.get(i) {
+                self.send_audio(AudioCommand::Rate(*rate));
+            }
+            self.rates_open = false;
+        } else if (x - panel.play).abs() <= 20.0 {
+            self.send_audio(if player.paused() { AudioCommand::Play } else { AudioCommand::Pause });
+        } else if panel.volume.is_some_and(|cx| (x - cx).abs() <= 16.0) {
+            self.send_audio(AudioCommand::Muted(!player.muted()));
+        } else if panel.track.w > 0.0 && x >= panel.track.x - 6.0 && x <= panel.track.right() + 6.0 {
+            let fraction = ((x - panel.track.x) / panel.track.w).clamp(0.0, 1.0);
+            self.send_audio(AudioCommand::Seek(player.duration() * f64::from(fraction)));
+        }
+    }
+
+    pub(crate) fn audio_key(&mut self, key: i32, pressed: bool) -> bool {
+        use crate::input::keys::*;
+        use AudioCommand::*;
+        let Some(player) = self.ready_audio() else { return false };
+        let duration = player.duration();
+        let command = match key {
+            SPACE | ENTER | KP_ENTER if pressed => if player.paused() { Play } else { Pause },
+            77 if pressed => Muted(!player.muted()), // M
+            LEFT | RIGHT => Seek((player.current_time() + if key == LEFT { -5.0 } else { 5.0 }).clamp(0.0, duration)),
+            HOME => Seek(0.0),
+            END => Seek(duration),
+            UP | DOWN => Volume((player.volume() + if key == UP { 0.05 } else { -0.05 }).clamp(0.0, 1.0)),
+            44 | 46 if self.panel.speed.is_some() => { // comma / period
+                Rate((player.playback_rate() + if key == 44 { -0.25 } else { 0.25 }).clamp(0.25, 4.0))
+            }
+            ESCAPE if self.rates_open => {
+                self.rates_open = false;
+                return true;
+            }
+            _ => return false,
+        };
+        self.rates_open = false;
+        self.send_audio(command);
+        true
+    }
+}
+
+/// Render even without a source or a decoder. Disabled controls do not
+/// allocate a player or synthesize progress.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_audio(
+    host: &mut dyn Host, list: &mut DrawList, mut video: Option<&mut Video>, r: Rect, scale: f32,
+    font: Option<(&str, &crate::truetype::TrueType)>, dark: bool, speed: bool, focused: bool,
+) {
+    let (background, ink) = if dark { (0x38393AFF, 0xFFFFFFFF) } else { (0xF1F3F4FF, 0x000000FF) };
+    let player = video.as_deref().and_then(Video::ready_audio);
+    let (at, duration) = player.map_or((0.0, 0.0), |p| (p.current_time().max(0.0), p.duration()));
+    let time = format!("{} / {}", clock(at), clock(duration));
+    let time_width = 66.0 + 8.0 * time.len().saturating_sub(11) as f32;
+    let panel = AudioPanel::new(r, speed, time_width);
+    let row = r.y + r.h / 2.0;
+    let controls = if player.is_some() { ink } else { faded(ink, 0.3) };
+    let rates_open = focused && panel.speed.is_some() && video.as_deref().is_some_and(|v| v.rates_open);
+    list.push_clip(r);
+    list.rect(r, background, r.w.min(r.h) / 2.0, None);
+    if let Some(x) = panel.speed {
+        sized_icon(host, list, MENU_ICON, x, row, scale, ink, 20.0);
+    }
+    if rates_open && let Some((file, face)) = font {
+        let cell = panel.rate_cell();
+        for (i, label) in RATE_LABELS.iter().enumerate() {
+            let x = r.x + (i as f32 + 0.5) * cell;
+            if player.is_some_and(|p| p.playback_rate() == RATES[i]) {
+                list.rect(Rect::new(x - cell / 2.0 + 4.0, row - 15.0, cell - 8.0, 30.0), faded(ink, 0.16), 15.0, None);
+            }
+            text(host, list, file, face, label, x - 3.5 * label.len() as f32, row, ink);
+        }
+    } else {
+        let play = if player.is_some_and(|p| !p.paused()) { PAUSE_ICON } else { PLAY_ICON };
+        sized_icon(host, list, play, panel.play, row, scale, controls, 20.0);
+        if let Some((file, face)) = font && let Some(x) = panel.time {
+            text(host, list, file, face, &time, x, row, faded(ink, 0.87));
+        }
+        if !panel.track.is_empty() {
+            list.rect(panel.track, faded(ink, 0.2), 2.0, None);
+            if player.is_some() {
+                let width = panel.track.w * (at / duration).clamp(0.0, 1.0) as f32;
+                list.rect(Rect { w: width, ..panel.track }, ink, 2.0, None);
+                list.rect(Rect::new(panel.track.x + width - 5.0, row - 5.0, 10.0, 10.0), ink, 5.0, None);
+            }
+        }
+        if let Some(x) = panel.volume {
+            let muted = player.is_some_and(|p| p.muted() || p.volume() == 0.0);
+            sized_icon(host, list, if muted { VOLUME_OFF_ICON } else { VOLUME_UP_ICON }, x, row, scale, controls, 20.0);
+        }
+    }
+    list.pop_clip();
+    if let Some(video) = video.as_mut() {
+        video.panel = panel;
+        video.rates_open = rates_open;
+    }
+}
+
 /// A colour's alpha times an opacity, rounded as .NET rounds it.
 fn faded(rgba: u32, o: f32) -> u32 {
     let a = (f64::from((rgba & 0xFF) as f32 * o.clamp(0.0, 1.0))).round_ties_even() as u32;
@@ -580,7 +800,12 @@ fn gradient(host: &mut dyn Host, list: &mut DrawList, r: Rect, o: f32) {
 
 /// An icon centred on a point, rasterized white at the screen's density once and tinted.
 fn icon(host: &mut dyn Host, list: &mut DrawList, path: &str, x: f32, y: f32, scale: f32, rgba: u32) {
-    let pixels = (f64::from(ICON_SIZE * scale.max(1.0))).round_ties_even() as u32;
+    sized_icon(host, list, path, x, y, scale, rgba, ICON_SIZE);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sized_icon(host: &mut dyn Host, list: &mut DrawList, path: &str, x: f32, y: f32, scale: f32, rgba: u32, size: f32) {
+    let pixels = (f64::from(size * scale.max(1.0))).round_ties_even() as u32;
     let key = format!("video-icon:{pixels}:{path}");
     let texture = host.texture(&key, pixels, pixels, &mut || {
         let svg = format!(
@@ -589,7 +814,7 @@ fn icon(host: &mut dyn Host, list: &mut DrawList, path: &str, x: f32, y: f32, sc
         crate::svg::render(&svg, pixels, pixels).unwrap_or_else(|| vec![0; (pixels * pixels * 4) as usize])
     });
     if texture != 0 {
-        list.image(texture, Rect::new(x - ICON_SIZE / 2.0, y - ICON_SIZE / 2.0, ICON_SIZE, ICON_SIZE), Rect::new(0.0, 0.0, 1.0, 1.0), rgba);
+        list.image(texture, Rect::new(x - size / 2.0, y - size / 2.0, size, size), Rect::new(0.0, 0.0, 1.0, 1.0), rgba);
     }
 }
 
@@ -660,6 +885,91 @@ mod tests {
 #[cfg(test)]
 mod gate_tests {
     use super::*;
+
+    #[test]
+    fn audio_rejects_malformed_pcm_and_off_site_addresses() {
+        let h = *b"RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\x7d\0\0";
+        assert!(valid_pcm(&h, 32_044));
+        assert!(!valid_pcm(&h, 32_043));
+        for i in [0, 4, 8, 12, 16, 20, 22, 24, 28, 32, 34, 36, 40] {
+            let mut bad = h;
+            bad[i] ^= 0x7f;
+            assert!(!valid_pcm(&bad, 32_044), "header offset {i}");
+        }
+        for bad in ["https://example.com/song.wav", "file:///temp/song.wav", "//host/share/song.wav", "song.wav"] {
+            assert!(local_audio_file(bad).is_err());
+            assert!(playable_audio(bad, "").is_err());
+        }
+    }
+
+    #[test]
+    fn audio_without_a_source_paints_a_disabled_bar_in_both_schemes() {
+        let rect = Rect::new(41.0, 542.0, 300.0, 54.0);
+        for (dark, background, icon) in [(true, 0x38393AFF, 0xFFFFFF4C), (false, 0xF1F3F4FF, 0x0000004C)] {
+            let mut list = DrawList::new();
+            paint_audio(&mut NoHost, &mut list, None, rect, 1.0, None, dark, true, false);
+            assert_eq!(list.items[0].rect, rect);
+            assert_eq!(list.items[0].rgba, background);
+            assert_eq!(list.items[0].radius, 27.0);
+            assert_eq!(list.items.iter().filter(|i| i.rgba == icon).count(), 2);
+            assert!(list.items.iter().any(|i| i.rect == Rect::new(170.0, 567.0, 81.0, 4.0)));
+        }
+    }
+
+    #[test]
+    fn audio_narrow_layout_preserves_play_and_drops_controls_that_do_not_fit() {
+        for width in [24.0, 96.0, 160.0, 200.0, 248.0, 300.0, 512.0] {
+            let r = Rect::new(17.0, 22.0, width, 54.0);
+            let panel = AudioPanel::new(r, true, 66.0);
+            assert!(r.contains(panel.play, 32.0));
+            if !panel.track.is_empty() {
+                assert!(panel.track.x > panel.play && panel.track.right() < r.right());
+            }
+            assert_eq!(panel.speed.is_some(), width >= 200.0);
+            assert!(AudioPanel::new(r, false, 66.0).speed.is_none());
+        }
+    }
+
+    #[test]
+    fn audio_input_uses_the_rendered_panel_and_the_players_clock() {
+        use crate::input::keys::*;
+        use std::{cell::RefCell, rc::Rc};
+        struct Recorder(Rc<RefCell<Vec<AudioCommand>>>);
+        impl VideoPlayer for Recorder {
+            fn video_size(&self) -> Option<(u32, u32)> { None }
+            fn duration(&self) -> f64 { 60.0 }
+            fn current_time(&self) -> f64 { 59.0 }
+            fn paused(&self) -> bool { true }
+            fn muted(&self) -> bool { false }
+            fn volume(&self) -> f64 { 1.0 }
+            fn failed(&self) -> bool { false }
+            fn read_frame(&mut self, _: &mut Vec<u8>) -> Option<(u32, u32)> { panic!("no video frames") }
+            fn audio_command(&mut self, command: AudioCommand) -> bool {
+                self.0.borrow_mut().push(command);
+                true
+            }
+        }
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let mut audio = Video::new(Some(Box::new(Recorder(commands.clone()))), "clip.wav", None);
+        audio.audio = true;
+        audio.opened_at -= loading_wait();
+        assert!(!audio.loading() && !audio.stalled(), "audio does not wait for picture dimensions");
+        let rect = Rect::new(41.0, 542.0, 300.0, 54.0);
+        paint_audio(&mut NoHost, &mut DrawList::new(), Some(&mut audio), rect, 1.0, None, true, true, true);
+        audio.audio_click(67.0, 569.0);
+        audio.audio_click(210.5, 569.0);
+        audio.audio_click(283.0, 569.0);
+        audio.audio_click(315.0, 569.0);
+        assert!(audio.rates_open);
+        audio.audio_click(202.0, 569.0);
+        assert!(!audio.rates_open);
+        audio.audio_click(67.0, 60.0);
+        assert!(audio.audio_key(RIGHT, true));
+        assert!(audio.audio_key(DOWN, true));
+        assert!(!audio.audio_key(TAB, true));
+        use AudioCommand::*;
+        assert_eq!(*commands.borrow(), [Play, Seek(30.0), Muted(true), Rate(1.5), Seek(60.0), Volume(0.95)]);
+    }
 
     const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
     const WEBM: &[u8] = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm\x42\x87\x81\x04";

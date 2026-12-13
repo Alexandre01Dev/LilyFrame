@@ -198,6 +198,10 @@ pub trait Host: Textures {
         let _ = (address, muted, looping, autoplay);
         None
     }
+    /// Audio uses the same player API with a separate container check.
+    fn open_audio(&mut self, _address: &str, _muted: bool, _looping: bool, _autoplay: bool) -> Option<Box<dyn crate::video::VideoPlayer>> {
+        None
+    }
     /// The pointer over an iframe's node (window coordinates, as the content box `frame_texture` was given): true when
     /// the host's iframe took it.
     fn frame_pointer(&mut self, node: usize, pointer: &crate::Pointer) -> bool {
@@ -4266,7 +4270,9 @@ impl View {
         let gone: Vec<usize> = self
             .videos
             .iter()
-            .filter(|(n, v)| self.page.nodes.get(**n).and_then(|node| node.media.as_deref()).is_none_or(|m| m.address != v.address))
+            .filter(|(n, v)| self.page.nodes.get(**n).is_none_or(|node| {
+                (node.tag.as_deref() == Some("audio")) != v.audio || node.media.as_deref().is_none_or(|m| m.address != v.address)
+            }))
             .map(|(n, _)| *n)
             .collect();
         for n in gone {
@@ -4279,6 +4285,7 @@ impl View {
         for i in 0..self.media_nodes.len() {
             let n = self.media_nodes[i];
             let Some(media) = self.page.nodes.get(n).and_then(|node| node.media.as_deref()) else { continue };
+            let audio = self.page.nodes[n].tag.as_deref() == Some("audio");
             if media.address.is_empty() {
                 continue;
             }
@@ -4287,10 +4294,17 @@ impl View {
                 if !self.near_view(n, crate::video::OPEN_DISTANCE) {
                     continue;
                 }
-                let player = match root.as_deref().map(|r| crate::video::playable(&media.address, r)) {
+                let validate = if audio { crate::video::playable_audio } else { crate::video::playable };
+                let player = match root.as_deref().map(|r| validate(&media.address, r)) {
                     Some(Ok(file)) => {
                         let Some(slot) = crate::video::Slot::acquire() else { continue };
-                        host.open_video(&file.to_string_lossy(), media.muted, media.looping, media.autoplay).map(|p| (p, slot))
+                        let file = file.to_string_lossy();
+                        let player = if audio {
+                            host.open_audio(&file, media.muted, media.looping, media.autoplay && media.muted)
+                        } else {
+                            host.open_video(&file, media.muted, media.looping, media.autoplay)
+                        };
+                        player.map(|p| (p, slot))
                     }
                     Some(Err(why)) => {
                         eprintln!("video: {} not played: {why}", media.address);
@@ -4299,12 +4313,17 @@ impl View {
                     None => None,
                 };
                 let (player, slot) = player.map_or((None, None), |(p, s)| (Some(p), Some(s)));
-                self.videos.insert(n, crate::video::Video::new(player, &media.address, slot));
+                let mut video = crate::video::Video::new(player, &media.address, slot);
+                video.audio = audio;
+                self.videos.insert(n, video);
             }
             let Some(video) = self.videos.get_mut(&n) else { continue };
             if video.stalled() {
                 eprintln!("video: {} gave nothing in the time waited: let go", media.address);
                 video.close();
+                continue;
+            }
+            if audio {
                 continue;
             }
             if let Some(size) = video.metadata() {
@@ -4338,6 +4357,12 @@ impl View {
         away <= distance
     }
 
+    pub(crate) fn audio_player(&mut self, n: usize) -> Option<&mut crate::video::Video> {
+        let node = self.page.nodes.get(n)?;
+        let player = self.videos.get_mut(&n)?;
+        (node.audio_controls() && player.audio && node.media.as_ref()?.address == player.address).then_some(player)
+    }
+
     /// A video's picture and controls in its content box (its border and padding in pixels left out, as the C#
     /// `ContentBox`).
     fn paint_video(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, scale: f32) {
@@ -4349,6 +4374,19 @@ impl View {
         let (left, top) = ((b[0] + px(p[0])) as f32, (b[1] + px(p[1])) as f32);
         let (right, bottom) = ((b[2] + px(p[2])) as f32, (b[3] + px(p[3])) as f32);
         let content = Rect::new(rect.x + left, rect.y + top, (rect.w - left - right).max(0.0), (rect.h - top - bottom).max(0.0));
+        if node.tag.as_deref() == Some("audio") {
+            if media.controls && !content.is_empty() {
+                let face = self.doc.fonts.metrics("arial");
+                let file = self.doc.fonts.file_of("arial");
+                let (focus, visible) = self.doc.focused();
+                crate::video::paint_audio(host, list, self.videos.get_mut(&n), content, scale,
+                    face.as_deref().map(|f| (file, f)), node.control_dark, !media.no_playback_rate, focus == Some(n));
+                if focus == Some(n) && visible && node.outline.is_none() {
+                    list.ring(content, if node.control_dark { 0xA8C7FAFF } else { 0x0B57D0FF }, 2.0, content.h / 2.0);
+                }
+            }
+            return;
+        }
         let has_poster = node.image.is_some();
         let Some(video) = self.videos.get_mut(&n) else { return };
         let face = self.doc.fonts.metrics(crate::video::TIME_FACE_NAME);
@@ -4408,7 +4446,9 @@ impl View {
             let node = &self.page.nodes[n];
             if node.control == Control::Select && !node.page_look {
                 let colour = node.children.first().map_or(0x000000FF, |&leaf| self.page.nodes[leaf].text_style.rgba);
-                self.paint_chevron(host, list, rect, colour, scale);
+                let rtl = node.style.text_direction_rtl();
+                let inset = if rtl { left } else { right };
+                self.paint_chevron(host, list, rect, colour, scale, rtl, inset);
                 let (focused, visible) = self.doc.focused();
                 if focused == Some(n) && visible && node.outline.is_none() {
                     let radius = c.radii[0].max(CONTROL_RADIUS);
@@ -5757,11 +5797,12 @@ impl View {
         list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
     }
 
-    /// The arrow follows the field's height, including when a page enlarges the control.
-    fn paint_chevron(&self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, rgba: u32, scale: f32) {
+    /// Centre the chevron in the 16 px native gutter at the inline end of the field.
+    fn paint_chevron(&self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, rgba: u32, scale: f32, rtl: bool, border: f32) {
         let scale = scale.max(1.0);
-        let inset = (bounds.h * 0.42).clamp(9.5, 17.0).min(bounds.w * 0.5);
-        let rect = Rect::new(bounds.x + bounds.w - inset - 5.0, bounds.y + (bounds.h - 6.0) * 0.5, 10.0, 6.0);
+        let inset = (8.0 + border).min(bounds.w * 0.5);
+        let centre = if rtl { inset } else { bounds.w - inset };
+        let rect = Rect::new(bounds.x + centre - 5.0, bounds.y + (bounds.h - 6.0) * 0.5, 10.0, 6.0);
         let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
         let key = format!("lily-chevron|{rgba:08x}|{w}x{h}");
         let texture = host.texture(&key, w, h, &mut || {
