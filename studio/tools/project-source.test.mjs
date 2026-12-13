@@ -76,3 +76,20 @@ test("Only the declared artwork inside the loading region changes",()=>{
     field.artwork.a.motion="../unsafe.svg";
     assert.throws(()=>applyArtwork(region,field),{status:422});
 });
+
+test("Panel order rewrites only the literal and requires a complete permutation from either editor", () => {
+    const field = {id:"layout", type:"order", selector:"#board", items:[
+        {id:"alerts", selector:"#warnings", label:"Alerts"},
+        {id:"stats", selector:"#stats", label:"Statistics"}
+    ]};
+    const original = '// Panels\r\nexport fun layout(): String { return "alerts,stats"; } // Order';
+    const result = bindings(original,[field],{layout:"stats,alerts"});
+    assert.equal(result.text,original.replace("alerts,stats","stats,alerts"));
+    assert.equal(result.fields[0].line,2);
+    for (const bad of ["stats","stats,stats","other,stats","stats,alerts,","alerts, stats"]) {
+        assert.throws(()=>bindings(original,[field],{layout:bad}),{status:422});
+        assert.throws(()=>bindings(original.replace("alerts,stats",bad),[field]),{status:422});
+    }
+    const alias = {...field,items:[field.items[0],{...field.items[1],selector:"#warnings"}]};
+    assert.throws(()=>bindings(original,[alias]),{status:422});
+});

@@ -8,6 +8,22 @@ import { tmpdir } from "node:os";
 const run = promisify(execFile);
 export function fail(status, message) { throw Object.assign(new Error(message), {status}); }
 function checked(value, field) {
+    if (field.type === "order") {
+        const items = field.items;
+        const id = /^#[a-zA-Z][\w-]*$/;
+        if (!Array.isArray(items) || items.length < 2 || !id.test(field.selector) ||
+            items.some(item => !item || typeof item.id !== "string" || !/^[a-zA-Z][\w-]*$/.test(item.id) ||
+                !id.test(item.selector) || !item.label || item.selector === field.selector) ||
+            new Set(items.map(item => item.selector)).size !== items.length) {
+            fail(422, "Invalid panel declarations for " + field.id);
+        }
+        const keys = typeof value === "string" ? value.split(",") : [];
+        if (keys.length !== items.length || new Set(keys).size !== items.length ||
+            !keys.every(key => items.some(item => item.id === key))) {
+            fail(422, "List each panel once in " + field.id + " with commas between keys.");
+        }
+        return value;
+    }
     const valid = field.type === "boolean" ? typeof value === "boolean" :
         field.type === "number" ? Number.isSafeInteger(value) && value >= field.min && value <= field.max :
         field.type === "select" ? field.options.includes(value) :

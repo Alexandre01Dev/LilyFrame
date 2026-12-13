@@ -120,6 +120,12 @@ text and JetBrains Mono for editable Markdown, identifiers and locations. Use se
 
 ## Layout
 
+Keep section movement on a dedicated handle. Use the [WordPress block editor](https://wordpress.org/documentation/article/moving-blocks/)
+as a reference for visible up and down alternatives and [Penpot's layer shortcuts](https://help.penpot.app/user-guide/first-steps/shortcuts/)
+for Ctrl+Up and Ctrl+Down. Keep controls in the property inspector and reveal the handle
+in context like the [Grafana panel editor](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/create-dashboard/).
+Announce the resulting position, keep focus on the moved section and support cancellation.
+
 The local project workspace uses Design and Code on the same rail. Design fits the real
 compiled page between a layer tree and the inspector. Use [Penpot's layer tree](https://help.penpot.app/user-guide/first-steps/the-interface/)
 for selection, [Webflow's viewport controls](https://help.webflow.com/hc/en-us/articles/33961334731411-Overflow-hidden)

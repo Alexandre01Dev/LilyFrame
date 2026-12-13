@@ -2,6 +2,36 @@
 
 ## Open a local LilyFrame application
 
+### Arrange sections in a local project
+
+Declare a field in the project descriptor with a parent ID selector and one entry per
+movable child. The children must have stable, unique IDs and share the same parent.
+
+```json
+{
+    "id": "panelOrder", "type": "order", "property": "order",
+    "label": "Panel order", "group": "Layout", "selector": "#board",
+    "items": [
+        {"id": "history", "label": "History", "selector": "#history"},
+        {"id": "alerts", "label": "Alerts", "selector": "#alerts"}
+    ]
+}
+```
+
+Return the sequence from the designated Flet file and build the children in this order.
+
+```flet
+export fun panelOrder(): String { return "history,alerts"; }
+```
+
+In inspection mode hover over a panel and drag its top handle onto another panel.
+In the inspector drag a row, use the arrows or focus the handle and press Ctrl+Up
+or Ctrl+Down. Escape cancels a drag. A save compiles the changed declaration.
+Ribbit uses the same keys separated by commas without spaces. Use each key once.
+Runtime permission checks may omit children without dropping them from the saved list.
+
+### Open a project
+
 Use the project launcher to edit a trusted local project in Design and Code. It starts
 a private Studio session and a separate application preview on loopback. Keep the terminal
 open, follow its private link, and close with Ctrl+C. Build the application first, including its

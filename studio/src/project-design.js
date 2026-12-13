@@ -3,6 +3,9 @@
     "use strict";
     const endpoint = "/__project/design";
     const icons = {
+        order: "M4 5h16M4 12h16M4 19h16",
+        up: "M6 15l6-6 6 6",
+        grip: "M9 5h.2M15 5h.2M9 12h.2M15 12h.2M9 19h.2M15 19h.2",
         layers: "M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5",
         properties: "M4 5h16v14H4zM14 5v14M17 9h1m-1 3h1",
         inspect: "M8 3H3v5m13-5h5v5M3 16v5h5M9 9l4 12 2-5 6-2z",
@@ -66,6 +69,12 @@
     function pressed(button, on) { button.setAttribute("aria-pressed", String(on)); }
     function valid(field, value) {
         switch (field.type) {
+            case "order": {
+                if (typeof value !== "string" || !Array.isArray(field.items)) return false;
+                const keys = value.split(",");
+                return keys.length === field.items.length && new Set(keys).size === keys.length &&
+                    keys.every(key => field.items.some(item => item.id === key));
+            }
             case "text": return typeof value === "string";
             case "boolean": return typeof value === "boolean";
             case "select": return Array.isArray(field.options) && field.options.includes(value);
@@ -191,8 +200,8 @@
         function preview() {
             const values = s.data.fields.map(f => [f.id, valid(f, s.values.get(f.id)) ? s.values.get(f.id) : f.value]);
             message({ type: "lily:design", values: Object.fromEntries(values) });
-            message({ type: "lily:inspect", enabled: s.inspect });
-            if (s.inspect && s.selected) message({ type: "lily:focus", id: s.selected });
+            message({ type: "lily:inspect", enabled: s.inspect, locale: french() ? "fr" : "en" });
+            if (s.inspect && s.selected) message({ type: "lily:focus", id: s.selected, panel:s.panel });
         }
         function resize() {
             if (!ui?.frame) return;
@@ -238,7 +247,7 @@
                 input?.focus({ preventScroll: true });
                 input?.scrollIntoView({ block: "nearest" });
             }
-            if (s.inspect) message({ type: "lily:focus", id });
+            if (s.inspect) message({ type: "lily:focus", id, panel:s.panel });
         }
         function edit(field, value, merge) {
             const id = field.id, previous = s.values.get(id);
@@ -268,7 +277,9 @@
             s.values.set(entry.id, back ? entry.from : entry.to);
             s.saved = false;
             choose(entry.id, false);
-            fields.get(entry.id).sync(true);
+            const control = fields.get(entry.id);
+            control.sync(true);
+            control.focusPanel?.(s.panel);
             preview();
         }
         function layers() {
@@ -318,7 +329,126 @@
             ui.layers.append(box, list);
             filter();
         }
+        function movePanel(f, id, target) {
+            if (s.busy || f?.type !== "order") return;
+            const order = s.values.get(f.id).split(",");
+            const from = order.indexOf(id), to = order.indexOf(target);
+            if (from < 0 || to < 0) return;
+            s.panel = id;
+            if (s.selected !== f.id || !right) choose(f.id, false);
+            if (from !== to) {
+                order.splice(from, 1);
+                order.splice(to, 0, id);
+                edit(f, order.join(","), false);
+            }
+            fields.get(f.id)?.focusPanel(id);
+            if (s.inspect) message({type:"lily:focus", id:f.id, panel:id});
+        }
+        function panelControl(f) {
+            const wrapper = node("div", "field");
+            wrapper.dataset.field = f.id;
+            const title = node("span", "label", fieldLabel(f));
+            const list = label(node("div", "order"), fieldLabel(f));
+            list.setAttribute("role", "group");
+            const note = node("span", "order-note", t("Glisser ou utiliser Ctrl + ↑ ↓", "Drag or use Ctrl + ↑ ↓"));
+            const result = node("span", "order-result");
+            result.setAttribute("role", "status");
+            const reset = action(t("Rétablir l’ordre enregistré","Restore saved order"), "undo", () => {
+                edit(f, f.value, false);
+                focusPanel(s.panel);
+            });
+            reset.classList.add("pd-reset");
+            wrapper.append(title, reset, list, note, result);
+            const buttons = new Map();
+            const order = () => s.values.get(f.id).split(",");
+            let drag, target, shown;
+            function focusPanel(id) {
+                const key = buttons.has(id) ? id : order()[0];
+                const {handle, row, name} = buttons.get(key);
+                handle.focus({preventScroll:true});
+                row.scrollIntoView({block:"nearest"});
+                result.textContent = name + " · " + (order().indexOf(key) + 1) + " / " + buttons.size;
+            }
+            function clear() {
+                if (!drag) return;
+                const current = drag;
+                drag = null;
+                if (current.hasPointerCapture(current.pointer)) current.releasePointerCapture(current.pointer);
+                for (const {row} of buttons.values()) delete row.dataset.drop;
+                target = null;
+            }
+            for (const item of f.items) {
+                const {id} = item;
+                const name = fieldLabel(item);
+                const row = node("div", "order-row");
+                row.dataset.panel = id;
+                const handle = action(name, "grip", () => focusPanel(id), true);
+                handle.setAttribute("aria-keyshortcuts","Control+ArrowUp Control+ArrowDown Meta+ArrowUp Meta+ArrowDown");
+                handle.onfocus = () => {
+                    s.panel = id;
+                    if (s.selected !== f.id) { s.selected = f.id; editGroup = null; update(); }
+                    if (s.inspect) message({type:"lily:focus", id:f.id, panel:id});
+                };
+                const shift = delta => {
+                    const keys = order();
+                    movePanel(f, id, keys[keys.indexOf(id) + delta]);
+                };
+                const up = action(t("Monter","Move up") + " · " + name, "up", () => shift(-1));
+                const down = action(t("Descendre","Move down") + " · " + name, "down", () => shift(1));
+                handle.onkeydown = e => {
+                    if (e.key === "Escape" && drag) { e.preventDefault(); e.stopPropagation(); clear(); }
+                    if (!(e.ctrlKey || e.metaKey) || !["ArrowUp","ArrowDown"].includes(e.key)) return;
+                    e.preventDefault();
+                    shift(e.key === "ArrowUp" ? -1 : 1);
+                };
+                handle.onpointerdown = e => {
+                    if (!e.isPrimary || e.button !== 0 || s.busy) return;
+                    clear();
+                    handle.focus({preventScroll:true});
+                    drag = handle;
+                    drag.pointer = e.pointerId;
+                    handle.setPointerCapture(e.pointerId);
+                };
+                handle.onpointermove = e => {
+                    if (drag !== handle || drag.pointer !== e.pointerId) return;
+                    const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-panel]");
+                    target = hit && list.contains(hit) ? hit.dataset.panel : null;
+                    const keys = order();
+                    for (const [key, controls] of buttons) {
+                        if (target === key && key !== id) controls.row.dataset.drop = keys.indexOf(id) < keys.indexOf(key) ? "after" : "before";
+                        else delete controls.row.dataset.drop;
+                    }
+                };
+                handle.onpointerup = e => {
+                    if (drag !== handle || drag.pointer !== e.pointerId) return;
+                    const next = target;
+                    clear();
+                    if (next) movePanel(f,id,next);
+                };
+                handle.onlostpointercapture = handle.onpointercancel = clear;
+                row.append(handle, up, down);
+                buttons.set(id, {handle, row, name, up, down});
+            }
+            function sync() {
+                const value = s.values.get(f.id);
+                const keys = order();
+                keys.forEach((key, index) => {
+                    const {handle, row, up, down} = buttons.get(key);
+                    if (value !== shown) list.append(row);
+                    handle.disabled = Boolean(s.busy);
+                    up.disabled = Boolean(s.busy || !index);
+                    down.disabled = Boolean(s.busy || index === keys.length - 1);
+                });
+                shown = value;
+                reset.hidden = value === f.value;
+                reset.disabled = Boolean(s.busy);
+                wrapper.classList.toggle("pd-selected", s.selected === f.id);
+            }
+            fields.set(f.id,{get input() { return buttons.get(s.panel)?.handle || buttons.get(order()[0]).handle; }, sync, focusPanel});
+            return wrapper;
+        }
         function control(f, index) {
+            if (f.type === "order") return panelControl(f);
             const wrapper = node("div", "field");
             wrapper.dataset.field = f.id;
             const caption = node("label", "label", fieldLabel(f));
@@ -626,6 +756,10 @@
         }
         window.addEventListener("message", event => {
             if (!ui?.frame || event.source !== ui.frame.contentWindow || event.origin !== origin || !s.inspect) return;
+            if (event.data?.type === "lily:move") {
+                const {id, panel, target} = event.data;
+                movePanel(s.data.fields.find(f => f.id === id), panel, target);
+            }
             if (event.data?.type === "lily:select") choose(event.data.id, true);
         }, { signal });
         document.addEventListener("keydown", event => {

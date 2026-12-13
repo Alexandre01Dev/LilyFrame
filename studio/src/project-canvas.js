@@ -2,6 +2,105 @@
     const {origin,fields}=JSON.parse(document.getElementById("project-schema").textContent);
     let inspect=false, selected, lastScene, preview;
     const all = f => f?.selector ? [...document.querySelectorAll(f.selector)] : [];
+    const groups = fields.filter(f=>f.type==="order");
+    let grip, hovered, drag, drop, locale;
+    function panels(group) {
+        const board = all(group)[0];
+        if (!board) return [];
+        return group.items.flatMap(item=>{
+            const el = all(item)[0];
+            return el?.parentElement === board ? [{group,item,el}] : [];
+        });
+    }
+    function reorder(group,value) {
+        const children = panels(group);
+        const byId = new Map(children.map(entry=>[entry.item.id,entry.el]));
+        const ordered = value.split(",").map(key=>byId.get(key)).filter(Boolean);
+        if (!ordered.length) return;
+        const parent = ordered[0].parentElement;
+        const current = [...parent.children].filter(el=>ordered.includes(el));
+        if (current.every((el,i)=>el===ordered[i])) return;
+        hideGrip();
+        for (const el of ordered) parent.append(el);
+    }
+    function move(entry, target) {
+        parent.postMessage({type:"lily:move",id:entry.group.id,panel:entry.item.id,target},origin);
+    }
+    function hideGrip() {
+        if (grip) grip.hidden=true;
+        hovered=null;
+    }
+    function positionGrip() {
+        if (!hovered || drag) return;
+        const {el}=hovered;
+        const rect=el.getBoundingClientRect();
+        if (!inspect || !el.isConnected || !rect.width || rect.top < 0 || rect.top > innerHeight) return hideGrip();
+        grip.style.left = (rect.left + rect.width/2 - 22)+"px";
+        grip.style.top = Math.max(0,rect.top-12)+"px";
+    }
+    function endDrag(cancel) {
+        if (!drag) return;
+        const {entry,pointer}=drag;
+        drag=null;
+        if (grip.hasPointerCapture(pointer)) grip.releasePointerCapture(pointer);
+        grip.style.cursor="grab";
+        outline(null);
+        if (!cancel && drop) move(entry,drop.item.id);
+        else if (!cancel) move(entry,entry.item.id);
+        drop=null;
+        hideGrip();
+    }
+    function showGrip(entry) {
+        if (!entry || !inspect) return hideGrip();
+        if (!grip) {
+            grip=document.createElement("button");
+            grip.type="button";
+            grip.dataset.lilyHandle="";
+            grip.style.cssText="position:fixed;z-index:9998;width:44px;height:26px;padding:0;border:1px solid Canvas;border-radius:6px;cursor:grab;touch-action:none;background:Highlight;color:HighlightText;line-height:1";
+            grip.innerHTML='<svg aria-hidden="true" width="24" height="14" viewBox="0 0 24 14"><path d="M5 4h.1M12 4h.1M19 4h.1M5 10h.1M12 10h.1M19 10h.1" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>';
+            document.body.append(grip);
+            grip.onpointerdown=e=>{
+                if (!hovered || !e.isPrimary || e.button!==0) return;
+                grip.setPointerCapture(e.pointerId);
+                grip.style.cursor="grabbing";
+                drag={entry:hovered,pointer:e.pointerId};
+                drop=hovered;
+            };
+            grip.onpointermove=e=>{
+                if (!drag || drag.pointer!==e.pointerId) return;
+                const {clientX:x,clientY:y}=e;
+                drop=panels(drag.entry.group).find(({el})=>{
+                    const r=el.getBoundingClientRect();
+                    return x>=r.left && x<=r.right && y>=r.top && y<=r.bottom;
+                });
+                outline(drop?.el);
+            };
+            grip.onpointerup=e=>{
+                if (drag?.pointer===e.pointerId) endDrag(false);
+            };
+            grip.onpointercancel=grip.onlostpointercapture=()=>endDrag(true);
+            grip.onkeydown=e=>{
+                if (!hovered) return;
+                if (e.key==="Escape") { endDrag(true); hideGrip(); return; }
+                if (["Enter"," "].includes(e.key)) { e.preventDefault(); move(hovered,hovered.item.id); }
+            };
+            document.addEventListener("scroll",positionGrip,true);
+            window.addEventListener("resize",positionGrip);
+            window.addEventListener("blur",()=>endDrag(true));
+        }
+        hovered=entry;
+        const name = locale==="fr" ? "Déplacer · "+(entry.item.labelFr||entry.item.label) : "Move · "+entry.item.label;
+        grip.title=name;
+        grip.setAttribute("aria-label",name);
+        grip.hidden=false;
+        positionGrip();
+    }
+    document.addEventListener("pointerleave",()=>{
+        if (!drag && document.activeElement!==grip) hideGrip();
+    });
+    document.addEventListener("keydown",e=>{
+        if (e.key==="Escape" && drag) { e.preventDefault(); endDrag(true); }
+    },true);
     function outline(el) {
         if (selected === el) return;
         if (selected) selected.style.removeProperty("outline");
@@ -11,28 +110,45 @@
     const fieldAt = el => fields.filter(f=>f.selector && el.closest(f.selector))
         .sort((a,b)=>Number(el.matches(b.selector))-Number(el.matches(a.selector)))[0];
     document.addEventListener("pointerover",e=>{
-        if (inspect) outline(all(fieldAt(e.target))[0]);
+        if (!inspect || drag || grip?.contains(e.target)) return;
+        const entry=groups.flatMap(panels).find(({el})=>el.contains(e.target));
+        showGrip(entry);
+        const field=fieldAt(e.target);
+        outline(field?.property==="text" ? all(field)[0] : entry?.el || all(field)[0]);
     });
     document.addEventListener("click",e=>{
         if (!inspect) return;
         e.preventDefault();
         e.stopImmediatePropagation();
+        if (grip?.contains(e.target)) return;
         const field=fieldAt(e.target);
         if (field) parent.postMessage({type:"lily:select",id:field.id},origin);
     },true);
     window.addEventListener("message",e=>{
         if (e.source!==parent || e.origin!==origin) return;
         const {type,values,id,enabled}=e.data || {};
-        if (type==="lily:inspect") {inspect=!!enabled; if(!inspect) outline(null);}
+        if (type==="lily:inspect") {
+            inspect=!!enabled;
+            if (e.data.locale) locale=e.data.locale;
+            if (!inspect) {endDrag(true); hideGrip(); outline(null);}
+        }
         if (type==="lily:focus" && inspect) {
-            const el=all(fields.find(f=>f.id===id))[0];
+            const field=fields.find(f=>f.id===id);
+            const el=field?.type==="order" ? panels(field).find(p=>p.item.id===e.data.panel)?.el : all(field)[0];
             outline(el);
-            el?.scrollIntoView({block:"nearest"});
+            if (el && field.type==="order" && el.parentElement.firstElementChild === el) {
+                window.scrollTo(0,0);
+            } else el?.scrollIntoView({block:"nearest"});
         }
         if (type!=="lily:design" || !values) return;
         for (const field of fields) {
             const value=values[field.id];
             if (value===undefined) continue;
+            if (field.type==="order") {
+                reorder(field,value);
+                if (hovered) positionGrip();
+                continue;
+            }
             if (field.property==="loading" && field.options.includes(value)) {
                 if (lastScene && lastScene!==value && field.artwork?.[value]) {
                     preview?.remove();
