@@ -129,7 +129,7 @@ pub struct SelectorList {
 const AT_REST: &[&str] = &[
     "hover", "active", "focus", "focus-visible", "focus-within", "visited", "target", "target-within", "current",
     "past", "future", "playing", "paused", "seeking", "buffering", "stalled", "muted", "volume-locked", "fullscreen",
-    "-webkit-full-screen", "modal", "picture-in-picture", "popover-open", "user-invalid", "user-valid", "autofill",
+    "-webkit-full-screen", "modal", "picture-in-picture", "user-invalid", "user-valid", "autofill",
     "-webkit-autofill", "host", "host-context", "state", "drag", "-webkit-drag", "window-inactive",
     "-internal-autofill-selected",
 ];
@@ -138,7 +138,7 @@ const STRUCTURAL: &[&str] = &[
     "root", "empty", "first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type",
     "link", "any-link", "-webkit-any-link", "defined", "scope", "checked", "disabled", "enabled", "required",
     "optional", "read-only", "read-write", "placeholder-shown", "default", "indeterminate", "valid", "invalid",
-    "in-range", "out-of-range", "open", "closed", "blank",
+    "in-range", "out-of-range", "open", "closed", "blank", "popover-open",
 ];
 
 const WITH_ARGUMENTS: &[&str] =
@@ -1218,8 +1218,32 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
         "link" | "any-link" | "-webkit-any-link" => of((tag == "a" || tag == "area") && e.has_attr("href")),
         "defined" => Match::Yes,
         "checked" => of((tag == "input" && e.has_attr("checked")) || (tag == "option" && e.has_attr("selected"))),
-        "disabled" => of(control && e.has_attr("disabled")),
-        "enabled" => of(control && !e.has_attr("disabled")),
+        "popover-open" => of(e.popover_open && e.has_attr("popover")),
+        "indeterminate" => of(tag == "input" && eq_ci(e.attr("type").unwrap_or(""), "checkbox") && e.indeterminate
+            || tag == "progress" && !e.has_attr("value")),
+        "required" | "optional" => {
+            let accepts = matches!(tag, "select" | "textarea") || tag == "input" &&
+                !matches!(input_kind(e).as_str(), "hidden" | "button" | "image" | "reset" | "submit" | "range" | "color");
+            of(accepts && e.has_attr("required") == (name == "required"))
+        }
+        "placeholder-shown" => of(e.has_attr("placeholder") && match tag {
+            "textarea" => empty_field(dom, element),
+            "input" => matches!(input_kind(e).as_str(), "text" | "search" | "tel" | "url" | "email" | "password" | "number")
+                && empty_field(dom, element),
+            _ => false,
+        }),
+        "valid" | "invalid" if matches!(tag, "input" | "textarea") => {
+            if disabled(dom, element) || (e.has_attr("readonly") && !matches!(input_kind(e).as_str(), "checkbox" | "radio" | "file")) {
+                Match::No
+            } else if let Some(valid) = field_validity(dom, element) {
+                of(valid == (name == "valid"))
+            } else {
+                unknown.get_or_insert_with(|| format!(":{name}"));
+                Match::Unknown
+            }
+        }
+        "disabled" => of(control && disabled(dom, element)),
+        "enabled" => of(control && !disabled(dom, element)),
         "read-write" => of(read_write(dom, element)),
         "read-only" => of(!read_write(dom, element)),
         "open" => of((tag == "details" || tag == "dialog") && e.has_attr("open")),
@@ -1231,7 +1255,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
         })),
         "dir" => of(direction(dom, element) == pseudo.argument.trim()),
         _ => {
-            // Form validity and the like: only form controls match, and the compiler refuses form controls.
+            // Keep unsupported form states unknown on controls.
             if control {
                 if unknown.is_none() {
                     *unknown = Some(format!(":{name}"));
@@ -1310,6 +1334,85 @@ fn empty_child(dom: &Dom, child: ElementId) -> bool {
 /// Whether `:empty` matches `element` (what `matches` says, outside any pass's budget).
 pub fn is_empty(dom: &Dom, element: ElementId) -> bool {
     dom[element].children.iter().all(|&c| empty_child(dom, c))
+}
+
+/// Mirror the bridge's :disabled match for the rendered state and keyboard navigation.
+pub(crate) fn disabled(dom: &Dom, element: ElementId) -> bool {
+    let e = &dom[element];
+    if e.has_attr("disabled") {
+        return true;
+    }
+    if e.tag == "option" {
+        return parent_element(dom, element).is_some_and(|p| dom[p].tag == "optgroup" && dom[p].has_attr("disabled"));
+    }
+    if !FORM_CONTROLS.contains(&e.tag.as_str()) {
+        return false;
+    }
+    let mut child = element;
+    while let Some(parent) = parent_element(dom, child) {
+        if dom[parent].tag == "fieldset" && dom[parent].has_attr("disabled")
+            && dom.elements(parent).find(|&n| dom[n].tag == "legend") != Some(child)
+        {
+            return true;
+        }
+        child = parent;
+    }
+    false
+}
+
+fn input_kind(e: &crate::html::Element) -> String {
+    e.attr("type").unwrap_or("text").trim().to_ascii_lowercase()
+}
+
+fn empty_field(dom: &Dom, element: ElementId) -> bool {
+    let e = &dom[element];
+    if e.tag == "textarea" {
+        e.children.iter().all(|&child| dom[child].text.as_deref().unwrap_or("").is_empty())
+    } else {
+        e.attr("value").unwrap_or("").is_empty()
+    }
+}
+
+/// HTML's email state accepts a single domain label. It does not parse display names or quoted mailboxes.
+fn email_address(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else { return false };
+    !local.is_empty()
+        && local.bytes().all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&b))
+        && domain.split('.').all(|label| {
+            (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// Only classify constraints represented in the compiled DOM. Other inputs keep the unknown match.
+fn field_validity(dom: &Dom, element: ElementId) -> Option<bool> {
+    let e = &dom[element];
+    let required = e.has_attr("required");
+    if e.tag == "textarea" {
+        return Some(!required || !empty_field(dom, element));
+    }
+    let kind = input_kind(e);
+    match kind.as_str() {
+        "checkbox" => return Some(!required || e.has_attr("checked")),
+        "text" | "password" | "tel" | "search" | "email" => {}
+        _ => return None,
+    }
+    let raw = e.attr("value").unwrap_or("");
+    let value = if kind == "email" { raw.trim_ascii() } else { raw };
+    if value.is_empty() {
+        return Some(!required);
+    }
+    if kind == "email" {
+        let ok = if e.has_attr("multiple") {
+            value.split(',').all(|part| email_address(part.trim_ascii()))
+        } else {
+            email_address(value)
+        };
+        if !ok {
+            return Some(false);
+        }
+    }
+    (!e.has_attr("pattern")).then_some(true)
 }
 
 fn read_write(dom: &Dom, element: ElementId) -> bool {

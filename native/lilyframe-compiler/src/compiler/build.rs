@@ -592,10 +592,34 @@ impl Compilation {
         });
         face.name = Some("::file-selector-button".into());
         face.control = Control::Button;
-        face.strut = Some(Box::new(self.strut_of(&shown)));
-        face.cursor = c.cursor.clone().unwrap_or_default();
-        let face = self.tree.add_node(face);
         let mut label = shown.clone();
+        let declarations: Vec<_> = self.pseudo_of.get(&element).into_iter().flatten()
+            .filter(|(name, _)| matches!(name.as_str(), "file-selector-button" | "-webkit-file-upload-button"))
+            .map(|(_, item)| item.declaration.clone()).collect();
+        if !declarations.is_empty() {
+            let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
+            let mut button = Computed::inherit(c);
+            button.line_height_kind = LineHeightKind::Normal;
+            button.line_height = 0.0;
+            let rules = super::compute::expand(declarations, &mut sink, &mut self.warnings);
+            self.apply_declarations(&mut button, c, &rules, &mut sink, &mut not_drawn, false);
+            let mut style = self.finish(&mut button, c, false, "::file-selector-button", &mut sink, self.options.best_effort);
+            let backdrop = self.backdrop(&button, &mut not_drawn);
+            self.finish_paint(&mut style, &button, &mut not_drawn, backdrop.is_some());
+            style.display = UiDisplay::InlineFlex;
+            style.justify_content = UiJustifyContent::Center;
+            style.align_items = UiAlign::Center;
+            style.shrink = 0.0;
+            style.margin.right = px(4.0);
+            face.style = style.into();
+            face.background = backdrop.map(Box::new);
+            face.shadows = shadows_of(&button);
+            face.control = Control::None;
+            label = button;
+        }
+        face.strut = Some(Box::new(self.strut_of(&label)));
+        face.cursor = label.cursor.clone().unwrap_or_default();
+        let face = self.tree.add_node(face);
         label.text_align = "center".into();
         let pick = self.text_leaf(pick, &label);
         self.tree.add(face, &[pick]);
@@ -627,7 +651,7 @@ impl Compilation {
     /// A date input's picker indicator (Edge 158's shadow tree, at 10, 13.33, 20 and 26.67 px): a calendar's content box
     /// 1em, a clock's 1.2em and 8 px from the fields, both 2 px of padding; its Fluent icon drawn in a square of whole
     /// pixels at its content box's corner, floor(1em) for a calendar, round(1.2em) for a clock; none when disabled.
-    fn picker_indicator(&mut self, clock: bool, em: f64, disabled: bool) -> NodeId {
+    fn picker_indicator(&mut self, clock: bool, em: f64, disabled: bool, dark: bool) -> NodeId {
         let px = UiLength::Points;
         let (size, gap) = (if clock { 1.2 * em } else { em }, if clock { 8.0 } else { 0.0 });
         let square = if clock { (1.2 * em + 0.5).floor() } else { em.floor() };
@@ -644,7 +668,14 @@ impl Compilation {
         });
         indicator.name = Some("::-webkit-calendar-picker-indicator".into());
         indicator.image = (!disabled && square >= 1.0).then(|| {
-            let mut image = Image::new(if clock { crate::dates::CLOCK_ICON } else { crate::dates::CALENDAR_ICON });
+            let icon = if clock { crate::dates::CLOCK_ICON } else { crate::dates::CALENDAR_ICON };
+            let mut image = Image::new(icon);
+            if dark && let Some(data) = crate::site::read_image(icon)
+                && let Ok(svg) = String::from_utf8(data)
+            {
+                let light = svg.replacen("<path ", "<path fill='#ffffff' ", 1);
+                image = Image::new(&format!("data:image/svg+xml,{}", super::compute::escape_data_string(&light)));
+            }
             image.size = format!("{square}px {square}px");
             image.position = "0px 0px".into();
             image.repeat = "no-repeat".into();
@@ -717,12 +748,12 @@ impl Compilation {
             });
         }
         self.tree[edit].style.min_width = px(widest_text.ceil());
-        let disabled = self.dom[element].has_attr("disabled");
+        let disabled = selector::disabled(&self.dom, element);
         // Disabled in the platform's look: the field painted #F8F8F8 by the theme (Edge 158), whatever its CSS background.
         if disabled && native_field_look(c) {
             self.tree[node].style.rgba = 0xF8F8F8FF;
         }
-        let indicator = self.picker_indicator(date_type == "time", em, disabled);
+        let indicator = self.picker_indicator(date_type == "time", em, disabled, self.used_dark(c));
         self.tree.add(node, &[edit, indicator]);
         // Its fields as Chromium edits them, and its value as they make it.
         let mut date = crate::dates::DateInput {
@@ -1042,9 +1073,14 @@ impl Compilation {
     fn form_attributes(&self, node: &mut Node, element: ElementId, tag: &str, c: &Computed, inside: bool) {
         let e = &self.dom[element];
         node.checked = e.has_attr("checked");
-        node.disabled = e.has_attr("disabled");
+        node.disabled = selector::disabled(&self.dom, element);
         if !inside {
             node.gauge = gauge_of(&self.dom, element).map(Box::new);
+            if !node.page_look && matches!(node.control, Control::Checkbox | Control::Radio | Control::Progress | Control::Range | Control::Meter) {
+                node.mixed = node.control == Control::Checkbox && e.indeterminate;
+                node.control_accent = c.accent_color.map(|colour| colour.unwrap_or(c.color));
+                node.control_dark = self.used_dark(c);
+            }
         }
         match tag {
             "select" => {
@@ -1063,6 +1099,8 @@ impl Compilation {
     fn replaced_sized(&mut self, element: ElementId, tag: &str, c: &Computed) -> bool {
         match tag {
             "img" => self.natural_size(element).is_some(),
+            "embed" if is_image_embed(&self.dom, element) => self.natural_size(element).is_some(),
+            "input" if input_type(&self.dom, element).as_deref() == Some("image") => self.natural_size(element).is_some(),
             // An object showing an image: as an img (its data's natural size).
             "object" => self.object_size(element).is_some(),
             "canvas" => true,
@@ -1207,15 +1245,20 @@ impl Compilation {
         }
         let name = e.attr("name").map(str::to_string);
         let read_only = e.has_attr("readonly");
-        let disabled = e.has_attr("disabled");
+        let disabled = selector::disabled(&self.dom, element);
         let max_length = e.attr("maxlength").and_then(parse_int).filter(|&m| m >= 0).unwrap_or(-1);
-        let placeholder_color = self.placeholder_color(element, c).unwrap_or(0x757575FF);
+        let placeholder_color = self.placeholder_color(element, c);
         // Its look with the focus: the page's :focus rules, what they change.
         let focused = self.focused_of(element, parent);
         let focus = field_focus(&focused, c);
         // The platform's look: auto, and the border and background the browser's.
+        let default_edge = if area { 1.0 } else { 2.0 };
         let native = matches!(c.appearance.as_str(), "auto" | "textfield" | "textarea")
-            && c.border_color_top.unwrap_or(c.color) == 0x767676FF
+            && [c.border_color_top, c.border_color_right, c.border_color_bottom, c.border_color_left]
+                .iter().all(|edge| *edge == Some(0x767676FF))
+            && [&c.border_style_top, &c.border_style_right, &c.border_style_bottom, &c.border_style_left]
+                .iter().all(|edge| edge.as_str() == "solid")
+            && [s.border.top, s.border.right, s.border.bottom, s.border.left] == [default_edge; 4]
             && c.background == Some(0xFFFFFFFF)
             && c.radii == UiCorners::default();
         let mut field = Field::new(k, &value, &placeholder);
@@ -1255,23 +1298,22 @@ impl Compilation {
         }
     }
 
-    /// The colour `::placeholder` gives the element's placeholder, if any.
-    fn placeholder_color(&mut self, element: ElementId, c: &Computed) -> Option<u32> {
-        let pseudo = self.pseudo_of.get(&element)?.clone();
-        let mut color = None;
+    /// Compute the placeholder independently. A translucent hint must not fade the typed value.
+    fn placeholder_color(&mut self, element: ElementId, c: &Computed) -> u32 {
+        let default = if self.used_dark(c) { 0xA9A9A9FF } else { 0x757575FF };
+        let Some(pseudo) = self.pseudo_of.get(&element).cloned() else { return default };
+        let mut hint = c.clone();
+        hint.color = default;
+        hint.opacity = 1.0;
+        let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
         for (name, cascaded) in &pseudo {
-            if !matches!(name.as_str(), "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder") || cascaded.declaration.property != "color" {
-                continue;
-            }
-            let mut value = cascaded.declaration.value.trim().to_string();
-            if super::apply::has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_default();
-            }
-            if let Some(read) = self.try_color(&value.lower_invariant()) {
-                color = Some(read.unwrap_or(c.color));
+            if matches!(name.as_str(), "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder")
+                && matches!(cascaded.declaration.property.as_str(), "color" | "opacity")
+            {
+                self.apply(&mut hint, c, &cascaded.declaration, &mut sink, &mut not_drawn, false);
             }
         }
-        color
+        fade(hint.color, hint.opacity)
     }
 
     /// The element's values computed again with the focus on it (`:focus` and the like then match).
@@ -1460,10 +1502,19 @@ pub(crate) fn intrinsic_inline_size(s: &mut UiStyle, content: f64) {
 /// An element whose content is not laid out as boxes; an object only when it shows its data (its fallback otherwise).
 pub fn is_replaced(dom: &crate::html::Dom, element: ElementId) -> bool {
     let tag = dom[element].tag.as_str();
+    if tag == "input" {
+        return input_type(dom, element).as_deref() == Some("image");
+    }
     if tag == "object" {
         return dom[element].has_attr("data");
     }
     matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "progress" | "meter" | "select")
+}
+
+/// Only image embeds share the image loader. Documents and plug-ins are separate content.
+pub(super) fn is_image_embed(dom: &crate::html::Dom, element: ElementId) -> bool {
+    let e = &dom[element];
+    e.tag == "embed" && e.attr("type").is_some_and(|t| t.trim().get(..6).is_some_and(|m| m.eq_ignore_ascii_case("image/")))
 }
 
 /// An input's type, lower case ("" for none); None for another element.
@@ -1564,12 +1615,13 @@ impl Compilation {
         self.tree.add(b, &[label]);
     }
 
-    /// A list box option's text; a selected option, the list not focused: white on #767676 (Edge 158).
+    /// Use the inactive selection colours of the current scheme for a list box.
     fn option_row_text(&mut self, item: ElementId, b: NodeId, selected: bool, text: &Computed) {
         let mut look = text.clone();
         if selected {
-            self.tree[b].style.rgba = 0x767676FF;
-            look.color = 0xFFFFFFFF;
+            let dark = self.used_dark(text);
+            self.tree[b].style.rgba = if dark { 0x545454FF } else { 0xCECECEFF };
+            look.color = if dark { 0xFFFFFFFF } else { 0x000000FF };
         }
         let shown = crate::values::collapse(&self.dom[item].attr("label").map(str::to_string).unwrap_or_else(|| text_content(&self.dom, item)));
         let leaf = self.text_leaf(if shown.is_empty() { " " } else { &shown }, &look);
@@ -2070,7 +2122,7 @@ fn wrap(tree: &mut Tree, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId
 /// The tab index HTML gives an element (see the C# `TabIndexOf`).
 fn tab_index_of(dom: &crate::html::Dom, element: ElementId) -> Option<i32> {
     let e = &dom[element];
-    let disabled = matches!(e.tag.as_str(), "button" | "input" | "select" | "textarea") && e.has_attr("disabled");
+    let disabled = matches!(e.tag.as_str(), "button" | "input" | "select" | "textarea") && selector::disabled(dom, element);
     if disabled || e.tag == "input" && eq_ci(e.attr("type").unwrap_or("").trim(), "hidden") {
         return None;
     }
@@ -2151,7 +2203,7 @@ pub fn is_file_input(dom: &crate::html::Dom, element: ElementId) -> bool {
 /// A file input's button and text in the platform's interface language, as Chromium's strings say them.
 fn file_input_labels(multiple: bool) -> (&'static str, &'static str) {
     match crate::site::ui_language() {
-        "fr" => (if multiple { "Choisir des fichiers" } else { "Choisir un fichier" }, "Aucun fichier n\u{2019}a été sélectionné"),
+        "fr" => (if multiple { "Choisir des fichiers" } else { "Choisir un fichier" }, "Aucun fichier choisi"),
         "de" => (if multiple { "Dateien auswählen" } else { "Datei auswählen" }, "Keine ausgewählt"),
         "es" => (if multiple { "Elegir archivos" } else { "Elegir archivo" }, "No se eligió ningún archivo"),
         _ => (if multiple { "Choose Files" } else { "Choose File" }, "No file chosen"),

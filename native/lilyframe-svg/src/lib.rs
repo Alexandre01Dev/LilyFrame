@@ -2794,25 +2794,47 @@ fn f(v: f64) -> String {
 /// white check mark; a radio button the same colours on a circle, checked a ring of the accent with a dot of a quarter
 /// of the size; disabled #F8F8F8 within #D1D1D1. A box of another size is drawn at it, as Chromium does.
 pub fn toggle_svg(radio: bool, checked: bool, state: u8, disabled: bool, width: f32, height: f32) -> String {
-    let border = if disabled {
-        "#d1d1d1"
-    } else if state == 2 {
-        "#8d8d8d"
-    } else if state == 1 {
-        "#4f4f4f"
-    } else {
-        "#767676"
+    styled_toggle_svg(radio, checked, state, disabled, width, height, None, false, false)
+}
+
+/// The browser chooses a contrasting mark for a light accent. Disabled controls
+/// retain their system palette even if the form has its own accent.
+#[allow(clippy::too_many_arguments)]
+pub fn styled_toggle_svg(
+    radio: bool, checked: bool, state: u8, disabled: bool, width: f32, height: f32, accent: Option<u32>, dark: bool, mixed: bool,
+) -> String {
+    let grey = if dark { "#757575" } else { "#d1d1d1" };
+    let border = match (disabled, dark, state) {
+        (true, _, _) => grey,
+        (_, true, 1) => "#acacac",
+        (_, true, 2) => "#6e6e6e",
+        (_, true, _) => "#858585",
+        (_, false, 2) => "#8d8d8d",
+        (_, false, 1) => "#4f4f4f",
+        _ => "#767676",
     };
+    let face = if dark { "#3b3b3b" } else if disabled { "#f8f8f8" } else { "#ffffff" };
+    let colour = accent.unwrap_or(match (dark, state) {
+        (true, 1) => 0xC2E7FFFF,
+        (true, 2) => 0x7FC1FFFF,
+        (true, _) => 0x99C8FFFF,
+        (_, 2) => 0x3793FFFF,
+        (_, 1) => 0x005CC8FF,
+        _ => 0x0075FFFF,
+    });
+    let channel = |shift: u32| {
+        let v = ((colour >> shift) & 255) as f64 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let luminance = 0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8);
+    let mark = if disabled { face } else if luminance > 0.30 { "#3b3b3b" } else { "#ffffff" };
     let accent = if disabled {
-        "#d1d1d1"
-    } else if state == 2 {
-        "#3793ff"
-    } else if state == 1 {
-        "#005cc8"
+        grey.to_string()
+    } else if colour & 255 == 255 {
+        format!("#{:06x}", colour >> 8)
     } else {
-        "#0075ff"
+        format!("#{colour:08x}")
     };
-    let face = if disabled { "#f8f8f8" } else { "#ffffff" };
     let (width, height) = (width as f64, height as f64);
     let size = width.min(height);
     let (x0, y0) = ((width - size) / 2.0, (height - size) / 2.0);
@@ -2831,10 +2853,15 @@ pub fn toggle_svg(radio: bool, checked: bool, state: u8, disabled: bool, width: 
         } else {
             format!("<circle cx='{}' cy='{}' r='{}' fill='{face}' stroke='{border}' stroke-width='1'/>", f(cx), f(cy), f(r))
         }
+    } else if mixed {
+        format!(
+            "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='{accent}'/><rect x='{}' y='{}' width='{}' height='{}' rx='1' fill='{mark}'/>",
+            f(x0), f(y0), f(size), f(size), f(x0 + size * 0.15), f(y0 + size * 0.425), f(size * 0.7), f(size * 0.15)
+        )
     } else if checked {
         let s = size;
         format!(
-            "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='{accent}'/><path d='M{} {} L{} {} L{} {}' fill='none' stroke='#ffffff' stroke-width='{}'/>",
+            "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='{accent}'/><path d='M{} {} L{} {} L{} {}' fill='none' stroke='{mark}' stroke-width='{}'/>",
             f(x0),
             f(y0),
             f(s),
@@ -2963,6 +2990,19 @@ mod tests {
     fn pixel(rgba: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
         let at = (y * width + x) * 4;
         [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+    }
+
+    #[test]
+    fn native_toggle_palette_preserves_accent_keeps_the_mark_legible_and_mutes_disabled_controls() {
+        let draw = |accent, disabled, dark| styled_toggle_svg(false, true, 0, disabled, 20.0, 20.0, Some(accent), dark, false);
+        let green = draw(0x06715EFF, false, false);
+        assert!(green.contains("stroke='#ffffff'"));
+        assert_eq!(pixel(&render(&green, 20, 20).unwrap(), 20, 4, 4), [6, 113, 94, 255]);
+        let yellow = draw(0xFFCC44FF, false, false);
+        assert!(yellow.contains("stroke='#3b3b3b'"));
+        assert_eq!(pixel(&render(&yellow, 20, 20).unwrap(), 20, 4, 4), [255, 204, 68, 255]);
+        assert_eq!(draw(0xFFCC44FF, true, true), draw(0x06715EFF, true, true));
+        assert_ne!(draw(0xFFCC44FF, true, true), draw(0xFFCC44FF, true, false));
     }
 
     #[test]

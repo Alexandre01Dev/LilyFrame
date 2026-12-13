@@ -1577,7 +1577,7 @@
           const a = new Set(composedChain(pressed));
           clickTarget = composedChain(target).find((n) => a.has(n)) || 0;
         }
-        if (clickTarget) {
+        if (clickTarget && !isDisabledControl(clickTarget)) {
           if (button === 0) {
             fireEvent(wrap(clickTarget), pointerEvent('click', m, { button, detail: input.clicks }));
             if (input.clicks === 2 && isConnected(clickTarget)) fireEvent(wrap(clickTarget), mouseEvent('dblclick', m, { button, detail: 2 }));
@@ -1811,6 +1811,15 @@
       }
     }
     if (!ctrl && isElementId(id) && isHtml(id, 'select') && selectKey(id, key, i.altKey)) return true;
+    if (key === ' ' && !ctrl && !i.altKey && isElementId(id) && isHtml(id, 'input') &&
+        ['checkbox', 'radio'].includes(inputType(id))) {
+      if (!isDisabledControl(id) && !i.repeat) wrap(id).click();
+      return true;
+    }
+    if (key === 'Escape' && !ctrl && !i.altKey) {
+      const open = autoPopover();
+      if (open) { setPopover(wrap(open), false); return true; }
+    }
     if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(id, shift); return true; }
     if ((key === 'Enter' || key === ' ') && isElementId(id) && (isHtml(id, 'button') || (key === 'Enter' && isHtml(id, 'a') && getA(id, 'href') !== null))) {
       wrap(id).click();

@@ -244,7 +244,7 @@ impl Compilation {
             image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
             return Some(image);
         }
-        if tag != "img" {
+        if tag != "img" && input.as_deref() != Some("image") && !super::build::is_image_embed(&self.dom, element) {
             return None;
         }
         if let Some((w, h)) = self.natural_size(element) {

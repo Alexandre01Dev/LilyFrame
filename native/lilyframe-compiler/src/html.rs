@@ -16,6 +16,9 @@ pub struct Element {
     /// The tag in lower case; `#text` for text, `#document` for the document. A foreign element's (see `namespace`) is
     /// `{namespace}local`: none of HTML's tags, so nothing of HTML's meaning applies to it.
     pub tag: String,
+    /// IDL state. Setting this property must not create a matching HTML attribute.
+    pub indeterminate: bool,
+    pub popover_open: bool,
     /// A foreign element's local name (what type selectors match); None for the others, whose tag it is.
     pub local: Option<String>,
     /// The namespace of an element of an XML page outside XHTML, SVG and MathML (an XHTML page's `<x xmlns="urn:x">`),

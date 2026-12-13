@@ -19,7 +19,7 @@ pub const PAINT: &[&str] = &[
     "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-repeat", "background-origin", "scrollbar-color", "z-index", "user-select", "appearance",
-    "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
+    "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "accent-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
     "mask-position", "mask-repeat", "-webkit-text-fill-color", "text-overflow", "unicode-bidi",
     // Multi-column layout (document ABI 44), applied here for their keywords and colour (see `apply_multicol`).
@@ -184,6 +184,15 @@ impl Compilation {
                 } else {
                     value.into()
                 };
+            }
+            "accent-color" => {
+                if matches!(value, "inherit" | "unset") {
+                    c.accent_color = parent.accent_color;
+                } else if matches!(value, "auto" | "initial") {
+                    c.accent_color = None;
+                } else if let Some(colour) = self.try_color(value) {
+                    c.accent_color = Some(colour);
+                }
             }
             "caret-color" => {
                 if value == "inherit" || value == "unset" {

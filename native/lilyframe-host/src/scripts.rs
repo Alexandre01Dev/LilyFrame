@@ -1961,7 +1961,11 @@ impl Scripts {
             delta.0,
             delta.1
         );
-        self.call(world, view, "__lily_event", &event) == "prevented"
+        let prevented = self.call(world, view, "__lily_event", &event) == "prevented";
+        if button == 0 && matches!(kind, "up" | "down") {
+            view.dom_release = kind == "up";
+        }
+        prevented
     }
 
     /// A press in one of this page's iframes: the user's gesture for this page too (HTML's activation notification gives

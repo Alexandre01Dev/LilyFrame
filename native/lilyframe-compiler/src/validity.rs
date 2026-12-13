@@ -108,7 +108,7 @@ const OTHER_PROPERTIES: &[&str] = &[
 fn color_count(property: &str) -> Option<usize> {
     Some(match property {
         "color" | "background-color" | "border-left-color" | "border-top-color" | "border-right-color" | "border-bottom-color"
-        | "outline-color" | "text-decoration-color" | "-webkit-text-decoration-color" | "caret-color" | "column-rule-color"
+        | "outline-color" | "text-decoration-color" | "-webkit-text-decoration-color" | "caret-color" | "accent-color" | "column-rule-color"
         | "-webkit-text-fill-color" => 1,
         "border-color" => 4,
         _ => return None,
@@ -125,7 +125,7 @@ fn colors_valid(property: &str, value: &str, count: usize) -> bool {
     let tokens = top_level_tokens(value);
     !tokens.is_empty()
         && tokens.len() <= count
-        && tokens.iter().all(|t| crate::compiler::paint::try_color(t).is_some() || (property == "caret-color" && t == "auto"))
+        && tokens.iter().all(|t| crate::compiler::paint::try_color(t).is_some() || (matches!(property, "caret-color" | "accent-color") && t == "auto"))
 }
 
 /// The properties a box's size is: fit-content() and stretch() are not theirs in Edge 158.

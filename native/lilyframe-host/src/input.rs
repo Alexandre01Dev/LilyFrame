@@ -346,6 +346,7 @@ impl View {
 
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
+        let dom_release = e.kind == PointerKind::Up && e.button == 0 && std::mem::take(&mut self.dom_release);
         // Magnified by a pinch, then zoomed: the pointer in the page's units (the window's corner fixed). The window's
         // own bars are not magnified: they read where it is before the magnification (`window_pointer`).
         let mut e = e;
@@ -449,7 +450,8 @@ impl View {
                 if let Some(p) = pressed {
                     let rgba = self.background(p, p == over.unwrap_or(usize::MAX));
                     self.doc.set_background(p, rgba);
-                    if Some(p) == over {
+                    // Preserve native press cleanup, but never flip a DOM checkbox a second time.
+                    if Some(p) == over && !(dom_release && self.toggle_of(p).is_some()) {
                         self.activate(p);
                     }
                 }

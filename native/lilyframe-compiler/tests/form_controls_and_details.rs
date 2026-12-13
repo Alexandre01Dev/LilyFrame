@@ -155,3 +155,115 @@ fn an_svgs_size_attributes_keep_their_units() {
     let r = page("", "<div style='width: 200px'><svg id=r width=2.5REM height=50% viewBox='0 0 16 16'><rect width=16 height=16 /></svg></div>");
     assert_eq!(node(&r, "r").style.width.value, 40.0);
 }
+
+#[test]
+fn placeholder_opacity_composes_with_the_colour_and_does_not_change_the_value() {
+    let p = page(
+        "input,textarea { color: #233344; --hint:#be1955; --fade:50% }
+         input::placeholder { opacity:var(--fade); color:var(--hint) }
+         textarea::placeholder { color:rgba(20,40,60,.5); opacity:.5 }",
+        "<input id=name placeholder=Name><textarea id=notes placeholder=Notes></textarea>",
+    );
+    let name = node(&p, "name").field.as_ref().unwrap();
+    assert_eq!(name.placeholder_rgba, 0xBE195580);
+    assert_eq!(name.value_rgba, 0x233344FF);
+    assert_eq!(node(&p, "notes").field.as_ref().unwrap().placeholder_rgba, 0x14283C40);
+}
+
+#[test]
+fn author_field_frames_do_not_use_the_native_one_pixel_ring() {
+    let p = page(
+        "#edges { border:4px dashed #767676 }
+         #split { border-left:3px solid #1855cc }
+         #plain { appearance:none }",
+        "<input id=edges><input id=split><textarea id=plain></textarea><input id=standard>",
+    );
+    for id in ["edges", "split", "plain"] {
+        assert!(!node(&p, id).field.as_ref().unwrap().native_look, "{id}");
+    }
+    assert!(node(&p, "standard").field.as_ref().unwrap().native_look);
+}
+
+#[test]
+fn checkboxes_and_radios_use_the_inherited_accent_and_respect_appearance() {
+    let p = page(
+        "body { --brand:#019966; accent-color:var(--brand); color-scheme:dark }
+         #local { accent-color:currentColor; color:#aa2244 }
+         #reset { accent-color:auto }
+         #painted { appearance:none }
+         #invalid { accent-color:#338899; accent-color:invalid }",
+        "<input type=checkbox id=child><input type=radio id=local><input type=checkbox id=reset>
+         <input type=checkbox id=painted><input type=checkbox id=invalid>",
+    );
+    assert_eq!(node(&p, "child").control_accent, Some(0x019966FF));
+    assert!(node(&p, "child").control_dark);
+    assert_eq!(node(&p, "local").control_accent, Some(0xAA2244FF));
+    assert_eq!(node(&p, "reset").control_accent, None);
+    assert_eq!(node(&p, "invalid").control_accent, Some(0x338899FF));
+    assert!(node(&p, "painted").page_look);
+    assert_eq!(node(&p, "painted").control_accent, None);
+    assert!(!node(&p, "painted").control_dark);
+}
+
+#[test]
+fn required_invalid_and_placeholder_selectors_follow_field_values() {
+    let p = page(
+        "input:required:invalid,textarea:invalid {color:#b52334}
+         input:optional:valid {color:#227766}
+         input:placeholder-shown {border-left:6px solid red}",
+        "<input id=bad type=email required value=not-an-email>
+         <input id=good type=email value=ops@example.org>
+         <input id=blank required placeholder=Required><textarea id=notes required></textarea>
+         <input id=fixed required readonly><input id=off disabled required>
+         <input id=multi type=email required multiple value='a@b,broken'>",
+    );
+    let ink = |id| node(&p, id).field.as_ref().unwrap().value_rgba;
+    for id in ["bad", "blank", "notes", "multi"] {
+        assert_eq!(ink(id), 0xB52334FF, "{id}");
+    }
+    assert_eq!(ink("good"), 0x227766FF);
+    assert_eq!(node(&p, "blank").style.border.left, 6.0);
+    for id in ["off", "fixed"] {
+        assert_ne!(ink(id), 0xB52334FF);
+    }
+}
+
+#[test]
+fn gauges_inherit_the_accent_and_file_buttons_take_their_own_box_style() {
+    let p = page(
+        "body {accent-color:#883388}
+         input::file-selector-button {color:#126712;background:#edeffa;padding:8px 12px;border:0;border-radius:6px}",
+        "<input type=range id=slider><progress id=bar value=0.5></progress><input type=file id=files>",
+    );
+    for id in ["slider", "bar"] {
+        assert_eq!(node(&p, id).control_accent, Some(0x883388FF));
+    }
+    let button = node(&p, "::file-selector-button");
+    assert_eq!(button.style.rgba, 0xEDEFFAFF);
+    assert_eq!(button.style.padding.left.value, 12.0);
+    assert_eq!(button.style.border.top, 0.0);
+}
+
+#[test]
+fn disabled_fieldset_exempts_its_first_legend_and_disables_nested_fields() {
+    let p = page(
+        "input:disabled {color:#991111}",
+        "<fieldset disabled><legend><input id=keep type=checkbox></legend>
+           <input id=deny type=checkbox checked><div><input id=name></div>
+           <legend><input id=second type=checkbox></legend></fieldset>",
+    );
+    assert!(!node(&p,"keep").disabled);
+    assert!(node(&p,"deny").disabled);
+    assert!(node(&p,"second").disabled);
+    let name = node(&p,"name");
+    assert_eq!(name.tab_index, None);
+    assert!(name.field.as_ref().unwrap().disabled);
+    assert_eq!(name.field.as_ref().unwrap().value_rgba, 0x991111FF);
+}
+
+#[test]
+fn closed_popovers_are_hidden_without_an_extra_attribute() {
+    let p = page("", "<div id=tip popover>Hidden</div><button id=target popovertarget=tip>Open</button>");
+    assert_eq!(node(&p, "tip").style.display, UiDisplay::None);
+    assert!(has(&p, "target"));
+}

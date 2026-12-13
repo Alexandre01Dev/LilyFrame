@@ -4752,3 +4752,29 @@ fn css_supports_says_what_the_host_answers() {
     w.host.supports_answer = Some("true");
     assert_eq!(w.eval("String(CSS.supports('not-a-property', 'x'))"), "true", "the host's word, not the bridge's list");
 }
+
+#[test]
+fn popover_target_opens_closes_and_accepts_escape() {
+    let w = select_world();
+    w.eval("const trigger = document.getElementById('next'), panel = document.createElement('div');
+        panel.id = 'info'; panel.setAttribute('popover',''); document.body.appendChild(panel);
+        trigger.setAttribute('popovertarget','info'); trigger.focus()");
+    assert_eq!(w.eval("panel.matches(':popover-open')"), "false");
+    assert_eq!(w.eval("trigger.click(); panel.matches(':popover-open')"), "true");
+    assert_eq!(select_key(&w, "Escape"), "prevented");
+    assert_eq!(w.eval("panel.matches(':popover-open')"), "false");
+    assert_eq!(w.eval("trigger.click(); trigger.click(); panel.matches(':popover-open')"), "false");
+    assert_eq!(w.eval("panel.addEventListener('beforetoggle', e => e.preventDefault(), { once:true }); trigger.click(); panel.matches(':popover-open')"), "false");
+}
+
+#[test]
+fn space_activates_a_mixed_checkbox_once_and_cancellation_restores_it() {
+    let w = select_world();
+    w.eval("const cb = document.createElement('input'); cb.type = 'checkbox'; cb.indeterminate = true;
+        document.body.appendChild(cb); cb.focus(); let events = 0; cb.onchange = () => events++;
+        cb.addEventListener('click', e => e.preventDefault(), { once:true })");
+    assert_eq!(select_key(&w, " "), "prevented");
+    assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), "false,true,0");
+    assert_eq!(select_key(&w, " "), "prevented");
+    assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), "true,false,1");
+}

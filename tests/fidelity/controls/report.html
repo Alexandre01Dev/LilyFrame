@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LilyFrame · Comparaison HTML et CSS</title>
+<style>
+:root{--ink:#191b43;--muted:#565c78;--line:#d8dae7;--primary:#5549d8;--soft:#edebff;--paper:#fff;--base:#fafafc;--warn:#9e3f17;--mint:#06715e;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--base);font:16px/1.5 "Segoe UI",sans-serif}
+body.dark{--ink:#eceef5;--muted:#b7bed1;--line:#51576d;--primary:#b4adff;--soft:#39335f;--paper:#202333;--base:#161823;--warn:#ffba92;--mint:#64dec2;color-scheme:dark}
+main{width:min(1360px,96%);margin:0 auto;padding:24px 12px}
+header,.toolbar,.stats,.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{font-size:18px;font-weight:700;letter-spacing:-.03em}
+.brand span{color:var(--muted);font-weight:400;margin-left:12px}
+h1{font-size:clamp(26px,3vw,38px);letter-spacing:-.035em;line-height:1.15;margin:28px 0 10px}
+h2{font-size:20px;margin:0}
+h3{font-size:16px;margin:0}
+p{margin:4px 0;color:var(--muted)}
+button,select,input{font:inherit;border:1px solid var(--line);border-radius:8px;min-height:40px;padding:6px 12px;color:inherit;background:var(--paper);max-width:100%}
+button,select,summary{cursor:pointer}
+button:hover,select:hover{border-color:var(--primary)}
+button[aria-pressed=true]{color:var(--paper);background:var(--primary);border-color:var(--primary)}
+:focus-visible{outline:2px solid var(--primary);outline-offset:3px}
+#theme{display:flex;gap:6px}
+.stats{border-block:1px solid var(--line);padding:16px 0;margin:20px 0;justify-content:start;column-gap:44px}
+.stats strong{font:600 24px/1.4 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums;margin-right:8px}
+.toolbar{justify-content:flex-start;align-items:flex-end;margin-bottom:20px}
+label{font-weight:600;display:grid;gap:4px;font-size:14px}
+label input,label select{font-size:16px;font-weight:400}
+label:has(input){flex:1;min-width:170px}
+#notice{font-size:14px;margin:10px 0}
+#rows{margin:14px 0}
+article{border-top:1px solid var(--line);padding:18px 0 22px}
+.top{margin-bottom:10px}
+.name{color:var(--muted);font-size:14px;margin-right:10px;font-weight:400}
+.metric{font-variant-numeric:tabular-nums;font-weight:600;color:var(--muted)}
+.warn{color:var(--warn)}
+.ok{color:var(--mint)}
+.pictures{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:14px}
+figure{margin:0;min-width:0}
+figcaption{color:var(--muted);font-size:14px;font-weight:600;margin-bottom:6px}
+canvas,img{display:block;width:100%;height:auto;border-radius:8px;border:1px solid var(--line)}
+summary{padding:10px 0;font-weight:600;color:var(--primary)}
+details p{max-width:90ch}
+details .pictures{margin-bottom:20px}
+a{color:var(--primary)}
+#more{width:100%;margin-bottom:20px}
+[hidden]{display:none}
+@media (max-width:600px){main{width:100%;padding:16px}.stats{gap:4px 20px}.stats strong{font-size:20px}.toolbar label{width:100%}.brand span{display:none}}
+</style>
+<main>
+<header><div class="brand">LilyFrame<span>Contrôle visuel</span></div>
+<div id="theme" role="group" aria-label="Thème des captures"><button id="light" aria-pressed="true">Clair</button><button id="dark" aria-pressed="false">Sombre</button></div></header>
+<h1>Chromium et FrogLight</h1>
+<p id="info">Lancez compare.cjs pour générer un rapport avec les captures.</p>
+<div class="stats" id="stats"></div>
+<div class="toolbar">
+<label>Groupe<select id="group"></select></label>
+<label>Rechercher<input id="query" type="search" placeholder="Checkbox, file, select…"></label>
+<label>Ordre<select id="order"><option value="high">Écart décroissant</option><option value="change">Gain après correction</option><option value="page">Ordre de la page</option></select></label>
+<label>Affichage<select id="display"><option value="before">Avant et après</option><option value="pair">Côte à côte</option><option value="mask">Pixels différents</option><option value="full">Pages complètes</option></select></label>
+</div>
+<details><summary>Comment lire les écarts</summary>
+<p>Chaque zone comprend le composant, son contour et ses ombres. Le pourcentage indique la surface des pixels dont au moins une composante rouge, verte ou bleue diffère de 24 niveaux ou plus sur 255. Les pixels concernés apparaissent en rose dans la vue « Pixels différents ».</p>
+<p>Un petit écart peut cacher une icône absente. La taille du texte, le lissage et les libellés système influencent aussi les mesures. Même un écart nul ne prouve ni le bon fonctionnement du contrôle ni une compatibilité CSS complète.</p>
+<p>Les groupes « Focus », « Après clic », « Détails ouverts » et « Fenêtre ouverte » reprennent des zones après interaction. Dans la dernière vue, la fenêtre recouvre une partie de la zone « Submit and reset ». Les pages complètes permettent de vérifier le contexte.</p>
+</details>
+<div class="top"><h2 id="heading"></h2><p aria-live="polite" id="notice"></p></div>
+<section id="rows" aria-labelledby="heading"></section>
+<button id="more" hidden>Afficher la suite</button>
+<a href="#">Retour en haut</a>
+</main>
+<script>
+const data = /*DATA*/null
+if (data) start()
+function start() {
+  const {groups,meta} = data
+  const get = id => document.getElementById(id)
+  const names = {Fields:'Champs', Focus:'Focus', Choices:'Sélection', Toggled:'Après clic', Native:'Contrôles natifs', Actions:'Actions',
+    Expanded:'Détails ouverts', Popover:'Fenêtre ouverte', Type:'Texte', Structure:'Structure', Media:'Médias', More:'Autres éléments',
+    Layout:'Mise en page', Paint:'Effets CSS'}
+  let theme='light', limit=12, revision=0
+  const hasPrior=Boolean(groups[0].before)
+  if (hasPrior) get('order').value='change'
+  if (!hasPrior) {
+    get('order').querySelector('[value=change]').disabled=true
+    get('display').querySelector('[value=before]').disabled=true
+    get('display').value='pair'
+  }
+  get('group').add(new Option('Tous les groupes',''))
+  for (const g of groups.filter(g=>g.theme===theme)) get('group').add(new Option(names[g.title] || g.title,g.title))
+  const pct=n=>n===0?'0 %':n<.01?'< 0,01 %':n.toLocaleString('fr-BE',{minimumFractionDigits:2,maximumFractionDigits:2})+' %'
+  function make(tag,parent,text,cls) {
+    const node=document.createElement(tag)
+    if (text) node.textContent=text
+    if (cls) node.className=cls
+    parent.append(node)
+    return node
+  }
+  const sources=new Map()
+  function source(g,key) {
+    const id=g.theme+g.title+key
+    if (!sources.has(id)) {
+      const img=new Image()
+      img.src=g[key]
+      sources.set(id,img.decode().then(()=>img))
+    }
+    return sources.get(id)
+  }
+  function crop(img,box,canvas) {
+    canvas.width=box.width
+    canvas.height=box.height
+    const ctx=canvas.getContext('2d',{willReadFrequently:true})
+    ctx.drawImage(img,box.x,box.y,box.width,box.height,0,0,box.width,box.height)
+    return ctx
+  }
+  async function pictures(row,g,box,i,view,epoch) {
+    const items=[['reference','Chromium']]
+    if (hasPrior && (view==='before'||view==='full')) items.push(['before','FrogLight avant'])
+    items.push(['actual','FrogLight actuel'])
+    if (view==='mask') items.push(['mask','Écarts au seuil'])
+    const pics=make('div',row,'','pictures')
+    const layers=[]
+    for (const [key,label] of items) {
+      const fig=make('figure',pics)
+      make('figcaption',fig, label + (key==='before' && box ? ' · '+pct(g.previous[i].percent):''))
+      if (!box) {
+        const a=make('a',fig)
+        a.href=g[key]
+        a.download=g.theme+'-'+g.title+'-'+key+'.png'
+        const img=make('img',a)
+        img.src=g[key]
+        img.alt=label+' · '+names[g.title]
+        continue
+      }
+      const canvas=make('canvas',fig)
+      canvas.setAttribute('role','img')
+      canvas.setAttribute('aria-label',label+' · '+box.label)
+      if (key==='mask') {
+        const [ref,out]=layers.map(ctx=>ctx.getImageData(0,0,box.width,box.height).data)
+        canvas.width=box.width
+        canvas.height=box.height
+        const ctx=canvas.getContext('2d')
+        const image=ctx.createImageData(box.width,box.height)
+        for(let p=0;p<out.length;p+=4) {
+          const changed=Math.max(...[0,1,2].map(k=>Math.abs(out[p+k]-ref[p+k])))>=meta.threshold
+          const v=Math.floor(out[p+1]*.27)+20
+          image.data.set(changed?[255,74,130,255]:[v,v,v+10,255],p)
+        }
+        ctx.putImageData(image,0,0)
+      } else {
+        const image=await source(g,key)
+        if (epoch!==revision) return
+        layers.push(crop(image,box,canvas))
+      }
+    }
+  }
+  function update(reset=true) {
+    if (reset) limit=12
+    const epoch=++revision
+    const view=get('display').value, full=view==='full', key=get('group').value
+    const filter=get('query').value.toLowerCase().trim()
+    const order=get('order').value
+    const all=groups.filter(g=>g.theme===theme)
+    const cases=all.flatMap(g=>g.cases.map((box,i)=>({box,g,i,gain:hasPrior?g.previous[i].percent-box.percent:0})))
+    const count=cases.filter(x=>x.g.cases.length===12).length
+    get('info').textContent=count+' exemples · '+(cases.length-count)+' zones après interaction · '+meta.viewport.width+' × '+meta.viewport.height+' px · Chromium '+meta.chromium+' · '+meta.locale
+    document.body.classList.toggle('dark',theme==='dark')
+    for (const t of ['dark','light']) get(t).setAttribute('aria-pressed',String(theme===t))
+    const stats=get('stats')
+    stats.replaceChildren()
+    const exact=cases.filter(x=>!x.box.changed).length
+    const big=cases.filter(x=>x.box.percent>=5).length
+    for (const [value,text] of [[cases.length,'zones mesurées'],[exact,'sans écart au seuil'],[big,'avec au moins 5 % d’écart']]) {
+      const div=make('div',stats)
+      make('strong',div,String(value))
+      make('span',div,text)
+    }
+    const selected=cases.filter(({g,box})=>(!key||key===g.title) && (names[g.title]+' '+box.label).toLowerCase().includes(filter))
+    if (order==='high') selected.sort((a,b)=>b.box.percent-a.box.percent)
+    if (order==='change') selected.sort((a,b)=>b.gain-a.gain)
+    const visible=full?all.filter(g=>selected.some(x=>x.g===g)).map(g=>({g})):selected.slice(0,limit)
+    get('heading').textContent=key?names[key]:'Tous les groupes'
+    get('notice').textContent=full?visible.length+' pages':visible.length+' sur '+selected.length+' zones'
+    get('more').hidden=full || visible.length===selected.length
+    get('order').disabled=full
+    get('rows').replaceChildren()
+    for (const {box,g,i} of visible) {
+      const row=make('article',get('rows'))
+      const top=make('div',row,'','top')
+      const title=make('h3',top)
+      make('span',title,names[g.title],'name')
+      if (box) {
+        const label=g.title==='Popover' ? (i===0?'Contenu de la fenêtre':'Bouton d’ouverture') : box.label
+        title.append(label)
+        const blank=box.inkA && !box.inkB
+        make('span',top,(blank?'Zone uniforme · ':'')+pct(box.percent),'metric '+(blank || box.percent>=5?'warn':box.changed?'':'ok'))
+      }
+      pictures(row,g,box,i,view,epoch).catch(error=>{get('notice').textContent=error.message})
+    }
+  }
+  for(const name of ['light','dark']) get(name).onclick=()=>{theme=name;update()}
+  for(const name of ['group','order','display','query']) get(name).oninput=()=>update()
+  get('more').onclick=()=>{limit+=12;update(false)}
+  update()
+}
+</script>
+</html>

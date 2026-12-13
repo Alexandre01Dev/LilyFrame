@@ -805,6 +805,10 @@ impl Compilation {
             if o.tab_index != f.tab_index
                 || o.href != f.href
                 || o.control != f.control
+                || o.page_look != f.page_look
+                || o.control_accent != f.control_accent
+                || o.control_dark != f.control_dark
+                || o.mixed != f.mixed
                 || o.line_break != f.line_break
                 || o.selectable != f.selectable
                 || o.gauge != f.gauge
@@ -814,11 +818,13 @@ impl Compilation {
             {
                 let (tab, href, control, line_break, selectable) = (f.tab_index, f.href.clone(), f.control, f.line_break, f.selectable);
                 let (gauge, cursor, shadows) = (f.gauge.clone(), f.cursor.clone(), f.shadows.clone());
+                let toggle = (f.page_look, f.control_accent, f.control_dark, f.mixed);
                 // A select's options, its choice kept while they are the same.
                 let options = (o.options != f.options).then(|| (f.options.clone(), f.selected_index));
                 let o = &mut self.tree[old];
                 (o.tab_index, o.href, o.control, o.line_break, o.selectable) = (tab, href, control, line_break, selectable);
                 (o.gauge, o.cursor, o.shadows) = (gauge, cursor, shadows);
+                (o.page_look, o.control_accent, o.control_dark, o.mixed) = toggle;
                 if let Some((options, selected)) = options {
                     (o.options, o.selected_index) = (options, selected);
                 }
@@ -1111,6 +1117,8 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.text_shadows == b.text_shadows
         && a.group_opacity() == b.group_opacity()
         && a.caret_color == b.caret_color
+        && a.accent_color == b.accent_color
+        && a.color_scheme == b.color_scheme
         && a.display == b.display
         && a.style.display == b.style.display
         && a.style.wrap == b.style.wrap

@@ -602,12 +602,37 @@
     enumerable: true, configurable: true,
   });
   const popoverOpen = new Set();
+  const STATE_POPOVER_OPEN = 1 << 13;
+  function autoPopover() {
+    for (const id of [...popoverOpen].reverse()) {
+      if (!isConnected(id)) { popoverOpen.delete(id); continue; }
+      if (asciiLower(getA(id, 'popover') || 'auto') !== 'manual') return id;
+    }
+    return 0;
+  }
+  function activatePopover(id) {
+    const name = getA(id, 'popovertarget');
+    if (!name) return;
+    const target = N.elements(N.root(id), 3, name)[0];
+    if (!target || getA(target, 'popover') === null) return;
+    const action = asciiLower(getA(id, 'popovertargetaction') || 'toggle');
+    setPopover(wrap(target), action === 'show' || (action !== 'hide' && !popoverOpen.has(target)));
+  }
   function setPopover(element, open) {
     const id = element[ID];
     if (getA(id, 'popover') === null) throw fail('NotSupportedError', 'The element is not a popover.');
     if (open === popoverOpen.has(id)) return;
-    if (open) popoverOpen.add(id);
-    else popoverOpen.delete(id);
+    const before = new ToggleEvent('beforetoggle', { cancelable: open, oldState: open ? 'closed' : 'open', newState: open ? 'open' : 'closed' });
+    if (!element.dispatchEvent(before)) return;
+    if (open) {
+      const current = autoPopover();
+      if (current && !N.contains(current, id) && asciiLower(getA(id, 'popover') || 'auto') !== 'manual') {
+        setPopover(wrap(current), false);
+      }
+      popoverOpen.add(id);
+    } else popoverOpen.delete(id);
+    N.setState(id, STATE_POPOVER_OPEN, open);
+    hostProperty(id, 'popoverOpen', open);
     element.dispatchEvent(new ToggleEvent('toggle', { oldState: open ? 'closed' : 'open', newState: open ? 'open' : 'closed' }));
   }
   const internals = new WeakMap(); // element's wrapper -> its ElementInternals
@@ -804,6 +829,11 @@
     const c = controls.get(id);
     return c && c.checkedDirty ? !!c.checked : getA(id, 'checked') !== null;
   }
+  function setIndeterminate(id, on) {
+    control(id).indeterminate = !!on;
+    N.setState(id, STATE_INDETERMINATE, !!on);
+    hostProperty(id, 'indeterminate', !!on);
+  }
   function setCheckedness(id, on, fromUser) {
     const c = control(id);
     c.checked = !!on;
@@ -934,7 +964,7 @@
               setCheckedness(id, !before, false);
               const c = control(id);
               c.wasIndeterminate = !!c.indeterminate;
-              if (c.indeterminate) { c.indeterminate = false; N.setState(id, STATE_INDETERMINATE, false); }
+              if (c.indeterminate) setIndeterminate(id, false);
             } else {
               beforeGroup = radioGroup(id).find(checkedness) || 0;
               setCheckedness(id, true, false);
@@ -944,7 +974,7 @@
             if (type === 'checkbox') {
               setCheckedness(id, before, false);
               const c = control(id);
-              if (c.wasIndeterminate) { c.indeterminate = true; N.setState(id, STATE_INDETERMINATE, true); }
+              if (c.wasIndeterminate) setIndeterminate(id, true);
             } else if (beforeGroup) setCheckedness(beforeGroup, true, false);
             else if (!before) setCheckedness(id, false, false);
           },
@@ -956,6 +986,7 @@
           },
         };
       }
+      if (type === 'button') return { run() { if (!isDisabledControl(id)) activatePopover(id); } };
       if (type === 'submit' || type === 'image') return { run() { if (!isDisabledControl(id)) submitForm(formOwner(id), id); } };
       if (type === 'reset') return { run() { const f = formOwner(id); if (f) wrap(f).reset(); } };
       return null;
@@ -966,6 +997,7 @@
         run() {
           if (isDisabledControl(id)) return;
           const f = formOwner(id);
+          if (!f || type === 'button') activatePopover(id);
           if (type === 'submit' || !['reset', 'button'].includes(type)) submitForm(f, id);
           else if (type === 'reset' && f) wrap(f).reset();
         },
@@ -2012,7 +2044,7 @@
       checked: { get() { return checkedness(this[ID]); }, set(v) { setCheckedness(this[ID], !!v, false); }, enumerable: true, configurable: true },
       indeterminate: {
         get() { return !!control(this[ID]).indeterminate; },
-        set(v) { control(this[ID]).indeterminate = !!v; N.setState(this[ID], STATE_INDETERMINATE, !!v); },
+        set(v) { setIndeterminate(this[ID], v); },
         enumerable: true, configurable: true,
       },
       valueAsNumber: {

@@ -312,9 +312,9 @@ const BUTTON_FACE_PRESSED: u32 = 0xF5F5F5FF;
 const FOCUS_RING: u32 = 0x101010FF;
 const RESIZE_GRIP: u32 = 0x666666FF;
 const CONTROL_RADIUS: f32 = 2.0;
-/// Keep the default control frame only when the page has not styled the select's box.
-fn select_page_frame(node: &crate::page::Node) -> bool {
-    node.control == Control::Select
+/// Keep the default control frame only when the page has not styled the control's box.
+fn uses_page_frame(node: &crate::page::Node) -> bool {
+    matches!(node.control, Control::Select | Control::ListBox | Control::ColorWell)
         && (node.page_look
             || node.style.radii() != [0.0; 4]
             || node.border_sides.is_some()
@@ -401,6 +401,8 @@ pub struct View {
     outlined: Option<Vec<usize>>,
     pub(crate) hovered: Option<usize>,
     pub(crate) pressed: Option<usize>,
+    /// The DOM already applied or cancelled activation for this release.
+    pub(crate) dom_release: bool,
     pub(crate) clicks: HashMap<usize, u32>,
     // The page's states: where the pointer is in the view, what a press is on, the node found under the pointer.
     pub(crate) states_at: Option<(f32, f32)>,
@@ -1026,6 +1028,7 @@ impl View {
             outlined: None,
             hovered: None,
             pressed: None,
+            dom_release: false,
             clicks: HashMap::new(),
             states_at: None,
             states_active: None,
@@ -4104,13 +4107,13 @@ impl View {
                     && self.page.nodes[n].gauge.is_some() =>
             {
                 if c.rgba != FILL_MARKER {
-                    list.rect(rect, self.doc.fill_rgba(c), 0.0, None);
+                    list.rect_corners(fill, self.doc.fill_rgba(c), fill_radii, scale);
                 }
                 self.paint_gauge(list, rect, n);
             }
             Some(n) if self.page.nodes[n].control != Control::None
                 && !(self.page.nodes[n].is_toggle() && self.page.nodes[n].page_look)
-                && !select_page_frame(&self.page.nodes[n]) => {
+                && !uses_page_frame(&self.page.nodes[n]) => {
                 let rgba = self.doc.fill_rgba(c);
                 self.paint_control_face(list, rect, n, rgba)
             }
@@ -4412,7 +4415,7 @@ impl View {
                     list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), colour, 2.0, radius + 2.0);
                 }
             }
-            if node.control != Control::None && !node.page_look && !select_page_frame(node) {
+            if node.control != Control::None && !node.page_look && !uses_page_frame(node) {
                 self.paint_control_frame(list, rect, n, scale);
                 return;
             }
@@ -5659,9 +5662,7 @@ impl View {
         false
     }
 
-    /// A slider, a colour well, a progress bar or a meter as Edge 158 draws them: an 8 px track, centred, its ends round,
-    /// #EFEFEF in #B2B2B2 (a meter's in #CBCBCB), filled #0075FF in #3B75BA to its value (a meter's #107C10, #FFB900 or
-    /// #D83B01 by region); a slider's 16 px thumb #0075FF; a colour well's swatch 4 px inside its padding, in #777777.
+    /// Range and progress use the CSS accent. Meters indicate regions independently of the accent.
     fn paint_gauge(&self, list: &mut DrawList, rect: Rect, n: usize) {
         let node = &self.page.nodes[n];
         let Some(gauge) = node.gauge.as_ref() else { return };
@@ -5674,13 +5675,18 @@ impl View {
             }
             return;
         }
-        let track = Rect::new(content.x, content.y + (content.h - 8.0) / 2.0, content.w, 8.0);
-        if track.w <= 0.0 {
+        let bar = matches!(node.control, Control::Meter | Control::Progress);
+        let height = if bar { content.h * 0.5 } else { 8.0 };
+        let track = Rect::new(content.x, content.y + (content.h - height) / 2.0, content.w, height);
+        let dark = node.control_dark;
+        let accent = node.control_accent.unwrap_or(if dark { 0x99C8FFFF } else { 0x0075FFFF });
+        if track.w <= 0.0 || height <= 0.0 {
             return;
         }
         let meter = node.control == Control::Meter;
-        list.rect(track, 0xEFEFEFFF, 4.0, None);
-        list.ring(track, if meter { 0xCBCBCBFF } else { 0xB2B2B2FF }, 1.0, 4.0);
+        let radius = height * 0.5;
+        list.rect(track, if dark { 0x3B3B3BFF } else { 0xEFEFEFFF }, radius, None);
+        list.ring(track, if dark { 0x757575FF } else if meter { 0xCBCBCBFF } else { 0xB2B2B2FF }, 1.0, radius);
         if node.control == Control::Progress && gauge.indeterminate {
             return;
         }
@@ -5693,21 +5699,22 @@ impl View {
         if end > track.x {
             let filled = Rect::new(track.x, track.y, end - track.x, track.h);
             let fill = if !meter {
-                0x0075FFFF
+                accent
             } else {
                 match gauge.region() {
+                    0 if dark => 0x75B575FF,
                     0 => 0x107C10FF,
                     1 => 0xFFB900FF,
                     _ => 0xD83B01FF,
                 }
             };
-            list.rect(filled, fill, 4.0, None);
-            if !meter {
-                list.ring(filled, 0x3B75BAFF, 1.0, 4.0);
+            list.rect(filled, fill, radius, None);
+            if !meter && node.control_accent.is_none() && !dark {
+                list.ring(filled, 0x3B75BAFF, 1.0, radius);
             }
         }
         if node.control == Control::Range {
-            list.rect(Rect::new(end - 8.0, content.y + content.h / 2.0 - 8.0, 16.0, 16.0), 0x0075FFFF, 8.0, None);
+            list.rect(Rect::new(end - 8.0, content.y + content.h / 2.0 - 8.0, 16.0, 16.0), accent, 8.0, None);
         }
     }
 
@@ -5740,9 +5747,11 @@ impl View {
         };
         let scale = scale.max(1.0);
         let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
-        let key = format!("lily-toggle|{}|{}|{state}|{}|{w}x{h}", radio as u8, checked as u8, disabled as u8);
+        let (accent, dark) = (node.control_accent, node.control_dark);
+        let mixed = node.mixed;
+        let key = format!("lily-toggle|{mixed}|{radio}|{checked}|{state}|{disabled}|{w}x{h}|{accent:?}|{dark}");
         let texture = host.texture(&key, w, h, &mut || {
-            let svg = crate::svg::toggle_svg(radio, checked, state, disabled, rect.w, rect.h);
+            let svg = crate::svg::styled_toggle_svg(radio, checked, state, disabled, rect.w, rect.h, accent, dark, mixed);
             crate::svg::render(&svg, w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
         });
         list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
@@ -6466,23 +6475,27 @@ mod named_trace_tests {
 
 #[cfg(test)]
 mod select_tests {
-    use super::{select_page_frame, Control, CONTROL_BORDER, CONTROL_BORDER_DISABLED};
+    use super::{uses_page_frame, Control, CONTROL_BORDER, CONTROL_BORDER_DISABLED};
     use crate::page::Node;
 
     #[test]
     fn single_select_keeps_author_corners_and_border_without_restyling_other_controls() {
         let mut field = Node { control: Control::Select, ..Node::default() };
         field.style.set_border_rgba(CONTROL_BORDER);
-        assert!(!select_page_frame(&field));
+        assert!(!uses_page_frame(&field));
         field.style.set_border_rgba(CONTROL_BORDER_DISABLED);
-        assert!(!select_page_frame(&field));
+        assert!(!uses_page_frame(&field));
         field.style.set_radii([8.0; 4]);
-        assert!(select_page_frame(&field));
+        assert!(uses_page_frame(&field));
         field.style.set_radii([0.0; 4]);
         field.style.set_border_rgba(0x123456FF);
-        assert!(select_page_frame(&field));
+        assert!(uses_page_frame(&field));
+        for control in [Control::ListBox, Control::ColorWell] {
+            field.control = control;
+            assert!(uses_page_frame(&field));
+        }
         field.control = Control::Button;
-        assert!(!select_page_frame(&field));
+        assert!(!uses_page_frame(&field));
     }
 }
 

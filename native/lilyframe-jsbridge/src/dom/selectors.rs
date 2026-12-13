@@ -18,7 +18,8 @@ pub const FOCUS_VISIBLE: u16 = 1 << 9;
 /// Set once script changed an input's checkedness (or an option's selectedness): CHECKED is then the truth, not the
 /// `checked` (`selected`) attribute.
 pub const CHECKED_DIRTY: u16 = 1 << 10;
-pub const STATES: u16 = CHECKED | FOCUS | HOVER | ACTIVE | CUSTOM_DEFINED | TARGET | INDETERMINATE | FOCUS_VISIBLE | CHECKED_DIRTY;
+pub const POPOVER_OPEN: u16 = 1 << 13;
+pub const STATES: u16 = POPOVER_OPEN | CHECKED | FOCUS | HOVER | ACTIVE | CUSTOM_DEFINED | TARGET | INDETERMINATE | FOCUS_VISIBLE | CHECKED_DIRTY;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -677,12 +678,13 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "active" => Pseudo::State(ACTIVE),
         "target" => Pseudo::State(TARGET),
         "indeterminate" => Pseudo::State(INDETERMINATE),
+        "popover-open" => Pseudo::State(POPOVER_OPEN),
         "defined" => Pseudo::Defined,
         "disabled" => Pseudo::Disabled(true),
         "enabled" => Pseudo::Disabled(false),
         "link" | "any-link" | "-webkit-any-link" => Pseudo::Link,
         "visited" | "target-within" | "current" | "past" | "future" | "playing" | "paused" | "fullscreen" | "modal"
-        | "popover-open" | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "picture-in-picture" | "open"
+        | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "picture-in-picture" | "open"
         | "closed" | "host" | "blank" | "local-link" => Pseudo::Never,
         "required" => Pseudo::Required(true),
         "optional" => Pseudo::Required(false),

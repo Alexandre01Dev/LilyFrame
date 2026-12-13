@@ -110,7 +110,7 @@ pub enum Control {
     TextField = 1,
     TextArea = 2,
     Button = 3,
-    /// A checkbox, a radio button: drawn as Edge draws them (`svg::toggle_svg`), `checked` and `disabled` from their
+    /// A checkbox, a radio button: drawn as Edge draws them (`svg::styled_toggle_svg`), `checked` and `disabled` from their
     /// choice (bundle format 9).
     Checkbox = 4,
     Radio = 5,
@@ -266,6 +266,9 @@ pub struct Node {
     pub no_pointer: bool,
     /// A form control the page draws (`appearance: none`): its own frame, no arrow (FLAGS bit 32).
     pub page_look: bool,
+    pub control_accent: Option<u32>,
+    pub control_dark: bool,
+    pub mixed: bool,
     /// CSS `app-region`: [`APP_REGION_DRAG`] (FLAGS bit 128), [`APP_REGION_NO_DRAG`] (bit 256) or 0.
     pub app_region: u8,
     pub cursor: Cursor,
@@ -622,6 +625,13 @@ impl Node {
                     )),
                     leaf: (leaf >= 0).then_some(leaf as usize),
                 }));
+            }
+            prop::CONTROL_PALETTE => {
+                let flags = r.u8()?;
+                self.control_dark = flags & 1 != 0;
+                self.mixed = flags & 2 != 0;
+                self.control_accent = if r.done() { None } else { Some(r.u32()?) };
+                if !r.done() { return None; }
             }
             prop::CONTROL => {
                 self.control = match r.u8()? {
@@ -1159,10 +1169,16 @@ impl Node {
                 self.click = from.click;
                 self.line_height_fixed = from.line_height_fixed;
                 self.no_pointer = from.no_pointer;
+                self.page_look = from.page_look;
             }
             prop::CURSOR => self.cursor = from.cursor.clone(),
             prop::FIELD => self.field = from.field.clone(),
             prop::CONTROL => self.control = from.control,
+            prop::CONTROL_PALETTE => {
+                self.control_accent = from.control_accent;
+                self.control_dark = from.control_dark;
+                self.mixed = from.mixed;
+            }
             prop::TAB_INDEX => self.tab_index = from.tab_index,
             prop::OUTLINE => self.outline = from.outline.clone(),
             prop::GRID => self.grid = from.grid.clone(),
@@ -1232,12 +1248,13 @@ impl Node {
         check(prop::STRUT, self.strut == other.strut);
         check(
             prop::FLAGS,
-            (self.line_break, self.selectable, self.fixed, self.click, self.line_height_fixed, self.no_pointer)
-                == (other.line_break, other.selectable, other.fixed, other.click, other.line_height_fixed, other.no_pointer),
+            (self.line_break, self.selectable, self.fixed, self.click, self.line_height_fixed, self.no_pointer, self.page_look)
+                == (other.line_break, other.selectable, other.fixed, other.click, other.line_height_fixed, other.no_pointer, other.page_look),
         );
         check(prop::CURSOR, self.cursor == other.cursor);
         check(prop::FIELD, self.field == other.field);
         check(prop::CONTROL, self.control == other.control);
+        check(prop::CONTROL_PALETTE, self.control_accent == other.control_accent && self.control_dark == other.control_dark && self.mixed == other.mixed);
         check(prop::TAB_INDEX, self.tab_index == other.tab_index);
         check(prop::OUTLINE, self.outline == other.outline);
         check(prop::GRID, self.grid == other.grid);

@@ -79,17 +79,17 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             "id" => features.extend(before.as_deref().into_iter().chain(now).map(|i| (1, i.to_string()))),
             "style" | "role" | "title" | "tabindex" | "draggable" => {}
             n if n.starts_with("data-") || n.starts_with("aria-") => {}
-            // A field's value and checkedness, which the compiler reads from its attributes (`selector::matches`:
-            // `:checked` is an input's `checked`, an option's `selected`; the other pseudo-classes of a form control's
-            // value, `:placeholder-shown`, `:valid`…, are not known whatever it is): the element and what the rules
-            // naming them reach. Monaco sets its textarea's value at each key, which built every element after it, the
-            // whole editor, again (691 elements, some 80 ms a key).
-            "value" if element.tag == "input" => {}
-            "checked" if element.tag == "input" => features.push((4, "checked".to_string())),
+            // Follow only the pseudo-classes that can change with the value (a textarea changes on every key).
+            "value" if element.tag == "input" => {
+                features.extend(["placeholder-shown", "valid", "invalid"].map(|p| (4, p.to_string())));
+            }
+            "checked" if element.tag == "input" => {
+                features.extend(["checked", "valid", "invalid"].map(|p| (4, p.to_string())));
+            }
             "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
             // A textarea's value is its text: what `:empty` says of it.
             TEXTAREA_VALUE if element.tag == "textarea" => {
-                features.push((4, "empty".to_string()));
+                features.extend(["empty", "placeholder-shown", "valid", "invalid"].map(|p| (4, p.to_string())));
                 continue;
             }
             _ => return None,

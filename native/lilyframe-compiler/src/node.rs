@@ -573,6 +573,10 @@ pub struct Node {
     /// A form control the page draws (`appearance: none`): its own border and background, no arrow; it still acts as
     /// the control.
     pub page_look: bool,
+    /// The used CSS colour and scheme for native checkboxes, radios and gauges.
+    pub control_accent: Option<u32>,
+    pub control_dark: bool,
+    pub mixed: bool,
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
     pub z_index: Option<i32>,
@@ -703,6 +707,9 @@ impl Node {
             no_pointer: false,
             app_region: 0,
             page_look: false,
+            control_accent: None,
+            control_dark: false,
+            mixed: false,
             selection_rgba: 0,
             selection_text_rgba: 0,
             z_index: None,

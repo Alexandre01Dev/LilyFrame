@@ -152,6 +152,8 @@ pub mod prop {
     pub const UNDERLINE_OFFSET: u16 = 62;
     /// A text leaf's lines' thickness (text-decoration-thickness) when not auto, CSS pixels (f32).
     pub const DECORATION_THICKNESS: u16 = 63;
+    /// Native control palette. Scheme and mixed state flags followed by optional RGBA. Older readers skip it.
+    pub const CONTROL_PALETTE: u16 = 64;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -290,6 +292,14 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     }
     if n.control != crate::node::Control::None {
         add(prop::CONTROL, &|b| b.u8(n.control as u8));
+    }
+    if n.control_dark || n.mixed || n.control_accent.is_some() {
+        add(prop::CONTROL_PALETTE, &|b| {
+            b.u8((n.control_dark as u8) | ((n.mixed as u8) << 1));
+            if let Some(rgba) = n.control_accent {
+                b.u32(rgba);
+            }
+        });
     }
     if let Some(tab) = n.tab_index {
         add(prop::TAB_INDEX, &|b| b.i32(tab));
