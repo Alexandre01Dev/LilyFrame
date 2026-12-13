@@ -929,7 +929,12 @@ impl Compilation {
             kids
         };
         self.build_depth += 1;
-        let built: Vec<NodeId> = kids.iter().map(|&child| self.build(child, c, false, false, elements)).collect();
+        // A recursive call inside map/collect keeps the iterator's stack
+        // frames alive at each level in debug builds on Windows.
+        let mut built = Vec::with_capacity(kids.len());
+        for &child in &kids {
+            built.push(self.build(child, c, false, false, elements));
+        }
         self.build_depth -= 1;
         self.math_close(element, c, node, kids, built, font, sink)
     }

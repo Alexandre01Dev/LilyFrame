@@ -44,6 +44,19 @@ fn shown_text(page: &CompiledPage, id: &str) -> String {
 }
 
 #[test]
+fn word_break_opportunities_are_optional_and_obey_display() {
+    let p = page(
+        "p { width: 110px } .omit { display: none }",
+        "<p id=path>services/<wbr id=break>survival/<wbr>primary<br id=next>Ready</p>\
+         <p id=omit>one<wbr class=omit>two</p>",
+    );
+    assert_eq!(shown_text(&p, "path"), "services/\u{200B}survival/\u{200B}primaryReady");
+    assert_eq!(shown_text(&p, "omit"), "onetwo");
+    assert!(!node(&p, "break").line_break);
+    assert!(node(&p, "next").line_break);
+}
+
+#[test]
 fn a_closed_details_shows_its_first_summary_only() {
     let p = page(
         "#d3 > * { display: block }",

@@ -536,6 +536,13 @@ impl Compilation {
         if let Some(b) = before {
             children.push(b);
         }
+        // The inline formatter already treats U+200B as a soft break.
+        // Keep it out of DOM text and the user's selection.
+        if !inside && tag == "wbr" {
+            let mut opportunity = c.clone();
+            opportunity.selectable = false;
+            children.push(self.text_leaf("\u{200B}", &opportunity));
+        }
         if let Some(Some(alt)) = &fallback {
             if !inside {
                 paint.insert("broken image icons (left empty)".into());
