@@ -46,7 +46,21 @@ test("Reject ambiguous, executable and undeclared component values",()=>{
     }
 });
 
-const enabled={...field,pages:true,kinds:[...field.kinds,{id:"shortcut",label:"Shortcut",targeted:true}]};
+const enabled={...field,pages:true,kinds:[...field.kinds,{id:"shortcut",label:"Shortcut",targeted:true},
+    {id:"stack",label:"Stack",container:true},{id:"row",label:"Row",container:true}]};
+test("Group ownership allows forward references and rejects cycles, collisions and leaves as parents",()=>{
+    const parent={id:"p",kind:"stack",text:"Reports",target:"",slot:"end"};
+    const row={...parent,id:"r",kind:"row",slot:"p"};
+    const child={...entry,slot:"r"};
+    const records=[child,row,parent];
+    const draft=bindings(code,[enabled],patch(records));
+    assert.deepEqual(JSON.parse(bindings(draft.text,[enabled]).fields[0].value),records);
+    for (const invalid of [[{...parent,slot:"p"}],[child,row,{...parent,slot:"r"}],
+        [child,row,{...parent,kind:"text"}],[child,row],[{...parent,id:"end"}],
+        [row,{...parent,id:"pages"}],[{...parent,id:"start"}]]) {
+        assert.throws(()=>bindings(code,[enabled],patch(invalid)),{status:422});
+    }
+});
 test("Page records, links and children round trip with their independent Ribbit locations",()=>{
     const page={id:"page1",kind:"page",slot:"pages",text:"Sales",target:""};
     const link={...entry,kind:"shortcut",target:"page1"};
@@ -81,7 +95,7 @@ test("Create, connect, transfer, edit and remove a block with history", {
             '<html lang="en"><link rel="stylesheet" href="project-design.css">'+
             '<body><main id="project-design" style="height:760px"></main><script src="project-design.js"></script></body></html>'});
         if (url.href===preview) return route.fulfill({contentType:"text/html; charset=utf-8",body:
-            '<html><body><main data-lily-slot="start"></main><script type="application/json" id="project-schema">'+JSON.stringify({origin,fields:[field]})+
+            '<html><body><main data-lily-slot="start"></main><script type="application/json" id="project-schema">'+JSON.stringify({origin,fields:[enabled]})+
             '</script><script src="/project-canvas.js"></script></body></html>'});
         if ([origin+"/project-design.js",origin+"/project-design.css",preview+"project-canvas.js"].includes(url.href))
             return route.fulfill({path:join(import.meta.dirname,"../src",url.pathname)});
@@ -128,6 +142,18 @@ test("Create, connect, transfer, edit and remove a block with history", {
     assert.deepEqual(row,{id:row.id,kind:"metric",slot:"start",text:"Open",target:"projects"});
     await button("New page").click();
     await input.fill("Daily checks");
+    const canvas=page.frameLocator("#project-design iframe").locator("html");
+    await page.frameLocator("#project-design iframe").locator('html[data-lily-current="page1"]').waitFor();
+    await canvas.evaluate(root=>{
+        // Simulate mounting after the first page selection arrived.
+        window.addEventListener("lily-components",()=>root.dataset.applied=root.getAttribute("data-lily-headerItems"));
+        window.addEventListener("lily-page",()=>root.dataset.active=root.getAttribute("data-lily-current"));
+        const title=document.createElement("h1");
+        title.dataset.lilyPage="overview";
+        document.body.append(title);
+    });
+    await page.frameLocator("#project-design iframe").locator('html[data-active="page1"]').waitFor();
+    assert.match(await canvas.getAttribute("data-applied"),/Daily checks/);
     await page.locator('[data-insert="shortcut"]').click();
     await controls.getByLabel("Source").selectOption("page1");
     await button("Edit page settings").click();
@@ -142,6 +168,59 @@ test("Create, connect, transfer, edit and remove a block with history", {
     const saved=await page.evaluate(()=>window.saved[1]);
     assert.deepEqual(saved.filter(x=>x.kind==="page").map(x=>x.text),["Weekly checks","Daily checks"]);
     assert.deepEqual(saved.filter(x=>x.kind==="shortcut").map(x=>[x.slot,x.target]),[["page2","page2"],["page1","page1"]]);
+    await page.getByLabel("Find a layer").fill("");
+    await page.locator('[data-insert="text"]').click();
+    await input.fill("Summary");
+    await button("Group").click();
+    await page.locator('.pd-group-options input:enabled').check();
+    await button("Create group").click();
+    await input.fill("Review");
+    await page.locator('[data-insert="row"]').click();
+    await page.locator('[data-insert="metric"]').click();
+    const rowSelect=page.locator('[data-block="stack1"]');
+    const toggle=page.locator('[data-fold="stack1"]');
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+    assert.ok(await page.locator('[data-block="row1"]').isHidden());
+    await toggle.click();
+    assert.ok(await page.locator('[data-block="row1"]').isVisible());
+    await rowSelect.click();
+    assert.equal(await controls.getByLabel("Section").locator('option[value="row1"]').count(),0);
+    assert.equal(await controls.getByLabel("Type").locator('option[value="text"]').count(),0);
+    // Keep both ends visible before pointer-down so the test driver does not scroll between them.
+    const dragged=page.locator('[data-block="shortcut1"]');
+    await dragged.evaluate(el=>el.scrollIntoView({block:"center"}));
+    await dragged.dragTo(page.locator('[data-block="row1"]'));
+    assert.equal(await controls.getByLabel("Section").inputValue(),"row1");
+    assert.equal(await page.locator('[data-page="page1"]').getAttribute("aria-current"),"page");
+    await button("Move out").click();
+    assert.equal(await controls.getByLabel("Section").inputValue(),"stack1");
+    await page.keyboard.press("Control+z");
+    assert.equal(await controls.getByLabel("Section").inputValue(),"row1");
+    await button("Edit page settings").click();
+    await button("Duplicate page").click();
+    await save.click();
+    await page.waitForFunction(()=>window.saved.length===3);
+    const copy=await page.evaluate(()=>window.saved[2]);
+    const stack=copy.find(x=>x.slot==="page3" && x.kind==="stack");
+    const line=copy.find(x=>x.slot===stack.id && x.kind==="row");
+    assert.ok(copy.some(x=>x.slot===line.id && x.target==="page3"));
+    assert.ok(copy.some(x=>x.slot===line.id && x.target==="tasks"));
+    await page.locator('[data-block="'+line.id+'"]').click();
+    await button("Ungroup").click();
+    assert.equal(await controls.getByLabel("Section").inputValue(),stack.id);
+    await button("Edit page settings").click();
+    page.once("dialog",dialog=>dialog.accept());
+    await button("Remove page").click();
+    await save.click();
+    await page.waitForFunction(()=>window.saved.length===4);
+    const removed=await page.evaluate(()=>window.saved[3]);
+    await page.locator('[data-page=""]').click();
+    await page.locator('[data-insert="stack"]').click();
+    await page.locator('[data-page=""]').click();
+    await page.locator('[data-insert="text"]').click();
+    assert.equal(await controls.getByLabel("Section").inputValue(),"start");
+    assert.ok(!removed.some(x=>[x.id,x.slot,x.target].some(id=>["page3",line.id,stack.id].includes(id))));
     assert.deepEqual(errors,[]);
 });
 

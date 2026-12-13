@@ -264,3 +264,15 @@ References for this workflow include [Webflow Pages](https://help.webflow.com/hc
 for independent duplication, [Budibase Navigation](https://docs.budibase.com/docs/navigation)
 for links between screens and [FlutterFlow](https://docs.flutterflow.io/flutterflow-ui/toolbar)
 for switching pages while editing.
+
+## Nested layouts
+
+Show disclosure controls with the number of direct children beside the group name.
+Keep the immediate parent first in the section picker on narrow screens. Expand the
+path when revealing a nested element from the canvas or Ribbit. Give keyboard users
+a section selector and explicit grouping, ungrouping and movement controls.
+Distinguish insertion inside a group from insertion before it.
+
+Interaction references include the [Webflow Navigator](https://help.webflow.com/hc/en-us/articles/33961320786451-Navigator),
+[WordPress Group block](https://wordpress.org/documentation/article/group-block/)
+and [Penpot flexible layouts](https://help.penpot.app/user-guide/designing/flexible-layouts/).

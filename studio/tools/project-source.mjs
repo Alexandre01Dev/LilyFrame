@@ -86,6 +86,16 @@ function blockBinding(text, field, edits) {
     if (!Array.isArray(next) || next.length>48) problem("Use at most 48 components.");
     const ids = new Set();
     const pages = new Set();
+    const parents = new Map();
+    const reserved = new Set(field.slots.map(s=>s.id));
+    if (field.pages) reserved.add("pages");
+    for (const kind of field.kinds) {
+        if (kind.container !== undefined && (typeof kind.container!=="boolean" || (kind.container && kind.targeted)))
+            problem("A container cannot be a destination control.");
+    }
+    for (const row of next) {
+        if (field.kinds.some(k=>k.container && k.id===row?.kind)) parents.set(row.id,row.slot);
+    }
     if (field.pages) {
         if (field.kinds.some(k=>k.id==="page") || [...field.slots,...field.targets].some(s=>s.id.startsWith("page")))
             problem("Page-enabled lists reserve page IDs.");
@@ -101,10 +111,18 @@ function blockBinding(text, field, edits) {
         if (!row || Object.keys(row).length !== names.length || names.some(name=>typeof row[name]!=="string") ||
             !key.test(row.id) || ids.has(row.id)) problem("Each component must have a unique ID and five string properties.");
         ids.add(row.id);
+        if (reserved.has(row.id)) problem("A component ID cannot also be a section name.");
         if (!row.text.trim() || row.text.length>240 || /[\x00-\x1f$]/.test(row.text)) problem("Use 1 to 240 plain characters without interpolation.");
         if (pages.has(row.id) && row.kind==="page") continue;
         const kind = field.kinds.find(k=>k.id===row.kind);
-        if (!kind || !(field.slots.some(s=>s.id===row.slot) || pages.has(row.slot))) problem("Unknown component or section.");
+        const path = new Set([row.id]);
+        let slot = row.slot;
+        while (parents.has(slot)) {
+            if (path.has(slot)) problem("A component cannot contain itself. Check "+row.id+".");
+            path.add(slot);
+            slot = parents.get(slot);
+        }
+        if (!kind || !(field.slots.some(s=>s.id===slot) || pages.has(slot))) problem("Unknown component or section.");
         const linkedPage = row.kind==="shortcut" && pages.has(row.target);
         if (kind.targeted ? !linkedPage && !field.targets.some(t=>t.id===row.target) : row.target!=="") problem("Invalid destination.");
     }

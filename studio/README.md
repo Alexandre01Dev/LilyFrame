@@ -410,3 +410,22 @@ Use the ID for both and for the content region's `data-lily-slot`. In a Studio p
 listen for `lily-page` and read `data-lily-current` on the document element. An empty
 string selects the initial view. Only accept declared destinations. The component
 draft still arrives through `lily-components`. Keep both listeners out of normal runs.
+
+## Arrange content inside groups
+
+Add `"container": true` to a kind in the project's blocks catalogue and implement
+that layout in the application. Each child uses its parent's ID as its slot. The
+list order determines sibling order. Parents can occur after their children. A
+container cannot be a targeted control. Reserve the declared root section IDs.
+
+In Design select an item and choose **Group** to pick siblings. The new group
+occupies the position of the first chosen item. Change **Type** to switch layouts.
+**Ungroup** restores the children in place. **Duplicate** copies descendants and
+updates their parent IDs. A copied page also remaps links to itself.
+
+Click a layout to insert it. The next click inserts into the selected group.
+Drop on a group name to add a child, or on its top edge to insert before it.
+Use **Section** to choose a destination without dragging. **Move out** places
+a child directly after its former parent. Ctrl+Up and Ctrl+Down reorder siblings.
+Moving or removing a group is one undo operation. Pages and groups share the
+48-record limit. Studio rejects cycles, leaf parents and orphaned references.

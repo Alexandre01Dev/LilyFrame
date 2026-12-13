@@ -5,11 +5,28 @@
     const blocks = fields.filter(f=>f.type==="blocks");
     const pages = blocks.find(f=>f.pages);
     let designValues;
+    // The Flet module can mount after iframe load. Replay any early draft and selection
+    // once the application owns its page heading and its event listeners are installed.
+    if (pages && !document.querySelector("[data-lily-page]")) {
+        const ready=new MutationObserver(()=>{
+            if (!document.querySelector("[data-lily-page]")) return;
+            ready.disconnect();
+            if (!designValues) return;
+            window.dispatchEvent(new Event("lily-components"));
+            parent.postMessage({type:"lily:ready"},origin);
+        });
+        ready.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["data-lily-page"]});
+    }
     function pageOf(id) {
         if (!pages) return "";
         const list = JSON.parse(designValues?.[pages.id] || "[]");
-        const row = list.find(x=>x.id===id);
-        return list.find(x=>x.kind==="page" && (x===row || x.id===row?.slot))?.id || "";
+        const byId = new Map(list.map(row=>[row.id,row]));
+        let row=byId.get(id);
+        for (let remaining=list.length;row && remaining>0;remaining--) {
+            if (row.kind==="page") return row.id;
+            row=byId.get(row.slot);
+        }
+        return "";
     }
     function showPage(id) {
         document.documentElement.setAttribute("data-lily-current",id);

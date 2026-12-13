@@ -5,6 +5,10 @@
     const icons = {
         add: "M12 5v14M5 12h14",
         note: "M4 3h16v12l-6 6H4zM14 21v-6h6M8 8h8M8 12h4",
+        columns: "M3 4h18v16H3zM12 4v16",
+        stack: "M3 4h18v6H3zM3 14h18v6H3z",
+        row: "M3 4h6v16H3zM13 4h8v16h-8z",
+        panel: "M3 4h18v16H3zM3 10h18",
         blocks: "M3 3h8v8H3zM15 3h6v8h-6zM3 15h8v6H3zM15 15h6v6h-6z",
         copy: "M8 8h12v13H8zM15 5V3H3v13h2",
         trash: "M4 6h16M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7M14 10v7",
@@ -72,6 +76,22 @@
         return button;
     }
     function pressed(button, on) { button.setAttribute("aria-pressed", String(on)); }
+    // Resolve ownership from IDs. Source order only determines sibling order.
+    function ancestors(list,row) {
+        const path=[];
+        while (row && path.length<list.length) {
+            row=list.find(x=>x.id===row.slot);
+            if (row) path.push(row);
+        }
+        return path;
+    }
+    function subtree(list,id) {
+        const ids=new Set([id]);
+        for (const parent of ids) {
+            for (const row of list) if (row.slot===parent) ids.add(row.id);
+        }
+        return ids;
+    }
     const validBlockText = text => typeof text==="string" && text.trim().length && text.length<=240 && !/[\x00-\x1f$]/.test(text);
     function valid(field, value) {
         switch (field.type) {
@@ -324,7 +344,7 @@
                     const items = JSON.parse(s.values.get(pageField.id));
                     const active = s.selected===pageField.id && items.find(x=>x.id===s.block);
                     const all = items.filter(x=>x.kind==="page");
-                    const current = all.find(x=>x.id===active?.slot || x===active);
+                    const current = active && (active.kind==="page" ? active : ancestors(items,active).find(x=>x.kind==="page"));
                     const names = all.filter(x=>x.text.toLowerCase().includes(query));
                     empty.hidden = Boolean(rows.size || !query || names.length);
                     const next = JSON.stringify([query,names.map(x=>[x.id,x.text])]);
@@ -429,11 +449,21 @@
             const kind = id => f.pages && id==="page" ? pageType : f.kinds.find(k=>k.id===id);
             const pages = () => f.pages ? items().filter(x=>x.kind==="page") : [];
             const pageOptions = () => pages().map(x=>({id:x.id,label:x.text || t("Sans titre","Untitled")}));
-            const owner = row => pages().find(page=>page.id===row?.slot || page.id===row?.id);
-            const slots = () => [...f.slots,...pageOptions()];
+            const containers=f.kinds.filter(x=>x.container);
+            const isContainer=row=>!!row && containers.some(k=>k.id===row.kind);
+            const owner = row => f.pages && (row?.kind==="page" ? row : ancestors(items(),row).find(x=>x.kind==="page"));
+            function slots(exclude) {
+                const list=items();
+                const blocked=subtree(list,exclude);
+                const groups=list.filter(row=>isContainer(row) && !blocked.has(row.id));
+                return [...f.slots,...pageOptions(),...groups.map(row=>{
+                    const path=[row,...ancestors(list,row)];
+                    return {id:row.id,label:path.map(x=>x.text || fieldLabel(kind(x.kind))).join("  ‹  ")+" · "+row.id};
+                })];
+            }
             const visibleSlots = () => {
                 const page = owner(current());
-                return page ? pageOptions().filter(x=>x.id===page.id) : f.slots;
+                return page ? pageOptions().filter(x=>x.id===page.id) : [...f.slots];
             };
             const pageBar = node("div","page-bar");
             const picker = label(node("select","value"),t("Page à modifier","Edit page"));
@@ -450,7 +480,7 @@
                 picker.onchange = ()=>selectPage(picker.value);
             }
             function selectPage(id) {
-                s.block = id || items().find(row=>f.slots.some(zone=>zone.id===row.slot))?.id || "";
+                s.block = id;
                 s.inspect = true;
                 choose(f.id,!!id);
             }
@@ -467,10 +497,14 @@
                 pageAdd.disabled = s.busy || items().length>=48;
             }
             const current = () => items().find(row=>row.id===s.block);
-            const activeSlot = () => owner(current())?.id || current()?.slot || f.slots[0].id;
+            const activeSlot = () => {
+                const row=current();
+                if (isContainer(row) || (f.pages && row?.kind==="page")) return row.id;
+                return row?.slot || f.slots[0].id;
+            };
             // Keep names readable in Ribbit. A deleted ID may still be in the undo stack.
             s.issuedBlocks ??= new Set();
-            for (const row of items()) s.issuedBlocks.add(row.id);
+            for (const row of [...items(),...f.slots]) s.issuedBlocks.add(row.id);
             function fresh(key) {
                 let serial = 1;
                 while (s.issuedBlocks.has(key + serial)) serial++;
@@ -478,8 +512,9 @@
                 s.issuedBlocks.add(id);
                 return id;
             }
-            const glyph = key => ({title:"text",text:"order",metric:"number",shortcut:"open",note:"note"})[key] || "blocks";
+            const glyph = key => ({title:"text",text:"order",metric:"number",shortcut:"open",note:"note",columns:"columns",panel:"panel",row:"row",stack:"stack"})[key] || "blocks";
             let shown, moving, overlay;
+            const folded=s.foldedBlocks ??= new Set();
             function commit(list, id, type = false) {
                 if (s.busy || list.length>48) return;
                 const before = s.block;
@@ -502,6 +537,23 @@
                     else palette.querySelector("button")?.focus();
                 }
             }
+            function duplicate(row) {
+                const list=items();
+                const ids=subtree(list,row.id);
+                if (list.length+ids.size>48) return;
+                const copies=new Map();
+                for (const item of list) if (ids.has(item.id)) copies.set(item.id,fresh(item.kind));
+                const clone=list.filter(item=>ids.has(item.id)).map(item=>{
+                    const copy={...item,id:copies.get(item.id),slot:copies.get(item.slot) || item.slot};
+                    if (f.pages && row.kind==="page" && item.target===row.id) copy.target=copies.get(row.id);
+                    if (item.id===row.id && (isContainer(row) || (f.pages && row.kind==="page"))) {
+                        copy.text=item.text.slice(0,231).replace(/[\uD800-\uDBFF]$/,"").trimEnd()+t(" (copie)"," (copy)");
+                    }
+                    return copy;
+                });
+                list.splice(list.findIndex(item=>item.id===row.id)+1,0,...clone);
+                commit(list,copies.get(row.id));
+            }
             function insert(key, slot, before) {
                 const list = items(), template = kind(key);
                 const dest = template.targeted ? f.targets[0] : null;
@@ -514,7 +566,7 @@
                 if (before===id) return;
                 const list = items(), index = list.findIndex(row=>row.id===id);
                 if (index<0) return;
-                if (list[index].kind==="page" && f.pages ? slot!=="pages" : !slots().some(zone=>zone.id===slot)) return;
+                if (list[index].kind==="page" && f.pages ? slot!=="pages" : !slots(id).some(zone=>zone.id===slot)) return;
                 const [row] = list.splice(index,1);
                 row.slot = slot;
                 const at = list.findIndex(other=>other.id===before && other.slot===slot);
@@ -545,7 +597,12 @@
             function showDestinations() {
                 if (!ui.shade.hidden) return;
                 overlay=node("div","destinations");
-                for (const slot of visibleSlots()) {
+                const destinations=visibleSlots();
+                const parent=items().find(row=>row.id===activeSlot());
+                if (isContainer(parent) && (!moving.id || !subtree(items(),moving.id).has(parent.id))) {
+                    destinations.unshift({id:parent.id,label:parent.text});
+                }
+                for (const slot of destinations) {
                     const zone=node("div","destination");
                     const title=node("span","drop-label",fieldLabel(slot));
                     title.prepend(icon("add"));
@@ -576,25 +633,26 @@
                 };
                 el.ondragend = cleanup;
             }
-            for (const template of f.kinds) {
+            for (const template of [...f.kinds.filter(k=>!k.container),...containers]) {
+                if (template===containers[0]) palette.append(node("strong","layout-title",t("Disposition","Layout")));
                 const add = action(fieldLabel(template),glyph(template.id),()=>insert(template.id,activeSlot()),true);
                 add.dataset.insert = template.id;
                 dragSource(add, {kind:template.id});
                 palette.append(add);
             }
+            function selectBlock(id,focus=true) {
+                s.block = id;
+                s.inspect = true;
+                choose(f.id,focus);
+            }
             function buildAreas(list) {
                 areas.replaceChildren();
-                for (const slot of visibleSlots()) {
-                    const section = node("section","slot");
-                    section.dataset.slot = slot.id;
-                    section.append(node("h3","",f.slots.includes(slot) ? fieldLabel(slot) : t("Sur cette page","On this page")));
-                    const siblings = list.filter(item=>item.slot===slot.id);
+                for (const parent of ancestors(list,current())) folded.delete(parent.id);
+                function branch(section,slot,depth) {
+                    const siblings = list.filter(item=>item.slot===slot);
                     if (!siblings.length) section.append(node("p","empty",t("Déposer ici","Drop here")));
                     for (const row of siblings) {
-                        const el = action(row.text || fieldLabel(kind(row.kind)), glyph(row.kind), ()=>{
-                            s.block = row.id;
-                            choose(f.id, true);
-                        },true);
+                        const el=action(row.text || fieldLabel(kind(row.kind)),glyph(row.kind),()=>selectBlock(row.id),true);
                         el.dataset.block = row.id;
                         el.setAttribute("aria-current",String(row.id===s.block));
                         el.setAttribute("aria-keyshortcuts","Control+ArrowUp Control+ArrowDown Meta+ArrowUp Meta+ArrowDown");
@@ -604,24 +662,122 @@
                                 shift(row.id,e.key==="ArrowUp"?-1:1);
                             }
                         };
-                        dragSource(el, {id:row.id});
-                        section.append(el);
+                        dragSource(el,{id:row.id});
+                        if (!isContainer(row)) {
+                            section.append(el);
+                            continue;
+                        }
+                        el.dataset.container="";
+                        el.append(node("span","child-count",String(list.filter(x=>x.slot===row.id).length)));
+                        const children=node("div","children");
+                        children.dataset.slot=row.id;
+                        children.setAttribute("role","group");
+                        children.setAttribute("aria-label",row.text);
+                        if (depth>=5) children.classList.add("pd-deep");
+                        const head=node("div","group-head");
+                        const toggle=action(row.text,"down",()=>{
+                            if (folded.has(row.id)) folded.delete(row.id); else folded.add(row.id);
+                            expanded();
+                        });
+                        toggle.dataset.fold=row.id;
+                        function expanded() {
+                            const open=!folded.has(row.id);
+                            toggle.setAttribute("aria-expanded",String(open));
+                            const verb=open ? t("Replier","Collapse") : t("Déplier","Expand");
+                            label(toggle,verb+" · "+el.querySelector(".pd-caption").textContent);
+                            children.hidden=!open;
+                        }
+                        expanded();
+                        head.append(toggle,el);
+                        branch(children,row.id,depth+1);
+                        section.append(head,children);
+                    }
+                }
+                for (const slot of visibleSlots()) {
+                    const section = node("section","slot");
+                    section.dataset.slot = slot.id;
+                    section.append(node("h3","",f.slots.includes(slot) ? fieldLabel(slot) : t("Sur cette page","On this page")));
+                    branch(section,slot.id,0);
+                    function destination(e) {
+                        const el=e.target.closest("[data-block]") || e.target.closest(".pd-group-head")?.querySelector("[data-block]");
+                        const inside=el?.hasAttribute("data-container") && e.clientY>el.getBoundingClientRect().top+8;
+                        const zone=e.target.closest("[data-slot]");
+                        const id=inside ? el.dataset.block : zone.dataset.slot;
+                        if (moving.id && subtree(list,moving.id).has(id)) return null;
+                        return {id,before:inside ? null : el?.dataset.block,el:el || zone,mark:inside?"inside":el?"before":"end"};
                     }
                     section.ondragover = e=>{
                         if (!moving || s.busy) return;
-                        e.preventDefault();
                         for (const el of wrapper.querySelectorAll("[data-drop]")) delete el.dataset.drop;
-                        const before = e.target.closest("[data-block]");
-                        (before || section).dataset.drop = before ? "before" : "end";
+                        const dest=destination(e);
+                        if (!dest) return;
+                        e.preventDefault();
+                        dest.el.dataset.drop=dest.mark;
                     };
                     section.ondrop = e=>{
                         if (!moving || s.busy) return;
                         e.preventDefault();
-                        const before = e.target.closest("[data-block]")?.dataset.block;
-                        dropAt(slot.id,before);
+                        const dest=destination(e);
+                        if (dest) dropAt(dest.id,dest.before);
+                        else cleanup();
                     };
                     areas.append(section);
                 }
+            }
+            function groupTools(row) {
+                if (!containers.length) return;
+                const list=items();
+                const parent=list.find(x=>x.id===row.slot);
+                const tools=node("div","group-tools");
+                const group=action(t("Grouper","Group"),"layers",()=>{
+                    const box=node("fieldset","group-options");
+                    box.append(node("legend","",t("Éléments à grouper","Group items")));
+                    for (const item of list.filter(x=>x.slot===row.slot)) {
+                        const line=node("label","group-option");
+                        const check=node("input");
+                        check.type="checkbox";
+                        check.value=item.id;
+                        check.checked=check.disabled=item.id===row.id;
+                        line.append(check,node("span","caption",item.text));
+                        box.append(line);
+                    }
+                    const apply=action(t("Créer le groupe","Create group"),"layers",()=>{
+                        const selected=new Set([...box.querySelectorAll("input:checked")].map(x=>x.value));
+                        const next=items();
+                        const at=next.findIndex(x=>selected.has(x.id));
+                        const template=containers.find(x=>x.id==="stack") || containers[0];
+                        const id=fresh(template.id);
+                        for (const child of next) if (selected.has(child.id)) child.slot=id;
+                        next.splice(at,0,{id,slot:row.slot,kind:template.id,text:fieldLabel(template),target:""});
+                        commit(next,id);
+                    },true);
+                    box.append(apply,action(t("Annuler","Cancel"),"close",()=>{
+                        box.remove();
+                        tools.hidden=false;
+                        group.focus();
+                    },true));
+                    tools.hidden=true;
+                    tools.after(box);
+                    box.querySelector("input:enabled,button")?.focus();
+                    box.scrollIntoView({block:"nearest"});
+                },true);
+                group.dataset.wrap="";
+                tools.append(group);
+                if (isContainer(parent)) {
+                    tools.append(action(t("Sortir du groupe","Move out"),"up",()=>{
+                        const peers=items().filter(x=>x.slot===parent.slot);
+                        move(row.id,parent.slot,peers[peers.findIndex(x=>x.id===parent.id)+1]?.id);
+                    },true));
+                }
+                if (isContainer(row) && list.some(x=>x.slot===row.id)) {
+                    tools.append(action(t("Dégrouper","Ungroup"),"order",()=>{
+                        const next=items();
+                        const children=next.filter(x=>x.slot===row.id).map(x=>({...x,slot:row.slot}));
+                        const result=next.flatMap(x=>x.id===row.id ? children : x.slot===row.id ? [] : [x]);
+                        commit(result,children[0].id);
+                    },true));
+                }
+                details.append(tools);
             }
             function pageTools(row) {
                 const tools=node("div","block-tools");
@@ -630,20 +786,12 @@
                     arrow.dataset.step=dir;
                     tools.append(arrow);
                 }
-                const copy=action(t("Dupliquer la page","Duplicate page"),"copy",()=>{
-                    const list=items(), at=list.findIndex(item=>item.id===row.id);
-                    const id=fresh("page");
-                    const text=list[at].text.slice(0,231).replace(/[\uD800-\uDBFF]$/,"").trimEnd()+t(" (copie)"," (copy)");
-                    const children=list.filter(item=>item.slot===row.id).map(item=>({
-                        ...item,id:fresh(item.kind),slot:id,target:item.target===row.id ? id : item.target
-                    }));
-                    list.splice(at+1,0,{...list[at],id,text},...children);
-                    commit(list,id);
-                });
+                const copy=action(t("Dupliquer la page","Duplicate page"),"copy",()=>duplicate(row));
                 copy.dataset.duplicate="";
                 tools.append(copy,action(t("Retirer la page","Remove page"),"trash",()=>{
                     const list=items();
-                    const link=list.find(item=>item.target===row.id && item.slot!==row.id);
+                    const ids=subtree(list,row.id);
+                    const link=list.find(item=>item.target===row.id && !ids.has(item.id));
                     if (link) {
                         s.block=link.id;
                         choose(f.id,true);
@@ -654,7 +802,7 @@
                     }
                     const count=list.filter(item=>item.slot===row.id).length;
                     if (count && !confirm(t("Retirer cette page et ses composants ?","Remove this page and its components?"))) return;
-                    commit(list.filter(item=>item.id!==row.id && item.slot!==row.id),"");
+                    commit(list.filter(item=>!ids.has(item.id)),"");
                 }));
                 details.append(tools);
             }
@@ -683,7 +831,8 @@
                     pageTools(row);
                     return;
                 }
-                select(t("Type","Type"),f.kinds,row.kind,key=>{
+                const hasChildren=isContainer(row) && items().some(x=>x.slot===row.id);
+                select(t("Type","Type"),hasChildren ? containers : f.kinds,row.kind,key=>{
                     const target=kind(key).targeted ? (f.targets.find(x=>x.id===row.target) || f.targets[0]).id : "";
                     updateRow({kind:key,target});
                 });
@@ -695,31 +844,28 @@
                         updateRow({target,text:text===original?fieldLabel(targets.find(x=>x.id===target)):text});
                     });
                 }
-                select(t("Zone","Section"),slots(),row.slot,slot=>move(row.id,slot));
+                select(t("Zone","Section"),slots(row.id),row.slot,slot=>move(row.id,slot));
                 const tools = node("div","block-tools");
                 for (const [dir,name,glyph] of [[-1,t("Monter","Move up"),"up"],[1,t("Descendre","Move down"),"down"]]) {
                     const arrow=action(name,glyph,()=>shift(row.id,dir));
                     arrow.dataset.step=dir;
                     tools.append(arrow);
                 }
-                const copy=action(t("Dupliquer","Duplicate"),"copy",()=>{
-                    const list=items(), at=list.findIndex(item=>item.id===row.id);
-                    const clone={...list[at],id:fresh(row.kind)};
-                    list.splice(at+1,0,clone);
-                    commit(list,clone.id);
-                });
+                const copy=action(t("Dupliquer","Duplicate"),"copy",()=>duplicate(row));
                 copy.dataset.duplicate="";
                 tools.append(copy,action(t("Retirer","Remove"),"trash",()=>{
-                    const list=items().filter(item=>item.id!==row.id);
-                    commit(list,list.findLast(item=>item.slot===row.slot)?.id || owner(row)?.id || "");
+                    const ids=subtree(items(),row.id);
+                    if (ids.size>1 && !confirm(t("Retirer ce groupe et tout son contenu ?","Remove this group and all its contents?"))) return;
+                    const list=items().filter(item=>!ids.has(item.id));
+                    commit(list,list.findLast(item=>item.slot===row.slot)?.id || list.find(item=>item.id===row.slot)?.id || "");
                 }));
                 details.append(tools);
+                groupTools(row);
             }
             function sync(force=false) {
                 const list = items();
-                if (!list.some(row=>row.id===s.block)) {
-                    s.block = f.pages ? list.find(row=>f.slots.some(zone=>zone.id===row.slot))?.id : list[0]?.id;
-                }
+                for (const item of list) s.issuedBlocks.add(item.id);
+                if (!list.some(row=>row.id===s.block)) s.block = f.pages ? "" : list[0]?.id;
                 const row = list.find(x=>x.id===s.block);
                 const structure = JSON.stringify([s.block,list.map(x=>[x.id,x.kind,x.slot,x.target])]);
                 if (shown!==structure) {
@@ -729,10 +875,13 @@
                     if (f.pages && row?.kind==="page") {
                         pageBar.after(details);
                         ui.form.scrollTop=0;
+                    } else if (containers.length && row) {
+                        hint.after(details);
                     } else areas.after(details);
                 }
                 for (const control of wrapper.querySelectorAll("button,input,select")) {
-                    control.disabled = Boolean(s.busy || (list.length>=48 && (control.dataset.insert || control.hasAttribute("data-duplicate"))));
+                    control.disabled = Boolean(s.busy || (control.type==="checkbox" && control.value===row?.id) ||
+                        (list.length>=48 && (control.dataset.insert || control.hasAttribute("data-wrap"))));
                 }
                 syncPages(row);
                 reset.hidden = s.values.get(f.id)===f.value;
@@ -740,20 +889,36 @@
                 note.textContent = invalid ? t("Saisissez un texte sans $ ni saut de ligne.","Enter text without $ or line breaks.") :
                     list.length>=48 ? t("Limite de 48 composants.","Limit of 48 components.") : "";
                 note.hidden=!note.textContent;
+                if (containers.length) {
+                    const slot=activeSlot();
+                    const group=list.find(x=>x.id===slot && isContainer(x));
+                    hint.replaceChildren();
+                    if (group) {
+                        hint.append(t("Insérer dans ","Insert into "),action(group.text,"layers",()=>selectBlock(group.id),true));
+                    } else hint.textContent=t("Cliquez pour ajouter ou glissez dans un groupe.","Click to add or drag into a group.");
+                }
                 if (!row) return;
                 for (const block of list) {
                     const el = areas.querySelector('[data-block="'+block.id+'"] .pd-caption');
                     if (!el) continue;
                     const name = block.text || fieldLabel(kind(block.kind));
-                    if (el.textContent!==name) {el.textContent=name;label(el.parentElement,name);}
+                    if (el.textContent!==name) {
+                        el.textContent=name;
+                        label(el.parentElement,name);
+                        if (isContainer(block)) {
+                            const head=el.closest(".pd-group-head");
+                            const toggle=head.querySelector("[data-fold]");
+                            const open=toggle.getAttribute("aria-expanded")==="true";
+                            label(toggle,(open?t("Replier","Collapse"):t("Déplier","Expand"))+" · "+name);
+                            head.nextElementSibling.setAttribute("aria-label",name);
+                        }
+                    }
                 }
                 const input=details.querySelector("input");
                 if (force || input!==document.activeElement) input.value=row.text;
                 input.setAttribute("aria-invalid",String(!validBlockText(row.text)));
-                if (f.pages && row.kind==="page") {
-                    const copy = details.querySelector("[data-duplicate]");
-                    copy.disabled = Boolean(s.busy || list.length+1+list.filter(x=>x.slot===row.id).length>48);
-                }
+                const copy = details.querySelector("[data-duplicate]");
+                copy.disabled = Boolean(s.busy || list.length+subtree(list,row.id).size>48);
                 const peers=list.filter(x=>x.slot===row.slot);
                 for (const button of details.querySelectorAll("[data-step]")) {
                     button.disabled = Boolean(s.busy || !peers[peers.indexOf(row)+Number(button.dataset.step)]);
@@ -1196,7 +1361,9 @@
             update();
         }
         window.addEventListener("message", event => {
-            if (!ui?.frame || event.source !== ui.frame.contentWindow || event.origin !== origin || !s.inspect) return;
+            if (!ui?.frame || event.source !== ui.frame.contentWindow || event.origin !== origin) return;
+            if (event.data?.type === "lily:ready") return preview();
+            if (!s.inspect) return;
             if (event.data?.type === "lily:move") {
                 const {id, panel, target} = event.data;
                 movePanel(s.data.fields.find(f => f.id === id), panel, target);
