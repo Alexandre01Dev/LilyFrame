@@ -14,6 +14,105 @@ export fun locales(): List<String> {
 
 /// The text of a key without arguments, for the host; the key itself when it has none.
 export fun text(key: String): String {
+    if (key == "server.env.local") {
+        return serverEnvLocal();
+    }
+    if (key == "server.envName.local") {
+        return serverEnvNameLocal();
+    }
+    if (key == "server.tab.modes") {
+        return serverTabModes();
+    }
+    if (key == "server.mode.lead") {
+        return serverModeLead();
+    }
+    if (key == "server.mode.values") {
+        return serverModeValues();
+    }
+    if (key == "server.mode.endpoint") {
+        return serverModeEndpoint();
+    }
+    if (key == "server.mode.limit") {
+        return serverModeLimit();
+    }
+    if (key == "server.mode.indicators") {
+        return serverModeIndicators();
+    }
+    if (key == "server.mode.rollout") {
+        return serverModeRollout();
+    }
+    if (key == "server.mode.audience") {
+        return serverModeAudience();
+    }
+    if (key == "server.mode.stable") {
+        return serverModeStable();
+    }
+    if (key == "server.mode.vault") {
+        return serverModeVault();
+    }
+    if (key == "server.mode.present") {
+        return serverModePresent();
+    }
+    if (key == "server.mode.absent") {
+        return serverModeAbsent();
+    }
+    if (key == "server.mode.private") {
+        return serverModePrivate();
+    }
+    if (key == "server.mode.services") {
+        return serverModeServices();
+    }
+    if (key == "server.mode.none") {
+        return serverModeNone();
+    }
+    if (key == "server.mode.save") {
+        return serverModeSave();
+    }
+    if (key == "server.mode.reload") {
+        return serverModeReload();
+    }
+    if (key == "server.mode.saved") {
+        return serverModeSaved();
+    }
+    if (key == "server.mode.wait") {
+        return serverModeWait();
+    }
+    if (key == "server.mode.offline") {
+        return serverModeOffline();
+    }
+    if (key == "server.mode.file") {
+        return serverModeFile();
+    }
+    if (key == "server.mode.error.endpoint") {
+        return serverModeErrorEndpoint();
+    }
+    if (key == "server.mode.error.rollout") {
+        return serverModeErrorRollout();
+    }
+    if (key == "server.mode.error.limit") {
+        return serverModeErrorLimit();
+    }
+    if (key == "server.mode.error.vault") {
+        return serverModeErrorVault();
+    }
+    if (key == "server.mode.error.occupied") {
+        return serverModeErrorOccupied();
+    }
+    if (key == "server.mode.error.conflict") {
+        return serverModeErrorConflict();
+    }
+    if (key == "server.mode.error.origin") {
+        return serverModeErrorOrigin();
+    }
+    if (key == "server.mode.config") {
+        return serverModeConfig();
+    }
+    if (key == "server.mode.no") {
+        return serverModeNo();
+    }
+    if (key == "server.mode.yes") {
+        return serverModeYes();
+    }
     if (key == "canvas.title") {
         return canvasTitle();
     }
@@ -3222,6 +3321,303 @@ export fun text(key: String): String {
         return panelTadpoleRegles();
     }
     return key;
+}
+
+/// server.env.local
+export fun serverEnvLocal(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Local";
+    }
+    return "Local";
+}
+
+/// server.envName.local
+export fun serverEnvNameLocal(): String {
+    String current = locale();
+    if (current == "en") {
+        return "local";
+    }
+    return "local";
+}
+
+/// server.tab.modes
+export fun serverTabModes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Modes";
+    }
+    return "Modes";
+}
+
+/// server.mode.lead
+export fun serverModeLead(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Project settings for the local web preview. No deployment.";
+    }
+    return "Réglages du projet pour l’aperçu web local. Aucun déploiement.";
+}
+
+/// server.mode.values
+export fun serverModeValues(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Public values";
+    }
+    return "Valeurs publiques";
+}
+
+/// server.mode.endpoint
+export fun serverModeEndpoint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "API origin";
+    }
+    return "Origine de l’API";
+}
+
+/// server.mode.limit
+export fun serverModeLimit(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Orders per page";
+    }
+    return "Commandes par page";
+}
+
+/// server.mode.indicators
+export fun serverModeIndicators(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Show summary figures";
+    }
+    return "Afficher les indicateurs";
+}
+
+/// server.mode.rollout
+export fun serverModeRollout(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Quick export";
+    }
+    return "Export rapide";
+}
+
+/// server.mode.audience
+export fun serverModeAudience(): String {
+    String current = locale();
+    if (current == "en") {
+        return "% of IDs";
+    }
+    return "% des identifiants";
+}
+
+/// server.mode.stable
+export fun serverModeStable(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The same ID stays in the same group.";
+    }
+    return "Le même identifiant conserve son groupe.";
+}
+
+/// server.mode.vault
+export fun serverModeVault(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Project vault";
+    }
+    return "Coffre du projet";
+}
+
+/// server.mode.present
+export fun serverModePresent(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reference configured";
+    }
+    return "Référence configurée";
+}
+
+/// server.mode.absent
+export fun serverModeAbsent(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Configure on Windows";
+    }
+    return "À configurer sous Windows";
+}
+
+/// server.mode.private
+export fun serverModePrivate(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Enter the token with the local script. Only its reference goes into the .env file.";
+    }
+    return "Saisir le jeton avec le script local. Seule la référence est écrite dans le fichier .env.";
+}
+
+/// server.mode.services
+export fun serverModeServices(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Installed services";
+    }
+    return "Services installés";
+}
+
+/// server.mode.none
+export fun serverModeNone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No connectors installed.";
+    }
+    return "Aucun connecteur installé.";
+}
+
+/// server.mode.save
+export fun serverModeSave(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Save and apply";
+    }
+    return "Enregistrer et appliquer";
+}
+
+/// server.mode.reload
+export fun serverModeReload(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reload";
+    }
+    return "Relire";
+}
+
+/// server.mode.saved
+export fun serverModeSaved(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Saved for the local preview.";
+    }
+    return "Enregistré pour l’aperçu local.";
+}
+
+/// server.mode.wait
+export fun serverModeWait(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Connecting to runner…";
+    }
+    return "Connexion au lanceur…";
+}
+
+/// server.mode.offline
+export fun serverModeOffline(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Start lily-run, then choose Reload.";
+    }
+    return "Démarrez lily-run puis choisissez Relire.";
+}
+
+/// server.mode.file
+export fun serverModeFile(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Cannot read or write. Check the design/modes directory.";
+    }
+    return "Lecture ou écriture impossible. Vérifiez le dossier design/modes.";
+}
+
+/// server.mode.error.endpoint
+export fun serverModeErrorEndpoint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Enter an HTTP or HTTPS origin without a path, credentials or query.";
+    }
+    return "Adresse invalide. Saisissez une origine HTTP ou HTTPS sans chemin, identifiant ni paramètre.";
+}
+
+/// server.mode.error.rollout
+export fun serverModeErrorRollout(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Use a whole percentage from 0 to 100.";
+    }
+    return "Le pourcentage doit être un entier de 0 à 100.";
+}
+
+/// server.mode.error.limit
+export fun serverModeErrorLimit(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Enter a whole number from 1 to 500.";
+    }
+    return "Indiquez un nombre entier de 1 à 500.";
+}
+
+/// server.mode.error.vault
+export fun serverModeErrorVault(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Choose a vault outside the project.";
+    }
+    return "Choisissez un coffre en dehors du projet.";
+}
+
+/// server.mode.error.occupied
+export fun serverModeErrorOccupied(): String {
+    String current = locale();
+    if (current == "en") {
+        return "An existing custom .env prevents saving. Your files are unchanged.";
+    }
+    return "Un fichier .env personnel existe déjà. Vos fichiers sont conservés.";
+}
+
+/// server.mode.error.conflict
+export fun serverModeErrorConflict(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The configuration changed. Reload this mode before retrying.";
+    }
+    return "La configuration a changé. Relisez le mode avant de réessayer.";
+}
+
+/// server.mode.error.origin
+export fun serverModeErrorOrigin(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Use the local address allowed by the runner.";
+    }
+    return "Utilisez l’adresse locale autorisée par le lanceur.";
+}
+
+/// server.mode.config
+export fun serverModeConfig(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Generated file";
+    }
+    return "Fichier généré";
+}
+
+/// server.mode.no
+export fun serverModeNo(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No";
+    }
+    return "Non";
+}
+
+/// server.mode.yes
+export fun serverModeYes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Yes";
+    }
+    return "Oui";
 }
 
 /// canvas.title

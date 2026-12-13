@@ -1,6 +1,7 @@
 // Les tests de l'hôte de LilyFrame Studio : les modes viennent des plugins, retirer un dossier de plugin retire son
 // mode sans erreur, changer de mode garde la sélection, et les messages (select, theme) vont aux modules.
 include std.fs as fs;
+import connecteurs.{connecteursDe, connecteur};
 import lily.app.syntax.{Diag, AppDecl, parse};
 import lily.app.check.{check};
 import lily.app.plugins.{PluginDecl, readPlugin, merge};
@@ -91,6 +92,17 @@ fun testModesComeFromThePlugins() {
     want("first", activeMode(plugins, ""), "kassina.spec");
     want("kept", activeMode(plugins, "code"), "code");
     want("owner", moduleOf(plugins, "cablage"), "tadpole");
+}
+
+fun testModesFollowInstalledConnectors() {
+    List<Diag> diags = [];
+    var before = connecteursDe(load("", diags));
+    var after = connecteursDe(load("connecteur.mysql", diags));
+    want("diagnostics", codes(diags), "");
+    if (connecteur(before, "connecteur.mysql") == null || connecteur(after, "connecteur.mysql") != null) {
+        panic("Modes must list only the installed services");
+    }
+    want("remaining services", str(after.length), str(before.length - 1));
 }
 
 fun testRemovingAPluginFolderRemovesItsMode() {

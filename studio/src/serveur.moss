@@ -1,7 +1,7 @@
 // Le mode Serveur, simple et guidé : un grand panneau (titre, environnement, quatre onglets), une carte « à faire »
 // en haut quand il y a quelque chose à régler, des tuiles de connecteurs avec leur logo, et le détail d'un connecteur
 // dans un tiroir à droite, seulement quand on en choisit un. Texte de 13 à 14 px au moins, cibles de 44 px.
-// Tout entre au ressort (0.34, 1.56, 0.64, 1) en moins de 500 ms ; tout s'arrête sous « moins de mouvement ».
+// The server transitions use a short ease-out and honour reduced motion.
 
 @keyframes svRise {
     from {
@@ -54,6 +54,74 @@
 
 // ---- Le panneau principal. ----
 
+style modeColumns {
+    display: grid
+    grid: repeat(auto-fit, minmax(390px, 1fr))
+    gap: 36px
+}
+
+style modeRow {
+    display: grid
+    grid: 1fr 1fr
+    gap: 12px
+    align: center
+    min-height: 52px
+}
+
+style modeLabel {
+    display: flex
+    direction: column
+    gap: 4px
+    font-weight: 500
+    font-size: 15px
+}
+
+style modeMeta {
+    font-size: 13px
+    font-weight: 400
+    line-height: 1.45
+    color: var(muted)
+}
+
+style modeInput {
+    min-width: 0
+    height: 38px
+    padding: 0 10px
+    border: 1px solid var(bd2)
+    radius: 8px
+    background: var(text3)
+    font-family: var(font-mono)
+    font-size: 13px
+    color: var(text)
+    :hover { border-color: var(acc) }
+    :focus { outline: 2px solid var(acc) }
+    variant invalid { border-color: var(warn) }
+}
+
+style modeReference {
+    display: block
+    font-family: var(font-mono)
+    font-size: 13px
+    line-height: 1.5
+    white-space: normal
+    overflow-wrap: anywhere
+    color: var(text)
+}
+
+style modeFeedback {
+    font-size: 14px
+    min-height: 20px
+    color: var(acc)
+    variant error { color: var(warn) }
+}
+
+style modeActions {
+    display: flex
+    align: center
+    wrap: wrap
+    gap: 10px
+}
+
 style main {
     display: flex
     direction: column
@@ -75,6 +143,7 @@ style main {
 }
 
 style head {
+    wrap: wrap
     display: flex
     align: end
     gap: 20px
@@ -136,7 +205,8 @@ style segBtn {
     font: inherit
     font-size: 13.5px
     cursor: pointer
-    transition: background 200ms cubic-bezier(0.34, 1.56, 0.64, 1), color 150ms ease
+    transition: background 180ms ease-out, color 150ms ease
+    :focus { outline: 2px solid var(acc) }
     :hover { color: var(text) }
     variant sel {
         background: var(acc)
@@ -150,6 +220,7 @@ style segBtn {
 // ---- Les onglets. ----
 
 style tabs {
+    wrap: wrap
     display: flex
     gap: 4px
     border-bottom: 1px solid var(bd)
@@ -157,6 +228,7 @@ style tabs {
 }
 
 style tab {
+    :focus { outline: 2px solid var(acc) }
     position: relative
     display: flex
     align: center
@@ -185,7 +257,7 @@ style tabLine {
     height: 3px
     radius: 3px
     background: var(acc)
-    animation: svTab 350ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    animation: svTab 210ms ease-out
     @reduced-motion { animation: none }
 }
 
@@ -229,7 +301,7 @@ style hero {
     background: linear-gradient(135deg, var(acc13), transparent 70%), var(elev)
     border: 1px solid var(acc35)
     shadow: inset 0 1px 0 var(hi), 0 18px 40px -26px var(acc)
-    animation: svHero 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: svHero 210ms ease-out both
     @reduced-motion { animation: none }
 }
 
@@ -272,6 +344,7 @@ style heroSay {
 // ---- Les boutons (44 px, 36 en petit). ----
 
 style btn {
+    :focus { outline: 2px solid var(acc) }
     display: flex
     align: center
     justify: center
@@ -288,7 +361,7 @@ style btn {
     cursor: pointer
     color: var(text)
     background: transparent
-    transition: background 150ms ease, shadow 150ms ease, color 150ms ease, transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    transition: background 150ms ease, shadow 150ms ease, color 150ms ease, transform 180ms ease-out
     :active { transform: scale(0.97) }
     variant p {
         background: linear-gradient(180deg, var(acc), var(acc-hover))
@@ -334,7 +407,7 @@ style ib {
     background: transparent
     color: var(muted)
     cursor: pointer
-    transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background 150ms ease
+    transition: transform 180ms ease-out, background 150ms ease
     :hover {
         background: var(hover)
         color: var(text)
@@ -422,8 +495,8 @@ style tile {
     font: inherit
     text-align: left
     cursor: pointer
-    animation: svRise 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both
-    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 200ms ease, shadow 200ms ease
+    animation: svRise 210ms ease-out both
+    transition: transform 220ms ease-out, border-color 200ms ease, shadow 200ms ease
     :hover {
         transform: translateY(-3px)
         border-color: var(bd2)
@@ -492,6 +565,13 @@ style logo {
     radius: 13px
     flex: none
     display: block
+    variant custom {
+        display: flex
+        align: center
+        justify: center
+        color: var(on-acc)
+        background: var(acc)
+    }
     shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.6)
 }
 
@@ -581,7 +661,7 @@ style svcCard {
     border: 1px solid var(bd)
     radius: 16px
     shadow: inset 0 1px 0 var(hi)
-    animation: svRise 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: svRise 210ms ease-out both
     variant planned { border-style: dashed }
     @reduced-motion { animation: none }
 }
@@ -647,7 +727,7 @@ style cat {
     font: inherit
     font-size: 14px
     cursor: pointer
-    transition: background 200ms cubic-bezier(0.34, 1.56, 0.64, 1), color 150ms ease, border-color 150ms ease
+    transition: background 200ms ease-out, color 150ms ease, border-color 150ms ease
     :hover {
         color: var(text)
         border-color: var(bd2)
@@ -692,7 +772,7 @@ style step {
     border: 1px solid var(bd)
     font-size: 14px
     line-height: 1.5
-    animation: svRise 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: svRise 210ms ease-out both
     variant sel {
         border-color: var(acc)
         shadow: inset 0 0 0 1px var(acc)
@@ -823,7 +903,7 @@ style line {
     padding: 0 4px
     border-bottom: 1px solid var(bd)
     font-size: 14.5px
-    animation: svRise 400ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: svRise 210ms ease-out both
     variant last { border-bottom: 0 }
     @reduced-motion { animation: none }
 }
@@ -851,7 +931,7 @@ style drawer {
     gap: 16px
     flex: 1
     min-height: 0
-    animation: svDrawer 450ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: svDrawer 210ms ease-out both
     @reduced-motion { animation: none }
 }
 

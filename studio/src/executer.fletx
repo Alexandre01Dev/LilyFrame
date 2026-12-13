@@ -324,6 +324,10 @@ fun recevoir(contenu: String) {
         canvasListener(e);
         return;
     }
+    if (quoi == "project-mode") {
+        modeListener(e);
+        return;
+    }
     if (quoi == "etat") {
         setDocker(vrai(e, "docker"));
         setPodman(vrai(e, "podman"));
@@ -545,6 +549,12 @@ var surThemes: fun(String): Void = fun(contenu: String) {};
 
 export fun quandThemes(f: fun(String): Void) {
     surThemes = f;
+}
+
+var modeListener: fun(Json): Void = fun(entry: Json) {};
+
+export fun onProjectMode(f: fun(Json): Void) {
+    modeListener = f;
 }
 
 var canvasListener: fun(Json): Void = fun(entry: Json) {};

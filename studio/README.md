@@ -5,6 +5,33 @@ LilyFrame Studio, the visual builder for LilyFrame documents, lives in this fold
 workspace that never changes page, whose modes come from the modules it carries, written on
 [lily.app](../packages/lily.app) exactly as [examples/LilyAppDemo](../examples/LilyAppDemo) is.
 
+## Server environments
+
+Open Server → Modes with the local runner connected. Local, Dev, Staging and Production are separate
+configurations of the local preview. Saving generates `design/modes/<mode>/.env` and `public.json`.
+Use only public HTTP or HTTPS origins. The origin is a setting, never an instruction to contact the host.
+Limit is an integer from 1 to 500. The indicator toggle controls the summary. Quick export assigns a
+stable percentage of IDs to the flag. The live web preview receives `lily-mode` and exposes
+`window.lilyMode.quickExport(id)`. The sample uses the limit and indicators and marks its export button
+with the flag. The most recently applied settings last for this runner session. Use Save and apply after
+restarting to select a configuration. No remote server is changed.
+
+On Windows, run the following from the repository root with PowerShell 7. Use the same project folder
+as the runner. The tool prompts for a secure string and stores the encrypted value under
+`%LOCALAPPDATA%\LilyFrame\Vault` using [Windows DPAPI](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/convertfrom-securestring).
+The reference depends on the absolute project path and environment. The runner checks for the encrypted
+file and never retrieves its contents. Use `-Replace` only for intentional rotation. The sample has no
+backend that consumes this credential. Never put a secret into a public field.
+
+```powershell
+$project = (Resolve-Path studio/exemples/boutique-demo).Path
+& ./studio/tools/store-orders-secret.ps1 -Project $project -Mode local
+```
+
+Run `node --test studio/tools/project-modes.test.mjs` with `STUDIO_SITE`, `STUDIO_TEST_FROG` and
+`playwright-core` for the live test. It uses ports 8766, 8770 and 15173, a disposable vault and a copy
+of the example. Connectors come from the generated plugins list. Regenerate it when the installed set changes.
+
 ## Editing the Orders canvas in another language
 
 Start `node studio/tools/lily-run.mjs` from the repository root and serve a web build of Studio at

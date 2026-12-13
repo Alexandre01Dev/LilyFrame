@@ -7,6 +7,7 @@ include std.dom;
 include std.ui;
 include "serveur.moss" as s;
 include gen.strings as t;
+import project_modes.{loadMode, modePanel};
 import gen.model.{plugins};
 import connecteurs.{Connecteur, connecteursDe, categories, nombreDans, filtrer, connecteur};
 import icones.{trait};
@@ -53,11 +54,16 @@ fun iconeS(nom: String): Node {
 
 /// L'arrivée dans le Serveur : rien à préparer, les tuiles entrent d'elles-mêmes.
 export fun entrerServeur() {
+    if (onglet() == "modes") { loadMode(env()); }
 }
 
 /// Le tiroir de droite est ouvert : le Studio montre sa colonne de droite seulement alors.
 export fun tiroirServeur(): Bool {
     return choisi() != "";
+}
+
+export fun projectModesActive(): Bool {
+    return onglet() == "modes";
 }
 
 /// Le nom de l'onglet ouvert, pour le titre de la barre du haut.
@@ -120,6 +126,11 @@ fun choisir(id: String) {
 }
 
 fun aller(o: String) {
+    if (o == "modes") {
+        setChoisi("");
+        if (onglet() != "modes") { setEnv("local"); }
+        loadMode(env());
+    } else if (env() == "local") { setEnv("dev"); }
     setOnglet(o);
     setCreer(false);
 }
@@ -129,18 +140,19 @@ fun aller(o: String) {
 fun envBtn(id: String, ico: String): Node {
     Bool la = env() == id;
     return <button type="button" class={s.segBtn(sel: la)} id={"env-" + id} aria-pressed={if (la) "true" else "false"}
-        onClick={fun(e: Event) { setEnv(id); }}>{iconeS(ico)}{sv("env." + id)}</button>;
+        onClick={fun(e: Event) { setEnv(id); if (onglet() == "modes") { loadMode(id); } }}>{iconeS(ico)}{sv("env." + id)}</button>;
 }
 
 fun tete(): Node {
     return <div class={s.head}>
         <div class={s.headText}>
             <h1 class={s.ttl}>{sv("title")}</h1>
-            <p class={s.sub}>{sv("lead")}</p>
+            <p class={s.sub}>{if (onglet() == "modes") sv("mode.lead") else sv("lead")}</p>
         </div>
         <div class={s.envWrap}>
             <span class={s.envLbl}>{sv("looking")}</span>
             <div class={s.seg} role="group" aria-label={sv("envGroup")}>
+                {if (onglet() == "modes") envBtn("local", "bureau") else rien()}
                 {envBtn("dev", "code")}{envBtn("recette", "fiole")}{envBtn("prod", "globe")}
             </div>
         </div>
@@ -178,6 +190,7 @@ fun souligne(la: Bool): Node {
 fun onglets(): Node {
     return <nav class={s.tabs} aria-label={sv("sections")}>
         {ongletBtn("apercu", rien())}
+        {ongletBtn("modes", rien())}
         {ongletBtn("connecteurs", <span class={s.chip(n: true)}>{str(branches().length)}</span>)}
         {ongletBtn("migrations", pastilleMigration())}
         {ongletBtn("journal", rien())}
@@ -434,7 +447,6 @@ fun creerConnecteur(): Node {
     String nom = nomPropose();
     String itf = if (remplace() == "Autre") "boutique.MonService" else "froglet." + remplace();
     String cat = if (remplace() == "Paiement") "Paiement" else if (remplace() == "Autre") "Les miens" else "Fichiers";
-    Map<String, String> fond = {"background": "linear-gradient(135deg, #7a8cff, #4b5bd6)"};
     return <div class={s.sec}>
         <button type="button" class={s.btn(q: true, start: true)} id="retour-catalogue" onClick={fun(e: Event) { setCreer(false); }}>
             {icone("gauche")}{sv("back")}
@@ -461,7 +473,7 @@ fun creerConnecteur(): Node {
             </div>
             <div class={s.card}>
                 <span class={s.row}>
-                    <span class={s.logo} style={fond}></span>
+                    <span class={s.logo(custom: true)} aria-hidden="true">{iconeS("code")}</span>
                     <span class={s.col}><b class={s.cardTitle}>{nom}</b><span class={s.muted}>{sv("make.preview")}</span></span>
                 </span>
                 <p class={s.para}>{sv("make.previewSay")}</p>
@@ -525,6 +537,7 @@ fun journal(): Node {
 
 fun ongletOuvert(): Node {
     String o = onglet();
+    if (o == "modes") { return modePanel(tous(), fun(id: String) { setChoisi(id); }); }
     if (o == "connecteurs") {
         return connecteursOnglet();
     }

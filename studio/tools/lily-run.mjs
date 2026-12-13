@@ -25,6 +25,7 @@ import os from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { canvasLocale } from "./canvas-locales.mjs";
+import { projectMode, previewCommand, enabledFor } from "./project-modes.mjs";
 import { Services } from "./lily-services.mjs";
 import { creerTests } from "./lily-tests.mjs";
 
@@ -515,6 +516,7 @@ async function evaluerDebug(demande) {
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
 let commandesSonde = [];
+let currentMode;
 // La sonde attend ses ordres (attente longue) : un ordre part dès qu'il arrive, sans tour de 300 ms. Le thème choisi
 // dans l'écran Thèmes est gardé et redonné à toute page qui se charge (?n=0), pour que l'app le garde au rechargement.
 let attentesSonde = [];
@@ -612,6 +614,7 @@ function repondreApp(req, res, debut) {
         }
         if (url.pathname === "/__lily/cmd") {
             const premiers = url.searchParams.get("n") === "0" && themeApp ? [{ op: "theme", ...themeApp }] : [];
+            if (url.searchParams.get("n") === "0" && currentMode) premiers.push(currentMode);
             const c = enregistre ? [{ op: "enr", on: true }, ...premiers, ...commandesSonde] : [...premiers, ...commandesSonde];
             commandesSonde = [];
             res.writeHead(200, { "content-type": types[".json"], "cache-control": "no-store" });
@@ -1141,6 +1144,8 @@ async function ordre(o) {
             } else {
                 arreterTout(false);
                 PROJET = d;
+                currentMode = undefined;
+                commandesSonde = commandesSonde.filter(command => command.op !== "project-mode");
                 journal(`Projet ouvert : ${path.basename(PROJET)}`, "", "");
                 dire(etat());
             }
@@ -1369,7 +1374,22 @@ const controle = http.createServer((req, res) => {
                     qui = lecteurDe(o.client);
                     // Les conteneurs (téléchargement, démarrage, remise) prennent des secondes : la réponse n'attend pas.
                     const long = o.op === "services" || o.op === "remettre";
-                    if (o.op === "canvas-locale") {
+                    if (o.op === "project-mode") {
+                        reply = { t: "project-mode", ticket: o.ticket };
+                        try {
+                            if (!ORIGINES.includes(origine) || !req.headers["content-type"]?.startsWith("application/json"))
+                                throw new Error("origin");
+                            const result = projectMode(PROJET, o);
+                            Object.assign(reply, result, { saved: o.action === "save" });
+                            if (o.action === "save") {
+                                currentMode = previewCommand(result);
+                                commandesSonde.push(currentMode);
+                            }
+                        } catch (e) {
+                            reply.error = ["endpoint", "limit", "rollout", "occupied", "vault", "conflict", "origin"].includes(e.message)
+                                ? e.message : "file";
+                        }
+                    } else if (o.op === "canvas-locale") {
                         // Keep the draft and acknowledgement private to this request.
                         reply = { t: "canvas-locale", ticket: o.ticket };
                         try {
@@ -1417,6 +1437,7 @@ process.on("exit", () => { for (const r of [...processus.keys()]) { tuer(r); } }
 // ---- La sonde injectée dans la page de l'app (Web). ----
 
 const SONDE = `(() => {
+  const enabledFor = ${enabledFor.toString()};
   const P = (e) => fetch("/__lily/evt", { method: "POST", body: JSON.stringify(e), keepalive: true }).catch(() => {});
   for (const k of ["log", "info", "warn", "error"]) {
     const o = console[k].bind(console);
@@ -1501,6 +1522,11 @@ const SONDE = `(() => {
         if (x.op === "reload") { garder(); location.reload(); return; }
         if (x.op === "geo") { geo(); }
         if (x.op === "enr") { enr = !!x.on; }
+        if (x.op === "project-mode") {
+          window.lilyMode = Object.freeze({ ...x.values, mode: x.mode,
+            quickExport: id => enabledFor(id, x.values.rollout) });
+          window.dispatchEvent(new CustomEvent("lily-mode", { detail: window.lilyMode }));
+        }
         if (x.op === "theme") {
           const s = document.documentElement.style;
           for (const [k, v] of Object.entries(x.vars || {})) { s.setProperty(k, v); }

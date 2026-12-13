@@ -23,7 +23,7 @@ import skills.{coteOfPath};
 import bibliotheque.{poserCote, montrerCote};
 import fichiers.{repondre};
 import design.{coteDesign, designCanvas, inspecteurDesign, entrerDesign};
-import serveur.{coteServeur, serveurCanvas, inspecteurServeur, entrerServeur, tiroirServeur, ongletServeur};
+import serveur.{coteServeur, serveurCanvas, inspecteurServeur, entrerServeur, tiroirServeur, ongletServeur, projectModesActive};
 import executer.{executerCanvas, entrerExecuter, reglerExecuter, plateformeExecuter, apercuExecuter, projetExecuter, quandOuvrirCode, lanceurConnecte};
 import testsvue.{testsCanvas, entrerTests};
 import themesvue.{themesCanvas, entrerThemes};
@@ -949,7 +949,8 @@ fun panelButton(left: Bool): Node {
 
 fun runnerLive(): Bool {
     String mode = modeActif();
-    return (mode == "tests" || mode == "executer" || mode == "themes") && lanceurConnecte() && projetExecuter() != "";
+    Bool modes = mode == "serveur" && projectModesActive();
+    return (mode == "tests" || mode == "executer" || mode == "themes" || modes) && lanceurConnecte() && projetExecuter() != "";
 }
 
 export fun Entete(): Node {

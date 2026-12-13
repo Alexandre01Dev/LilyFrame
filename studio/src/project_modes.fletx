@@ -1,0 +1,194 @@
+/// Public environment values for the local web preview. No secret is accepted by this view.
+include std.dom;
+include std.ui;
+include std.json as json;
+include "serveur.moss" as s;
+include gen.strings as t;
+import connecteurs.{Connecteur};
+import executer.{onProjectMode, envoyerLanceur, lanceurConnecte};
+
+store {
+    current: String = "local"
+    status: String = ""
+    busy: Bool = false
+    ready: Bool = false
+    indicators: Bool = true
+    available: Bool = false
+    reference: String = ""
+}
+
+var endpoint = "";
+var limit = "";
+var rollout = "";
+var revision = "";
+var requestId = 0;
+
+fun msg(key: String): String {
+    return t.text("server.mode." + key);
+}
+
+fun value(o: Json, key: String): String {
+    Json? item = o.get(key);
+    if (item == null) { return ""; }
+    Json v = item;
+    if (v.isNumber) { return str(v.int); }
+    return v.text;
+}
+
+fun yes(o: Json, key: String): Bool {
+    Json? item = o.get(key);
+    if (item == null) { return false; }
+    Json v = item;
+    return v.bool;
+}
+
+fun field(key: String): String {
+    Element? found = document.getElementById("mode-" + key);
+    if (found == null) { return ""; }
+    Element input = found;
+    return input.value;
+}
+
+fun receiveMode(doc: Json) {
+    if (!busy() || value(doc, "ticket") != str(requestId)) { return; }
+    String error = value(doc, "error");
+    setBusy(false);
+    if (error != "") {
+        setStatus(if (error == "file") error else "error." + error);
+        setTimeout(fun() {
+            Element? found = document.getElementById("mode-" + error);
+            if (found != null) {
+                Element input = found;
+                input.focus();
+            }
+        }, 0);
+        return;
+    }
+    Json? payload = doc.get("values");
+    if (payload == null || value(doc, "mode") != current()) { setStatus("file"); return; }
+    Json data = payload;
+    endpoint = value(data, "endpoint");
+    limit = value(data, "limit");
+    rollout = value(data, "rollout");
+    revision = value(doc, "revision");
+    setIndicators(yes(data, "indicators"));
+    setAvailable(yes(doc, "configured"));
+    setReference(value(doc, "reference"));
+    setStatus(if (yes(doc, "saved")) "saved" else "");
+    setReady(true);
+}
+
+fun request(save: Bool) {
+    if (save && (!ready() || busy())) { return; }
+    requestId += 1;
+    Int id = requestId;
+    if (!lanceurConnecte()) { setStatus("offline"); setBusy(false); return; }
+    setBusy(true);
+    setStatus("wait");
+    String args = "";
+    if (save) {
+        args = ",\"endpoint\":" + json.quote(endpoint.trim()) + ",\"limit\":" + json.quote(limit.trim()) +
+            ",\"rollout\":" + json.quote(rollout.trim()) + ",\"indicators\":" + (if (indicators()) "true" else "false") +
+            ",\"revision\":" + json.quote(revision);
+    }
+    envoyerLanceur("{\"op\":\"project-mode\",\"ticket\":" + json.quote(str(id)) +
+        ",\"action\":" + json.quote(if (save) "save" else "read") + ",\"mode\":" + json.quote(current()) + args + "}");
+    setTimeout(fun() {
+        if (busy() && id == requestId) { setBusy(false); setStatus("offline"); }
+    }, 5000);
+}
+
+export fun loadMode(name: String) {
+    onProjectMode(receiveMode);
+    setCurrent(name);
+    setReady(false);
+    request(false);
+}
+
+fun inputRow(key: String, raw: String, hint: String): Node {
+    Bool invalid = status() == "error." + key;
+    return <div class={s.modeRow}>
+        <label class={s.modeLabel} for={"mode-" + key}>{msg(key)}<span class={s.modeMeta}>{hint}</span></label>
+        <input id={"mode-" + key} class={s.modeInput(invalid: invalid)} value={raw}
+            aria-invalid={if (invalid) "true" else "false"} aria-describedby={"mode-feedback"}
+            onInput={fun(e: Event) {
+                if (key == "endpoint") { endpoint = field(key); }
+                else if (key == "limit") { limit = field(key); }
+                else { rollout = field(key); }
+                if (!busy()) { setStatus(""); }
+            }}
+            onKeyDown={fun(e: Event) { if (e.key == "Enter") { e.preventDefault(); request(true); } }}/>
+    </div>;
+}
+
+fun switchRow(): Node {
+    return <div class={s.modeRow}>
+        <span class={s.modeLabel} id="mode-indicators-title">{msg("indicators")}</span>
+        <div class={s.seg(start: true)} role="group" aria-labelledby="mode-indicators-title">
+            <button type="button" class={s.segBtn(sel: indicators())} aria-pressed={if (indicators()) "true" else "false"}
+                id="mode-on" onClick={fun(e: Event) { setIndicators(true); setStatus(""); }}>{msg("yes")}</button>
+            <button type="button" class={s.segBtn(sel: !indicators())} aria-pressed={if (!indicators()) "true" else "false"}
+                id="mode-off" onClick={fun(e: Event) { setIndicators(false); setStatus(""); }}>{msg("no")}</button>
+        </div>
+    </div>;
+}
+
+fun state(): Node {
+    Bool error = status() != "" && status() != "saved" && status() != "wait";
+    return <span id="mode-feedback" class={s.modeFeedback(error: error)} role="status">{if (status() == "") "" else msg(status())}</span>;
+}
+
+fun retry(): Node {
+    return <button type="button" id="mode-reload" class={s.btn(s: true, sm: true)}
+        onClick={fun(e: Event) { if (!busy()) { loadMode(current()); } }}>{msg("reload")}</button>;
+}
+
+fun valuesPanel(): Node {
+    if (!ready()) {
+        return <div class={s.modeActions}>{state()}{retry()}</div>;
+    }
+    return <section class={s.sec}>
+        <h2 class={s.secTitle}>{msg("values")}<small class={s.secSmall}>{t.text("server.env." + current())}</small></h2>
+        {inputRow("endpoint", endpoint, "HTTP / HTTPS")}
+        {inputRow("limit", limit, "1 – 500")}
+        {switchRow()}
+        {inputRow("rollout", rollout, msg("audience") + " · " + msg("stable"))}
+        {state()}
+        <div class={s.modeActions}>
+            <button type="button" class={s.btn(p: true, sm: true)} id="mode-save" aria-disabled={if (busy()) "true" else "false"}
+                onClick={fun(e: Event) { request(true); }}>{msg("save")}</button>
+            {retry()}
+        </div>
+        <span class={s.modeMeta}>{msg("config") + " · design/modes/" + current() + "/.env"}</span>
+    </section>;
+}
+
+fun vault(): Node {
+    if (!ready()) { return <span></span>; }
+    return <section class={s.sec}>
+        <h2 class={s.secTitle}>{msg("vault")}</h2>
+        <span class={s.modeLabel}>{if (available()) msg("present") else msg("absent")}</span>
+        <code id="mode-reference" class={s.modeReference}>{reference()}</code>
+        <span class={s.modeMeta}>{msg("private")}</span>
+        <code class={s.modeReference}>{"studio/tools/store-orders-secret.ps1 -Project $project -Mode " + current()}</code>
+    </section>;
+}
+
+export fun modePanel(services: List<Connecteur>, inspect: fun(String): Void): Node {
+    List<Node> buttons = [];
+    for (service in services) {
+        String id = service.id;
+        buttons.add(<button type="button" class={s.btn(s: true, sm: true)} data-service={id}
+            onClick={fun(e: Event) { inspect(id); }}>{service.nom}</button>);
+    }
+    return <div class={s.flow} id="mode-panel">
+        <div class={s.modeColumns}>
+            {valuesPanel()}
+            {vault()}
+        </div>
+        <section class={s.sec}>
+            <h2 class={s.secTitle}>{msg("services")}<small class={s.secSmall}>{str(services.length)}</small></h2>
+            <div class={s.modeActions}>{buttons}{if (services.length == 0) <span>{msg("none")}</span> else <span></span>}</div>
+        </section>
+    </div>;
+}

@@ -176,6 +176,15 @@ specific key in context. Count distinct keys once across frames. Mark each fallb
 and name the missing language for assistive technology. Keep the source visible while editing a draft.
 Save only after confirmation and keep drafts available on failure. Show when translation has no host.
 
+## Environments
+
+Put Modes next to the server's connector catalogue. Scope edits to the selected environment as in
+[GitLab variables](https://docs.gitlab.com/ci/variables/). Keep a percentage and its stable audience together
+as in [LaunchDarkly rollouts](https://launchdarkly.com/docs/home/releases/percentage-rollouts).
+Use [Railway variables](https://docs.railway.com/variables) as the reference for showing a service binding
+by name. Display the vault reference and its state only. Entry of the secret belongs to the local vault tool.
+Indicate whether saving updates a local preview. Choosing Production must never imply a deployment.
+
 ## Do's and Don'ts
 
 Do:
