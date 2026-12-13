@@ -2657,6 +2657,24 @@ export fun text(key: String): String {
     if (key == "design.geoOpacity") {
         return designGeoOpacity();
     }
+    if (key == "design.geoHelp") {
+        return designGeoHelp();
+    }
+    if (key == "design.geoInvalid") {
+        return designGeoInvalid();
+    }
+    if (key == "design.geoRange") {
+        return designGeoRange();
+    }
+    if (key == "design.noLayerData") {
+        return designNoLayerData();
+    }
+    if (key == "design.noLayerSpec") {
+        return designNoLayerSpec();
+    }
+    if (key == "design.noLayerAccess") {
+        return designNoLayerAccess();
+    }
     if (key == "design.constraints") {
         return designConstraints();
     }
@@ -11469,6 +11487,60 @@ export fun designGeoOpacity(): String {
         return "Opacity";
     }
     return "Opacité";
+}
+
+/// design.geoHelp
+export fun designGeoHelp(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Enter applies the value. Esc restores it. ↑ and ↓ adjust by 1, Shift by 10.";
+    }
+    return "Entrée applique la valeur. Échap la rétablit. ↑ et ↓ ajustent de 1, Maj de 10.";
+}
+
+/// design.geoInvalid
+export fun designGeoInvalid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Enter a number or press Esc to restore the value.";
+    }
+    return "Saisissez un nombre ou appuyez sur Échap pour rétablir la valeur.";
+}
+
+/// design.geoRange
+export fun designGeoRange(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Choose a positive size and an opacity between 0 and 100%.";
+    }
+    return "Choisissez une taille positive et une opacité entre 0 et 100 %.";
+}
+
+/// design.noLayerData
+export fun designNoLayerData(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No data source is linked to this layer.";
+    }
+    return "Aucune source associée à ce calque.";
+}
+
+/// design.noLayerSpec
+export fun designNoLayerSpec(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No specification is linked to this layer.";
+    }
+    return "Aucun élément de spec associé à ce calque.";
+}
+
+/// design.noLayerAccess
+export fun designNoLayerAccess(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No accessibility details have been recorded for this layer.";
+    }
+    return "Aucune information d’accessibilité enregistrée pour ce calque.";
 }
 
 /// design.constraints

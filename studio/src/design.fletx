@@ -50,6 +50,8 @@ store {
     cherche: String = ""
     /// Currently selected layer.
     calque: String = "bouton-exporter"
+    geometryError: String = ""
+    invalidField: Int = -1
     /// La commande montrée dans le détail.
     ligne: Int = 0
     /// L'onglet de l'inspecteur : "style", "donnees", "spec", "acces".
@@ -587,15 +589,7 @@ fun touche(e: Event) {
         return;
     }
     Bool cmd = e.ctrlKey || e.metaKey;
-    if (cmd && !lance() && (e.key == "z" || e.key == "Z" || e.key == "y" || e.key == "Y")) {
-        e.preventDefault();
-        if (e.key == "y" || e.key == "Y" || e.shiftKey) {
-            retablir();
-        } else {
-            annuler();
-        }
-        return;
-    }
+    if (cmd && historyShortcut(e)) { return; }
     if (!cmd && !lance() && outil() == "v" && (e.key == "ArrowLeft" || e.key == "ArrowRight" || e.key == "ArrowUp" || e.key == "ArrowDown")) {
         e.preventDefault();
         Float pas = if (e.shiftKey) 10.0 else 1.0;
@@ -723,7 +717,7 @@ fun brancher() {
     window.addEventListener("pointerup", fun(e: Event) { lache(e); });
     window.addEventListener("resize", fun(e: Event) {
         if (planche() != null) {
-            setTimeout(fun() { ajuster(false); }, 0);
+            setTimeout(fun() { ajuster(false); mesurerPlusTard(); }, 0);
         }
     });
 }
@@ -749,7 +743,7 @@ export fun entrerDesign() {
     setTimeout(fun() { setEntre(false); }, 450);
     brancher();
     chargerDesign();
-    setTimeout(fun() { ajuster(false); setTimeout(fun() { ajuster(false); }, 30); }, 0);
+    setTimeout(fun() { ajuster(false); setTimeout(fun() { ajuster(false); mesurerPlusTard(); }, 30); }, 0);
 }
 
 fun dt(cle: String): String {
@@ -807,7 +801,7 @@ fun ligneCalque(id: String, nom: String, ico: String, profondeur: Int, rang: Int
     Bool fige = verrou(id);
     return <div class={d.layer(sel: la, deep: profondeur > 0, enter: entre(), hid: cache)} style={delai(rang)}>
         <button type="button" class={d.layerPick} id={"calque-" + id} aria-pressed={if (la) "true" else "false"}
-            onClick={fun(e: Event) { setCalque(id); mesurerPlusTard(); }}>
+            onClick={fun(e: Event) { inspectLayer(id); mesurerPlusTard(); }}>
             <span class={d.rowIcon}>{icone(ico)}</span><span class={d.layerName}>{nom}</span>
         </button>
         <button type="button" class={d.layerTog(actif: fige)} id={"verrou-" + id} aria-pressed={if (fige) "true" else "false"}
@@ -857,7 +851,7 @@ fun verrou(id: String): Bool {
 /// Choisir un calque depuis le canevas : seulement s'il n'est pas verrouillé et que l'outil est Déplacer.
 fun choisirCalque(id: String) {
     if (!verrou(id) && outil() == "v" && !lance()) {
-        setCalque(id);
+        inspectLayer(id);
         mesurerPlusTard();
     }
 }
@@ -1399,7 +1393,7 @@ fun pageBureau(): Node {
 
 fun carteMobile(c: Commande, i: Int): Node {
     Bool la = ligne() == i;
-    return <button type="button" class={d.mCard(sel: la, enter: entre())} style={delai(i + 2)} onClick={fun(e: Event) { setLigne(i); setCalque("tableau"); }}>
+    return <button type="button" class={d.mCard(sel: la, enter: entre())} style={delai(i + 2)} onClick={fun(e: Event) { setLigne(i); inspectLayer("tableau"); }}>
         <span class={d.mCardTop}><b>{c.client}</b><span>{c.total}</span></span>
         <span class={d.mCardTop}><span class={d.itemSay}>{c.date}</span>{statut(c.statut)}</span>
     </button>;
@@ -1420,7 +1414,7 @@ fun pageMobile(): Node {
         <div class={d.mKpis}>{kpi(canvasLabel("kpiNew", dt("kpiNew")), "38", 0)}{kpi(canvasLabel("kpiToShip", dt("kpiToShip")), "12", 1)}</div>
         {cartes}
         <div class={d.grow}></div>
-        <button type="button" class={d.mExport} onClick={fun(e: Event) { setCalque("bouton-exporter"); }}>{icone("telecharger")}{canvasLabel("export", libelle())}</button>
+        <button type="button" class={d.mExport} onClick={fun(e: Event) { inspectLayer("bouton-exporter"); }}>{icone("telecharger")}{canvasLabel("export", libelle())}</button>
     </div>;
 }
 
@@ -1639,10 +1633,22 @@ fun chaineBranchee(): Node {
 
 // ---- L'inspecteur du Design. ----
 
+fun clearGeometryError() {
+    if (invalidField() != -1) {
+        setInvalidField(-1);
+        setGeometryError("");
+    }
+}
+
+fun inspectLayer(id: String) {
+    clearGeometryError();
+    setCalque(id);
+}
+
 fun onglet(id: String, nom: String, ico: String): Node {
     Bool la = onglet() == id;
     return <button type="button" class={d.tab(sel: la)} id={"onglet-" + id} role="tab" aria-selected={if (la) "true" else "false"}
-        onClick={fun(e: Event) { setOnglet(id); }}>
+        onClick={fun(e: Event) { clearGeometryError(); setOnglet(id); }}>
         <span class={d.tabIcon}>{icone(ico)}</span>{nom}
     </button>;
 }
@@ -1894,7 +1900,7 @@ fun styleZone(id: String): Map<String, String> {
 fun mesurerPlusTard() {
     setTimeout(fun() { mesurerCalque(); verifierCadre(); }, 40);
     // Une retouche peut glisser (transition) : on revérifie une fois posée.
-    setTimeout(fun() { verifierCadre(); }, 450);
+    setTimeout(fun() { mesurerCalque(); verifierCadre(); }, 450);
 }
 
 fun mesurerCalque() {
@@ -1918,8 +1924,30 @@ fun mesurerCalque() {
     List<Int> v = [x, y, zone.clientWidth, zone.clientHeight];
     List<Int> avant = boite();
     if (avant[0] != v[0] || avant[1] != v[1] || avant[2] != v[2] || avant[3] != v[3]) {
+        Element? active = document.activeElement;
         setBoite(v);
+        if (active != null) {
+            Element field = active;
+            if (field.id.startsWith("geo-")) { restoreInspectorFocus(field.id, calque()); }
+        }
     }
+}
+
+// A geometry update replaces the field. Keep the keyboard on it unless focus has moved.
+fun restoreInspectorFocus(id: String, layer: String) {
+    setTimeout(fun() {
+        if (calque() != layer || onglet() != "style") { return; }
+        Element? active = document.activeElement;
+        if (active != null) {
+            Element current = active;
+            if (current.tagName != "BODY") { return; }
+        }
+        Element? found = document.getElementById(id);
+        if (found != null) {
+            Element field = found;
+            field.focus();
+        }
+    }, 0);
 }
 
 fun lireNombre(id: String): Float {
@@ -1935,8 +1963,34 @@ fun lireNombre(id: String): Float {
     return n.float;
 }
 
-/// Une valeur de géométrie validée par Entrée, ou poussée par les flèches (1 px, 10 avec Maj), comme dans Figma.
+/// Shared canvas undo and redo for keyboard commands.
+fun historyShortcut(e: Event): Bool {
+    if (lance() || !(e.key == "z" || e.key == "Z" || e.key == "y" || e.key == "Y")) { return false; }
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key == "y" || e.key == "Y" || e.shiftKey) {
+        retablir();
+    } else {
+        annuler();
+    }
+    return true;
+}
+
 fun geoTouche(k: Int, e: Event) {
+    if (verrou(calque())) { return; }
+    // Let the browser undo uncommitted text, then use the canvas history.
+    if ((e.ctrlKey || e.metaKey) && lireNombre("geo-" + str(k)) == valeurGeo(k) && historyShortcut(e)) { return; }
+    if (e.key == "Escape") {
+        e.stopPropagation();
+        e.preventDefault();
+        Element? input = document.getElementById("geo-" + str(k));
+        if (input != null) {
+            Element current = input;
+            current.value = valeurGeo(k).toFixed(0) + (if (k == 4) "°" else (if (k == 5) " %" else ""));
+        }
+        clearGeometryError();
+        return;
+    }
     Float pas = if (e.shiftKey) 10.0 else 1.0;
     Float v = 0.0;
     if (e.key == "ArrowUp") {
@@ -1946,14 +2000,25 @@ fun geoTouche(k: Int, e: Event) {
         e.preventDefault();
         v = valeurGeo(k) - pas;
     } else if (e.key == "Enter") {
+        e.preventDefault();
         v = lireNombre("geo-" + str(k));
         if (v < -99999.0) {
+            setInvalidField(k);
+            setGeometryError(dt("geoInvalid"));
+            return;
+        }
+        if (((k == 2 || k == 3) && v < 1.0) || (k == 5 && (v < 0.0 || v > 100.0))) {
+            setInvalidField(k);
+            setGeometryError(dt("geoRange"));
             return;
         }
     } else {
         return;
     }
+    clearGeometryError();
     poserGeo(k, v);
+    // Read the committed layout before the next key repeat, then let transitions settle.
+    setTimeout(fun() { mesurerCalque(); }, 0);
 }
 
 fun valeurGeo(k: Int): Float {
@@ -1986,9 +2051,11 @@ fun poserGeo(k: Int, v: Float) {
 }
 
 fun geoChamp(k: Int, nom: String, valeur: String): Node {
+    String label = if (k == 2) dt("geoW") else (if (k == 3) dt("geoH") else (if (k == 4) dt("geoRot") else nom));
     return <label class={d.geoField(off: verrou(calque()))}>
         <span class={d.geoName}>{nom}</span>
-        <input class={d.geoInput} id={"geo-" + str(k)} value={valeur} aria-label={nom} readonly={verrou(calque())}
+        <input class={d.geoInput} id={"geo-" + str(k)} value={valeur} aria-label={label} readonly={verrou(calque())}
+            aria-invalid={if (invalidField() == k) "true" else "false"} aria-describedby="geometry-message"
             onKeyDown={fun(e: Event) { geoTouche(k, e); }}/>
     </label>;
 }
@@ -2099,21 +2166,31 @@ fun historique(): Node {
 fun styleCalque(): Node {
     if (calque() != "bouton-exporter") {
         return <div class={className(d.card) + " " + className(d.props)}>
-            {propriete(dt("variant"), <span class={d.propValue}>{dt("default")}</span>, false)}
-            {propriete(dt("gap"), <span class={d.propMono(tone: PropMonoTone.warn)}>16 px</span>, false)}
-            {propriete(dt("specElement"), <span class={d.propMono(tone: PropMonoTone.acc)}>e-liste-commandes</span>, true)}
+            {propriete(dt("name"), <span class={d.propValue}>{nomCalque(calque())}</span>, true)}
         </div>;
     }
     return <div class={className(d.card) + " " + className(d.props)}>
-        {propriete(dt("variant"), <span class={d.propValue}>{dt("darkPrimary")}{icone("chevron")}</span>, false)}
+        {propriete(dt("variant"), <span class={d.propValue}>{dt("darkPrimary")}</span>, false)}
         {propriete(dt("label"), exportInspector(libelle(), fun(text: String) { setLibelle(text); }), false)}
         {propriete(dt("height"), <span class={d.propMono(tone: if (loisCorrigees()) PropMonoTone.text else PropMonoTone.warn)}>{if (loisCorrigees()) "44 px" else "30 px"}</span>, false)}
         {propriete(dt("specElement"), <span class={d.propMono(tone: PropMonoTone.acc)}>e-export-button</span>, true)}
     </div>;
 }
 
+fun exportTarget(): Node {
+    Element? found = document.getElementById("apercu-exporter");
+    if (found == null || calqueAbsent()) { return <span></span>; }
+    Element button = found;
+    String size = str(button.clientWidth) + " × " + str(button.clientHeight) + " px";
+    return propriete(dt("target"), <span class={d.propMono(tone: PropMonoTone.text)} id="export-target">{size}</span>, true);
+}
+
 fun ongletCourant(): Node {
     String o = onglet();
+    if (calque() != "bouton-exporter" && (o == "donnees" || o == "spec" || o == "acces")) {
+        String key = if (o == "spec") "noLayerSpec" else (if (o == "donnees") "noLayerData" else "noLayerAccess");
+        return <p class={d.para}>{dt(key)}</p>;
+    }
     if (o == "donnees") {
         return <div class={className(d.card) + " " + className(d.props)}>
             {propriete(dt("source"), <span class={d.propMono(tone: PropMonoTone.text)}>GET /api/orders.csv</span>, false)}
@@ -2131,12 +2208,12 @@ fun ongletCourant(): Node {
         return <div class={className(d.card) + " " + className(d.props)}>
             {propriete(dt("role"), <span class={d.propMono(tone: PropMonoTone.text)}>button</span>, false)}
             {propriete(dt("name"), <span class={d.propValue}>{libelle()}</span>, false)}
-            {propriete(dt("contrast"), <span class={d.propMono(tone: PropMonoTone.text)}>7,8 : 1 · AAA</span>, false)}
-            {propriete(dt("target"), <span class={d.propMono(tone: PropMonoTone.warn)}>30 × 30 px</span>, true)}
+            {exportTarget()}
         </div>;
     }
     return <div class={d.styleCol}>
         {geometrie()}
+        <p class={d.geometryMessage(invalid: geometryError() != "")} id="geometry-message" role="status">{if (geometryError() != "") geometryError() else dt("geoHelp")}</p>
         <span class={d.lbl}>{dt("constraints")}</span>
         {contraintes()}
         {styleCalque()}
@@ -2524,9 +2601,9 @@ fun saisirZone(id: String, e: Event) {
     }
     setSelection(sel);
     if (contient(sel, id)) {
-        setCalque(id);
+        inspectLayer(id);
     } else {
-        setCalque(sel[sel.length - 1]);
+        inspectLayer(sel[sel.length - 1]);
     }
     mesurerPlusTard();
     if (!contient(sel, id)) {
@@ -2997,7 +3074,7 @@ fun gesteFin() {
         }
         if (g == "attente" && !appuiMaj && selectionVue().length > 1) {
             setSelection([appuye]);
-            setCalque(appuye);
+            inspectLayer(appuye);
         }
         return;
     }
@@ -3061,7 +3138,7 @@ fun gesteFin() {
         }
         if (sel.length > 0) {
             setSelection(sel);
-            setCalque(sel[sel.length - 1]);
+            inspectLayer(sel[sel.length - 1]);
             mesurerPlusTard();
         }
     } else if (g == "pile") {
@@ -3526,7 +3603,7 @@ fun puceAlerte(): Node {
     String titre = noms + (if (vw > 0) "\n\n" + dt("appWidth") + " " + str(vw) + " px" else "");
     String texte = if (ids.length == 1) nomCalque(ids[0]) + " · " + dt("outShort") else str(ids.length) + " " + dt("outMany");
     return <button type="button" class={d.outChip} id="alerte-app" title={titre} aria-label={titre}
-        onClick={fun(e: Event) { e.stopPropagation(); setSelection(ids); setCalque(ids[0]); mesurerPlusTard(); }}
+        onClick={fun(e: Event) { e.stopPropagation(); setSelection(ids); inspectLayer(ids[0]); mesurerPlusTard(); }}
         onPointerDown={fun(e: Event) { e.stopPropagation(); }}>
         {iconeChip("alerte")}{texte}
     </button>;
