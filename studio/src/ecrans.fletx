@@ -379,6 +379,7 @@ export fun decalage(rang: Int): Map<String, String> {
 }
 
 fun choisir(id: String) {
+    if (sourceProject() && id != "design" && id != "code") { return; }
     hote.selection[0] = selection();
     String avant = mode();
     if (chooseMode(hote, plugins(), id)) {
@@ -394,7 +395,7 @@ fun choisir(id: String) {
         }
         noteSent();
         adresseMode(id);
-        if (id == "design") {
+        if (id == "design" && !sourceProject()) {
             entrerDesign();
         }
         if (id == "serveur") {
@@ -410,7 +411,7 @@ fun choisir(id: String) {
             entrerExecuter();
         }
         // Le Code ne s'ouvre jamais vide : sans fichier choisi, il montre celui de l'élément en cours.
-        if (id == "code" && fichierCourant() == "") {
+        if (id == "code" && fichierCourant() == "" && !sourceProject()) {
             setTimeout(fun() { ouvrirFichier("ExportButton.fletx"); }, 0);
         }
     }
@@ -502,7 +503,7 @@ export fun demarrer(hash: String, search: String) {
     brancherModules();
     entrer();
     setDebug(search.contains("debug"));
-    reglerExecuter(search);
+    if (!sourceProject()) { reglerExecuter(search); }
     quandOuvrirCode(fun(lieu: String) { depuisModule("tadpole", ModuleMessage.OpenFile(lieu)); });
     String theme = themeOfQuery(search);
     if (theme == "") {
@@ -521,6 +522,7 @@ export fun demarrer(hash: String, search: String) {
     document.documentElement.setAttribute("lang", t.locale());
     String voulu = modeOfAddress(plugins(), hash);
     String premier = activeMode(plugins(), voulu);
+    if (sourceProject() && premier != "code") { premier = "design"; }
     if (premier != "") {
         choisir(premier);
     }
@@ -680,6 +682,10 @@ fun boutonsRail(): List<Node> {
     List<Node> out = [];
     for (entry in railEntries(actifs(plugins()))) {
         String id = entry;
+        if (sourceProject() && id != "design" && id != "code") {
+            if (id == "bibliotheque") { out.add(<div class={st.railModes}>{modes}</div>); }
+            continue;
+        }
         // Exécuter vit dans le Design (Lancer sur le canevas) ; sa page plein écran reste, par #/executer ou le bouton
         // Plein écran, sans place dans le rail.
         if (id == "executer") {
@@ -814,7 +820,7 @@ fun titre(): Node {
     if (current == "") {
         return <p class={st.title}><span class={st.titleMode}>{t.appTitle()}</span></p>;
     }
-    String context = contextName(current);
+    String context = if (sourceProject()) "" else contextName(current);
     return <h1 class={st.title} id="title">
         <span class={st.titleMode}>{t.text("mode." + current)}</span>
         {if (context != "") <span class={st.titlePage} title={context}>
@@ -899,8 +905,13 @@ fun liveSpec(): Bool {
     return (current == "spec" || current == "kassina.spec") && document.documentElement.hasAttribute("data-test-proposals");
 }
 
+fun sourceProject(): Bool {
+    return document.documentElement.hasAttribute("data-lily-project");
+}
+
 fun pairedPanels(): Bool {
     String current = modeActif();
+    if (sourceProject()) { return false; }
     if (liveSpec()) { return false; }
     return current != "serveur" && current != "executer" && current != "tests" && current != "themes";
 }
@@ -942,9 +953,11 @@ export fun Entete(): Node {
             {boutonsRail()}
         </nav>
         <div class={st.bar(embedded: liveSpec())} style={normal()}>
+            {if (sourceProject()) <span class={st.runnerProject}>{iconeS("projet")}<span id="project-name" class={st.runnerName}></span></span>}
             {if (runnerLive()) <span class={st.runnerProject} id="runner-project" title={projetExecuter()}>
                 {iconeS("projet")}<span class={st.runnerName}>{projetExecuter()}</span>
-            </span> else <button type="button" class={st.projectPill(open: menuProjet())} id="project-pill" aria-label={t.topProjectMenu()}
+            </span>}
+            {if (!sourceProject() && !runnerLive()) <button type="button" class={st.projectPill(open: menuProjet())} id="project-pill" aria-label={t.topProjectMenu()}
                 aria-haspopup="menu" aria-expanded={if (menuProjet()) "true" else "false"}
                 onClick={fun(e: Event) { setMenuProjet(!menuProjet()); }}>
                 {iconeS("projet")}
@@ -952,9 +965,14 @@ export fun Entete(): Node {
                 {if (layout() < 2) <span class={st.branch}>{iconeS("branche")}{branche()}</span>}
                 <span class={st.chevron(open: menuProjet())}>{iconeS("chevron")}</span>
             </button>}
-            {menuProjetOuvert(runnerLive())}
-            {if (!runnerLive() && layout() < 3) <span class={st.mutedText}>{t.text("top.demo")}</span>}
+            {menuProjetOuvert(sourceProject() || runnerLive())}
+            {if (!sourceProject() && !runnerLive() && layout() < 3) <span class={st.mutedText}>{t.text("top.demo")}</span>}
             {if (layout() < 3) titre()}
+            {if (sourceProject()) <div class={st.barEnd}>
+                <button type="button" class={st.btnGlass} id="project-preview" aria-label={t.topPreview()}>
+                    {iconeB("apercu")}{if (layout() < 3) <span>{t.topPreview()}</span>}
+                </button>
+            </div> else
             <div class={st.barEnd}>
             {if (pairedPanels()) <div class={st.panelTools} role="group" aria-label={t.text("top.navigation")}>
                 {panelButton(true)}
@@ -978,7 +996,7 @@ export fun Entete(): Node {
                 </span>
                 {eclat()}
             </button>
-            </div>
+            </div>}
         </div>
     </div>;
 }
@@ -1089,6 +1107,10 @@ fun panneaux(p: PluginInfo): List<Node> {
 
 fun contenu(): Node {
     String current = modeActif();
+    if (sourceProject()) {
+        if (current == "code") { return <section class={st.moduleView} data-mode="code" id="project-code"></section>; }
+        return <section class={st.moduleView} data-mode="design" id="project-design"></section>;
+    }
     if (liveSpec()) {
         return <section class={st.moduleView} id="kassina-workspace" data-mode={current} data-module="kassina"
             data-loading={t.text("spec.loading")} data-failure={t.text("spec.failed")} data-retry={t.text("spec.retry")}>

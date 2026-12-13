@@ -1,0 +1,125 @@
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { cpSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync, mkdtempSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+
+const run = promisify(execFile);
+export function fail(status, message) { throw Object.assign(new Error(message), {status}); }
+function checked(value, field) {
+    const valid = field.type === "boolean" ? typeof value === "boolean" :
+        field.type === "number" ? Number.isSafeInteger(value) && value >= field.min && value <= field.max :
+        field.type === "select" ? field.options.includes(value) :
+        field.type === "color" ? /^#[\da-f]{6}$/i.test(value) :
+        typeof value === "string" && value.trim().length && value.length <= 100 && !/[\x00-\x1f$]/.test(value);
+    if (!valid) fail(422, "Invalid value for " + field.id);
+    return value;
+}
+
+// Edit only literal return expressions. Never reprint the surrounding Flet file.
+export function bindings(text, fields, edits) {
+    if (edits && Object.keys(edits).some(id => !fields.some(f => f.id === id))) fail(422,"Unknown binding");
+    const parsed = fields.map(field => {
+        if (!/^[a-zA-Z]\w*$/.test(field.id)) fail(422,"Invalid binding name");
+        const type = ({boolean:"Bool", number:"Int"})[field.type] || "String";
+        const re = new RegExp('^([ \\t]*export\\s+fun\\s+' + field.id + '\\s*\\(\\s*\\)\\s*:\\s*' + type +
+            '\\s*\\{\\s*return\\s+)("(?:[^"\\\\\\r\\n]|\\\\.)*"|true|false|-?\\d+)(?=\\s*;\\s*\\})','gm');
+        const matches = [...text.matchAll(re)];
+        if (matches.length !== 1) fail(422, "Expected a single literal in " + field.id + "(). Open Code to fix it.");
+        const raw = matches[0][2];
+        let value;
+        try { value = JSON.parse(raw); } catch { fail(422,"Unsupported literal for " + field.id); }
+        if (edits && Object.hasOwn(edits,field.id) && edits[field.id] !== value) {
+            value = checked(edits[field.id],field);
+            text = text.replace(re, (_,prefix) => prefix + JSON.stringify(value));
+        }
+        const line = text.slice(0,matches[0].index).split("\n").length;
+        return {...field,value:checked(value,field),line};
+    });
+    return {text,fields:parsed};
+}
+
+export function openSources(folder) {
+    const root = realpathSync(folder);
+    const read = file => readFileSync(join(root,file),"utf8");
+    const project = JSON.parse(read("design/project.json"));
+    if (project.version !== 1 || !/^src\/[\w/-]+\.html$/.test(project.entry)) fail(422,"Unsupported design project");
+    function files() {
+        const list = ["app.flet"];
+        function visit(relative) {
+            for (const dirent of readdirSync(join(root,relative), {withFileTypes:true})) {
+                if (dirent.isSymbolicLink() || !/^[\w.-]+$/.test(dirent.name)) continue;
+                const file = relative + "/" + dirent.name;
+                if (dirent.isDirectory() && dirent.name !== "gen") visit(file);
+                if (dirent.isFile() && /\.(fletx?|moss)$/.test(file)) list.push(file);
+            }
+        }
+        visit("src");
+        return list;
+    }
+    function source(file) {
+        if (!files().includes(file)) fail(404,"Unknown source file");
+        const path = join(root,file);
+        const stat = lstatSync(path);
+        if (!stat.isFile() || stat.nlink !== 1 || !realpathSync(path).startsWith(root+sep) || stat.size > 1048576) {
+            fail(403,"Unsupported project file");
+        }
+        const text = read(file);
+        return {file,text,revision:createHash("sha256").update(text).digest("hex")};
+    }
+    function design() {
+        const {text,revision} = source(project.file);
+        return {...project,revision,fields:bindings(text,project.fields).fields};
+    }
+    let writing = false;
+    async function save(change, visual, build) {
+        if (writing) fail(423,"A build is in progress. Try again when it finishes.");
+        const file = visual ? project.file : change.file;
+        const before = source(file);
+        const fresh = () => {
+            if (source(file).revision !== change.revision) fail(409,"File changed on disk. Reload before saving.");
+        };
+        fresh();
+        if (visual && (!change.values || typeof change.values !== "object")) fail(422,"Missing field values");
+        const text = visual ? bindings(before.text,project.fields,change.values).text : change.text;
+        if (typeof text !== "string" || Buffer.byteLength(text)>1048576) fail(422,"Invalid source");
+        if (file === project.file) bindings(text,project.fields);
+        writing = true;
+        try {
+            const publish = await build(file,text);
+            fresh();
+            if (before.text !== text) writeFileSync(join(root,file),text,"utf8");
+            publish();
+            return visual ? design() : source(file);
+        } finally { writing = false; }
+    }
+    return {root,project,files,source,design,save};
+}
+
+// Build candidates outside the checkout. The editor cannot supply a command or dependency.
+export async function compile(root, frog, file, text) {
+    const cwd = mkdtempSync(join(tmpdir(),"lily-edit-"));
+    const copy = name => cpSync(join(root,name),join(cwd,name),{
+        recursive:true,filter: p => !lstatSync(p).isSymbolicLink() && !/[\\/]src[\\/]gen$/.test(p)
+    });
+    for (const name of ["app.flet","locales","src"]) copy(name);
+    let pad = readFileSync(join(root,"project.pad"),"utf8");
+    const lock = JSON.parse(readFileSync(join(root,"frog.lock"),"utf8"));
+    for (const [id,pkg] of Object.entries(lock.packages)) {
+        if (!pkg.path) continue;
+        const local = resolve(root,pkg.path).replaceAll("\\","/");
+        pad = pad.replaceAll(JSON.stringify(pkg.path),()=>JSON.stringify(local));
+        if (lock.requires[id]) lock.requires[id] = "path:"+local;
+        pkg.path = local;
+    }
+    writeFileSync(join(cwd,"project.pad"),pad);
+    writeFileSync(join(cwd,"frog.lock"),JSON.stringify(lock,null,2));
+    if (file) writeFileSync(join(cwd,file),text);
+    const out = cwd+"-web";
+    for (const args of [["install"],["x","lily","gen"],["build","--target","web","-o",out]]) {
+        try { await run(frog,args,{cwd,windowsHide:true,timeout:60000}); }
+        catch (e) { fail(422,(e.stderr || e.stdout || e.message).replaceAll(cwd,".").slice(0,2000)); }
+    }
+    return out;
+}

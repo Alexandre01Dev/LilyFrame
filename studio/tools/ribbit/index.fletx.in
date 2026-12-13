@@ -1,0 +1,170 @@
+/// Frame host for the Ribbit Workbench. Studio alone has the project capability.
+include std.dom;
+include std.ui;
+include std.json as json;
+import frogengine.ribbit.core.text.{usesCrlf};
+import frogengine.ribbit.core.history.{History};
+import frogengine.ribbit.core.buffer.{TextBuffer, Pos, Range};
+import frogengine.ribbit.core.settings.{Settings};
+import frogengine.ribbit.core.editor.{EditorModel, TextChange};
+import frogengine.ribbit.lang.providers.{Diagnostic, Features};
+import frogengine.ribbit.ui.editor.{EditorOptions, EditorView};
+import frogengine.ribbit.ui.host.{EditorHost};
+import frogengine.ribbit.ui.i18n.{setLocale, currentLocale};
+import frogengine.ribbit.ui.workbench.{Workbench, WorkbenchFile, createWorkbench};
+
+var panes: List<Workbench> = [];
+var persisted: List<Int> = [];
+var replacing: Bool = false;
+
+fun post(op: String, file: String, extra: String) {
+    send("ribbit", "{\"op\":" + json.quote(op) + ",\"file\":" + json.quote(file) + extra + "}");
+}
+
+fun field(o: Json, name: String): String {
+    const v = o.get(name);
+    if (v == null) { return ""; }
+    const j: Json = v;
+    return if (j.isString) j.text else "";
+}
+
+fun number(o: Json, name: String): Int {
+    const v = o.get(name);
+    if (v == null) { return 0; }
+    const j: Json = v;
+    return if (j.isNumber) j.int else 0;
+}
+
+fun pathOf(uri: String): String {
+    return if (uri.startsWith("file:///")) uri.substring(8, uri.length - 8) else "";
+}
+
+fun changed(i: Int) {
+    const wb = panes[0];
+    const id = wb.models[i].history.topId();
+    post("changed", wb.paths[i], ",\"change\":" + str(wb.models[i].history.version) + ",\"dirty\":" + (if (id == persisted[i]) "false" else "true"));
+}
+
+fun watch(i: Int) {
+    const m = panes[0].models[i];
+    persisted.add(m.history.savedId);
+    m.onTextChange(fun(changes: List<TextChange>) {
+        if (!replacing) { changed(i); }
+    });
+}
+
+class StudioHost extends EditorHost {
+    init() { super(); }
+
+    override fun activeFileChanged(uri: String) { post("active", pathOf(uri), ""); }
+
+    override fun notify(message: String) { post("notice", "", ",\"message\":" + json.quote(message)); }
+
+    override fun save(model: EditorModel) {
+        const wb = panes[0];
+        const file = pathOf(model.uri);
+        const i = wb.paths.indexOf(file);
+        if (i < 0) { return; }
+        model.history.close();
+        const version = model.history.topId();
+        post("save", file, ",\"version\":" + str(version) + ",\"text\":" + json.quote(model.buffer.text(true)));
+        // Ribbit's synchronous save command marks a model clean after calling this host.
+        // Keep it dirty until Studio acknowledges that exact snapshot, including on failure.
+        setTimeout(fun() {
+            model.history.savedId = persisted[i];
+            wb.drawTabs();
+            changed(i);
+        }, 0);
+    }
+}
+
+fun mount(o: Json) {
+    const rows = o.get("files");
+    if (rows == null || panes.length > 0) { return; }
+    const arr: Json = rows;
+    var files: List<WorkbenchFile> = [];
+    for (row in arr.items()) { files.add(WorkbenchFile(path: field(row, "file"), text: field(row, "text"))); }
+    setLocale(field(o, "locale"));
+    const opts = EditorOptions();
+    opts.host = StudioHost();
+    opts.theme = field(o, "theme");
+    opts.autofocus = true;
+    opts.settings.setWorkspaceText("{\"editor.minimap.enabled\":false,\"workbench.density\":\"compact\"}");
+    const wb = createWorkbench(files, opts);
+    panes.add(wb);
+    // The Studio footer owns the path and save status. Keep Ribbit’s in-editor caret status.
+    wb.foot.style.setProperty("display", "none");
+    wb.side.setAttribute("data-ribbit-side", "");
+    wb.showSide = number(o, "width") > 720;
+    wb.showRight = false;
+    wb.showPanel = false;
+    wb.setProject(field(o, "name"), "");
+    document.body.append(wb.root);
+    var i = 0;
+    while (i < wb.models.length) {
+        watch(i);
+        i = i + 1;
+    }
+    wb.drawAll();
+    post("mounted", "", "");
+}
+
+fun handle(payload: String) {
+    const parsed = json.tryParse(payload);
+    if (parsed == null) { return; }
+    const o: Json = parsed;
+    const op = field(o, "op");
+    if (op == "init") { mount(o); return; }
+    if (panes.length == 0) { return; }
+    const wb = panes[0];
+    const file = field(o, "file");
+    const i = wb.paths.indexOf(file);
+    if (op == "theme") {
+        wb.setTheme(field(o, "theme"));
+        if (field(o, "locale") != currentLocale()) { wb.toggleLocale(); }
+    } else if (op == "focus") { wb.view.focus(); }
+    else if (op == "open" && i >= 0) {
+        const line = number(o, "line");
+        if (line > 0) { wb.openAt(file, line, number(o, "column")); } else { wb.open(i); }
+    } else if (op == "diagnostic" && i >= 0) {
+        const m = wb.models[i];
+        const line = number(o, "line") - 1;
+        const col = number(o, "column") - 1;
+        if (line < 0 || line >= m.lineCount() || col < 0 || col > m.line(line).length) { return; }
+        const range = Range(start: Pos(line: line, col: col), end: Pos(line: line, col: col + 1));
+        const d = Diagnostic(range: range, severity: 1, message: field(o, "message"), code: field(o, "code"), source: "Froglet");
+        wb.opts.features.publish(m.uri, [d]);
+    } else if (op == "save" && wb.active >= 0) {
+        wb.view.beforeSave();
+        wb.save(wb.models[wb.active]);
+    } else if (op == "saved" && i >= 0) {
+        const version = number(o, "version");
+        persisted[i] = version;
+        wb.models[i].history.savedId = version;
+        wb.drawTabs();
+        changed(i);
+    } else if (op == "replace" && i >= 0) {
+        const m = wb.models[i];
+        // Edits made during the read must also survive an explicit reload.
+        if (m.history.topId() != persisted[i] && (o.get("discard") == null || number(o, "discard") != m.history.version)) {
+            post("conflict", file, "");
+            return;
+        }
+        replacing = true;
+        wb.putFile(file, field(o, "text"));
+        m.buffer.crlf = usesCrlf(field(o, "text"));
+        replacing = false;
+        m.history.markSaved();
+        persisted[i] = m.history.savedId;
+        wb.drawTabs();
+        post("replaced", file, "");
+        changed(i);
+    }
+}
+
+export fun start() {
+    onMessage(fun(channel: String, payload: String) {
+        if (channel == "ribbit") { handle(payload); }
+    });
+    post("ready", "", "");
+}

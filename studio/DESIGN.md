@@ -120,6 +120,14 @@ text and JetBrains Mono for editable Markdown, identifiers and locations. Use se
 
 ## Layout
 
+The local project workspace uses Design and Code on the same rail. Design fits the real
+compiled page between a layer tree and the inspector. Use [Penpot's layer tree](https://help.penpot.app/user-guide/first-steps/the-interface/)
+for selection, [Webflow's viewport controls](https://help.webflow.com/hc/en-us/articles/33961334731411-Overflow-hidden)
+for distinguishing zoom from page size and [Zed's project panel](https://zed.dev/docs/project-panel)
+for source navigation. Opening Code from a field selects its Flet declaration. Give Ribbit
+the entire work area. Keep drafts in memory when switching modes. Saving builds the candidate
+and refreshes the preview. Conflicts preserve the current draft and expose a reload action.
+
 Align document content and inspector labels left. From 1360px the rail, file column, flexible workspace
 and inspector can coexist. Below that, release the navigation column first. Below 1080px start with both
 panels folded. Keep independent access to either panel, one at a time in the narrower layout. Collapse

@@ -1,0 +1,74 @@
+#ribbit-pane {
+    position: fixed;
+    z-index: 3;
+    background: var(--page);
+    color: var(--text);
+    font: 14px/1.35 var(--font-ui);
+    container-type: inline-size;
+}
+#ribbit-pane:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+}
+#ribbit-pane iframe {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+}
+#ribbit-pane footer {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 5px 12px;
+    margin-top: auto;
+    border-top: 1px solid var(--bd);
+    background: var(--solid);
+}
+#ribbit-pane code {
+    flex: 1;
+    font: 13px/1.4 var(--font-mono);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#ribbit-pane [role="status"] {
+    color: var(--muted);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    max-height: 7em;
+    overflow: auto;
+    max-width: 65%;
+}
+#ribbit-pane [data-error="true"] {
+    color: var(--err);
+    font: 13px/1.35 var(--font-mono);
+}
+#ribbit-pane button {
+    border: 1px solid var(--bd2);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    min-height: 32px;
+    padding: 4px 12px;
+    cursor: pointer;
+}
+#ribbit-pane button:hover { background: var(--hover); }
+#ribbit-pane button:last-child:enabled {
+    background: var(--acc);
+    color: var(--on-acc);
+}
+#ribbit-pane button:disabled {
+    color: var(--muted);
+    cursor: default;
+}
+#ribbit-pane button:focus-visible {
+    outline: 2px solid var(--acc);
+    outline-offset: 2px;
+}
+@container (max-width: 600px) {
+    #ribbit-pane code { display: none; }
+    #ribbit-pane footer { gap: 6px; flex-wrap: wrap; }
+    #ribbit-pane [role="status"] { margin-right: auto; max-width: 100%; }
+}

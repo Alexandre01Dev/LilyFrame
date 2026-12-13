@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ribbit · LilyFrame Studio</title>
+<link rel="stylesheet" href="ribbit.css">
+<link rel="stylesheet" href="host.css">
+</head>
+<body>
+<script type="application/froglet" src="index.fletx" data-route-ribbit="post" data-origin=""></script>
+</body>
+</html>

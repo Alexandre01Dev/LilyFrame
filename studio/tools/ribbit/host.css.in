@@ -1,0 +1,8 @@
+html, body { height: 100%; margin: 0; overflow: hidden; }
+/* Studio owns Run. The editor has no notification inbox or Pond graph provider here. */
+[data-wb="ribbit.run"], [data-wb="ribbit.notifications"],
+[data-wb="workbench.action.toggleAuxiliaryBar"], [data-side="git"] { display: none; }
+[data-ribbit-side] { width: clamp(248px, 26vw, 316px); }
+@media (max-width: 720px) {
+    [data-wb="command-pill"] { min-width: 0; overflow: hidden; }
+}

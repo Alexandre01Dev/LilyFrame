@@ -1,5 +1,32 @@
 # LilyFrame Studio
 
+## Open a local LilyFrame application
+
+Use the project launcher to edit a trusted local project in Design and Code. It starts
+a private Studio session and a separate application preview on loopback. Keep the terminal
+open, follow its private link, and close with Ctrl+C. Build the application first, including its
+generated assets. Provide the MOSS-enabled Frog compiler used by the application.
+
+```powershell
+$editor = Join-Path $env:TEMP ("studio-editor-" + [guid]::NewGuid())
+& ./studio/tools/build-editor.ps1 -Output $editor -Frog $frog -Graph $graph -Ribbit $ribbit
+node studio/tools/open-project.mjs $project "$editor/web" $site "$editor/ribbit" $frog
+```
+
+The project has app.flet, project.pad, frog.lock, locales, src and design/project.json.
+The version 1 descriptor supplies name, entry (src/index.html), file (src/appearance.flet)
+and fields. Each field names an exported zero-argument function returning a String, Int or
+Bool literal. Supply id, label, group, type, selector and property. Supported preview properties
+include text, placeholder, visible, gap, radius, padding, first and limit. Numbers require min
+and max. Select fields require options. The preview bridge only runs on the editor canvas.
+
+Ribbit opens app.flet and source files under src, excluding generated files. Saves compile a
+fresh candidate and check the content hash before writing a single file. Keep the design
+bindings literal and put computation in other functions. Closing the page discards unsaved
+drafts. New files, Git operations, language servers and arbitrary visual import of Flet code
+are outside this editor. This launcher has its own two-mode rail. The paired Kassina launcher
+and ordinary Studio retain their existing modes.
+
 LilyFrame Studio, the visual builder for LilyFrame documents, lives in this folder. Its specification is
 [docs/studio-spec.md](../docs/studio-spec.md). What exists today is the **shell** (V4, « hôte de modules »): a
 workspace that never changes page, whose modes come from the modules it carries, written on
