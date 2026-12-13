@@ -57,14 +57,19 @@ fun updateDraft() {
     setStatus("fresh");
 }
 
-fun showFile(file: String) {
+fun showFile(file: String, line: Int) {
     setSource(file);
+    setEdited(drafts.containsKey(file));
     revealSource();
     setTimeout(fun() {
         Element? found = document.getElementById("spec-editor");
         if (found != null) {
             Element editor = found;
             editor.value = textOf(source());
+            if (line > 0 && file == source()) {
+                editor.blur();
+                editor.setAttribute("data-spec-line", str(line));
+            }
             editor.focus();
         }
     }, 0);
@@ -88,7 +93,7 @@ export fun documents(): Node {
         String file = name;
         String description = if (file == "spec.md") "part" else if (file == "plan.md") "plan" else "resources";
         items.add(<button type="button" class={st.moduleItem(active: file == source())} data-document={file}
-            aria-pressed={if (file == source()) "true" else "false"} onClick={fun(e: Event) { showFile(file); }}>
+            aria-pressed={if (file == source()) "true" else "false"} onClick={fun(e: Event) { showFile(file, 0); }}>
             <span class={st.moduleText}>
                 <span class={k.filename}>{file}</span>
                 <span class={k.quiet}>{t.text("spec." + description)}</span>
@@ -104,20 +109,30 @@ export fun documents(): Node {
 }
 
 export fun KassinaSpec(): Node {
+    Bool tools = document.documentElement.hasAttribute("data-spec-tools");
     return <section class={k.workspace} id="spec-workspace">
         <div class={k.row}>
             <h1 class={k.title}>{t.text("spec.source")}</h1>
-            <button type="button" id="spec-check" class={st.btnPrimary} onClick={fun(e: Event) { verify(); }}>
-                {t.text("spec.run")}
-            </button>
+            <div class={k.row}>
+                {if (tools) <button type="button" id="spec-download" class={st.btnQuiet}
+                    data-file={source()} data-fallback={t.text("spec.copySelection")}>
+                    {t.text("spec.download")}
+                </button>}
+                <button type="button" id="spec-check" class={st.btnPrimary} onClick={fun(e: Event) { verify(); }}>
+                    {t.text("spec.run")}
+                </button>
+            </div>
         </div>
         <div class={k.row}>
             <label class={k.filename} for="spec-editor">{source()}</label>
             <span class={k.quiet}>{if (edited()) t.text("spec.workspace") else t.text("spec.example")}</span>
         </div>
-        <textarea id="spec-editor" class={k.editor} spellcheck="false" aria-label={source()} aria-describedby="spec-scope"
+        <textarea id="spec-editor" class={k.editor} spellcheck="false" autocomplete="off" aria-label={source()} aria-describedby="spec-scope"
             onInput={fun(e: Event) { updateDraft(); }}>{textOf(source())}</textarea>
-        <p id="spec-scope" class={k.quiet}>{t.text("spec.scope")}</p>
+        <p id="spec-scope" class={k.quiet}>
+            <span id="spec-instructions">{if (tools) t.text("spec.scope") else t.text("spec.manual")}</span>
+            <span id="spec-feedback" role="status"></span>
+        </p>
     </section>;
 }
 
@@ -125,13 +140,14 @@ fun findings(result: Outcome): List<Node> {
     List<Node> rows = [];
     for (i in result.issues) {
         String file = i.file;
+        Int line = i.line;
         String location = file + ":" + str(i.line);
         rows.add(<div class={k.issue} data-rule={i.rule}>
             <span class={k.filename} style={{"overflow-wrap": "anywhere"}}>{i.rule}</span>
             <span style={{"overflow-wrap": "anywhere"}}>{i.message}</span>
             <div class={k.row}>
                 <button type="button" class={st.btnQuiet} title={t.text("spec.viewSource")}
-                    onClick={fun(e: Event) { showFile(file); }}>{location}</button>
+                    onClick={fun(e: Event) { showFile(file, line); }}>{location}</button>
                 <b class={k.severity}>{i.severity}</b>
             </div>
         </div>);

@@ -1685,6 +1685,15 @@ export fun text(key: String): String {
     if (key == "spec.scope") {
         return specScope();
     }
+    if (key == "spec.manual") {
+        return specManual();
+    }
+    if (key == "spec.download") {
+        return specDownload();
+    }
+    if (key == "spec.copySelection") {
+        return specCopySelection();
+    }
     if (key == "spec.hint") {
         return specHint();
     }
@@ -8292,9 +8301,36 @@ export fun specSource(): String {
 export fun specScope(): String {
     String current = locale();
     if (current == "en") {
-        return "Text stays in this tab. Reloading discards edits.";
+        return "Reloading this tab discards drafts. Download each file you want to keep.";
     }
-    return "Le texte reste dans cet onglet. Le recharger efface les modifications.";
+    return "Recharger cet onglet efface les brouillons. Télécharge chaque fichier à conserver.";
+}
+
+/// spec.manual
+export fun specManual(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reloading discards drafts. Select all and copy the text in each file you want to keep.";
+    }
+    return "Recharger efface les brouillons. Dans chaque fichier, sélectionne tout puis copie le texte.";
+}
+
+/// spec.download
+export fun specDownload(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Download this file";
+    }
+    return "Télécharger ce fichier";
+}
+
+/// spec.copySelection
+export fun specCopySelection(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Download unavailable. Copy the selection with Ctrl+C or ⌘C.";
+    }
+    return "Téléchargement indisponible. Copie la sélection avec Ctrl+C ou ⌘C.";
 }
 
 /// spec.hint

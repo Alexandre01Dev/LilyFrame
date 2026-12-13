@@ -58,8 +58,17 @@ The example canvas, server and publication workflow display `boutique-demo`. The
 
 Use the working files to paste a Kassina part, its plan and resources. Each tab starts with a short
 editable example. Select **Check with hyla** to run the built-in Kassina profile over all three buffers.
-Open a location to focus that file. Editing invalidates the previous result. The host selection remains
-visible in the navigation column. Drafts are local to the page and disappear on reload.
+Open a location to focus that file and select the reported line in the web editor. Editing invalidates
+the previous result. The host selection remains visible in the navigation column.
+
+Drafts disappear on reload. Choose **Download this file** for each Markdown document you want to keep.
+The web host in `src/spec-tools.js` creates a local UTF-8 download from the visible editor. No draft is
+sent to the launcher or saved automatically. If the browser cannot create a download, the editor selects
+the text for manual copying. If the host script is unavailable, select all and copy in each file.
+Browsers can silently block downloads, so check the downloads list before closing the page.
+
+To test the built editor, set `STUDIO_SITE` to the web build directory and point `NODE_PATH` to the
+existing `playwright-core` installation. Run `node --test tools/spec-tools.test.mjs` from `studio/`.
 
 The checker uses `frogengine.hyla` directly. It does not read files, load proofs or use a custom project
 profile. Full Kassina project editing remains separate. See `src/spec_check.flet` and `spec_check_test.flet`.
