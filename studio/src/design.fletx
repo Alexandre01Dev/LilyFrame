@@ -9,6 +9,7 @@ include std.math as mt;
 include std.json as json;
 include "design.moss" as d;
 include gen.strings as t;
+import canvas_languages.{canvasLabel, languageButton, languageSheet, exportInspector, dismissLanguages, closeLanguageList, loadCanvasLanguages};
 import gen.model.{open, Bibliotheque};
 import catalogue.{Skill};
 import skills.{visibles, famillesDe, nomSkill, nomFamille, appliquesDe, estApplique, skillDe};
@@ -575,6 +576,7 @@ fun saisie(): Bool {
 
 /// Espace (main), Ctrl+0 (100 %), Ctrl + / Ctrl − (zoom au centre), Maj+1 (Ajuster).
 fun touche(e: Event) {
+    if (e.key == "Escape" && dismissLanguages()) { e.preventDefault(); return; }
     if (planche() == null || saisie()) {
         return;
     }
@@ -686,6 +688,7 @@ fun lancerPleinEcran() {
 
 /// Un clic sur la planche ferme les menus ouverts (UX/UI, Lancer).
 fun fermerMenus() {
+    closeLanguageList();
     if (menu() != "") {
         setMenu("");
     }
@@ -796,9 +799,9 @@ fun commandes(): List<Commande> {
 }
 
 fun statut(s: String): Node {
-    if (s == "payee") { return <span class={d.status(ok: true)}>{dt("paid")}</span>; }
-    if (s == "retour") { return <span class={d.status(bad: true)}>{dt("returned")}</span>; }
-    return <span class={d.status}>{dt("toShip")}</span>;
+    if (s == "payee") { return <span class={d.status(ok: true)}>{canvasLabel("paid", dt("paid"))}</span>; }
+    if (s == "retour") { return <span class={d.status(bad: true)}>{canvasLabel("returned", dt("returned"))}</span>; }
+    return <span class={d.status}>{canvasLabel("toShip", dt("toShip"))}</span>;
 }
 
 // ---- Le panneau de gauche : pages, calques, Kassina. ----
@@ -953,9 +956,9 @@ export fun coteDesign(lancer: fun(): Void): Node {
 fun formatBtn(id: String, nom: String): Node {
     Bool la = format() == id && !duo() && variante() == "";
     String sous = if (id == "bureau") "Web · Desktop" else if (id == "mobile") "iOS · Android" else "";
-    return <button type="button" class={d.seg(sel: la)} id={"format-" + id} aria-pressed={if (la) "true" else "false"}
+    return <button type="button" class={d.seg(sel: la)} id={"format-" + id} aria-pressed={if (la) "true" else "false"} title={nom} aria-label={nom}
         onClick={fun(e: Event) { setDuo(false); setVariante(""); setFormat(id); setTour(tour() + 1); reajuster(); mesurerPlusTard(); }}>
-        {icone(id)}{nom}{if (sous == "") <span></span> else <span class={d.psub(sel: la)}>{sous}</span>}
+        {icone(id)}{if (largeur() < 760) "" else nom}{if (sous == "" || largeur() < 1060) <span></span> else <span class={d.psub(sel: la)}>{sous}</span>}
     </button>;
 }
 
@@ -1286,11 +1289,13 @@ fun barre(): Node {
         {nouvelleVariante()}
         {barreExecution()}
         <div class={d.grow}></div>
+        {if (lance()) <span></span> else languageButton()}
         {outilsEdition()}
         <button type="button" class={className(d.b(kind: BKind.q, sm: true, square: true)) + " " + className(d.duo(sel: duo()))} id="format-duo" title={dt("duoHint")}
             aria-label={dt("duoHint")} aria-pressed={if (duo()) "true" else "false"}
             onClick={fun(e: Event) { setDuo(!duo()); setTour(tour() + 1); reajuster(); mesurerPlusTard(); }}>{icone("mobile")}</button>
         {menuSkills()}
+        {if (lance()) <span></span> else languageSheet()}
     </div>;
 }
 
@@ -1300,8 +1305,8 @@ fun outilsEdition(): List<Node> {
     if (lance()) {
         return v;
     }
-    for (n in pastilles()) {
-        v.add(n);
+    if (largeur() >= 930) {
+        for (n in pastilles()) { v.add(n); }
     }
     v.add(boutonCote("ux"));
     v.add(boutonCote("ui"));
@@ -1332,7 +1337,7 @@ fun barreExecution(): Node {
 
 // ---- L'aperçu de la page Commandes. ----
 
-fun kpi(nom: String, valeur: String, rang: Int): Node {
+fun kpi(nom: Node, valeur: String, rang: Int): Node {
     return <div class={d.kpi(enter: entre())} style={delai(rang)}><div class={d.kpiName}>{nom}</div><div class={d.kpiValue}>{valeur}</div></div>;
 }
 
@@ -1341,7 +1346,7 @@ fun boutonExporter(): Node {
     return <div class={d.exportWrap(sel: la)}>
         <button type="button" class={d.exportBtn(tall: loisCorrigees(), busy: exportEnCours())} id="apercu-exporter"
             onClick={fun(e: Event) { exporterApercu(); }}>
-            {if (exportEnCours()) <span class={d.spin} aria-hidden="true"></span> else icone("telecharger")}{if (exportEnCours()) dt("exporting") else libelle()}
+            {if (exportEnCours()) <span class={d.spin} aria-hidden="true"></span> else icone("telecharger")}{if (exportEnCours()) canvasLabel("exporting", dt("exporting")) else canvasLabel("export", libelle())}
         </button>
         {if (la) <span class={d.specTag}>e-export-button</span> else <span></span>}
         {if (la && !loisCorrigees()) <span class={d.fitts}>{"30 px · Fitts"}</span> else <span></span>}
@@ -1367,7 +1372,7 @@ fun ligneTableau(c: Commande, i: Int, n: Int): Node {
     </button>;
 }
 
-fun etape(nom: String, ico: String, faite: Bool): Node {
+fun etape(nom: Node, ico: String, faite: Bool): Node {
     return <span class={d.step(done: faite)}>{icone(ico)}{nom}</span>;
 }
 
@@ -1376,19 +1381,19 @@ fun detail(): Node {
     return <div class={d.detail} id="apercu-detail">
         <div class={d.blk}>
             <div class={d.detailName}>{c.client}</div>
-            <div class={d.detailNum}>{dt("order") + " " + c.numero}</div>
+            <div class={d.detailNum}>{canvasLabel("order", dt("order"))}{" " + c.numero}</div>
         </div>
         <div class={d.steps}>
-            {etape(dt("paid") + " · " + c.date + " 10:14", "coche", true)}
-            {etape(dt("preparing"), "colis", c.etape >= 2)}
-            {etape(dt("shipping"), "nuage", c.etape >= 3)}
+            {etape(<span>{canvasLabel("paid", dt("paid"))}{" · " + c.date + " 10:14"}</span>, "coche", true)}
+            {etape(canvasLabel("preparing", dt("preparing")), "colis", c.etape >= 2)}
+            {etape(canvasLabel("shipping", dt("shipping")), "nuage", c.etape >= 3)}
         </div>
         <div class={d.lines}>
-            <span class={d.lineRow}><span>{dt("mug")}</span><span>48,00 €</span></span>
-            <span class={d.lineRow}><span>{dt("teapot")}</span><span>36,00 €</span></span>
-            <span class={d.lineRow(total: true)}><span>Total</span><span>{c.total}</span></span>
+            <span class={d.lineRow}><span>{canvasLabel("mug", dt("mug"))}</span><span>48,00 €</span></span>
+            <span class={d.lineRow}><span>{canvasLabel("teapot", dt("teapot"))}</span><span>36,00 €</span></span>
+            <span class={d.lineRow(total: true)}><span>{canvasLabel("total", "Total")}</span><span>{c.total}</span></span>
         </div>
-        <button type="button" class={d.prepare}>{icone("colis")}{dt("prepare")}</button>
+        <button type="button" class={d.prepare}>{icone("colis")}{canvasLabel("prepare", dt("prepare"))}</button>
     </div>;
 }
 
@@ -1402,24 +1407,24 @@ fun pageBureau(): Node {
     }
     List<Node> cartes = [];
     for (k in ordreKpis()) {
-        cartes.add(zone("kpi-" + str(k), kpi(nomKpi(k), valeurKpi(k), k)));
+        cartes.add(zone("kpi-" + str(k), kpi(canvasLabel(kpiKey(k), nomKpi(k)), valeurKpi(k), k)));
     }
     return <div class={d.pageFill}>
         {zone("barre", <div class={d.pageHead}>
             <div class={d.headRow}>
-                <span class={d.pageTitle}>{dt("pageOrders")}</span>
-                <span class={d.week}>{icone("calendrier")}{dt("thisWeek")}</span>
+                <span class={d.pageTitle}>{canvasLabel("pageOrders", dt("pageOrders"))}</span>
+                <span class={d.week}>{icone("calendrier")}{canvasLabel("thisWeek", dt("thisWeek"))}</span>
             </div>
             {zone("indicateurs", <div class={d.kpis} id="grille-kpis">{cartes}</div>)}
         </div>)}
         <div class={d.split}>
             {zone("tige", <div class={d.listCol}>
                 <div class={d.tools}>
-                    <div class={d.fakeSearch}>{icone("loupe")}{dt("search")}</div>
+                    <div class={d.fakeSearch}>{icone("loupe")}{canvasLabel("search", dt("search"))}</div>
                     {zone("bouton-exporter", boutonExporter())}
                 </div>
                 {zone("tableau", <div class={d.listCol}>
-                    <div class={d.th}><span>{dt("client")}</span><span>{dt("status")}</span><span class={d.tdTotal}>Total</span></div>
+                    <div class={d.th}><span>{canvasLabel("client", dt("client"))}</span><span>{canvasLabel("status", dt("status"))}</span><span class={d.tdTotal}>{canvasLabel("total", "Total")}</span></div>
                     {rangs}
                 </div>)}
             </div>)}
@@ -1447,11 +1452,11 @@ fun pageMobile(): Node {
     }
     return <div class={d.phoneScreen}>
         <span class={d.notch}></span>
-        <b class={d.mTitle}>{dt("pageOrders")}</b>
-        <div class={d.mKpis}>{kpi(dt("kpiNew"), "38", 0)}{kpi(dt("kpiToShip"), "12", 1)}</div>
+        <b class={d.mTitle}>{canvasLabel("pageOrders", dt("pageOrders"))}</b>
+        <div class={d.mKpis}>{kpi(canvasLabel("kpiNew", dt("kpiNew")), "38", 0)}{kpi(canvasLabel("kpiToShip", dt("kpiToShip")), "12", 1)}</div>
         {cartes}
         <div class={d.grow}></div>
-        <button type="button" class={d.mExport} onClick={fun(e: Event) { setCalque("bouton-exporter"); }}>{icone("telecharger")}{libelle()}</button>
+        <button type="button" class={d.mExport} onClick={fun(e: Event) { setCalque("bouton-exporter"); }}>{icone("telecharger")}{canvasLabel("export", libelle())}</button>
     </div>;
 }
 
@@ -1902,7 +1907,7 @@ fun styleZone(id: String): Map<String, String> {
     Float h = nombre(id, 3);
     Float r = nombre(id, 4);
     Float o = nombre(id, 5) / 100.0;
-    String fixe = "";
+    String fixe = if (id == "barre" || id == "detail" || id == "bouton-exporter") "none" else "";
     String larg = "";
     String haut = "";
     if (l > 0.0) {
@@ -2137,8 +2142,7 @@ fun styleCalque(): Node {
     }
     return <div class={className(d.card) + " " + className(d.props)}>
         {propriete(dt("variant"), <span class={d.propValue}>{dt("darkPrimary")}{icone("chevron")}</span>, false)}
-        {propriete(dt("label"), <input class={d.propInput} id="prop-libelle" value={libelle()} aria-label={dt("label")}
-            onInput={fun(e: Event) { setLibelle(champ("prop-libelle")); }}/>, false)}
+        {propriete(dt("label"), exportInspector(libelle(), fun(text: String) { setLibelle(text); }), false)}
         {propriete(dt("height"), <span class={d.propMono(tone: if (loisCorrigees()) PropMonoTone.text else PropMonoTone.warn)}>{if (loisCorrigees()) "44 px" else "30 px"}</span>, false)}
         {propriete(dt("specElement"), <span class={d.propMono(tone: PropMonoTone.acc)}>e-export-button</span>, true)}
     </div>;
@@ -2415,6 +2419,11 @@ fun numKpi(id: String): Int {
         return 3;
     }
     return 0;
+}
+
+fun kpiKey(k: Int): String {
+    List<String> keys = ["kpiNew", "kpiToShip", "kpiReturns", "kpiRevenue"];
+    return keys[k];
 }
 
 fun nomKpi(k: Int): String {
@@ -3500,6 +3509,7 @@ fun sauverDesign() {
 /// À l'arrivée dans le Design : le fichier de design du projet, une fois le lanceur joint.
 fun chargerDesign() {
     if (designLu || essaisLecture > 30) {
+        if (lanceurConnecte()) { loadCanvasLanguages(); }
         return;
     }
     essaisLecture = essaisLecture + 1;
@@ -3508,6 +3518,7 @@ fun chargerDesign() {
         return;
     }
     designLu = true;
+    loadCanvasLanguages();
     lireProjet(FICHIER_DESIGN, fun(texte: String, erreur: String) {
         if (passe.length > 0) {
             // Retouché avant que le lanceur réponde : rien n'a été écrit, l'état du Studio gagne et s'écrit maintenant.

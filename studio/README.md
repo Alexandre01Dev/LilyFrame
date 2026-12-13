@@ -5,6 +5,24 @@ LilyFrame Studio, the visual builder for LilyFrame documents, lives in this fold
 workspace that never changes page, whose modes come from the modules it carries, written on
 [lily.app](../packages/lily.app) exactly as [examples/LilyAppDemo](../examples/LilyAppDemo) is.
 
+## Editing the Orders canvas in another language
+
+Start `node studio/tools/lily-run.mjs` from the repository root and serve a web build of Studio at
+`http://127.0.0.1:8766`. The runner uses the bundled boutique-demo unless you pass `--projet PATH`.
+The Design page still models Orders. Choose the language in its format bar, then double-click a label or
+select it in the keyboard-accessible list. The French fallback is underlined while the translation is empty.
+Confirm with Enter or Save. Escape cancels the draft. The list includes hidden states such as an export in progress.
+
+The runner stores the 21 labels separately in `design/locales/commandes.<language>.json`. French and English
+start from the Studio catalogue. Adding a language creates an empty catalogue. Bindings such as customers,
+amounts and dates retain their sample data. This editor targets design previews only. It does not generate
+the app's runtime messages or send text to a translation service.
+
+Run `node studio/tools/canvas-locales.mjs check studio/exemples/boutique-demo de` after adding German.
+It lists the same missing keys as the editor and exits with status 1 while any are missing.
+Run `node --test studio/tools/canvas-locales.test.mjs` with `STUDIO_SITE` pointing to the built site,
+`playwright-core` available, and port 8770 free for the isolated browser test.
+
 ## Reviewing failing tests with Kassina on Windows
 
 Run Node 22 or later with two trusted, prebuilt web sites and a local project containing both

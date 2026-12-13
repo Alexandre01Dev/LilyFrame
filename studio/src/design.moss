@@ -1418,6 +1418,92 @@ style menu {
     @reduced-motion { animation: none }
 }
 
+style copySheet {
+    right: 4px
+    max-width: 98%
+    max-height: 65vh
+    box-sizing: border-box
+    white-space: normal
+}
+
+style copyForm {
+    display: flex
+    direction: column
+    gap: 12px
+    font-size: 14px
+    overflow: auto
+    padding: 5px
+}
+
+style copyHelp {
+    display: block
+    font-size: 12px
+    color: var(muted)
+    white-space: normal
+    line-height: 1.4
+}
+
+style copyChoices {
+    display: flex
+    wrap: wrap
+    gap: 6px
+    padding: 6px
+}
+
+style copyKey {
+    display: flex
+    flex: none
+    align: center
+    justify: space-between
+    gap: 12px
+    padding: 9px 8px
+    radius: 8px
+    border: 0
+    background: none
+    color: var(muted)
+    font-family: var(font-ui)
+    font-size: 12px
+    text-align: left
+    cursor: pointer
+    variant absent { color: var(warn) }
+    :hover { background: var(hover) }
+    :focus { outline: 2px solid var(acc)
+        outline-offset: -2px }
+}
+
+style copyName {
+    color: var(text)
+    font-size: 14px
+    min-width: 0
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+}
+
+style copyInput {
+    padding: 10px
+    radius: 8px
+    background: var(text3)
+    border: 1px solid var(bd2)
+    font-family: var(font-ui)
+    font-size: 15px
+    color: var(text)
+    :hover { border-color: var(acc) }
+    :focus { outline: 2px solid var(acc) }
+}
+
+style copyStatus {
+    font-size: 13px
+    color: var(warn)
+}
+
+style canvasCopy {
+    display: inline
+    cursor: text
+    variant absent { border-bottom: 2px dashed currentColor }
+    :hover { outline: 1px solid currentColor }
+}
+
 style menuHead {
     display: flex
     align: start

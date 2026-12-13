@@ -24,6 +24,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { canvasLocale } from "./canvas-locales.mjs";
 import { Services } from "./lily-services.mjs";
 import { creerTests } from "./lily-tests.mjs";
 
@@ -1360,6 +1361,7 @@ const controle = http.createServer((req, res) => {
     if (req.url === "/message" && req.method === "POST") {
         corps(req, async (texte) => {
             let qui = null;
+            let reply;
             try {
                 const m = JSON.parse(texte);
                 if (m.channel === "run") {
@@ -1367,8 +1369,21 @@ const controle = http.createServer((req, res) => {
                     qui = lecteurDe(o.client);
                     // Les conteneurs (téléchargement, démarrage, remise) prennent des secondes : la réponse n'attend pas.
                     const long = o.op === "services" || o.op === "remettre";
-                    const fait = ordre(o).catch((e) => journal(`${o.op} : ${e.message}`, "e"));
-                    if (!long) { await fait; }
+                    if (o.op === "canvas-locale") {
+                        // Keep the draft and acknowledgement private to this request.
+                        reply = { t: "canvas-locale", ticket: o.ticket };
+                        try {
+                            if (!ORIGINES.includes(origine) || !req.headers["content-type"]?.startsWith("application/json"))
+                                throw new Error("origin");
+                            Object.assign(reply, canvasLocale(PROJET, o));
+                        } catch (e) {
+                            reply.error = ["duplicate", "locale", "conflict", "text", "origin"].includes(e.message)
+                                ? e.message : "file";
+                        }
+                    } else {
+                        const fait = ordre(o).catch((e) => journal(`${o.op} : ${e.message}`, "e"));
+                        if (!long) { await fait; }
+                    }
                 }
             } catch (e) {
                 journal(`Ordre illisible : ${e.message}`, "e");
@@ -1376,6 +1391,7 @@ const controle = http.createServer((req, res) => {
             if (!qui) { qui = lecteurDe(null); }
             const [id, l] = qui;
             const sortie = (l.deja || []).concat(file.filter((x) => x.n > l.n)).map((x) => ["run", JSON.stringify(x.e)]);
+            if (reply) sortie.push(["run", JSON.stringify(reply)]);
             l.deja = null;
             l.n = numero;
             // Toujours une réponse : la page sait ainsi que le lanceur est là, et sous quel numéro le relire.

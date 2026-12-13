@@ -1,0 +1,280 @@
+/// Language selection and edits belong to the Orders canvas, independently of Studio's interface language.
+include std.dom;
+include std.ui;
+include std.json as json;
+include "design.moss" as d;
+include gen.strings as t;
+import executer.{onCanvasLocale, envoyerLanceur, lanceurConnecte, projetExecuter};
+
+record Entry { key: String, text: String, source: String }
+
+store {
+    selectedLanguage: String = ""
+    available: List<String> = []
+    entries: List<Entry> = []
+    pending: Bool = false
+    warning: String = ""
+    sheet: String = ""
+    editing: String = ""
+    missing: Int = 0
+}
+
+var projectId = "";
+// Keep the live value outside the reactive store so typing preserves focus and selection.
+var draftValue = "";
+
+fun draft(): String {
+    return draftValue;
+}
+
+fun setDraft(text: String) {
+    draftValue = text;
+}
+var revision = "";
+var ticket = 0;
+var loaded = "";
+var refreshOnly = false;
+
+fun label(key: String): String {
+    return t.text("canvas." + key);
+}
+
+fun field(el: String): String {
+    Element? found = document.getElementById(el);
+    if (found == null) { return ""; }
+    Element input = found;
+    return input.value;
+}
+
+fun focusField(id: String) {
+    setTimeout(fun() {
+        Element? found = document.getElementById(id);
+        if (found != null) {
+            Element input = found;
+            input.focus();
+        }
+    }, 0);
+}
+
+fun value(doc: Json, name: String): String {
+    Json? item = doc.get(name);
+    if (item == null) { return ""; }
+    Json v = item;
+    return v.text;
+}
+
+fun items(doc: Json, name: String): List<Json> {
+    Json? item = doc.get(name);
+    List<Json> none = [];
+    if (item == null) { return none; }
+    Json v = item;
+    return v.items();
+}
+
+fun received(doc: Json) {
+    if (!pending() || value(doc, "ticket") != str(ticket)) { return; }
+    setPending(false);
+    String error = value(doc, "error");
+    if (error != "") {
+        setWarning(error);
+        return;
+    }
+    List<Entry> copy = [];
+    for (row in items(doc, "entries")) {
+        copy.add(Entry(key: value(row, "key"), text: value(row, "text"), source: value(row, "source")));
+    }
+    List<String> names = [];
+    for (name in items(doc, "languages")) { names.add(name.text); }
+    projectId = value(doc, "projectId");
+    revision = value(doc, "revision");
+    loaded = projetExecuter();
+    setAvailable(names);
+    setEntries(copy);
+    setSelectedLanguage(value(doc, "lang"));
+    setMissing(items(doc, "missing").length);
+    if (sheet() != "" && !refreshOnly) {
+        setSheet("");
+        focusField("canvas-language");
+    }
+    setDraft("");
+    setWarning("");
+}
+
+fun request(action: String, lang: String) {
+    if (pending()) { return; }
+    if (!lanceurConnecte()) { setWarning("offline"); return; }
+    ticket += 1;
+    Int current = ticket;
+    refreshOnly = action == "read" && (sheet() == "" || loaded != projetExecuter() || entries().length == 0);
+    setPending(true);
+    setWarning("");
+    envoyerLanceur("{\"op\":\"canvas-locale\",\"ticket\":" + json.quote(str(current)) +
+        ",\"action\":" + json.quote(action) + ",\"lang\":" + json.quote(lang) +
+        ",\"key\":" + json.quote(editing()) + ",\"text\":" + json.quote(draft()) +
+        ",\"projectId\":" + json.quote(projectId) + ",\"revision\":" + json.quote(revision) + "}");
+    setTimeout(fun() {
+        if (pending() && ticket == current) {
+            setPending(false);
+            setWarning("timeout");
+        }
+    }, 5000);
+}
+
+export fun loadCanvasLanguages() {
+    onCanvasLocale(received);
+    if (loaded != projetExecuter()) {
+        ticket += 1;
+        setPending(false);
+        setSelectedLanguage("");
+        List<Entry> none = [];
+        setEntries(none);
+        setMissing(0);
+        setSheet("");
+    }
+    if (sheet() == "") {
+        request("read", if (selectedLanguage() == "") t.locale() else selectedLanguage());
+    }
+}
+
+export fun dismissLanguages(): Bool {
+    if (sheet() == "") { return false; }
+    if (!pending()) {
+        setSheet("");
+        setWarning("");
+        focusField("canvas-language");
+    }
+    return true;
+}
+
+export fun closeLanguageList() {
+    if (sheet() == "list" && !pending()) { setSheet(""); }
+}
+
+fun lookup(key: String, fallback: String): Entry {
+    for (row in entries()) {
+        if (row.key == key) { return row; }
+    }
+    return Entry(key: key, text: fallback, source: fallback);
+}
+
+fun edit(key: String) {
+    if (pending() || entries().length == 0) { return; }
+    setEditing(key);
+    setDraft(lookup(key, "").text);
+    setWarning("");
+    setSheet("edit");
+    focusField("canvas-draft");
+}
+
+export fun canvasLabel(key: String, fallback: String): Node {
+    Entry row = lookup(key, fallback);
+    Bool absent = row.text.trim() == "";
+    String lang = selectedLanguage();
+    String hint = if (absent) label("missing") + " · " + lang else label("edit");
+    if (lang == "") { return <span>{fallback}</span>; }
+    return <span class={d.canvasCopy(absent: absent)} data-copy={key}
+        data-missing={if (absent) "true" else "false"} lang={if (absent) "fr" else lang}
+        title={hint} aria-label={if (absent) hint + " · " + row.source else row.text}
+        onDblClick={fun(e: Event) { e.stopPropagation(); edit(key); }}>
+        {if (absent) row.source else row.text}</span>;
+}
+
+export fun exportInspector(fallback: String, onChange: fun(String): Void): Node {
+    if (selectedLanguage() == "") {
+        return <input class={d.propInput} id="prop-libelle" value={fallback} aria-label={t.text("design.label")}
+            onInput={fun(e: Event) { onChange(field("prop-libelle")); }}/>;
+    }
+    Entry row = lookup("export", fallback);
+    return <button type="button" class={d.b(kind: BKind.s, sm: true)} id="prop-libelle"
+        onClick={fun(e: Event) { edit("export"); }}>{if (row.text == "") row.source else row.text}</button>;
+}
+
+fun choose(lang: String): Node {
+    String name = if (lang == "fr") "Français" else if (lang == "en") "English" else lang;
+    return <button type="button" class={d.b(kind: if (lang == selectedLanguage()) BKind.s else BKind.q, sm: true)}
+        aria-pressed={if (lang == selectedLanguage()) "true" else "false"} data-lang={lang}
+        onClick={fun(e: Event) { request("read", lang); }}>{name}</button>;
+}
+
+fun keyButton(row: Entry): Node {
+    Bool absent = row.text.trim() == "";
+    return <button type="button" class={d.copyKey(absent: absent)} data-edit={row.key}
+        onClick={fun(e: Event) { edit(row.key); }}>
+        <span class={d.copyName}>{if (absent) row.source else row.text}</span>
+        <span>{if (absent) label("missing") else row.key}</span></button>;
+}
+
+fun languageList(): Node {
+    List<Node> langs = [];
+    for (name in available()) { langs.add(choose(name)); }
+    List<Node> rows = [];
+    for (row in entries()) { if (row.text.trim() == "") { rows.add(keyButton(row)); } }
+    for (row in entries()) { if (row.text.trim() != "") { rows.add(keyButton(row)); } }
+    return <div class={d.menuList}>
+        <div class={d.copyChoices}>{langs}
+            <button type="button" id="canvas-add" class={d.b(kind: BKind.s, sm: true)}
+                onClick={fun(e: Event) { setWarning(""); setSheet("add"); setDraft(""); focusField("canvas-draft"); }}>{label("add")}</button>
+        </div>
+        <span class={d.group} id="canvas-count">{label("remaining") + " · " + str(missing()) + " / " + str(entries().length)}</span>
+        {rows}
+    </div>;
+}
+
+fun submit() {
+    if (sheet() == "add") { request("add", draft().trim()); }
+    else if (sheet() == "edit") { request("save", selectedLanguage()); }
+}
+
+fun editor(): Node {
+    Bool adding = sheet() == "add";
+    String source = lookup(editing(), "").source;
+    return <div class={d.copyForm}>
+        <label for="canvas-draft">{if (adding) label("code") else source}</label>
+        <input id="canvas-draft" class={d.copyInput} value={draft()} placeholder={if (adding) "de, nl, pt-BR" else label("empty")}
+            onInput={fun(e: Event) { setDraft(field("canvas-draft")); }}
+            onKeyDown={fun(e: Event) { if (e.key == "Enter") { e.preventDefault(); submit(); } }}/>
+        <span class={d.copyHelp}>{if (adding) label("blank") else label("manual")}</span>
+        <div class={d.copyChoices}>
+            <button type="button" class={d.b(kind: BKind.p, sm: true)} id="canvas-apply" aria-disabled={if (pending()) "true" else "false"}
+                onClick={fun(e: Event) { submit(); }}>{if (adding) label("add") else label("save")}</button>
+            <button type="button" class={d.b(kind: BKind.q, sm: true)}
+                onClick={fun(e: Event) { if (!pending()) { setSheet("list"); setWarning(""); } }}>{label("back")}</button>
+        </div>
+    </div>;
+}
+
+fun showLanguages() {
+    if (sheet() != "") { dismissLanguages(); return; }
+    setSheet("list");
+    if (entries().length == 0 || !lanceurConnecte() || loaded != projetExecuter()) {
+        request("read", t.locale());
+    }
+    focusField("canvas-close");
+}
+
+export fun languageButton(): Node {
+    String lang = if (selectedLanguage() == "") t.locale() else selectedLanguage();
+    String badge = if (missing() > 0) " · " + str(missing()) else "";
+    return <button type="button" class={d.b(kind: BKind.s, sm: true)} id="canvas-language"
+        aria-haspopup="dialog" aria-expanded={if (sheet() == "") "false" else "true"}
+        aria-label={label("title") + " · " + lang + " · " + label("remaining") + " " + str(missing())}
+        title={label("title")} onClick={fun(e: Event) { showLanguages(); }}>{lang + badge}</button>;
+}
+
+export fun languageSheet(): Node {
+    if (sheet() == "") { return <span></span>; }
+    String status = if (pending()) label("pending") else if (!lanceurConnecte()) label("offline")
+        else if (warning() != "") label(warning()) else "";
+    String lang = selectedLanguage();
+    return <div class={className(d.menu) + " " + className(d.copySheet)} id="canvas-languages" role="dialog"
+        aria-labelledby="canvas-title" onKeyDown={fun(e: Event) { if (e.key == "Escape") { e.stopPropagation(); dismissLanguages(); } }}>
+        <div class={d.menuHead}>
+            <div class={d.menuTitle}><b id="canvas-title">{label("title") + (if (lang == "") "" else " · " + lang)}</b>
+                <span class={d.copyHelp}>{if (sheet() == "edit") editing() else label("hint")}</span></div>
+            <button type="button" class={d.b(kind: BKind.q, sm: true)} id="canvas-close"
+                onClick={fun(e: Event) { dismissLanguages(); }}>{label("close")}</button>
+        </div>
+        {if (status == "") <span></span> else <span class={d.copyStatus} role="status">{status}</span>}
+        {if (entries().length == 0) <span></span> else if (sheet() == "list") languageList() else editor()}
+    </div>;
+}

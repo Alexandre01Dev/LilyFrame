@@ -165,6 +165,17 @@ the active language and light or dark theme on first entry. The expanded dialog 
 Kassina's own review controls. Keep the close button outside the frame. An unavailable model links to
 Kassina settings. With no module, explain how to connect without suggesting a change was made.
 
+## Canvas languages
+
+Keep the language switch in the format bar, as in the
+[Webflow Designer](https://help.webflow.com/hc/en-us/articles/33961240676371-Localize-content-and-styles).
+The language belongs to the canvas. Studio keeps its own language. Follow the
+[Framer localization table](https://www.framer.com/academy/lessons/localization) for reviewing incomplete
+translations and [Lokalise in Figma](https://docs.lokalise.com/en/articles/3732824-figma) for editing a
+specific key in context. Count distinct keys once across frames. Mark each fallback with a dashed underline
+and name the missing language for assistive technology. Keep the source visible while editing a draft.
+Save only after confirmation and keep drafts available on failure. Show when translation has no host.
+
 ## Do's and Don'ts
 
 Do:

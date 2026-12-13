@@ -14,6 +14,72 @@ export fun locales(): List<String> {
 
 /// The text of a key without arguments, for the host; the key itself when it has none.
 export fun text(key: String): String {
+    if (key == "canvas.title") {
+        return canvasTitle();
+    }
+    if (key == "canvas.edit") {
+        return canvasEdit();
+    }
+    if (key == "canvas.missing") {
+        return canvasMissing();
+    }
+    if (key == "canvas.remaining") {
+        return canvasRemaining();
+    }
+    if (key == "canvas.add") {
+        return canvasAdd();
+    }
+    if (key == "canvas.code") {
+        return canvasCode();
+    }
+    if (key == "canvas.empty") {
+        return canvasEmpty();
+    }
+    if (key == "canvas.blank") {
+        return canvasBlank();
+    }
+    if (key == "canvas.manual") {
+        return canvasManual();
+    }
+    if (key == "canvas.save") {
+        return canvasSave();
+    }
+    if (key == "canvas.back") {
+        return canvasBack();
+    }
+    if (key == "canvas.close") {
+        return canvasClose();
+    }
+    if (key == "canvas.hint") {
+        return canvasHint();
+    }
+    if (key == "canvas.offline") {
+        return canvasOffline();
+    }
+    if (key == "canvas.pending") {
+        return canvasPending();
+    }
+    if (key == "canvas.timeout") {
+        return canvasTimeout();
+    }
+    if (key == "canvas.file") {
+        return canvasFile();
+    }
+    if (key == "canvas.locale") {
+        return canvasLocale();
+    }
+    if (key == "canvas.duplicate") {
+        return canvasDuplicate();
+    }
+    if (key == "canvas.conflict") {
+        return canvasConflict();
+    }
+    if (key == "canvas.text") {
+        return canvasText();
+    }
+    if (key == "canvas.origin") {
+        return canvasOrigin();
+    }
     if (key == "run.log.preview") {
         return runLogPreview();
     }
@@ -3156,6 +3222,204 @@ export fun text(key: String): String {
         return panelTadpoleRegles();
     }
     return key;
+}
+
+/// canvas.title
+export fun canvasTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Canvas language";
+    }
+    return "Langue du canevas";
+}
+
+/// canvas.edit
+export fun canvasEdit(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Double-click to translate";
+    }
+    return "Double-cliquer pour traduire";
+}
+
+/// canvas.missing
+export fun canvasMissing(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Missing";
+    }
+    return "Manquant";
+}
+
+/// canvas.remaining
+export fun canvasRemaining(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Missing texts";
+    }
+    return "Textes manquants";
+}
+
+/// canvas.add
+export fun canvasAdd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Add language";
+    }
+    return "Ajouter une langue";
+}
+
+/// canvas.code
+export fun canvasCode(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Language code";
+    }
+    return "Code de langue";
+}
+
+/// canvas.empty
+export fun canvasEmpty(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Translation";
+    }
+    return "Texte de remplacement";
+}
+
+/// canvas.blank
+export fun canvasBlank(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Each text starts empty. French stays visible until you translate it.";
+    }
+    return "Chaque texte commencera vide. Le français restera visible en attendant la traduction.";
+}
+
+/// canvas.manual
+export fun canvasManual(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina translation · not connected";
+    }
+    return "Traduction Kassina · non branché";
+}
+
+/// canvas.save
+export fun canvasSave(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Save";
+    }
+    return "Enregistrer";
+}
+
+/// canvas.back
+export fun canvasBack(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Back";
+    }
+    return "Retour";
+}
+
+/// canvas.close
+export fun canvasClose(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Close";
+    }
+    return "Fermer";
+}
+
+/// canvas.hint
+export fun canvasHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Double-click text to edit it";
+    }
+    return "Double-cliquer sur un texte pour le modifier";
+}
+
+/// canvas.offline
+export fun canvasOffline(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Start lily-run to read the project texts.";
+    }
+    return "Démarrez lily-run pour lire les textes du projet.";
+}
+
+/// canvas.pending
+export fun canvasPending(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Updating texts…";
+    }
+    return "Mise à jour des textes…";
+}
+
+/// canvas.timeout
+export fun canvasTimeout(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Runner timed out. Reopen this language to check the file.";
+    }
+    return "Le lanceur ne répond pas. Rouvrez la langue pour vérifier le fichier.";
+}
+
+/// canvas.file
+export fun canvasFile(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Cannot read or write this file. Check design/locales in the project.";
+    }
+    return "Fichier inaccessible ou incorrect. Vérifiez design/locales dans le projet.";
+}
+
+/// canvas.locale
+export fun canvasLocale(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Enter a language code such as de or pt-BR.";
+    }
+    return "Utilisez un code de langue comme de ou pt-BR.";
+}
+
+/// canvas.duplicate
+export fun canvasDuplicate(): String {
+    String current = locale();
+    if (current == "en") {
+        return "This language already exists.";
+    }
+    return "Cette langue existe déjà.";
+}
+
+/// canvas.conflict
+export fun canvasConflict(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The project or text changed. Copy your draft and reopen this language.";
+    }
+    return "Le projet ou le texte a changé. Copiez le brouillon, puis rouvrez la langue.";
+}
+
+/// canvas.text
+export fun canvasText(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Limit the translation to 500 characters.";
+    }
+    return "Limitez la traduction à 500 caractères.";
+}
+
+/// canvas.origin
+export fun canvasOrigin(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open Studio on local port 8766.";
+    }
+    return "Ouvrez Studio sur le port local 8766.";
 }
 
 /// run.log.preview

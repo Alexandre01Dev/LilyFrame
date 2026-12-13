@@ -320,6 +320,10 @@ fun recevoir(contenu: String) {
         surThemes(contenu);
         return;
     }
+    if (quoi == "canvas-locale") {
+        canvasListener(e);
+        return;
+    }
     if (quoi == "etat") {
         setDocker(vrai(e, "docker"));
         setPodman(vrai(e, "podman"));
@@ -541,6 +545,12 @@ var surThemes: fun(String): Void = fun(contenu: String) {};
 
 export fun quandThemes(f: fun(String): Void) {
     surThemes = f;
+}
+
+var canvasListener: fun(Json): Void = fun(entry: Json) {};
+
+export fun onCanvasLocale(f: fun(Json): Void) {
+    canvasListener = f;
 }
 
 export fun envoyerLanceur(ordre: String) {
