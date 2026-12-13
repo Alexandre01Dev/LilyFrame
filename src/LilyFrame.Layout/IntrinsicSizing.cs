@@ -67,6 +67,16 @@ internal sealed partial class LayoutPass
         double? innerH = knownHeight is double known
             ? double.IsNaN(known) ? null : known
             : Dimension(style.Height, cbHeight, extraH, style) is double height ? height - extraH : null;
+        // At a known width the height of a wrapping row includes all flex lines and their gaps.
+        // Measure with an indefinite height so an overflowing column cannot shrink it to one line.
+        if (!row && style.Display == Display.Flex && IsRow(style) && style.Wrap != FlexWrap.NoWrap
+            && style.Height.Unit == LengthUnit.Auto && style.MinHeight.Unit == LengthUnit.Auto
+            && Dimension(style.MaxHeight, cbHeight, extraH, style) is null && innerW is double available
+            && (knownHeight is null || double.IsNaN(knownHeight.Value)))
+        {
+            LayoutBox box = Compute(node, cbWidth, null, available + extraW, null, indefiniteHeight: true);
+            return Math.Max(0, box.Bounds.Height - extraH);
+        }
         LayoutNode[] children = node.Children.Where(child => child.Style.Position != Position.Absolute
             && child.Style.Display != Display.None).ToArray();
         // A column-wrap container's max-content width with a definite height (or maximum height): its columns side

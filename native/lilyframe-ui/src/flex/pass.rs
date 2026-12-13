@@ -4167,14 +4167,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.store_intrinsic(node, flags, bits, present, value)?;
             return Ok(value);
         }
-        // A row's block size at a known width is its line laid out, each item at the width it flexes to: a wrapping
+        // A row's block size at a known width includes every flex line and the gaps between them.
+        // Using the tallest item alone lets a short column shrink a wrapping row below its contents.
+        // Measure each item at the width it flexes to: a wrapping
         // text that shares the row with a button is as high as its lines there, not at the whole row's width
         // (Chromium lays a flex container out for its block size; Edge 158, Kassina's natif-repro 11: a card whose
         // description wraps in a column that overflows keeps its two lines, 67 high, not 52).
         if !row
             && style.display == Display::Flex
             && is_row(&style)
-            && style.wrap == FlexWrap::NoWrap
             && style.height.is_auto()
             && style.min_height.is_auto()
             && dimension(style.max_height, cb_height, extra_height, &style).is_none()
