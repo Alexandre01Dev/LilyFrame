@@ -17,44 +17,30 @@ workspace that never changes page, whose modes come from the modules it carries,
 
   Tout passe les contrôles de `lily` (Hick, Fitts, Von Restorff, contraste AA, textes dans les deux langues) sans
   aucun `@allow`.
-- `plugins/` : cinq modules `[module]`, chacun avec ses textes dans `plugins/<nom>/locales/{fr,en}.json`. `tadpole` et
-  `kassina` sont en `runtime = "froglet"` (6ea9e86c, 992953b5) ; les trois autres restent `runtime = "data"`, et
-  l'hôte dessine lui-même leur mode (`brancher` dans ecrans.fletx) :
+- The manifests in `plugins/` define the modes, connectors and available panels. The host mounts the
+  following views in `src/ecrans.fletx`.
 
   | Module        | Runtime   | Mode           | Ce que l'espace montre                                     |
   |---------------|-----------|----------------|------------------------------------------------------------|
-  | `kassina`     | `froglet` | `kassina.spec` | l'attente de Kassina (`kassina_attente.fletx`, module `spec`) |
+  | `kassina`     | `froglet` | `kassina.spec` | Kassina Markdown and a local hyla report |
   | `lily.design` | `data`    | `design`       | le canevas du Design (`design.fletx`), `presets` lus par la Bibliothèque |
   | `lily.editor` | `data`    | `code`         | `CodeView` de Tadpole ; `editor.languages = ["flet", "fletx", "moss"]` |
   | `lily.server` | `data`    | `serveur`      | le mode Serveur (`serveur.fletx`) ; `data.connectors`, `exporters` |
   | `tadpole`     | `froglet` | `cablage`      | `TadpoleStudio` (module `studio` du paquet tadpole)         |
 
-- `src/ecrans.fletx`, à la manière de Kassina : un **rail** à gauche (84 px, sans fond : logo citron vert, un bouton
-  par mode construit depuis `railEntries(plugins())` — jamais écrit en dur —, icône au-dessus du libellé, puis Biblio
-  et Plugins qui ouvrent Bibliothèque et Modules, puis en bas Réglages et l'avatar) ; une **barre du haut** (60 px,
-  sans fond : pilule projet et branche, anneau d'avancement, titre en deux tons, recherche « Ctrl K » qui ouvre la
-  palette, Aperçu et Publier) ; des **panneaux de verre** qui flottent (navigation du mode, inspecteur qui suit la
-  sélection) autour d'un espace central sans fond qui montre le composant branché pour le mode, ou son état vide ; et
-  le contenu des trois feuilles, chacune sous un sur-titre en accent et un titre serif. Les couleurs des thèmes
-  **Nuit** (sombre, par défaut) et **Neutre** (clair) sont posées sur la racine en propriétés personnalisées
-  (`palette`), que `studio.moss` lit par `var()`.
+- Run, Tests and Themes use the local launcher. Start `node studio/tools/lily-run.mjs` from the repository
+  root and serve the Studio build at `http://127.0.0.1:8766/src/studio.html`. Use the default example project
+  for a trial. The launcher can write files in the selected project.
+- `src/ecrans.fletx` mounts the rail, toolbar, workspace, navigation and inspector. The two panel switches
+  in the toolbar let a narrow window keep a useful document area. Escape closes floating panels.
+  The root theme properties, canvas colors and layout rules are documented in [DESIGN.md](DESIGN.md).
 - `src/hote.flet` : l'hôte sans le DOM. Les modes viennent de `plugins()` ; le mode demandé retombe sur le premier
   quand son module a disparu ; la sélection vit dans l'hôte, changer de mode la garde et la renvoie au module du
   nouveau mode (`HostMessage.Focus` puis `HostMessage.Select`) ; le thème (`HostMessage.Theme`, sombre « Nuit » par
   défaut, clair « Neutre ») et la langue (`HostMessage.Locale`) vont à tous les modules. Les messages partent par
   `send` et `broadcast` du modèle généré (gen.model) ; un module branché s'abonne par `listen(id, fun(HostMessage))`
   du même modèle.
-- `src/studio.moss` : le style du Studio. Chaque partie est en position fixe au-dessus des cases du shell de lily.app
-  (qui gardent leur fond), sur un `fond` qui couvre la fenêtre : halos flous (radial-gradient) et grille de points ;
-  l'anneau d'avancement est un conic-gradient. Seules la grille (MOSS n'a pas `background-size`) et les ombres
-  composées passent par `var()`. Les **boutons vivants** de Kassina (spec/design.md, e-boutons-vivants) : `btnPrimary`
-  (plein), `btnGlass` (verre), `btnQuiet` (discret), `btnIcon` (icône), chacun en sept états (repos, survol, appui,
-  focus, chargement, succès, désactivé), forcés par `state:` ou réels ; Lancer rebondit, Valider ondule, Rejeter
-  secoue, tout s'arrête sous « moins de mouvement ». La **rayure pixel** (4 px de points en accent en Nuit, rien en
-  Neutre) passe sous les titres de zone et sous l'onglet actif du rail. Les fenêtres de lily.app prennent le cadre du
-  Studio par `theme { window { … } palette { … } }` dans app.flet.
-  Polices : Inter, Instrument Serif, JetBrains Mono, avec Segoe UI, Georgia et Cascadia Mono en repli (aucune n'est
-  embarquée). Icônes au trait de 1,7.
+- `src/studio.moss` styles the docked workspace, controls and button examples. Fonts ship in `src/polices`.
 - `src/gen/` est écrit par `lily` (ne pas l'éditer) mais versionné, pour que le Studio se construise sans lancer
   `lily`.
 - Tests : `hote_test.flet` (les modes viennent des plugins, retirer un dossier de plugin retire son mode sans
@@ -65,17 +51,18 @@ workspace that never changes page, whose modes come from the modules it carries,
   d'essai), `fichiers_test.flet` (les réponses de l'hôte à Tadpole pour les fichiers de la démonstration),
   `skills_test.flet` (côtés, familles, filtres et skills appliqués de la Bibliothèque).
 
-Tout ce qui suit, sauf le Câblage et le Code par Tadpole, est une **maquette sur données de démo** : les écrans
-montrent le projet `boutique-demo` et ne lisent ni n'écrivent les sources d'un projet. L'état par tâche et face aux
-critères MVP de la spec est dans [docs/avancement.md](docs/avancement.md).
+The example canvas, server and publication workflow display `boutique-demo`. The
+[historical progress report](docs/avancement.md) predates the launcher, local spec checks and Themes.
 
 ## Le mode Spec
 
-Le mode de Kassina. Tant que Kassina n'est pas une dépendance de `project.pad` (docs/decisions.md, D1), l'espace
-montre une attente (« Spec arrive avec Kassina », `src/kassina_attente.fletx`) qui garde le dernier élément choisi par
-l'hôte. Le branchement est déjà celui de Tadpole et porte les noms du module spec de Kassina (`KassinaSpec`,
-`fromHost`, `onModuleMessage`, `provide`) : le jour venu, `include kassina.spec as ka;` et la dépendance suffisent
-(992953b5).
+Use the working files to paste a Kassina part, its plan and resources. Each tab starts with a short
+editable example. Select **Check with hyla** to run the built-in Kassina profile over all three buffers.
+Open a location to focus that file. Editing invalidates the previous result. The host selection remains
+visible in the navigation column. Drafts are local to the page and disappear on reload.
+
+The checker uses `frogengine.hyla` directly. It does not read files, load proofs or use a custom project
+profile. Full Kassina project editing remains separate. See `src/spec_check.flet` and `spec_check_test.flet`.
 
 ## Le mode Design
 
@@ -123,6 +110,9 @@ Depuis 6ea9e86c, le paquet tadpole est une dépendance par chemin et l'espace mo
 dessin, qui ne sert plus que si Tadpole n'est pas branché. L'hôte remet ses messages à Tadpole (`fromHost`) et reçoit
 les siens (`open-file`, `selection-changed`).
 
+The Wiring toolbar opens Tadpole's Sequence and Schema views. They use the order export and shop
+database fixtures in `src/diagrammes.flet`.
+
 ## Le mode Code
 
 `CodeView` de Tadpole, branché pour le mode de `lily.editor` (6ea9e86c). `open-file` (double clic dans le Câblage)
@@ -157,8 +147,7 @@ actif> » et ouvre le panneau choisi à la place de la fiche. Deux sont branché
 - `tadpole.regles` (mode Câblage) : `tp.RulesView`, le rapport Règles de Tadpole, hyla sur le graphe que pond donne du
   projet ; un clic sur un lieu ouvre le Code. Cette page ne route aucun canal vers pond : le panneau dit au bout de
   20 s que pond ne répond pas.
-- `kassina.regles` (mode Spec) : `ka.KassinaRegles`, l'attente de Kassina tant que son paquet n'est pas une dépendance
-  (la fenêtre `kassina.regles` de Kassina montre déjà les problèmes de hyla sur la spec).
+- `kassina.regles` shows the local Markdown results. A location opens the relevant buffer.
 
 ## Ce qui reste à brancher
 
@@ -167,8 +156,7 @@ actif> » et ouvre le panneau choisi à la place de la fiche. Deux sont branché
   y prend hyla par `../../hyla`. Un clone frais du dépôt ne résout pas
   le Studio. C'est le défaut que D1 voulait éviter (docs/decisions.md) ; il faut un emplacement de Tadpole que tout
   clone peut avoir.
-- **Kassina.** Le mode Spec montre une attente ; le paquet kassina n'est pas encore embarquable (D1, ce qui lui
-  manque) et l'IA du Studio passera par lui (D2).
+- **Kassina.** Project-backed editing, proof records and the assistant still require the Kassina package.
 - **Les données réelles.** Design, Serveur, Publier, la Bibliothèque appliquée et le Code écrivent ou montrent
   boutique-demo ; aucun ne lit le projet ouvert ni n'écrit dans ses sources. Le Câblage par Tadpole attend l'export
   du graphe (D3).
@@ -176,14 +164,7 @@ actif> » et ouvre le panneau choisi à la place de la fiche. Deux sont branché
   hote.flet) : `open-file` passe en mode Code et y envoie `open`, `selection-changed` devient la sélection et va aux
   autres modules, `request-overlay` ouvre la fenêtre par le `request` généré. `proposal-ready` et `run-status` sont
   seulement gardés (`heard`).
-- **Le cadre des fenêtres.** Le cadre, l'en-tête, la navigation des feuilles, la palette et le voile sont dessinés par
-  lily.app avec ses styles générés (classes atomiques en `lf-base`) : `studio.moss` ne peut pas les restyler (ses
-  règles de page sont en `lf-elements`, sous toute classe, et MOSS n'a pas `!important`). Ils suivent Nuit et Neutre
-  par `data-theme` et le thème `#c3e46a`, mais gardent le rayon de 14 px, le titre de 16 px et un voile sans flou ;
-  le rayon 24, le fond à halos et le flou de 6 px demandent que lily.app accepte des styles d'app (fil Froglet).
-- **Aperçu** : le bouton de la barre du haut n'a toujours pas d'action (l'aperçu du Design est dans son canevas).
-  **Publier** ouvre sa fenêtre mais joue la chaîne sans rien construire ni envoyer. L'anneau d'avancement montre des
-  chiffres de démonstration.
+- **Preview** opens Run. **Publish** still simulates the build and delivery pipeline.
 - Les six plugins d'exemple de la fenêtre Plugins n'existent pas, et rien n'installe un plugin tiers ; les rôles
   sont déclarés mais aucune fenêtre n'en dépend encore.
 - L'hôte natif de LilyFrame n'est pas essayé : le build vérifié est le web.

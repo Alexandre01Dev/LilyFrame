@@ -13,6 +13,8 @@ project {
         // Câblage, le Code et le rapport Règles (RulesView, hyla sur le graphe pond du projet), des composants Froglet
         // (EMBED.md) ; showLanes(hidden) masque des couloirs. frog.lock accorde `fs` à hyla : sa commande le déclare,
         // le composant ne lit aucun fichier.
+        // Use the same engine as Tadpole for the local Kassina Markdown check.
+        frogengine.hyla { path = "../../tadpole-726d2eb/hyla" }
         tadpole { path = "../../tadpole-726d2eb/tadpole/app" }
     }
     app {

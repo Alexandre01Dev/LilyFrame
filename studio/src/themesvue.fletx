@@ -199,6 +199,7 @@ fun charger(contenu: String, erreur: String) {
 }
 
 export fun entrerThemes() {
+    setCharge(false);
     quandThemes(fun(contenu: String) { recevoir(contenu); });
     setNote("");
     lireProjet("design/theme.json", fun(contenu: String, erreur: String) { charger(contenu, erreur); });
@@ -683,8 +684,15 @@ fun apercu(): Node {
 
 export fun themesCanvas(): Node {
     return <main class={v.main} id="themes" data-charge={if (charge()) "oui" else "non"} data-connecte={if (lanceurConnecte()) "oui" else "non"}>
-        {barre()}
-        {bandeau()}
-        <div class={v.trois}>{gauche()}{milieu()}{apercu()}</div>
+        {if (!charge()) <div class={v.attente} id="theme-pending">
+            <b role="status">{if (lanceurConnecte()) t.text("tests.loading") else tx("noRunner")}</b>
+            {if (!lanceurConnecte()) <span class={v.mono}>node studio/tools/lily-run.mjs</span>}
+            <button type="button" class={v.go} id="theme-retry" onClick={fun(e: Event) { entrerThemes(); }}>
+                {t.text("run.retry")}
+            </button>
+        </div>}
+        {if (charge()) barre()}
+        {if (charge()) bandeau()}
+        {if (charge()) <div class={v.trois}>{gauche()}{milieu()}{apercu()}</div>}
     </main>;
 }

@@ -1667,20 +1667,86 @@ export fun text(key: String): String {
     if (key == "page.Architecture") {
         return pageArchitecture();
     }
-    if (key == "spec.waitTitle") {
-        return specWaitTitle();
+    if (key == "spec.drafts") {
+        return specDrafts();
     }
-    if (key == "spec.waitSay") {
-        return specWaitSay();
+    if (key == "spec.part") {
+        return specPart();
     }
-    if (key == "spec.rulesWaitTitle") {
-        return specRulesWaitTitle();
+    if (key == "spec.plan") {
+        return specPlan();
     }
-    if (key == "spec.rulesWaitSay") {
-        return specRulesWaitSay();
+    if (key == "spec.resources") {
+        return specResources();
     }
-    if (key == "spec.waitSide") {
-        return specWaitSide();
+    if (key == "spec.source") {
+        return specSource();
+    }
+    if (key == "spec.scope") {
+        return specScope();
+    }
+    if (key == "spec.hint") {
+        return specHint();
+    }
+    if (key == "spec.run") {
+        return specRun();
+    }
+    if (key == "spec.method") {
+        return specMethod();
+    }
+    if (key == "spec.start") {
+        return specStart();
+    }
+    if (key == "spec.pass") {
+        return specPass();
+    }
+    if (key == "spec.fail") {
+        return specFail();
+    }
+    if (key == "spec.fresh") {
+        return specFresh();
+    }
+    if (key == "spec.count") {
+        return specCount();
+    }
+    if (key == "spec.nodes") {
+        return specNodes();
+    }
+    if (key == "spec.rules") {
+        return specRules();
+    }
+    if (key == "spec.none") {
+        return specNone();
+    }
+    if (key == "spec.example") {
+        return specExample();
+    }
+    if (key == "spec.current") {
+        return specCurrent();
+    }
+    if (key == "spec.exportTask") {
+        return specExportTask();
+    }
+    if (key == "spec.orders") {
+        return specOrders();
+    }
+    if (key == "spec.workspace") {
+        return specWorkspace();
+    }
+    if (key == "spec.checkHeading") {
+        return specCheckHeading();
+    }
+    if (key == "spec.viewSource") {
+        return specViewSource();
+    }
+    if (key == "top.navigation") {
+        return topNavigation();
+    }
+    if (key == "top.demo") {
+        return topDemo();
+    }
+    if (key == "top.retryRules") {
+        return topRetryRules();
     }
     if (key == "publish.overline") {
         return publishOverline();
@@ -8177,49 +8243,256 @@ export fun pageArchitecture(): String {
     return "Architecture";
 }
 
-/// spec.waitTitle
-export fun specWaitTitle(): String {
+/// spec.drafts
+export fun specDrafts(): String {
     String current = locale();
     if (current == "en") {
-        return "Spec arrives with Kassina";
+        return "Working files";
     }
-    return "Spec arrive avec Kassina";
+    return "Fichiers de travail";
 }
 
-/// spec.waitSay
-export fun specWaitSay(): String {
+/// spec.part
+export fun specPart(): String {
     String current = locale();
     if (current == "en") {
-        return "The living specification of boutique-demo (125 elements, 60 tasks) will open here as soon as Kassina is plugged in, on the element chosen in Wiring or Design.";
+        return "Elements and criteria";
     }
-    return "La spécification vivante de boutique-demo (125 éléments, 60 tâches) s'ouvrira ici dès que Kassina sera branchée, sur l'élément choisi dans le Câblage ou le Design.";
+    return "Éléments et critères";
 }
 
-/// spec.rulesWaitTitle
-export fun specRulesWaitTitle(): String {
+/// spec.plan
+export fun specPlan(): String {
     String current = locale();
     if (current == "en") {
-        return "Rules arrive with Kassina";
+        return "Tasks and dependencies";
     }
-    return "Les règles arrivent avec Kassina";
+    return "Tâches et dépendances";
 }
 
-/// spec.rulesWaitSay
-export fun specRulesWaitSay(): String {
+/// spec.resources
+export fun specResources(): String {
     String current = locale();
     if (current == "en") {
-        return "hyla will check the specification of boutique-demo here: an element done without a passing proof, a resource nothing reads, a task without an element. The code's rules are in the Rules panel of Wiring.";
+        return "Shared resources";
     }
-    return "hyla vérifiera ici la spécification de boutique-demo : élément terminé sans preuve qui passe, ressource que rien ne lit, tâche sans élément. Les règles du code sont dans le panneau Règles du Câblage.";
+    return "Ressources partagées";
 }
 
-/// spec.waitSide
-export fun specWaitSide(): String {
+/// spec.source
+export fun specSource(): String {
     String current = locale();
     if (current == "en") {
-        return "The spec tree arrives with Kassina.";
+        return "Local specification";
     }
-    return "L'arbre de la spec arrive avec Kassina.";
+    return "Spécification locale";
+}
+
+/// spec.scope
+export fun specScope(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Text stays in this tab. Reloading discards edits.";
+    }
+    return "Le texte reste dans cet onglet. Le recharger efface les modifications.";
+}
+
+/// spec.hint
+export fun specHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Replace the examples with your Kassina Markdown. Keep the IDs at the end of each heading.";
+    }
+    return "Remplace les exemples par tes fichiers Markdown au format Kassina. Garde les identifiants en fin de titre.";
+}
+
+/// spec.run
+export fun specRun(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Check with hyla";
+    }
+    return "Vérifier avec hyla";
+}
+
+/// spec.method
+export fun specMethod(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Rules check these three texts. The project on disk and proof records are excluded.";
+    }
+    return "Les règles portent sur ces trois textes. Les preuves et le projet sur disque ne sont pas inclus.";
+}
+
+/// spec.start
+export fun specStart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Check all three files for missing tasks and broken references.";
+    }
+    return "Vérifie les trois fichiers pour repérer les tâches manquantes et les références cassées.";
+}
+
+/// spec.pass
+export fun specPass(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Gate passed";
+    }
+    return "Seuil respecté";
+}
+
+/// spec.fail
+export fun specFail(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Gate failed";
+    }
+    return "Seuil non atteint";
+}
+
+/// spec.fresh
+export fun specFresh(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Changes to check";
+    }
+    return "Modifications à vérifier";
+}
+
+/// spec.invalid
+export fun specInvalid(example: String): String {
+    String current = locale();
+    if (current == "en") {
+        return "No elements found. Add a heading with its ID, such as ## Export " + example + ".";
+    }
+    return "Aucun élément reconnu. Ajoute un titre avec son identifiant, par exemple ## Export " + example + ".";
+}
+
+/// spec.count
+export fun specCount(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Issues";
+    }
+    return "Problèmes";
+}
+
+/// spec.nodes
+export fun specNodes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Nodes";
+    }
+    return "Nœuds";
+}
+
+/// spec.rules
+export fun specRules(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Active rules";
+    }
+    return "Règles actives";
+}
+
+/// spec.none
+export fun specNone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No issues found in these texts.";
+    }
+    return "Aucun problème détecté dans ces textes.";
+}
+
+/// spec.example
+export fun specExample(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Editable example";
+    }
+    return "Exemple modifiable";
+}
+
+/// spec.current
+export fun specCurrent(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Project selection";
+    }
+    return "Sélection dans le projet";
+}
+
+/// spec.exportTask
+export fun specExportTask(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export orders";
+    }
+    return "Exporter les commandes";
+}
+
+/// spec.orders
+export fun specOrders(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Orders";
+    }
+    return "Commandes";
+}
+
+/// spec.workspace
+export fun specWorkspace(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Draft in this tab";
+    }
+    return "Brouillon de cet onglet";
+}
+
+/// spec.checkHeading
+export fun specCheckHeading(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Spec check";
+    }
+    return "Vérification de la spec";
+}
+
+/// spec.viewSource
+export fun specViewSource(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Show source";
+    }
+    return "Afficher la source";
+}
+
+/// top.navigation
+export fun topNavigation(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Navigation";
+    }
+    return "Navigation";
+}
+
+/// top.demo
+export fun topDemo(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Demo";
+    }
+    return "Démo";
+}
+
+/// top.retryRules
+export fun topRetryRules(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Retry check";
+    }
+    return "Relancer la vérification";
 }
 
 /// publish.overline

@@ -1,51 +1,161 @@
-/// L'attente de Kassina : le mode Spec tant que le paquet kassina (son module spec, embarquable comme Tadpole)
-/// n'est pas une dépendance de project.pad. Mêmes noms que le module de Kassina : ecrans.fletx l'inclut sous `ka`,
-/// et le jour venu il suffit d'écrire `include kassina.spec as ka;` et d'ajouter
-/// `kassina { path = "<dossier de Kassina>/app" }` aux dépendances de project.pad.
+/// Local spec buffers used until Kassina can own project-backed documents in Studio.
 include std.dom;
 include "kassina_attente.moss" as k;
+include "studio.moss" as st;
 include gen.strings as t;
-
-/// Ce que Kassina dit à l'hôte (open-file, selection-changed) ; en attente, rien.
-var dire: fun(String, String): Void = fun(name: String, arg: String) { };
-
-export fun onModuleMessage(tell: fun(String, String): Void) {
-    dire = tell;
-}
-
-/// Les opérations de fichiers de l'hôte (fichiers.repondre) ; en attente, gardées pour Kassina.
-export fun provide(handler: fun(String, String, fun(String, String): Void): Bool) {
-}
+include spec_check as local;
+import frogengine.hyla.embed.{Outcome};
+import frogengine.hyla.engine.rules.{Issue};
 
 store {
-    /// Le dernier élément que l'hôte a choisi (select) : Kassina l'ouvrira à son arrivée.
-    attendu: String = ""
+    selected: String = ""
+    source: String = "spec.md"
+    edited: Bool = false
+    status: String = ""
+    report: Outcome = Outcome()
 }
 
-/// Ce que l'hôte dit (theme, locale, select, open, focus).
+var drafts: Map<String, String> = {};
+var revealSource: fun(): Void = fun() { };
+var revealRules: fun(): Void = fun() { };
+
+export fun onCheck(show: fun(): Void, edit: fun(): Void) {
+    revealSource = edit;
+    revealRules = show;
+}
+
+/// Preserve the host contract while working entirely in the page.
+export fun onModuleMessage(tell: fun(String, String): Void) { }
+export fun provide(handler: fun(String, String, fun(String, String): Void): Bool) { }
+
 export fun fromHost(name: String, arg: String) {
-    if (name == "select") {
-        setAttendu(arg);
+    if (name == "select") { setSelected(arg); }
+}
+
+fun example(file: String): String {
+    if (file == "spec.md") {
+        return "# " + t.text("spec.orders") + " {#p-orders}\n\n## " + t.text("spec.exportTask") +
+            " {#e-export-button}\n\n" + t.text("spec.exportText") + "\n\n- lit: r-orders\n- critère: " +
+            t.text("spec.exportCriterion");
     }
+    if (file == "plan.md") {
+        return "## " + t.text("spec.exportTask") + " {#t-export-csv}\n\n- réalise: e-export-button";
+    }
+    return "## " + t.text("spec.orders") + " {#r-orders}";
+}
+
+fun textOf(file: String): String {
+    return drafts.get(file, example(file));
+}
+
+fun updateDraft() {
+    Element? found = document.getElementById("spec-editor");
+    if (found == null) { return; }
+    Element editor = found;
+    drafts[source()] = editor.value;
+    setEdited(true);
+    setStatus("fresh");
+}
+
+fun showFile(file: String) {
+    setSource(file);
+    revealSource();
+    setTimeout(fun() {
+        Element? found = document.getElementById("spec-editor");
+        if (found != null) {
+            Element editor = found;
+            editor.value = textOf(source());
+            editor.focus();
+        }
+    }, 0);
+}
+
+fun verify() {
+    const part = textOf("spec.md");
+    if (local.hasElements(part)) {
+        const result: Outcome = local.check(part, textOf("plan.md"), textOf("ressources.md"));
+        setReport(result);
+        setStatus(if (result.passed) "pass" else "fail");
+    } else {
+        setStatus("invalid");
+    }
+    revealRules();
+}
+
+export fun documents(): Node {
+    List<Node> items = [];
+    for (name in local.files()) {
+        String file = name;
+        String description = if (file == "spec.md") "part" else if (file == "plan.md") "plan" else "resources";
+        items.add(<button type="button" class={st.moduleItem(active: file == source())} data-document={file}
+            aria-pressed={if (file == source()) "true" else "false"} onClick={fun(e: Event) { showFile(file); }}>
+            <span class={st.moduleText}>
+                <span class={k.filename}>{file}</span>
+                <span class={k.quiet}>{t.text("spec." + description)}</span>
+            </span>
+        </button>);
+    }
+    return <div class={k.list}>
+        <h2 class={k.sectionTitle}>{t.text("spec.drafts")}</h2>
+        {items}
+        <p class={k.caption}>{t.text("spec.hint")}</p>
+        {if (selected() != "") <p class={k.caption}>{t.text("spec.current") + " · " + selected()}</p>}
+    </div>;
 }
 
 export fun KassinaSpec(): Node {
-    return <div class={k.wait} id="spec-attente">
-        <span class={k.icon} aria-hidden="true">
-            <svg class={k.svg} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
-                stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z M14 3v5h5 M9 13h6 M9 17h4"/></svg>
-        </span>
-        <h2 class={k.title}>{t.text("spec.waitTitle")}</h2>
-        <p class={k.say}>{t.text("spec.waitSay")}</p>
-        {if (attendu() != "") <span class={k.chip}>{attendu()}</span> else <span></span>}
-    </div>;
+    return <section class={k.workspace} id="spec-workspace">
+        <div class={k.row}>
+            <h1 class={k.title}>{t.text("spec.source")}</h1>
+            <button type="button" id="spec-check" class={st.btnPrimary} onClick={fun(e: Event) { verify(); }}>
+                {t.text("spec.run")}
+            </button>
+        </div>
+        <div class={k.row}>
+            <label class={k.filename} for="spec-editor">{source()}</label>
+            <span class={k.quiet}>{if (edited()) t.text("spec.workspace") else t.text("spec.example")}</span>
+        </div>
+        <textarea id="spec-editor" class={k.editor} spellcheck="false" aria-label={source()} aria-describedby="spec-scope"
+            onInput={fun(e: Event) { updateDraft(); }}>{textOf(source())}</textarea>
+        <p id="spec-scope" class={k.quiet}>{t.text("spec.scope")}</p>
+    </section>;
 }
 
-/// Le panneau « Règles » de Kassina (sa fenêtre kassina.regles : les problèmes que hyla trouve sur la spec) ; en
-/// attente, ce qu'il montrera.
+fun findings(result: Outcome): List<Node> {
+    List<Node> rows = [];
+    for (i in result.issues) {
+        String file = i.file;
+        String location = file + ":" + str(i.line);
+        rows.add(<div class={k.issue} data-rule={i.rule}>
+            <span class={k.filename} style={{"overflow-wrap": "anywhere"}}>{i.rule}</span>
+            <span style={{"overflow-wrap": "anywhere"}}>{i.message}</span>
+            <div class={k.row}>
+                <button type="button" class={st.btnQuiet} title={t.text("spec.viewSource")}
+                    onClick={fun(e: Event) { showFile(file); }}>{location}</button>
+                <b class={k.severity}>{i.severity}</b>
+            </div>
+        </div>);
+    }
+    return rows;
+}
+
 export fun KassinaRegles(): Node {
-    return <div class={k.wait} id="regles-attente">
-        <h2 class={k.title}>{t.text("spec.rulesWaitTitle")}</h2>
-        <p class={k.say}>{t.text("spec.rulesWaitSay")}</p>
-    </div>;
+    return <div id="spec-report">{renderReport(status(), report())}</div>;
+}
+
+fun renderReport(state: String, result: Outcome): Node {
+    return <section class={k.list}>
+        <h2 class={k.sectionTitle}>{t.text("spec.checkHeading")}</h2>
+        <p class={k.quiet}>{t.text("spec.method")}</p>
+        <p role="status" id="spec-status" class={k.verdict(good: state == "pass", bad: state == "fail" || state == "invalid")}>
+            {if (state == "") t.text("spec.start") else if (state == "invalid") t.specInvalid("{#e-export}") else t.text("spec." + state)}
+        </p>
+        {if (state == "pass" || state == "fail") <div class={k.list}>
+            <div class={k.row}><span>{t.text("spec.rules")}</span><b>{str(result.rules.length)}</b></div>
+            <div class={k.row}><span>{t.text("spec.nodes")}</span><b>{str(result.nodes)}</b></div>
+            <div class={k.row}><span>{t.text("spec.count")}</span><b>{str(result.issues.length)}</b></div>
+            {if (result.issues.length == 0) <span class={k.quiet}>{t.text("spec.none")}</span>}
+            {findings(result)}
+        </div>}
+    </section>;
 }

@@ -1,0 +1,28 @@
+/// Local Kassina Markdown buffer. No project I/O, network request or proof store.
+include frogengine.hyla.sources.spec as spec;
+include frogengine.hyla.embed as hyla;
+import frogengine.hyla.embed.{Outcome};
+import frogengine.hyla.engine.graph.{Graph};
+
+export fun files(): List<String> {
+    List<String> all = ["spec.md", "plan.md", "ressources.md"];
+    return all;
+}
+
+/// A plan or resource alone can have a green gate even when the spec text is malformed.
+export fun hasElements(part: String): Bool {
+    const graph = Graph();
+    spec.readText(graph, "spec.md", "spec.md", part);
+    for (node in graph.nodes) {
+        if (node.kind == "element") { return true; }
+    }
+    return false;
+}
+
+export fun check(part: String, plan: String, resources: String): Outcome {
+    const graph = Graph();
+    spec.readText(graph, "spec.md", "spec.md", part);
+    spec.readText(graph, "plan.md", "plan.md", plan);
+    spec.readText(graph, "ressources.md", "ressources.md", resources);
+    return hyla.checkSpec(graph, "");
+}

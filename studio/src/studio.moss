@@ -1,20 +1,5 @@
-// Le style propre de LilyFrame Studio : la manière de Kassina. Un rail à gauche, une barre du haut sans fond, des
-// panneaux de verre qui flottent sur un fond à halos et grille de points, des titres serif.
-//
-// Les couleurs sont des propriétés personnalisées que ecrans.fletx pose sur la racine (`palette`) pour le thème
-// « Nuit » (sombre, par défaut) ou « Neutre » (clair) : --page, --text, --muted, --surf, --elev, --solid, --hover,
-// --bd, --bd2, --hi, --acc, --on-acc, --sel-t, --lime, --ok, --warn, --err, --halo1… --dot, et ce qui s'en dérive
-// (--acc10, --acc35, --text7…). Les dégradés (le fond, l'anneau d'avancement) s'écrivent ici en MOSS. Chaque paire texte/fond atteint le contraste AA dans
-// les deux thèmes, texte sur --acc compris.
-//
-// Les cases du shell que lily.app dessine (header, sidebar, main, aside) gardent leur fond : chaque partie du Studio
-// est posée en position fixe au-dessus, et `fond` (z-index 1, au-dessus du div positionné du workspace) couvre toute
-// la fenêtre, sur les cases et sous les parties (z-index 2 et 3). Les fenêtres de lily.app restent à 100.
-
-// ---- Le fond. ----
-
-// Trois halos flous sur la couleur de la page, puis une grille de points de 22 px par-dessus. Les teintes viennent du
-// thème (--halo1…, --page), la forme d'ici ; la grille de --dot-grid (ecrans.fletx).
+// The docked workspace uses the root properties installed by palette() in ecrans.fletx.
+// Keep the canvas grid local to Design. The shell sits above lily.app and below its sheets.
 style fond {
     position: fixed
     top: 0
@@ -22,17 +7,7 @@ style fond {
     bottom: 0
     left: 0
     z-index: 1
-    background: radial-gradient(900px 620px at 78% -8%, var(halo1), transparent 62%), radial-gradient(760px 560px at 8% 108%, var(halo2), transparent 60%), radial-gradient(520px 420px at 102% 92%, var(halo3), transparent 70%), var(page)
-    ::before {
-        content: ""
-        position: absolute
-        top: 0
-        right: 0
-        bottom: 0
-        left: 0
-        // MOSS n'a pas encore background-size : la grille (taille de 22 px comprise) passe par --dot-grid.
-        background: var(dot-grid)
-    }
+    background: var(page)
 }
 
 style chrome {
@@ -47,6 +22,7 @@ style rail {
     left: 0
     bottom: 0
     width: 84px
+    overflow: auto
     z-index: 3
     display: flex
     direction: column
@@ -57,7 +33,7 @@ style rail {
     color: var(text)
     font-family: var(font-ui)
     font-size: 16px
-    letter-spacing: -0.08px
+    letter-spacing: 0px
 }
 
 style logo {
@@ -69,7 +45,7 @@ style logo {
     height: 44px
     radius: 14px
     background: var(lime)
-    shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15), 0 10px 30px -10px var(lime)
+    border: 1px solid var(bd)
     margin-bottom: 14px
 }
 
@@ -127,9 +103,9 @@ style railPill {
     radius: 14px
     background: var(acc10)
     border: 1px solid var(acc55)
-    shadow: var(halo-active)
+    shadow: none
     pointer-events: none
-    variant moving { animation: pillSlide 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    variant moving { animation: pillSlide 200ms ease-out both }
     @reduced-motion { animation: none }
 }
 
@@ -145,29 +121,11 @@ style railIconBox {
     flex: none
 }
 
-style railBadge {
-    position: absolute
-    top: 5px
-    right: 12px
-    display: flex
-    align: center
-    justify: center
-    min-width: 15px
-    height: 15px
-    radius: 5px
-    background: var(acc)
-    color: var(on-acc)
-    font-size: 9.5px
-    font-weight: 700
-    variant enter { animation: pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    @reduced-motion { animation: none }
-}
-
 style railIcon {
     width: 20px
     height: 20px
     flex: none
-    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    transition: transform 200ms ease-out
     when in railButton:hover { transform: scale(1.08) }
     variant active { color: var(acc) }
     @reduced-motion { transition: none }
@@ -194,8 +152,8 @@ style avatar {
     height: 32px
     margin-top: 6px
     radius: 11px
-    background: linear-gradient(135deg, #7fa86a, #3f6b52)
-    color: #ffffff
+    background: var(solid)
+    color: var(text)
     font-size: 12px
     font-weight: 600
 }
@@ -208,6 +166,7 @@ style bar {
     left: 84px
     right: 0
     height: 60px
+    overflow: auto
     z-index: 3
     display: flex
     align: center
@@ -217,7 +176,7 @@ style bar {
     color: var(text)
     font-family: var(font-ui)
     font-size: 16px
-    letter-spacing: -0.08px
+    letter-spacing: 0px
 }
 
 style projectPill {
@@ -247,7 +206,7 @@ style projectPill {
 
 style chevron {
     display: flex
-    transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    transition: transform 200ms ease-out
     variant open { transform: rotate(180deg) }
     @reduced-motion { transition: none }
 }
@@ -278,16 +237,14 @@ style menu {
     shadow: var(glass-shadow)
     color: var(text)
     font-family: var(font-ui)
-    animation: openIn 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: openIn 200ms ease-out both
     @reduced-motion { animation: none }
 }
 
 style menuLabel {
     margin: 6px 10px 4px
-    font-size: 10.5px
-    font-weight: 650
-    text-transform: uppercase
-    letter-spacing: 0.11em
+    font-size: 12px
+    font-weight: 600
     color: var(muted)
 }
 
@@ -345,55 +302,17 @@ style branch {
     white-space: nowrap
 }
 
-style progress {
-    display: flex
-    align: center
-    gap: 10px
-    flex: none
-    padding-left: 4px
-}
-
-style ring {
-    display: block
-    flex: none
-    width: 26px
-    height: 26px
-    radius: 50%
-    background: conic-gradient(var(acc) 0 51%, var(text12) 0)
-}
-
-style ringHole {
-    display: flex
-    align: center
-    justify: center
-    width: 26px
-    height: 26px
-    radius: 50%
-    background: var(solid)
-    font-size: 9.5px
-    font-weight: 700
-}
-
-style progressLines {
-    display: flex
-    direction: column
-    line-height: 1.25
-    white-space: nowrap
-}
-
-style progressMain {
-    font-size: 12.5px
-    font-weight: 600
-}
-
 style mutedText {
+    font-size: 13px
     color: var(muted)
 }
 
 style title {
-    position: absolute
-    left: 50%
-    transform: translateX(-50%)
+    flex: 1
+    min-width: 0
+    text-align: center
+    overflow: hidden
+    text-overflow: ellipsis
     margin: 0
     font-size: 14px
     white-space: nowrap
@@ -414,6 +333,7 @@ style search {
     flex: none
     box-sizing: border-box
     width: 250px
+    variant compact { width: 38px; padding: 0; justify: center }
     height: 38px
     margin: 0
     padding: 0 13px
@@ -463,7 +383,7 @@ style kbd {
 // bouton. Valeurs et durées reprises de Kassina, couleurs lues dans les jetons Nuit / Neutre. Sous « moins de
 // mouvement », toute animation et tout déplacement s'arrêtent ; l'état reste lisible par sa couleur.
 
-// La courbe à ressort partout : cubic-bezier(0.34, 1.56, 0.64, 1).
+// Only the button gallery demonstrates the spring easing.
 @keyframes bounce {
     0% { transform: scale(0.4) translateY(6px) }
     60% { transform: scale(1.15) translateY(-2px) }
@@ -597,7 +517,7 @@ style btn {
     line-height: inherit
     white-space: nowrap
     cursor: pointer
-    transition: background 150ms ease, shadow 150ms ease, color 150ms ease, opacity 150ms ease, transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    transition: background 150ms ease, shadow 150ms ease, color 150ms ease, opacity 150ms ease, transform 200ms ease-out
     :focus {
         outline: 2px solid var(acc)
         outline-offset: 3px
@@ -633,13 +553,13 @@ style btn {
 }
 
 style btnPrimary extends btn {
-    background: linear-gradient(180deg, var(acc), var(acc-hover))
+    background: var(acc)
     color: var(on-acc)
-    shadow: var(btn-primary-shadow)
+    shadow: none
     :hover {
         background: var(acc-hover)
         transform: translateY(-1.5px)
-        shadow: var(btn-primary-hover)
+        shadow: none
     }
     :active {
         background: var(acc-hover)
@@ -659,7 +579,7 @@ style btnPrimary extends btn {
     when state.hover {
         background: var(acc-hover)
         transform: translateY(-1.5px)
-        shadow: var(btn-primary-hover)
+        shadow: none
         @reduced-motion { transform: none }
     }
     when state.press {
@@ -857,7 +777,7 @@ style btnMark {
     font-size: 16px
     font-weight: 600
     color: var(on-success)
-    animation: pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: pop 200ms ease-out both
     @reduced-motion { animation: none }
 }
 
@@ -902,15 +822,17 @@ style glass {
     z-index: 2
     display: flex
     direction: column
-    background: var(surf)
+    background: var(solid)
     border: 1px solid var(bd)
-    radius: 18px
-    shadow: var(glass-shadow)
-    backdrop-filter: var(glass-blur)
+    radius: 12px
+    variant floating {
+        z-index: 3
+        shadow: var(shadow)
+    }
     color: var(text)
     font-family: var(font-ui)
     font-size: 14px
-    letter-spacing: -0.08px
+    letter-spacing: 0px
     overflow: auto
 }
 
@@ -933,9 +855,9 @@ style stage {
     right: 364px
     bottom: 12px
     z-index: 2
-    variant enter { animation: modeIn 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    variant enter { animation: modeIn 200ms ease-out both }
     variant alt { }
-    when enter and alt { animation: modeInAgain 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    when enter and alt { animation: modeInAgain 200ms ease-out both }
     @reduced-motion { animation: none }
     display: flex
     align: center
@@ -944,7 +866,7 @@ style stage {
     color: var(text)
     font-family: var(font-ui)
     font-size: 14px
-    letter-spacing: -0.08px
+    letter-spacing: 0px
     overflow: auto
     variant flush {
         padding: 0
@@ -983,10 +905,8 @@ style inspector extends glass {
 
 style sectionLabel {
     margin: 0 8px 6px
-    font-size: 10.5px
-    font-weight: 650
-    text-transform: uppercase
-    letter-spacing: 0.11em
+    font-size: 12px
+    font-weight: 600
     color: var(muted)
 }
 
@@ -1016,8 +936,8 @@ style moduleItem {
     font-size: 14px
     text-align: left
     cursor: pointer
-    variant enter { animation: riseIn 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    transition: background 150ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    variant enter { animation: riseIn 200ms ease-out both }
+    transition: background 150ms ease, transform 200ms ease-out
     :hover {
         background: var(hover)
         transform: translateX(2px)
@@ -1095,14 +1015,15 @@ style moduleView {
 style cabBar {
     display: flex
     align: center
-    gap: 14px
+    gap: 8px
+    wrap: wrap
     flex: none
     margin: 0 0 12px
     padding: 8px 10px
     border: 1px solid var(bd)
     radius: 18px
     background: var(surf)
-    animation: cabBarIn 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    animation: cabBarIn 200ms ease-out both
     @reduced-motion { animation: none }
 }
 
@@ -1227,10 +1148,8 @@ style cabLane {
     justify: space-between
     padding: 10px 14px
     border-left: 1px dashed var(bd2)
-    font-size: 10.5px
-    font-weight: 650
-    text-transform: uppercase
-    letter-spacing: 0.11em
+    font-size: 12px
+    font-weight: 600
     color: var(muted)
     variant first { border-left: 0 }
 }
@@ -1352,10 +1271,8 @@ style empty {
 
 style overline {
     margin: 0
-    font-size: 10.5px
-    font-weight: 650
-    text-transform: uppercase
-    letter-spacing: 0.11em
+    font-size: 12px
+    font-weight: 600
     color: var(acc)
 }
 
@@ -1368,7 +1285,7 @@ style tile {
     radius: 22px
     background: var(acc10)
     border: 1px solid var(acc35)
-    shadow: var(halo-active)
+    shadow: none
     color: var(acc)
     margin-bottom: 8px
 }
@@ -1422,10 +1339,8 @@ style group {
 
 style groupLabel {
     margin: 0
-    font-size: 10.5px
-    font-weight: 650
-    text-transform: uppercase
-    letter-spacing: 0.11em
+    font-size: 12px
+    font-weight: 600
     color: var(muted)
 }
 
@@ -1536,10 +1451,8 @@ style headCell {
     text-align: left
     padding: 8px
     border-bottom: 1px solid var(bd2)
-    font-size: 10.5px
-    font-weight: 650
-    text-transform: uppercase
-    letter-spacing: 0.11em
+    font-size: 12px
+    font-weight: 600
     color: var(muted)
 }
 
@@ -1578,7 +1491,7 @@ style choice {
     variant chosen {
         background: var(acc11)
         border: 1px solid var(acc35)
-        shadow: var(halo-active)
+        shadow: none
     }
 }
 
@@ -1690,11 +1603,6 @@ style railStripe {
     width: 22px
     height: 0
     border-top: var(stripe-size) dotted var(acc)
-}
-
-style progressSub {
-    font-size: 11.5px
-    color: var(muted)
 }
 
 style barEnd {

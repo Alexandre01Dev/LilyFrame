@@ -1,0 +1,28 @@
+import frogengine.hyla.embed.{Outcome};
+import frogengine.hyla.engine.rules.{Issue};
+import spec_check.{check, hasElements};
+
+fun testLocalSpecIncludesResourcesAndTasks() {
+    const result: Outcome = check("# Orders {#p-orders}\n## CSV {#e-orders}\n- lit: r-orders",
+                       "## Export {#t-export}\n- réalise: e-orders", "## Rows {#r-orders}");
+    if (result.nodes != 4 || result.edges != 3 || !result.passed || result.issues.length != 0) {
+        panic("Expected one connected part, element, task and resource: " + result.summary());
+    }
+}
+
+fun testLocalSpecKeepsBrokenReferenceLocation() {
+    const result: Outcome = check("## CSV {#e-orders}\n- lit: r-orders", "## Export {#t-export}\n- réalise: e-orders", "");
+    for (issue in result.issues) {
+        if (issue.rule == "kassina/unknown-ref" && issue.file == "spec.md" && issue.line == 2 && !result.passed) {
+            return;
+        }
+    }
+    panic("Expected a failed gate at spec.md:2");
+}
+
+fun testLocalSpecNeedsAnIdentifiedElement() {
+    if (hasElements("") || hasElements("# Orders {#p-orders}\n## Missing ID") ||
+        !hasElements("## Export {#e-orders}")) {
+        panic("A spec needs at least one level-two heading with an ID");
+    }
+}

@@ -1,8 +1,5 @@
-/// Les parties de LilyFrame Studio, à la manière de Kassina : le rail (logo, un bouton par mode construit depuis
-/// plugins(), les fenêtres, les réglages), la barre du haut (projet, avancement, titre, recherche, Aperçu, Publier),
-/// la navigation (les modules installés), l'espace (le panneau du mode actif ou son état vide), l'inspecteur (la
-/// sélection), et le contenu des feuilles Bibliothèque, Modules et Paramètres. Les couleurs des thèmes « Nuit » et
-/// « Neutre » sont posées ici, sur la racine, en propriétés personnalisées que studio.moss lit par var().
+/// Studio's rail, toolbar, docked panes and plugin workspace. The Night and Neutral palettes are root
+/// properties shared by the shell, its sheets and the module views.
 include std.dom;
 include std.ui;
 include "studio.moss" as st;
@@ -15,8 +12,7 @@ import icones.{trait, logo};
 import publication.{etatPublication};
 import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, hostMessageName, moduleMessage};
 include tadpole.studio as tp;
-// Kassina (le mode Spec) : son attente tant que le paquet kassina n'est pas une dépendance ; ensuite
-// `include kassina.spec as ka;` (mêmes noms : KassinaSpec, fromHost, onModuleMessage, provide).
+// Local Markdown checks use hyla directly while the project-backed Kassina module is offline.
 include kassina_attente as ka;
 import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
     setLocale, railEntries, viewModule, receive, modeOfAddress, themeOfQuery, langOfQuery, withLang, hostArg};
@@ -62,6 +58,10 @@ store {
     /// Le panneau d'un module que l'inspecteur montre (`panels` de son lily.plugin.toml, branché par
     /// `brancherPanneau`) ; "" : la fiche de la sélection.
     panneau: String = ""
+    // 0: two docked panes, 1: one docked pane, 2: one floating pane, 3: icon-only toolbar.
+    layout: Int = 0
+    navigationOpen: Bool = true
+    inspectorOpen: Bool = true
 }
 
 /// La remise de l'hôte : `send` et `broadcast` du modèle que lily génère, sur le hub de l'app (un module branché
@@ -132,6 +132,7 @@ export fun depuisModule(from: String, message: ModuleMessage): Bool {
         PluginInfo p = found;
         modele.request(p, message);
     }
+    if (hote.mode[0] != mode() && layout() >= 2) { foldPanels(); }
     setMode(hote.mode[0]);
     setSelection(hote.selection[0]);
     noteSent();
@@ -151,7 +152,7 @@ fun brancherModules() {
     brancher("lily.tests", fun(): Node { return testsCanvas(); });
     brancher("lily.themes", fun(): Node { return themesCanvas(); });
     brancher("kassina", ka.KassinaSpec);
-    // Les règles de hyla : sur le graphe pond du projet (Tadpole), sur la spec (Kassina, en attente de son paquet).
+    // The code report uses pond. The spec checker uses the local Markdown buffers.
     brancherPanneau("tadpole.regles", tp.RulesView);
     brancherPanneau("kassina.regles", ka.KassinaRegles);
     modele.listen("kassina", fun(message: HostMessage) { ka.fromHost(hostMessageName(message), hostArg(message)); });
@@ -163,6 +164,13 @@ fun brancherModules() {
         }
     });
     ka.provide(repondre);
+    ka.onCheck(fun() {
+        setPanneau("kassina.regles");
+        if (layout() > 0) { setNavigationOpen(false); }
+        setInspectorOpen(true);
+    }, fun() {
+        if (layout() >= 2) { foldPanels(); }
+    });
     for (m in ["tadpole", "lily.editor"]) {
         modele.listen(m, fun(message: HostMessage) { tp.fromHost(hostMessageName(message), hostArg(message)); });
     }
@@ -246,7 +254,42 @@ fun neutre(): List<String> {
 
 /// Ce qui se dérive des couleurs du thème, pareil dans les deux.
 fun derivees(): List<String> {
-    List<String> v = ["acc10", "color-mix(in srgb, var(--acc) 10%, transparent)",
+    List<String> v = ["lily-palette-background", "var(--solid)",
+        "lily-window-background", "var(--solid)",
+        // The shop document and its measurement guides stay stable across Studio themes.
+        "shop-frame", "#0b0d0a",
+        "shop-ink", "#15231b",
+        "shop-text", "#1d2b24",
+        "shop-selection", "#2b5d44",
+        "shop-action", "#2c6248",
+        "shop-ok", "#2f6f45",
+        "shop-muted", "#56635c",
+        "shop-warning", "#8a5d12",
+        "shop-maximize", "#8fc47e",
+        "shop-error", "#a8412f",
+        "shop-outline", "#d6ddd9",
+        "shop-divider", "#dde5df",
+        "shop-border", "#dfe5e1",
+        "shop-paid", "#e1f0e6",
+        "shop-close", "#e3887a",
+        "shop-minimize", "#e8c36b",
+        "shop-selected", "#e8f1ec",
+        "shop-chrome", "#eef2ef",
+        "shop-header", "#f3f6f4",
+        "shop-pending", "#f6ecd9",
+        "shop-mobile", "#f7f9f6",
+        "shop-detail", "#fafcfb",
+        "shop-return", "#fbece8",
+        "shop-paper", "#ffffff",
+        "guide-warning", "#f59e0b",
+        "guide-label", "#fbbf24",
+        "guide-distance", "#ff4fa3",
+        "guide-fill", "rgba(255, 79, 163, 0.08)",
+        "guide-border", "rgba(245, 158, 11, 0.6)",
+        "guide-soft", "rgba(245, 158, 11, 0.14)",
+        "guide-hover", "rgba(245, 158, 11, 0.24)",
+        "canvas-scrim", "rgba(8, 10, 8, 0.55)",
+        "acc10", "color-mix(in srgb, var(--acc) 10%, transparent)",
         "acc11", "color-mix(in srgb, var(--acc) 11%, transparent)",
         "acc35", "color-mix(in srgb, var(--acc) 35%, transparent)",
         "acc12", "color-mix(in srgb, var(--acc) 12%, transparent)",
@@ -327,7 +370,8 @@ fun noteSent() {
 /// La place d'un mode dans le rail (-1 quand aucun module ne l'apporte).
 fun rangMode(id: String): Int {
     Int i = 0;
-    for (m in modesOf(plugins())) {
+    for (m in modesOf(actifs(plugins()))) {
+        if (m.id == "executer") { continue; }
         if (m.id == id) {
             return i;
         }
@@ -353,7 +397,12 @@ fun choisir(id: String) {
     String avant = mode();
     if (chooseMode(hote, plugins(), id)) {
         setMode(id);
+        if (id == "cablage") {
+            tp.fromHost("focus", vueCab());
+        }
         if (avant != id) {
+            if (layout() >= 2) { foldPanels(); }
+            setPanneau(if (id == "kassina.spec" || id == "spec") "kassina.regles" else "");
             setEntrees(entrees() + 1);
             entrer();
             setRailDe(rangMode(avant));
@@ -459,6 +508,14 @@ fun cheminDe(hash: String): String {
 /// que nomme l'adresse, « #/design », « #/spec »…, sinon le premier), annoncés aux modules. Puis l'adresse est
 /// suivie quand elle change dans la page.
 export fun demarrer(hash: String, search: String) {
+    resizeWorkspace();
+    window.addEventListener("resize", fun(e: Event) { resizeWorkspace(); });
+    window.addEventListener("keydown", fun(e: Event) {
+        if (e.key == "Escape" && (modele.address() == "" || modele.address() == "/")) {
+            if (menuProjet()) { setMenuProjet(false); }
+            else if (layout() >= 2) { foldPanels(); }
+        }
+    });
     brancherModules();
     entrer();
     setDebug(search.contains("debug"));
@@ -637,42 +694,21 @@ fun rayureOnglet(actif: Bool): List<Node> {
     return out;
 }
 
-/// Le chiffre posé sur une entrée du rail (jeu de démonstration) : deux alertes au Serveur, une mise à jour dans les
-/// Plugins ; 0 pour rien.
-export fun pastille(id: String): Int {
-    if (id == "serveur") {
-        return 2;
-    }
-    if (id == "modules") {
-        return 1;
-    }
-    return 0;
-}
-
-fun pastilleDe(id: String): List<Node> {
-    List<Node> out = [];
-    Int n = pastille(id);
-    if (n > 0) {
-        out.add(<span class={st.railBadge(enter: anime())} aria-label={t.railBadge(n)}>{str(n)}</span>);
-    }
-    return out;
-}
-
-/// Une entrée du rail : l'icône (et sa pastille) au-dessus du libellé.
+/// Mode icons stay unbadged until modules provide live counts.
 fun teteRail(id: String, actif: Bool): Node {
-    return <span class={st.railIconBox}>{iconeRail(id, actif)}{pastilleDe(id)}</span>;
+    return <span class={st.railIconBox}>{iconeRail(id, actif)}</span>;
 }
 
 /// La pilule de l'onglet actif : une seule, qui glisse (ressort) de la place du mode quitté à celle du mode choisi,
-/// 62 px par bouton, gap compris. Le rail est redessiné à chaque changement : le glissement est une animation de
+/// 60 px par bouton, gap compris. Le rail est redessiné à chaque changement : le glissement est une animation de
 /// --pill-from à --pill-to, pas une transition.
 fun piluleRail(index: Int): List<Node> {
     List<Node> out = [];
     if (index >= 0) {
         Int de = if (railDe() >= 0) railDe() else index;
         out.add(<span class={st.railPill(moving: de != index)} aria-hidden="true"
-            style={{"--pill-from": str(de * 62) + "px", "--pill-to": str(index * 62) + "px",
-                "transform": "translateY(" + str(index * 62) + "px)"}}></span>);
+            style={{"--pill-from": str(de * 60) + "px", "--pill-to": str(index * 60) + "px",
+                "transform": "translateY(" + str(index * 60) + "px)"}}></span>);
     }
     return out;
 }
@@ -868,9 +904,47 @@ fun normal(): Map<String, String> {
     return {"line-height": "normal"};
 }
 
-/// Le trou de l'anneau d'avancement : un masque (MOSS n'a pas encore mask), comme la maquette.
-fun anneau(): Map<String, String> {
-    return {"-webkit-mask": "radial-gradient(circle 9px, transparent 98%, #000)", "mask": "radial-gradient(circle 9px, transparent 98%, #000)"};
+fun foldPanels() {
+    setNavigationOpen(false);
+    setInspectorOpen(false);
+}
+
+fun resizeWorkspace() {
+    Int width = window.innerWidth;
+    Int next = if (width < 720) 3 else if (width < 1080) 2 else if (width < 1360) 1 else 0;
+    if (layout() != next) {
+        setLayout(next);
+        setNavigationOpen(next == 0);
+        setInspectorOpen(next < 2);
+    }
+}
+
+fun pairedPanels(): Bool {
+    String current = modeActif();
+    return current != "serveur" && current != "executer" && current != "tests" && current != "themes";
+}
+
+fun togglePanel(left: Bool) {
+    if (left) {
+        if (layout() > 0) { setInspectorOpen(false); }
+        setNavigationOpen(!navigationOpen());
+    } else {
+        if (layout() > 0) { setNavigationOpen(false); }
+        setInspectorOpen(!inspectorOpen());
+    }
+}
+
+fun panelButton(left: Bool): Node {
+    String label = if (left) t.text("top.navigation") else t.inspectorTitle();
+    Bool visible = if (left) aGauche() else aDroite();
+    return <button type="button" class={st.btnQuiet} title={label} aria-label={label}
+        aria-controls={if (left) "side" else "inspector"} aria-pressed={if (visible) "true" else "false"}
+        id={if (left) "toggle-side" else "toggle-inspector"} onClick={fun(e: Event) { togglePanel(left); }}>
+        <svg class={st.iconB} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <path d={if (left) "M9 4v16" else "M15 4v16"}/>
+        </svg>
+    </button>;
 }
 
 export fun Entete(): Node {
@@ -886,34 +960,30 @@ export fun Entete(): Node {
                 aria-haspopup="menu" aria-expanded={if (menuProjet()) "true" else "false"}
                 onClick={fun(e: Event) { setMenuProjet(!menuProjet()); }}>
                 {iconeS("projet")}
-                <span class={st.projectName}>{projet()}</span>
-                <span class={st.branch}>{iconeS("branche")}{branche()}</span>
+                {if (layout() < 3) <span class={st.projectName}>{projet()}</span>}
+                {if (layout() < 2) <span class={st.branch}>{iconeS("branche")}{branche()}</span>}
                 <span class={st.chevron(open: menuProjet())}>{iconeS("chevron")}</span>
             </button>
             {menuProjetOuvert()}
-            <div class={st.progress} aria-label={t.topProgress()}>
-                <span class={st.ring} aria-hidden="true" style={anneau()}></span>
-                <span class={st.progressLines}>
-                    <b class={st.progressMain}>{t.topElements(64)}</b>
-                    <span class={st.progressSub}>{t.topTasks(21)}</span>
-                </span>
-            </div>
-            {titre()}
+            {if (layout() < 3) <span class={st.mutedText}>{t.text("top.demo")}</span>}
+            {if (pairedPanels()) panelButton(true)}
+            {if (pairedPanels()) panelButton(false)}
+            {if (layout() < 3) titre()}
             <div class={st.barEnd}>
-            <button class={st.search} id="open-palette" aria-label={t.headerPalette()}
+            <button class={st.search(compact: layout() > 0)} id="open-palette" title={t.headerPalette()} aria-label={t.headerPalette()}
                 onClick={fun(e: Event) { open(Commandes()); }}>
                 {iconeS("loupe")}
-                <span class={st.searchText}>{t.topSearch()}</span>
-                <span class={st.searchKbd}>Ctrl K</span>
+                {if (layout() == 0) <span class={st.searchText}>{t.topSearch()}</span>}
+                {if (layout() == 0) <span class={st.searchKbd}>Ctrl K</span>}
             </button>
-            <button type="button" class={st.btnGlass} id="preview" title={t.text("top.previewTip")}
-                onClick={fun(e: Event) { apercuExecuter(); choisir("executer"); }}>{iconeB("apercu")}{t.topPreview()}</button>
-            <button type="button" class={st.btnPrimary(state: etatPlein(etatPublication()), act: BtnPrimaryAct.launch)} id="publish"
+            <button type="button" class={st.btnGlass} id="preview" aria-label={t.topPreview()} title={t.text("top.previewTip")}
+                onClick={fun(e: Event) { apercuExecuter(); choisir("executer"); }}>{iconeB("apercu")}{if (layout() < 3) <span>{t.topPreview()}</span>}</button>
+            <button type="button" class={st.btnPrimary(state: etatPlein(etatPublication()), act: BtnPrimaryAct.launch)} id="publish" aria-label={t.topPublish()} title={t.topPublish()}
                 aria-busy={if (etatPublication() == "loading") "true" else "false"}
                 onClick={fun(e: Event) { open(Publier()); }}>
                 <span class={st.btnLabel}>
                     {iconeB("publier")}
-                    {t.topPublish()}
+                    {if (layout() < 3) <span>{t.topPublish()}</span>}
                     {marques(etatPublication(), true)}
                 </span>
                 {eclat()}
@@ -973,19 +1043,18 @@ fun ouvrirFichier(chemin: String) {
 /// Les modes simples n'ouvrent leurs colonnes qu'à la demande : le Serveur n'a pas de colonne de gauche, et sa colonne
 /// de droite n'apparaît que quand un connecteur est choisi.
 fun aGauche(): Bool {
-    String m = modeActif();
-    return m != "serveur" && m != "executer" && m != "tests" && m != "themes";
+    return pairedPanels() && navigationOpen();
 }
 
 fun aDroite(): Bool {
     if (modeActif() == "serveur") {
         return tiroirServeur();
     }
-    return modeActif() != "executer" && modeActif() != "tests" && modeActif() != "themes";
+    return pairedPanels() && inspectorOpen();
 }
 
 export fun Navigation(): Node {
-    return <div class={st.side(gone: !aGauche())} id="side" style={normal()}>{cote()}</div>;
+    return <div class={st.side(gone: !aGauche(), floating: layout() >= 2)} id="side" style={normal()}>{cote()}</div>;
 }
 
 /// Ce que le panneau de gauche range pour le mode montré (lu dans l'expression : il suit le mode).
@@ -1004,7 +1073,7 @@ fun cote(): Node {
         return coteDesign(fun() { choisir("cablage"); });
     }
     if (m == "spec" || m == "kassina.spec") {
-        return <p class={st.sideCount}>{t.text("spec.waitSide")}</p>;
+        return ka.documents();
     }
     Map<String, String> colonne = {"flex-direction": "column", "gap": "4px"};
     return <div style={colonne}>
@@ -1046,7 +1115,7 @@ fun contenu(): Node {
     String branche = viewModule(plugins(), branches(), current);
     for (v in vues) {
         if (v.module == branche) {
-            if (current == "cablage" && vuesCablagePretes()) {
+            if (current == "cablage") {
                 return <section class={st.moduleView} id="module-view" data-mode={current} data-module={module} data-vue={vueCab()}>
                     {barreCablage()}
                     <div class={st.cabVue}>{v.dessiner()}</div>
@@ -1087,12 +1156,7 @@ fun boutonVue(vue: String): Node {
         onClick={fun(e: Event) { voirCablage(vue); }}>{t.text("cab.view." + vue)}</button>;
 }
 
-/// Séquence et Schéma viennent de Tadpole c0e3319 (SequenceView, SchemaView) ; le Studio est encore lié à 1012c87, qui
-/// ne les connaît pas (la page se fige). La barre reste éteinte jusqu'au passage à c0e3319 (t-v4-cablage).
-fun vuesCablagePretes(): Bool {
-    return false;
-}
-
+/// The pinned Tadpole now supports all three views.
 fun barreCablage(): Node {
     return <div class={st.cabBar}>
         <div class={sv.seg} role="group" aria-label={t.text("cab.view")}>
@@ -1103,9 +1167,9 @@ fun barreCablage(): Node {
 }
 
 export fun Espace(): Node {
-    String m = modeActif();
-    return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1, flush: m == "design" || m == "serveur" || m == "executer" || m == "tests" || m == "themes",
-        wide: !aGauche(), full: !aDroite(), drawer: m == "serveur" && aDroite())} style={normal()}>{contenu()}</div>;
+    return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1, flush: modeActif() == "design" || !pairedPanels(),
+        wide: !aGauche() || layout() >= 2, full: !aDroite() || layout() >= 2,
+        drawer: modeActif() == "serveur" && aDroite() && layout() < 2)} style={normal()}>{contenu()}</div>;
 }
 
 // ---- L'inspecteur : la sélection de l'hôte. ----
@@ -1123,7 +1187,7 @@ fun choixDemo(): List<Node> {
 }
 
 export fun Inspecteur(): Node {
-    return <div class={st.inspector(flush: modeActif() == "design", gone: !aDroite(), drawer: modeActif() == "serveur")}
+    return <div id="inspector" class={st.inspector(floating: layout() >= 2, flush: modeActif() == "design", gone: !aDroite(), drawer: modeActif() == "serveur")}
         style={normal()}>{inspecteurDuMode()}</div>;
 }
 
@@ -1153,7 +1217,7 @@ fun rangeePanneaux(liste: List<Panneau>, ouvert: String): Node {
         String panel = b.panel;
         Bool la = ouvert == panel;
         boutons.add(<button type="button" class={sv.segBtn(sel: la)} id={"panneau-" + panel} data-panel={panel}
-            aria-pressed={if (la) "true" else "false"} onClick={fun(e: Event) { setPanneau(if (panneau() == panel) "" else panel); }}>
+            aria-pressed={if (la) "true" else "false"} onClick={fun(e: Event) { setPanneau(panel); }}>
             {t.text("panel." + panel)}
         </button>);
     }
@@ -1183,6 +1247,8 @@ fun inspecteurDuMode(): Node {
                 return <div style={colonne}>
                     {rangeePanneaux(liste, ouvert)}
                     <div id="panneau" data-panel={ouvert}>{b.dessiner()}</div>
+                    {if (ouvert == "tadpole.regles") <button type="button" class={st.btnQuiet} id="retry-code-rules"
+                        onClick={fun(e: Event) { tp.reloadRules(); }}>{t.text("top.retryRules")}</button>}
                 </div>;
             }
         }
@@ -1215,11 +1281,10 @@ fun Debug(): Node {
     </div>;
 }
 
-// ---- Les fenêtres : un sur-titre en accent (la fenêtre) et un titre serif (la section). ----
+// The surrounding sheet already names the window.
 
 fun tete(fenetre: String, section: String): Node {
     return <div class={st.winHead}>
-        <p class={st.overline}>{t.text(fenetre)}</p>
         <h2 class={st.winTitle}>{t.text(fenetre + "." + section)}</h2>
         <span class={st.stripe(title: true)} aria-hidden="true"></span>
     </div>;

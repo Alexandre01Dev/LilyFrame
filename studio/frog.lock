@@ -1,6 +1,7 @@
 {
   "formatVersion": 2,
   "requires": {
+    "frogengine.hyla": "path:../../tadpole-726d2eb/hyla",
     "lily.app": "path:../packages/lily.app",
     "tadpole": "path:../../tadpole-726d2eb/tadpole/app"
   },
