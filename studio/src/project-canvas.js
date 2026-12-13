@@ -2,6 +2,13 @@
     const {origin,fields}=JSON.parse(document.getElementById("project-schema").textContent);
     let inspect=false, selected, lastScene, preview;
     const all = f => f?.selector ? [...document.querySelectorAll(f.selector)] : [];
+    const blocks = fields.filter(f=>f.type==="blocks");
+    const componentAt = el => {
+        const node = el.closest("[data-lily-block]");
+        const slot = node?.closest("[data-lily-slot]")?.dataset.lilySlot;
+        const field = blocks.find(f=>f.slots.some(s=>s.id===slot));
+        return field && {node,field};
+    };
     const groups = fields.filter(f=>f.type==="order");
     let grip, hovered, drag, drop, locale;
     function panels(group) {
@@ -114,7 +121,7 @@
         const entry=groups.flatMap(panels).find(({el})=>el.contains(e.target));
         showGrip(entry);
         const field=fieldAt(e.target);
-        outline(field?.property==="text" ? all(field)[0] : entry?.el || all(field)[0]);
+        outline(componentAt(e.target)?.node || (field?.property==="text" ? all(field)[0] : entry?.el || all(field)[0]));
     });
     document.addEventListener("click",e=>{
         if (!inspect) return;
@@ -122,7 +129,9 @@
         e.stopImmediatePropagation();
         if (grip?.contains(e.target)) return;
         const field=fieldAt(e.target);
-        if (field) parent.postMessage({type:"lily:select",id:field.id},origin);
+        const component=componentAt(e.target);
+        if (component) parent.postMessage({type:"lily:select",id:component.field.id,block:component.node.dataset.lilyBlock},origin);
+        else if (field) parent.postMessage({type:"lily:select",id:field.id},origin);
     },true);
     window.addEventListener("message",e=>{
         if (e.source!==parent || e.origin!==origin) return;
@@ -134,6 +143,15 @@
         }
         if (type==="lily:focus" && inspect) {
             const field=fields.find(f=>f.id===id);
+            if (field?.type==="blocks") {
+                requestAnimationFrame(()=>{
+                    if (!inspect) return;
+                    const el=[...document.querySelectorAll("[data-lily-block]")].find(node=>node.dataset.lilyBlock===e.data.block);
+                    outline(el);
+                    el?.scrollIntoView({block:"nearest"});
+                });
+                return;
+            }
             const el=field?.type==="order" ? panels(field).find(p=>p.item.id===e.data.panel)?.el : all(field)[0];
             outline(el);
             if (el && field.type==="order" && el.parentElement.firstElementChild === el) {
@@ -144,6 +162,14 @@
         for (const field of fields) {
             const value=values[field.id];
             if (value===undefined) continue;
+            if (field.type==="blocks") {
+                const name="data-lily-"+field.id;
+                if (document.documentElement.getAttribute(name)!==value) {
+                    document.documentElement.setAttribute(name,value);
+                    window.dispatchEvent(new Event("lily-components"));
+                }
+                continue;
+            }
             if (field.type==="order") {
                 reorder(field,value);
                 if (hovered) positionGrip();

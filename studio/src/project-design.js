@@ -3,6 +3,11 @@
     "use strict";
     const endpoint = "/__project/design";
     const icons = {
+        add: "M12 5v14M5 12h14",
+        note: "M4 3h16v12l-6 6H4zM14 21v-6h6M8 8h8M8 12h4",
+        blocks: "M3 3h8v8H3zM15 3h6v8h-6zM3 15h8v6H3zM15 15h6v6h-6z",
+        copy: "M8 8h12v13H8zM15 5V3H3v13h2",
+        trash: "M4 6h16M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7M14 10v7",
         order: "M4 5h16M4 12h16M4 19h16",
         up: "M6 15l6-6 6 6",
         grip: "M9 5h.2M15 5h.2M9 12h.2M15 12h.2M9 19h.2M15 19h.2",
@@ -67,8 +72,15 @@
         return button;
     }
     function pressed(button, on) { button.setAttribute("aria-pressed", String(on)); }
+    const validBlockText = text => typeof text==="string" && text.trim().length && text.length<=240 && !/[\x00-\x1f$]/.test(text);
     function valid(field, value) {
         switch (field.type) {
+            case "blocks": {
+                try {
+                    const list=JSON.parse(value);
+                    return Array.isArray(list) && list.length <= 48 && list.every(row=>validBlockText(row.text));
+                } catch { return false; }
+            }
             case "order": {
                 if (typeof value !== "string" || !Array.isArray(field.items)) return false;
                 const keys = value.split(",");
@@ -174,6 +186,7 @@
                 if (rebuild) mounted.render();
                 else update();
                 if (rebuild && reveal && reveal.file === s.data.file && reveal.revision === s.data.revision) {
+                    if (reveal.block) s.block = reveal.block;
                     mounted.choose(reveal.id, true);
                 }
             }
@@ -182,6 +195,10 @@
 
     function createEditor(root, host) {
         const s = session(host);
+        if (!s.initialViewport && root.clientWidth > 0) {
+            if (root.clientWidth < 480) s.device = "phone";
+            s.initialViewport = true;
+        }
         const lifetime = new AbortController();
         const signal = lifetime.signal;
         const narrow = () => root.clientWidth < 990;
@@ -198,10 +215,10 @@
             if (ui?.frame && origin) ui.frame.contentWindow?.postMessage(payload, origin);
         }
         function preview() {
-            const values = s.data.fields.map(f => [f.id, valid(f, s.values.get(f.id)) ? s.values.get(f.id) : f.value]);
+            const values = s.data.fields.map(f => [f.id, f.type==="blocks" || valid(f, s.values.get(f.id)) ? s.values.get(f.id) : f.value]);
             message({ type: "lily:design", values: Object.fromEntries(values) });
             message({ type: "lily:inspect", enabled: s.inspect, locale: french() ? "fr" : "en" });
-            if (s.inspect && s.selected) message({ type: "lily:focus", id: s.selected, panel:s.panel });
+            if (s.inspect && s.selected) message({ type: "lily:focus", id: s.selected, panel:s.panel, block:s.block });
         }
         function resize() {
             if (!ui?.frame) return;
@@ -247,7 +264,7 @@
                 input?.focus({ preventScroll: true });
                 input?.scrollIntoView({ block: "nearest" });
             }
-            if (s.inspect) message({ type: "lily:focus", id, panel:s.panel });
+            if (s.inspect) message({ type: "lily:focus", id, panel:s.panel, block:s.block });
         }
         function edit(field, value, merge) {
             const id = field.id, previous = s.values.get(id);
@@ -343,6 +360,254 @@
             }
             fields.get(f.id)?.focusPanel(id);
             if (s.inspect) message({type:"lily:focus", id:f.id, panel:id});
+        }
+        function blockControl(f) {
+            const wrapper = node("div", "blocks");
+            wrapper.dataset.field = f.id;
+            const palette = node("div", "palette");
+            const areas = node("div", "areas");
+            const details = node("div", "block-details");
+            const hint = node("p", "block-hint", t("Cliquez pour ajouter ou glissez vers une zone.", "Click to add or drag into a section."));
+            const note = node("p", "block-hint");
+            note.setAttribute("role","status");
+            const reset = action(t("Rétablir les composants enregistrés","Restore saved components"),"undo",()=>{
+                commit(JSON.parse(f.value), null);
+            });
+            const header = node("div", "block-head");
+            header.append(node("strong","",t("Insérer","Insert")),reset);
+            wrapper.append(header,palette,hint,areas,details,note);
+            const items = () => JSON.parse(s.values.get(f.id));
+            const kind = id => f.kinds.find(k=>k.id===id);
+            const current = () => items().find(row=>row.id===s.block);
+            const activeSlot = () => current()?.slot || f.slots[0].id;
+            // Keep names readable in Ribbit. A deleted ID may still be in the undo stack.
+            s.issuedBlocks ??= new Set();
+            for (const row of items()) s.issuedBlocks.add(row.id);
+            function fresh(key) {
+                let serial = 1;
+                while (s.issuedBlocks.has(key + serial)) serial++;
+                const id = key + serial;
+                s.issuedBlocks.add(id);
+                return id;
+            }
+            const glyph = key => ({title:"text",text:"order",metric:"number",shortcut:"open",note:"note"})[key] || "blocks";
+            let shown, moving, overlay;
+            function commit(list, id, type = false) {
+                if (s.busy || list.length>48) return;
+                s.block = id;
+                edit(f, JSON.stringify(list), type);
+                if (!type) {
+                    const el = details.querySelector("input");
+                    if (el) { el.focus({preventScroll:true}); el.select(); }
+                    else palette.querySelector("button")?.focus();
+                }
+            }
+            function insert(key, slot, before) {
+                const list = items(), template = kind(key);
+                const dest = template.targeted ? f.targets[0] : null;
+                const entry = {id:fresh(key),kind:key,slot,text:fieldLabel(dest || template),target:dest?.id || ""};
+                const index = list.findIndex(item=>item.id===before);
+                list.splice(index<0 ? list.length : index,0,entry);
+                commit(list,entry.id);
+            }
+            function move(id, slot, before) {
+                if (before===id) return;
+                const list = items(), index = list.findIndex(row=>row.id===id);
+                if (index<0 || !f.slots.some(zone=>zone.id===slot)) return;
+                const [row] = list.splice(index,1);
+                row.slot = slot;
+                const at = list.findIndex(other=>other.id===before && other.slot===slot);
+                list.splice(at<0 ? list.length : at,0,row);
+                commit(list,id);
+            }
+            function shift(id,dir) {
+                const list = items(), row = list.find(x=>x.id===id);
+                const peers = list.filter(x=>x.slot===row.slot);
+                const index = peers.indexOf(row);
+                if (!peers[index+dir]) return;
+                move(id,row.slot,peers[index+(dir<0?-1:2)]?.id);
+                areas.querySelector('[data-block="'+id+'"]')?.focus();
+            }
+            function cleanup() {
+                moving = null;
+                overlay?.remove();
+                overlay = null;
+                for (const el of wrapper.querySelectorAll("[data-drop]")) delete el.dataset.drop;
+            }
+            function dropAt(slot,before) {
+                if (!moving || s.busy) return;
+                const transfer = moving;
+                cleanup();
+                if (transfer.id) move(transfer.id,slot,before);
+                else insert(transfer.kind,slot,before);
+            }
+            function showDestinations() {
+                if (!ui.shade.hidden) return;
+                overlay=node("div","destinations");
+                for (const slot of f.slots) {
+                    const zone=node("div","destination");
+                    const title=node("span","drop-label",fieldLabel(slot));
+                    title.prepend(icon("add"));
+                    zone.append(title);
+                    zone.dataset.destination=slot.id;
+                    zone.ondragover=e=>{
+                        if (!moving) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect=moving.id?"move":"copy";
+                        zone.dataset.over="true";
+                    };
+                    zone.ondragleave=()=>delete zone.dataset.over;
+                    zone.ondrop=e=>{
+                        e.preventDefault();
+                        dropAt(slot.id);
+                    };
+                    overlay.append(zone);
+                }
+                ui.paper.append(overlay);
+            }
+            function dragSource(el, data) {
+                el.draggable = true;
+                el.ondragstart = e => {
+                    moving = data;
+                    showDestinations();
+                    e.dataTransfer.setData("text/plain",data.id || data.kind);
+                    e.dataTransfer.effectAllowed = data.id ? "move" : "copy";
+                };
+                el.ondragend = cleanup;
+            }
+            for (const template of f.kinds) {
+                const add = action(fieldLabel(template),glyph(template.id),()=>insert(template.id,activeSlot()),true);
+                add.dataset.insert = template.id;
+                dragSource(add, {kind:template.id});
+                palette.append(add);
+            }
+            function buildAreas(list) {
+                areas.replaceChildren();
+                for (const slot of f.slots) {
+                    const section = node("section","slot");
+                    section.dataset.slot = slot.id;
+                    section.append(node("h3","",fieldLabel(slot)));
+                    const siblings = list.filter(item=>item.slot===slot.id);
+                    if (!siblings.length) section.append(node("p","empty",t("Déposer ici","Drop here")));
+                    for (const row of siblings) {
+                        const el = action(row.text || fieldLabel(kind(row.kind)), glyph(row.kind), ()=>{
+                            s.block = row.id;
+                            choose(f.id, true);
+                        },true);
+                        el.dataset.block = row.id;
+                        el.setAttribute("aria-current",String(row.id===s.block));
+                        el.setAttribute("aria-keyshortcuts","Control+ArrowUp Control+ArrowDown Meta+ArrowUp Meta+ArrowDown");
+                        el.onkeydown = e=>{
+                            if ((e.ctrlKey || e.metaKey) && ["ArrowUp","ArrowDown"].includes(e.key)) {
+                                e.preventDefault();
+                                shift(row.id,e.key==="ArrowUp"?-1:1);
+                            }
+                        };
+                        dragSource(el, {id:row.id});
+                        section.append(el);
+                    }
+                    section.ondragover = e=>{
+                        if (!moving || s.busy) return;
+                        e.preventDefault();
+                        for (const el of wrapper.querySelectorAll("[data-drop]")) delete el.dataset.drop;
+                        const before = e.target.closest("[data-block]");
+                        (before || section).dataset.drop = before ? "before" : "end";
+                    };
+                    section.ondrop = e=>{
+                        if (!moving || s.busy) return;
+                        e.preventDefault();
+                        const before = e.target.closest("[data-block]")?.dataset.block;
+                        dropAt(slot.id,before);
+                    };
+                    areas.append(section);
+                }
+            }
+            function buildDetails(row) {
+                details.replaceChildren();
+                if (!row) return;
+                const updateRow = (patch,typing=false)=>commit(items().map(item=>item.id===row.id?{...item,...patch}:item),row.id,typing);
+                const caption = node("label","label",fieldLabel(kind(row.kind)));
+                const input = node("input","value");
+                input.id = caption.htmlFor = "pd-block-"+f.id;
+                input.maxLength = 240;
+                input.value = row.text;
+                input.oninput = ()=>updateRow({text:input.value},true);
+                input.onblur = ()=>{editGroup=null;};
+                details.append(caption,input);
+                function select(title,options,value,change) {
+                    const control = label(node("select","value"),title);
+                    for (const opt of options) control.add(new Option(fieldLabel(opt),opt.id));
+                    control.value = value;
+                    control.onchange = ()=>change(control.value);
+                    const pair = node("label","block-choice");
+                    pair.append(node("span","",title),control);
+                    details.append(pair);
+                }
+                select(t("Type","Type"),f.kinds,row.kind,key=>{
+                    const target=kind(key).targeted ? row.target || f.targets[0].id : "";
+                    updateRow({kind:key,target});
+                });
+                if (kind(row.kind).targeted) {
+                    select(t("Source","Source"),f.targets,row.target,target=>{
+                        const original = fieldLabel(f.targets.find(x=>x.id===row.target));
+                        const text = current().text;
+                        updateRow({target,text:text===original?fieldLabel(f.targets.find(x=>x.id===target)):text});
+                    });
+                }
+                select(t("Zone","Section"),f.slots,row.slot,slot=>move(row.id,slot));
+                const tools = node("div","block-tools");
+                for (const [dir,name,glyph] of [[-1,t("Monter","Move up"),"up"],[1,t("Descendre","Move down"),"down"]]) {
+                    const arrow=action(name,glyph,()=>shift(row.id,dir));
+                    arrow.dataset.step=dir;
+                    tools.append(arrow);
+                }
+                const copy=action(t("Dupliquer","Duplicate"),"copy",()=>{
+                    const list=items(), at=list.findIndex(item=>item.id===row.id);
+                    const clone={...list[at],id:fresh(row.kind)};
+                    list.splice(at+1,0,clone);
+                    commit(list,clone.id);
+                });
+                copy.dataset.duplicate="";
+                tools.append(copy,action(t("Retirer","Remove"),"trash",()=>{
+                    const list=items().filter(item=>item.id!==row.id);
+                    commit(list,list.at(-1)?.id);
+                }));
+                details.append(tools);
+            }
+            function sync(force=false) {
+                const list = items();
+                if (!list.some(row=>row.id===s.block)) s.block=list[0]?.id;
+                const row = list.find(x=>x.id===s.block);
+                const structure = JSON.stringify([s.block,list.map(x=>[x.id,x.kind,x.slot,x.target])]);
+                if (shown!==structure) {
+                    shown=structure;
+                    buildAreas(list);
+                    buildDetails(row);
+                }
+                for (const control of wrapper.querySelectorAll("button,input,select")) {
+                    control.disabled = Boolean(s.busy || (list.length>=48 && (control.dataset.insert || control.hasAttribute("data-duplicate"))));
+                }
+                reset.hidden = s.values.get(f.id)===f.value;
+                const invalid = list.find(x=>!validBlockText(x.text));
+                note.textContent = invalid ? t("Saisissez un texte sans $ ni saut de ligne.","Enter text without $ or line breaks.") :
+                    list.length>=48 ? t("Limite de 48 composants.","Limit of 48 components.") : "";
+                note.hidden=!note.textContent;
+                if (!row) return;
+                for (const block of list) {
+                    const el = areas.querySelector('[data-block="'+block.id+'"] .pd-caption');
+                    const name = block.text || fieldLabel(kind(block.kind));
+                    if (el.textContent!==name) {el.textContent=name;label(el.parentElement,name);}
+                }
+                const input=details.querySelector("input");
+                if (force || input!==document.activeElement) input.value=row.text;
+                input.setAttribute("aria-invalid",String(!validBlockText(row.text)));
+                const peers=list.filter(x=>x.slot===row.slot);
+                for (const button of details.querySelectorAll("[data-step]")) {
+                    button.disabled = Boolean(s.busy || !peers[peers.indexOf(row)+Number(button.dataset.step)]);
+                }
+            }
+            fields.set(f.id,{get input(){return details.querySelector("input") || palette.querySelector("button");},sync});
+            return wrapper;
         }
         function panelControl(f) {
             const wrapper = node("div", "field");
@@ -448,6 +713,7 @@
             return wrapper;
         }
         function control(f, index) {
+            if (f.type === "blocks") return blockControl(f);
             if (f.type === "order") return panelControl(f);
             const wrapper = node("div", "field");
             wrapper.dataset.field = f.id;
@@ -556,7 +822,13 @@
             ui.status.classList.toggle("pd-dirty", count > 0);
             ui.status.classList.toggle("pd-invalid", Boolean(invalid));
             ui.status.disabled = !invalid;
-            ui.status.onclick = () => invalid && choose(invalid.id, true);
+            ui.status.onclick = () => {
+                if (!invalid) return;
+                if (invalid.type === "blocks") {
+                    s.block = JSON.parse(s.values.get(invalid.id)).find(row=>!validBlockText(row.text))?.id;
+                }
+                choose(invalid.id, true);
+            };
             ui.save.disabled = Boolean(!count || s.busy || invalid || s.conflict);
             ui.undo.disabled = Boolean(!s.undo.length || s.busy);
             ui.redo.disabled = Boolean(!s.redo.length || s.busy);
@@ -654,6 +926,17 @@
             const name = node("strong", "name", data.name);
             name.title = data.name;
             start.append(ui.showLayers, name, ui.undo, ui.redo);
+            const blocks = data.fields.find(f=>f.type==="blocks");
+            if (blocks) {
+                const insert=action(t("Ajouter un composant","Add component"),"add",()=>{
+                    choose(blocks.id,false);
+                    const first = ui.form.querySelector("[data-insert]");
+                    first?.focus();
+                    first?.scrollIntoView({block:"nearest"});
+                });
+                insert.classList.add("pd-insert");
+                start.append(insert);
+            }
             ui.inspect = action(t("Sélectionner dans l’aperçu", "Select in preview"), "inspect", () => {
                 s.inspect = !s.inspect;
                 update();
@@ -680,7 +963,11 @@
             zoom.onchange = () => { s.zoom = zoom.value; resize(); };
             middle.append(zoom);
             ui.reload = action(refreshLabel(), "reload", load);
-            ui.code = action("Code", "code", () => host.code(data.file,selected()?.line), true);
+            ui.code = action("Code", "code", () => {
+                const field = selected();
+                const row = field?.lines?.find(item=>item.id===s.block);
+                host.code(data.file,row?.line || field?.line);
+            }, true);
             ui.code.title = t("Ouvrir dans Code", "Open in Code") + " · " + data.file;
             ui.save = action(t("Enregistrer et reconstruire", "Save and rebuild"), "save", save, true);
             ui.save.classList.add("pd-save");
@@ -760,7 +1047,10 @@
                 const {id, panel, target} = event.data;
                 movePanel(s.data.fields.find(f => f.id === id), panel, target);
             }
-            if (event.data?.type === "lily:select") choose(event.data.id, true);
+            if (event.data?.type === "lily:select") {
+                if (event.data.block) s.block = event.data.block;
+                choose(event.data.id, true);
+            }
         }, { signal });
         document.addEventListener("keydown", event => {
             if (!ui?.frame || event.defaultPrevented || event.isComposing || event.altKey ||

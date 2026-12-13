@@ -120,6 +120,13 @@ text and JetBrains Mono for editable Markdown, identifiers and locations. Use se
 
 ## Layout
 
+For component creation, group children by their destination like the
+[Webflow Navigator](https://help.webflow.com/hc/en-us/articles/33961320786451-Navigator).
+Provide a choice of data source for bound components as in [Budibase](https://docs.budibase.com/docs/blocks)
+and keyboard alternatives to dragging as in [WordPress](https://wordpress.org/documentation/article/moving-blocks/).
+Keep the selected item visible after a move. Empty regions must accept a drop without
+leaving blank space in the published application.
+
 Keep section movement on a dedicated handle. Use the [WordPress block editor](https://wordpress.org/documentation/article/moving-blocks/)
 as a reference for visible up and down alternatives and [Penpot's layer shortcuts](https://help.penpot.app/user-guide/first-steps/shortcuts/)
 for Ctrl+Up and Ctrl+Down. Keep controls in the property inspector and reveal the handle

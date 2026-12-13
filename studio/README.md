@@ -2,6 +2,60 @@
 
 ## Open a local LilyFrame application
 
+### Insert components from a local project
+
+Use **Add component** in Design to open the inspector. Click a component type to
+insert it into the selected section. Drag the type onto a canvas destination or a
+section in the inspector to choose the location. Select the inserted element to
+edit its label, type, section and optional data source. Use the up and down buttons
+or Ctrl+Up and Ctrl+Down on its row. Duplicate and remove act on the selected item.
+Undo and redo work until a rebuild. A save compiles the change before writing it.
+
+A project supplies a component catalogue in design/project.json. This minimal
+field offers a heading and a shortcut. Labels can also provide labelFr and groupFr.
+
+```json
+{
+    "id": "headerItems", "type": "blocks", "label": "Components", "group": "Content",
+    "slots": [{"id":"top","label":"Header"},{"id":"end","label":"Footer"}],
+    "kinds": [{"id":"title","label":"Heading"},{"id":"link","label":"Shortcut","targeted":true}],
+    "targets": [{"id":"orders","label":"Orders"}]
+}
+```
+
+Declare the corresponding list in the Flet source named by the descriptor.
+
+```flet
+export record Block {
+    id: String, kind: String, slot: String, text: String, target: String
+}
+
+export fun headerItems(): List<Block> {
+    List<Block> items = [
+        Block(id: "title1", kind: "title", slot: "top", text: "Summary", target: ""),
+        Block(id: "link1", kind: "link", slot: "end", text: "View orders", target: "orders")
+    ];
+    return items;
+}
+```
+
+Use literal strings for all five named arguments. IDs must be unique. Keep comments
+and executable expressions outside the list. Studio can replace the content of
+the brackets when you save a structural edit. It leaves the surrounding source
+untouched. Each field accepts up to 48 components. A label accepts up to 240
+characters on one line without dollar signs. For direct navigation in Ribbit, put
+each record on its own line. Design opens the saved record or the list declaration
+for a new component. Show in Design returns to the component at the caret.
+
+The application's Flet renderer owns layout, available actions and permissions.
+Use data-lily-slot on the containing element and data-lily-block on each child
+with its unique ID. Inside a Studio preview with a project-schema element, listen
+for the lily-components window event. Read the JSON array of records from
+document.documentElement.getAttribute("data-lily-headerItems") using the field ID
+as the suffix. Render drafts through the same function as saved content and reject
+unrecognized targets. Keep the saved Flet function as the default in the published
+app. The preview only passes values, without evaluating project code in Studio.
+
 ### Arrange sections in a local project
 
 Declare a field in the project descriptor with a parent ID selector and one entry per

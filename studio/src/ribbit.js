@@ -36,7 +36,11 @@
     function binding(f) {
         if (!mounted || !f || f.dirty || f.busy || f.conflict || design?.file !== active ||
             design.revision !== f.revision) return;
-        return design.fields.find(item => item.line === f.line);
+        for (const field of design.fields) {
+            if (field.line === f.line) return field;
+            const row = field.lines?.find(item=>item.line<=f.line && item.end>=f.line);
+            if (row) return {...field,block:row.id};
+        }
     }
 
     function paint() {
@@ -252,7 +256,7 @@
         reveal.onclick = () => {
             const field = binding(files.get(active));
             if (field) window.dispatchEvent(new CustomEvent("lily:reveal", {
-                detail: { file: active, id: field.id, revision: design.revision }
+                detail: { file: active, id: field.id, revision: design.revision, ...(field.block && {block:field.block}) }
             }));
         };
         jump = document.createElement("button");

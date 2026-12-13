@@ -1,3 +1,9 @@
+/* The project workspace supplies its own inspector. The generated shell also reserves
+   an empty demo column on small screens. Remove it from the local project layout. */
+html[data-lily-project] aside:has(> #inspector) { display: none; }
+/* Shared element styles can override the browser's default hidden attribute rule. */
+html[data-lily-project] :is(#project-kassina,#ribbit-pane)[hidden] { display: none !important; }
+
 /* Use Studio's palette and native controls. The iframe owns the preview's styling. */
 #project-design {
     min-width: 0;
@@ -312,3 +318,136 @@
     color: var(--muted);
 }
 #project-design .pd-order-result { color: var(--sel-t); }
+
+#project-design .pd-start .pd-insert {
+    background: var(--acc12);
+    color: var(--sel-t);
+    margin-inline-start: 4px;
+}
+#project-design .pd-blocks :is(.pd-block-head,.pd-block-tools,.pd-block-choice) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+#project-design .pd-block-head { min-height: 34px; }
+#project-design .pd-blocks .pd-palette {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0,1fr));
+    gap: 4px;
+}
+#project-design .pd-palette .pd-action {
+    background: var(--page);
+    border: 1px solid var(--bd);
+    justify-content: flex-start;
+    font-weight: 500;
+    color: var(--text);
+}
+#project-design .pd-palette .pd-action svg { color: var(--sel-t); }
+#project-design .pd-blocks [draggable=true] { cursor: grab; }
+#project-design .pd-blocks [draggable=true]:active { cursor: grabbing; }
+#project-design .pd-block-hint, #project-design .pd-empty {
+    font-size: 12px;
+    color: var(--muted);
+    margin: 6px 0;
+}
+#project-design .pd-block-hint[role=status] { color: var(--warn); }
+#project-design .pd-slot {
+    display: block;
+    margin-top: 12px;
+    padding-block: 4px;
+    border-top: 1px solid var(--bd);
+}
+#project-design .pd-slot h3 { font: 600 13px/28px var(--font-ui); margin: 0; }
+#project-design .pd-slot .pd-action { width: 100%; justify-content: flex-start; }
+#project-design .pd-slot .pd-empty {
+    text-align: center;
+    border: 1px dashed var(--bd2);
+    border-radius: 6px;
+    padding: 8px;
+    margin-block: 0;
+}
+#project-design .pd-slot [data-drop=before] { box-shadow: inset 0 2px var(--acc); }
+#project-design .pd-slot[data-drop=end] { box-shadow: inset 0 -2px var(--acc); background: var(--acc12); }
+#project-design .pd-block-details:not(:empty) {
+    border-top: 1px solid var(--bd);
+    margin-top: 10px;
+    padding-top: 4px;
+}
+#project-design .pd-block-details .pd-label { color: var(--text); font-weight: 600; }
+#project-design .pd-block-choice { margin-top: 8px; color: var(--muted); }
+#project-design .pd-block-choice span { flex-basis: 60px; }
+#project-design .pd-block-choice .pd-value { flex: 1; color: var(--text); }
+#project-design .pd-blocks .pd-block-tools { margin-top: 8px; justify-content: flex-start; }
+#project-design .pd-block-tools button:last-child { margin-left: auto; color: var(--err); }
+@container design (max-width: 860px) {
+    #project-design .pd-start .pd-name { display: none; }
+}
+
+@container design (max-width: 368px) {
+    #project-design .pd-editor .pd-toolbar {
+        display: grid;
+        grid-template-columns: 1fr;
+        min-width: 0;
+        gap: 2px;
+    }
+    #project-design .pd-editor :is(.pd-start,.pd-end,.pd-viewport) {
+        width: 100%;
+        min-width: 0;
+        gap: 2px;
+        justify-content: space-between;
+    }
+    #project-design .pd-viewport .pd-divider { display: none; }
+    #project-design .pd-viewport .pd-action { padding: 2px; min-width: 30px; }
+    #project-design .pd-viewport .pd-zoom { min-width: 0; padding: 2px; }
+    #project-design .pd-start .pd-insert { margin: 0; }
+    #project-design .pd-foot .pd-size { display: none; }
+    #project-design .pd-foot .pd-action { margin-left: auto; }
+}
+
+@container design (max-width: 316px) {
+    #project-design .pd-blocks .pd-palette { grid-template-columns: minmax(0,1fr); }
+    #project-design .pd-blocks .pd-block-choice { display: block; }
+    #project-design .pd-block-choice span { display: block; margin-bottom: 4px; }
+    #project-design .pd-blocks :is(.pd-action,.pd-value) { min-height: 38px; }
+}
+
+#project-design .pd-paper .pd-destinations {
+    display: grid;
+    grid-auto-rows: 1fr;
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    background: var(--text12);
+    gap: 8px;
+    padding: 8px;
+}
+#project-design .pd-destinations .pd-destination {
+    display: grid;
+    place-items: center;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--text12);
+    border: 2px dashed var(--muted);
+    border-radius: 8px;
+}
+#project-design .pd-destinations .pd-drop-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--solid);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 6px;
+    pointer-events: none;
+}
+#project-design .pd-destinations .pd-destination[data-over=true] {
+    border: 3px solid var(--acc);
+    background: var(--acc12);
+    outline: 1px solid var(--solid);
+}
+#project-design .pd-destination[data-over=true] .pd-drop-label {
+    color: var(--on-acc);
+    background: var(--acc);
+    outline: 1px solid var(--solid);
+}

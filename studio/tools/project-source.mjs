@@ -33,11 +33,86 @@ function checked(value, field) {
     return value;
 }
 
+// Read a typed list of plain records without evaluating expressions from a project.
+function blockBinding(text, field, edits) {
+    const names = ["id","kind","slot","text","target"];
+    const problem = reason => fail(422,field.id + " · " + reason);
+    const declarations = [...text.matchAll(new RegExp("^[ \\t]*export\\s+fun\\s+"+field.id+
+        "\\s*\\(\\s*\\)\\s*:\\s*List<Block>\\s*\\{\\s*List<Block>\\s+items\\s*=\\s*(?=\\[)","gm"))];
+    if (declarations.length !== 1) problem("Expected a single List<Block> items declaration.");
+    const header = declarations[0], start = header.index + header[0].length;
+    const lineAt = offset => text.slice(0,offset).split("\n").length;
+    let pos = start;
+    function consume(pattern) {
+        pattern.lastIndex = pos;
+        const token = pattern.exec(text);
+        if (!token) problem("Expected literal Block records at line "+lineAt(pos)+".");
+        pos = pattern.lastIndex;
+        return token;
+    }
+    const rows = [], lines = [];
+    consume(/\[\s*/y);
+    while (text[pos] !== "]") {
+        const first = lineAt(pos);
+        consume(/Block\s*\(\s*/y);
+        const row = {};
+        for (let i=0;i<names.length;i++) {
+            if (i) consume(/,\s*/y);
+            const [,key,raw] = consume(/(\w+)\s*:\s*("(?:[^"\\\r\n]|\\.)*")\s*/y);
+            if (!names.includes(key) || Object.hasOwn(row,key)) problem("Unknown or repeated property "+key);
+            try { row[key] = JSON.parse(raw); } catch { problem("Invalid string literal in "+key); }
+        }
+        consume(/\)/y);
+        rows.push(Object.fromEntries(names.map(name=>[name,row[name]])));
+        lines.push({id:row.id,line:first,end:lineAt(pos)});
+        consume(/\s*/y);
+        if (text[pos] !== "]") consume(/,\s*/y);
+    }
+    const end = pos+1;
+    consume(/\]\s*;\s*return\s+items\s*;\s*\}/y);
+    const key = /^[a-zA-Z][\w-]{0,63}$/;
+    for (const options of [field.slots,field.kinds,field.targets]) {
+        if (!Array.isArray(options) || !options.every(o=>o && typeof o.id==="string" && key.test(o.id) && o.label) ||
+            new Set(options.map(o=>o.id)).size!==options.length) problem("Invalid component options.");
+    }
+    if (!field.slots.length || !field.kinds.length || (field.kinds.some(k=>k.targeted) && !field.targets.length))
+        problem("Missing component options.");
+    const value = JSON.stringify(rows);
+    const changed = edits && Object.hasOwn(edits,field.id) && edits[field.id] !== value;
+    let next = rows;
+    if (changed) {
+        try { next = JSON.parse(edits[field.id]); } catch { problem("Invalid component list."); }
+    }
+    if (!Array.isArray(next) || next.length>48) problem("Use at most 48 components.");
+    const ids = new Set();
+    for (const row of next) {
+        if (!row || Object.keys(row).length !== names.length || names.some(name=>typeof row[name]!=="string") ||
+            !key.test(row.id) || ids.has(row.id)) problem("Each component must have a unique ID and five string properties.");
+        ids.add(row.id);
+        const kind = field.kinds.find(k=>k.id===row.kind);
+        if (!kind || !field.slots.some(s=>s.id===row.slot)) problem("Unknown component or section.");
+        if (!row.text.trim() || row.text.length>240 || /[\x00-\x1f$]/.test(row.text)) problem("Use 1 to 240 plain characters without interpolation.");
+        if (kind.targeted ? !field.targets.some(t=>t.id===row.target) : row.target!=="") problem("Invalid destination.");
+    }
+    if (changed) {
+        const nl = text.includes("\r\n") ? "\r\n" : "\n";
+        const records = next.map(row=>"        Block("+names.map(name=>name+": "+JSON.stringify(row[name])).join(", ")+")");
+        const list = records.length ? "["+nl+records.join(","+nl)+nl+"    ]" : "[]";
+        return blockBinding(text.slice(0,start)+list+text.slice(end),field);
+    }
+    return {text, field:{...field, value, line:lineAt(header.index), lines}};
+}
+
 // Edit only literal return expressions. Never reprint the surrounding Flet file.
 export function bindings(text, fields, edits) {
     if (edits && Object.keys(edits).some(id => !fields.some(f => f.id === id))) fail(422,"Unknown binding");
     const parsed = fields.map(field => {
         if (!/^[a-zA-Z]\w*$/.test(field.id)) fail(422,"Invalid binding name");
+        if (field.type === "blocks") {
+            const result = blockBinding(text,field,edits);
+            text = result.text;
+            return result.field;
+        }
         const type = ({boolean:"Bool", number:"Int"})[field.type] || "String";
         const re = new RegExp('^([ \\t]*export\\s+fun\\s+' + field.id + '\\s*\\(\\s*\\)\\s*:\\s*' + type +
             '\\s*\\{\\s*return\\s+)("(?:[^"\\\\\\r\\n]|\\\\.)*"|true|false|-?\\d+)(?=\\s*;\\s*\\})','gm');
@@ -53,6 +128,8 @@ export function bindings(text, fields, edits) {
         const line = text.slice(0,matches[0].index).split("\n").length;
         return {...field,value:checked(value,field),line};
     });
+    // A longer list may have shifted fields that appeared earlier in the descriptor.
+    if (edits && fields.some(field=>field.type==="blocks")) return bindings(text,fields);
     return {text,fields:parsed};
 }
 
