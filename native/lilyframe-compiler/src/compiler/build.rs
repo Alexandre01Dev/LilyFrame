@@ -544,9 +544,6 @@ impl Compilation {
             children.push(self.text_leaf("\u{200B}", &opportunity));
         }
         if let Some(Some(alt)) = &fallback {
-            if !inside {
-                paint.insert("broken image icons (left empty)".into());
-            }
             self.alt_text_boxes(alt, &c, &mut children);
         }
         if has_text && !has_elements {
@@ -804,16 +801,19 @@ impl Compilation {
 
     /// Blink's alternative text tree (HTMLImageFallbackHelper::CreateAltTextShadowTree): the broken image icon, 16 by 16,
     /// then the text. Blink floats the icon to the line's start, yet Edge's box for the image holds it (79.1 wide for
-    /// "Some alt" in Arial 16 px) and the line stays the text's: here an inline-block on the text's bottom.
+    /// "Some alt" in Arial 16 px). The icon starts at the top of the line, independently of the font descent.
     fn alt_text_boxes(&mut self, alt: &str, c: &Computed, children: &mut Vec<NodeId>) {
         let mut icon = Node::new(UiStyle {
             display: UiDisplay::InlineBlock,
             width: UiLength::Points(16.0),
             height: UiLength::Points(16.0),
-            vertical_align: UiVerticalAlign::TextBottom,
+            vertical_align: UiVerticalAlign::Top,
+            rgba: if c.visible { FILL_MARKER } else { 0 },
             ..UiStyle::initial()
         });
         icon.name = Some("#broken-image-icon".into());
+        icon.no_pointer = c.pointer_none || !c.visible;
+        icon.visibility = [crate::node::visibility_code(c.visible, c.collapsed); 2];
         children.push(self.tree.add_node(icon));
         if !alt.is_empty() {
             let shown = text_of(alt, &c.white_space, true);

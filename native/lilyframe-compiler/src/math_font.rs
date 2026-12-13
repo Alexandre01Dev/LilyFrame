@@ -134,6 +134,7 @@ const STRETCHY_CACHE_LIMIT: usize = 1 << 20;
 /// A face's MATH table and the glyph data MathML layout reads (the C# `LilyMathFont`).
 pub struct MathFont {
     stretchy: Mutex<StretchyCache>,
+    strikes: Vec<Strike>,
     data: Vec<u8>,
     loca: usize,
     glyf: usize,
@@ -154,6 +155,70 @@ pub struct MathFont {
 
 /// Bytes read big-endian; None out of the data (the C# throws, and its readers give up).
 struct Reader<'a>(&'a [u8]);
+
+/// A sparse, square bitmap strike. The glyph offsets and the image data
+/// stay in their own table bounds even for a malformed embedded font.
+struct Strike {
+    size: u8,
+    entries: std::ops::Range<usize>,
+    images: std::ops::Range<usize>,
+}
+
+impl Strike {
+    /// OpenType EBLC index format 4 and EBDT small glyph metrics (formats 1
+    /// and 2). Other encodings and fractional sizes keep the outline metrics.
+    fn read(data: &[u8], index: std::ops::Range<usize>, images: std::ops::Range<usize>) -> Vec<Self> {
+        let r = Reader(&data[index.clone()]);
+        let Some(count @ 1..=1024) = r.u32(4) else { return Vec::new() };
+        if r.u32(0) != Some(0x0002_0000) {
+            return Vec::new();
+        }
+        let mut strikes: Vec<_> = (0..count as usize).filter_map(|i| {
+            let record = 8 + 48 * i;
+            let &size = r.0.get(record + 44)?;
+            // Only a single, sparse subtable per strike is supported here.
+            if size == 0 || *r.0.get(record + 45)? != size || r.u32(record + 8)? != 1 {
+                return None;
+            }
+            let array = offset(r.u32(record)?)?;
+            let table = array.checked_add(offset(r.u32(array.checked_add(4)?)?)?)?;
+            let sub = Reader(r.0.get(table..)?);
+            if sub.u16(0)? != 4 || !matches!(sub.u16(2)?, 1 | 2) {
+                return None;
+            }
+            let image = images.start.checked_add(offset(sub.u32(4)?)?)?;
+            let n = sub.u32(8)? as usize;
+            if n > 65536 || image >= images.end || sub.0.len() < 12 + 4 * (n + 1) {
+                return None;
+            }
+            let entries = index.start + table + 12;
+            Some(Self { size, entries: entries..entries + 4 * (n + 1), images: image..images.end })
+        }).collect();
+        strikes.sort_unstable_by_key(|s| s.size);
+        strikes
+    }
+
+    fn ink(&self, data: &[u8], glyph: u32) -> Option<(f64, f64)> {
+        let entries = Reader(data.get(self.entries.clone())?);
+        let (mut low, mut high) = (0, entries.0.len() / 4 - 1);
+        while low < high {
+            let i = (low + high) / 2;
+            match (entries.u16(i * 4)? as u32).cmp(&glyph) {
+                std::cmp::Ordering::Less => low = i + 1,
+                std::cmp::Ordering::Greater => high = i,
+                std::cmp::Ordering::Equal => {
+                    let start = entries.u16(i * 4 + 2)? as usize;
+                    let end = entries.u16(i * 4 + 6)? as usize;
+                    let image = data.get(self.images.clone())?.get(start..end)?;
+                    let &[height, _, _, top, _, ..] = image else { return None };
+                    let ascent = f64::from(top as i8);
+                    return Some((ascent, f64::from(height) - ascent));
+                }
+            }
+        }
+        None
+    }
+}
 
 impl Reader<'_> {
     fn u16(&self, at: usize) -> Option<i64> {
@@ -198,10 +263,19 @@ impl MathFont {
         let base = if &r.tag(0)? == b"ttcf" { offset(r.u32(12 + 4 * face)?)? } else { 0 };
         let count = r.u16(base + 4)? as usize;
         let mut tables: HashMap<[u8; 4], usize> = HashMap::new();
+        let (mut bitmap_index, mut bitmap_data) = (None, None);
         for i in 0..count {
             let record = base + 12 + 16 * i;
-            tables.insert(r.tag(record)?, offset(r.u32(record + 8)?)?);
+            let tag = r.tag(record)?;
+            let start = offset(r.u32(record + 8)?)?;
+            if matches!(&tag, b"EBLC" | b"EBDT") {
+                let end = r.u32(record + 12).and_then(|len| start.checked_add(len as usize));
+                let span = end.filter(|&end| end <= data.len()).map(|end| start..end);
+                if &tag == b"EBLC" { bitmap_index = span } else { bitmap_data = span }
+            }
+            tables.insert(tag, start);
         }
+        let strikes = bitmap_index.zip(bitmap_data).map_or_else(Vec::new, |(a, b)| Strike::read(&data, a, b));
         let table = |tag: &[u8; 4]| tables.get(tag).copied();
         let head = table(b"head")?;
         let math = table(b"MATH")?;
@@ -239,6 +313,7 @@ impl MathFont {
         let top_accents = if r.u16(glyph_info + 2)? == 0 { 0 } else { glyph_info + r.u16(glyph_info + 2)? as usize };
         let variants = if r.u16(math + 8)? == 0 { 0 } else { math + r.u16(math + 8)? as usize };
         Some(MathFont {
+            strikes,
             stretchy: Mutex::new(StretchyCache::default()),
             data,
             loca,
@@ -294,6 +369,16 @@ impl MathFont {
     /// A MATH constant, in font units (the two percentages and the degree's raise as percents).
     pub fn get(&self, constant: MathConstant) -> i16 {
         self.constants[constant as usize]
+    }
+
+    /// At a bitmap size, use the glyph's strike metrics when present and
+    /// pixel-align an outline otherwise. At other sizes keep fractional ink.
+    pub(crate) fn strike_ink(&self, size: f64, glyph: u32, ink: (f64, f64)) -> Option<(f64, f64)> {
+        if size.fract() != 0.0 || !(1.0..=255.0).contains(&size) {
+            return None;
+        }
+        let index = self.strikes.binary_search_by_key(&(size as u8), |s| s.size).ok()?;
+        Some(self.strikes[index].ink(&self.data, glyph).unwrap_or((ink.0.round(), ink.1.round())))
     }
 
     /// The glyph of a code point (0 when the font has none).
@@ -582,5 +667,39 @@ impl Stretchy {
         } else {
             self.variants.iter().position(|v| reaches(v.extent))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Strike;
+
+    #[test]
+    fn sparse_strike_reads_only_complete_glyph_metrics_inside_both_tables() {
+        let mut bytes = vec![0u8; 90];
+        bytes[1] = 2;  // EBLC 2.0
+        bytes[7] = 1;  // one strike
+        bytes[11] = 56;
+        bytes[19] = 1; // one subtable
+        bytes[52..54].copy_from_slice(&[16, 16]);
+        bytes[63] = 8; // subtable at 56 + 8
+        bytes[65] = 4;
+        bytes[67] = 1;
+        bytes[75] = 1; // one entry and a sentinel
+        bytes[76..84].copy_from_slice(&[0, 7, 0, 0, 255, 255, 0, 6]);
+        bytes[84..90].copy_from_slice(&[10, 7, 1, 9, 8, 0]);
+        let strike = Strike::read(&bytes, 0..84, 84..90);
+        assert_eq!(strike.len(), 1);
+        assert_eq!(strike[0].ink(&bytes, 7), Some((9.0, 1.0)));
+        assert_eq!(strike[0].ink(&bytes, 6), None);
+        assert_eq!(strike[0].ink(&bytes, 65535), None);
+        assert!(Strike::read(&bytes, 0..83, 84..90).is_empty());
+        let short = Strike::read(&bytes, 0..84, 84..88);
+        assert_eq!(short[0].ink(&bytes, 7), None);
+        bytes[8..12].fill(255);
+        assert!(Strike::read(&bytes, 0..84, 84..90).is_empty());
+        bytes[8..12].copy_from_slice(&56_u32.to_be_bytes());
+        bytes[72..76].fill(255);
+        assert!(Strike::read(&bytes, 0..84, 84..90).is_empty());
     }
 }

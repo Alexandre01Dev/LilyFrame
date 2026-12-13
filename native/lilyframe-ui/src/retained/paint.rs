@@ -1360,6 +1360,9 @@ impl UiDocument {
             document: self,
             containing: inline_size,
         };
+        // A definite block size disables the line clamp, as in Pass::enter_clamp.
+        let layout = &self.styles[slot as usize].layout;
+        let mut remaining = if layout.height.is_auto() { layout.line_clamp as usize } else { 0 };
         let mut child = boxes.first_child(slot);
         // The container's first child that is shown, in flow and not a float: its first line's (`text-indent`).
         let starts = {
@@ -1477,7 +1480,7 @@ impl UiDocument {
                     placed: None,
                     middle: None,
                 };
-                lay_out_moved(&breaker, &mut sink, shifts, mirror);
+                lay_out_moved(&breaker, &mut sink, shifts, mirror, 0);
                 sink.end();
                 if let Some(replay) = &replay {
                     replay.next.set(0);
@@ -1497,7 +1500,8 @@ impl UiDocument {
                 holding: 0,
                 middle: 0.0,
             };
-            lay_out_moved(&breaker, &mut sink, shifts, mirror);
+            let lines = lay_out_moved(&breaker, &mut sink, shifts, mirror, remaining);
+            remaining = remaining.saturating_sub(lines.count);
             sink.end();
             child = end;
         }
@@ -3206,20 +3210,15 @@ fn lay_out_moved<Source: inline::Source>(
     sink: &mut dyn Sink,
     shifts: &[crate::flex::pass::multicol::LineShift],
     mirror: Option<f64>,
-) {
+    limit: usize,
+) -> inline::Lines {
     match (shifts.is_empty(), mirror) {
-        (true, None) => {
-            breaker.lay_out(sink);
-        }
-        (false, None) => {
-            breaker.lay_out(&mut ShiftSink::new(sink, shifts));
-        }
-        (true, Some(width)) => {
-            breaker.lay_out(&mut MirrorSink::new(sink, width));
-        }
+        (true, None) => breaker.lay_out_with_clamp(sink, limit),
+        (false, None) => breaker.lay_out_with_clamp(&mut ShiftSink::new(sink, shifts), limit),
+        (true, Some(width)) => breaker.lay_out_with_clamp(&mut MirrorSink::new(sink, width), limit),
         (false, Some(width)) => {
             let mut shifted = ShiftSink::new(sink, shifts);
-            breaker.lay_out(&mut MirrorSink::new(&mut shifted, width));
+            breaker.lay_out_with_clamp(&mut MirrorSink::new(&mut shifted, width), limit)
         }
     }
 }

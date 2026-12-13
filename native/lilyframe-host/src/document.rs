@@ -477,6 +477,8 @@ impl Document {
         // Printable ASCII and what the page uses (a character typed later rebuilds the font): the C# host adds Latin-1
         // too, which measures nothing differently but multiplies the kerning pairs the core keeps per font.
         let mut characters: BTreeSet<u32> = common_characters().into_iter().filter(|&c| c <= 0x7E).collect();
+        // A clamped line can end in a generated ellipsis absent from the source text.
+        characters.insert(0x2026);
         // Beyond the BMP too (emoji, plane 2's Han): the core keys glyphs by code point.
         characters.extend(used.filter(|&c| !(0xD800..=0xDFFF).contains(&c)));
         if let Some(old) = self.by_size.get(&key) {

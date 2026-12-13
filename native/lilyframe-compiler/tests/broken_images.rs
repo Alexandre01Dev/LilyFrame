@@ -94,6 +94,28 @@ fn a_broken_image_with_an_alt_shows_the_icon_and_the_text_inline() {
 }
 
 #[test]
+fn a_missing_image_requests_an_icon_only_when_it_represents_content() {
+    let p = page(
+        r#"<img id="empty" alt=""><img id="hidden" style="display:none" alt="Hidden">
+           <img id="icon" alt="Unavailable"><img id="decorative" src="https://example.com/a.png" alt="">"#,
+        true,
+    );
+    for id in ["empty", "hidden", "decorative"] {
+        assert!(p.tree[named(&p, id)].children.is_empty());
+    }
+    let icon = &p.tree[p.tree[named(&p, "icon")].children[0]];
+    assert_eq!(icon.name.as_deref(), Some("#broken-image-icon"));
+    assert_eq!((icon.style.width, icon.style.height), (UiLength::Points(16.0), UiLength::Points(16.0)));
+    assert_ne!(icon.style.rgba & 0xff, 0, "the native renderer needs a paint command");
+    // Hidden alternatives keep their line geometry, without painting or taking clicks.
+    let p = page(r#"<img id="image" alt="Unavailable" style="visibility:hidden">"#, true);
+    let icon = &p.tree[p.tree[named(&p, "image")].children[0]];
+    assert_eq!(icon.style.width, UiLength::Points(16.0));
+    assert_eq!(icon.style.rgba, 0);
+    assert!(icon.no_pointer);
+}
+
+#[test]
 fn an_image_with_a_file_or_a_lazy_one_stays_an_image() {
     let p = page(r#"<img id="i" src="x.png" alt="Some alt" width="250" height="115">"#, true);
     assert_eq!(image(&p, "i").1, Some((250.0, 115.0)));

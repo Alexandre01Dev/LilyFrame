@@ -22,6 +22,8 @@ struct Part {
     record: u32,
     margins: Edges,
     width: f64,
+    /// A radical reserves its preferred width but starts its base at the actual glyph advance.
+    surd_min_width: f64,
     ascent: f64,
     descent: f64,
     kind: Option<MathKind>,
@@ -75,7 +77,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let row = math_row(&mut parts, |_| true);
                 // A stretchy operator is as wide as its widest variant (its preferred inline size), its glyph centred
                 // in it; its text raised (a symmetric stretched glyph centred on the math axis).
-                let width = row.width.max(p(4));
+                let width = if math.kind == MathKind::Surd { row.width } else { row.width.max(p(4)) };
                 for part in &mut parts {
                     part.x += (width - row.width) / 2.0;
                     part.shift = p(5);
@@ -198,12 +200,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child_style = self.style(index);
             let hidden = child_style.display == Display::None;
             let margins = if hidden { Edges::default() } else { child_style.margin.resolve(None) };
-            let kind = source.math(index).map(|math| math.kind);
+            let math = source.math(index);
+            let kind = math.map(|math| math.kind);
             let mut part = Part {
                 node: index,
                 record: NONE,
                 margins,
                 width: 0.0,
+                surd_min_width: math.filter(|m| m.kind == MathKind::Surd).map_or(0.0, |m| f64::from(m.params[4])),
                 ascent: 0.0,
                 descent: 0.0,
                 kind,
@@ -492,10 +496,11 @@ fn radical(parts: &mut [Part], math: &MathStyle, root: Option<(usize, usize)>) -
     };
     let ascent = base.ascent.max(base.ascent + gap + rule + extra);
     let descent = base.descent.max(sign_ascent + sign_descent + extra - ascent);
-    // The radical (sign and base) from its own left edge: the sign at 0, its top at the overbar's.
-    let bar_top = ascent - extra;
+    // Blink paints the overbar and the sign one gap above the base ink.
+    // The rule and extra ascender contribute to the layout height only.
+    let bar_top = base.ascent + gap;
     let mut radical = Metrics {
-        width: sign_width + base.width,
+        width: sign_width.max(sign.map_or(0.0, |s| s.surd_min_width)) + base.width,
         ascent,
         descent,
     };
@@ -538,4 +543,30 @@ fn radical(parts: &mut [Part], math: &MathStyle, root: Option<(usize, usize)>) -
     }
     radical.width += offset;
     radical
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn radical_paints_at_the_glyph_advance_and_reserves_the_preferred_width() {
+        let part = |kind, width, ascent, descent| Part {
+            node: 0, record: NONE, margins: Edges::default(), width, surd_min_width: 0.0,
+            ascent, descent, kind: Some(kind), hidden: false, x: 0.0, shift: 0.0,
+        };
+        let mut parts = [
+            part(MathKind::Token, 9.0, 10.0, 0.0),
+            part(MathKind::Surd, 11.0, 15.0, 1.0),
+            part(MathKind::Bar, 0.0, 0.0, 0.0),
+        ];
+        parts[1].surd_min_width = 12.0;
+        let mut math = MathStyle { kind: MathKind::Sqrt, ..MathStyle::default() };
+        math.params[..3].copy_from_slice(&[1.25, 1.0, 1.0]);
+        let result = radical(&mut parts, &math, None);
+        assert_eq!((result.width, result.ascent, result.descent), (21.0, 13.25, 3.75));
+        assert_eq!((parts[0].x, parts[2].x, parts[2].width), (11.0, 11.0, 9.0));
+        assert_eq!(parts[2].shift, 11.25);
+        assert_eq!(parts[1].shift + parts[1].ascent, parts[2].shift);
+    }
 }

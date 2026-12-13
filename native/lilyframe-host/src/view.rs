@@ -4101,6 +4101,13 @@ impl View {
         scale: f32,
         commands: &[core::PaintCommand],
     ) {
+        if c.rgba == FILL_MARKER && owner.is_some_and(|n| {
+            let node = &self.page.nodes[n];
+            node.tag.is_none() && node.name.as_deref() == Some("#broken-image-icon")
+        }) {
+            Self::paint_broken_image(host, list, rect, scale);
+            return;
+        }
         let radii = self.corners(c, owner, rect);
         let oval = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64);
         // Its outer shadows, under its background (box-shadow; the C# host's LilyShadowPainter.Paint), left out of the box
@@ -5823,6 +5830,18 @@ impl View {
             BUTTON_FACE
         };
         list.rect(rect, face, CONTROL_RADIUS, None);
+    }
+
+    /// A folded photo with a transparent tear. Keep the alternative text as
+    /// ordinary selectable text and rasterise just the anonymous icon at device scale.
+    fn paint_broken_image(host: &mut dyn Host, list: &mut DrawList, rect: Rect, scale: f32) {
+        let size = (16.0 * scale).round().clamp(1.0, 256.0) as u32;
+        let key = format!("lily-image-fallback|{size}");
+        let texture = host.texture(&key, size, size, &mut || {
+            crate::svg::render(crate::svg::BROKEN_IMAGE, size, size)
+                .unwrap_or_else(|| vec![0; (size * size * 4) as usize])
+        });
+        list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
     }
 
     /// A checkbox or radio button as Edge 158 draws it on Windows (the C# LilyTogglePainter): its SVG drawn at the

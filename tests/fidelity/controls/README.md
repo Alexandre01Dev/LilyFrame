@@ -22,6 +22,8 @@ $env:CONTROL_LOCALE = 'fr-BE'
 node tests/fidelity/controls/compare.cjs "$env:TEMP\lf-controls-current"
 node tests/fidelity/controls/baselines.cjs "$env:TEMP\lf-captions" --exact
 node tests/fidelity/controls/groups.cjs "$env:TEMP\lf-groups" --check
+node tests/fidelity/controls/details.cjs "$env:TEMP\lf-controls-current" --check
+node tests/fidelity/controls/variants.cjs "$env:TEMP\lf-control-variants"
 Start-Process "$env:TEMP\lf-controls-current\report.html"
 ```
 
@@ -79,3 +81,23 @@ its own fixed measurement area. Inspect the two PNG files per theme and
 groups.json for pixel counts. With `--check`, the command fails if any of the
 42 cells differs on at least 1% of its pixels using the same RGB threshold as
 the main gallery. Run without the flag to collect results on other platforms.
+
+## Small details on the More page
+
+The fourth command reads the two pairs of More screenshots saved by the
+first command. It expects the Windows fonts and 1200 × 840 viewport above.
+It writes details.json with the ink bounds and pass flags for each theme.
+The test checks the height and position of the radical bar and the result,
+the presence of a 16 px missing-image symbol next to the alternative text,
+and three separated dots at the end of the second line, with no third line.
+The bounds use a 48-level contrast cutoff against the surrounding surface.
+The test ignores small horizontal rasterisation differences. It fails on
+an unexpected reference or, with `--check`, a mismatch in either theme.
+
+The fifth command renders a second page at 780 × 420 with 12 variants per
+theme. It tests lines 82, 90 and 150 px wide, explicit breaks, bold text,
+hidden and decorative images, a title fallback and roots at 14, 16 and
+18 px. The command checks which cells have any visible content and compares
+the four edges of the ink in each. It reports differing bounds to the console
+and writes the coordinates to light.json and dark.json. Pass `--exact` to
+fail on any difference. These measurements do not check individual strokes.

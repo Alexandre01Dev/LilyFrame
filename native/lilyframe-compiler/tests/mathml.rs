@@ -250,6 +250,32 @@ fn a_label_over_a_stretched_arrow_is_a_stretch_stack() {
 }
 
 #[test]
+fn a_radical_uses_the_ink_of_the_selected_font_size() {
+    if !has_math_font() {
+        return;
+    }
+    // Cambria Math has embedded bitmaps at 16 px and outlines at 18 px.
+    // The operator widths are resolved separately by the layout engine.
+    for (size, ascent, sign_ascent, sign_descent, preferred) in [
+        (16, 10.0, 15.0, 1.0, 12.0),
+        (18, 12.137695, 16.576172, 0.7470703, 13.816406),
+    ] {
+        let page = compile(
+            &format!("<!doctype html><html><body style='font-size:{size}px'><math>
+                <msqrt><mi>x</mi><mo>+</mo><mn id='number'>9</mn></msqrt><mo>=</mo><mn>4</mn>
+                </math></body></html>"),
+            with_math_font(),
+        );
+        let sign = page.tree[id(&page, "#radical")].math.as_ref().unwrap();
+        let value = page.tree[id(&page, "number")].math.as_ref().unwrap();
+        assert!((value.get(0) - ascent).abs() < 1e-5, "{size}px: number {}", value.get(0));
+        assert!((sign.get(0) - sign_ascent).abs() < 1e-5, "{size}px: sign {}", sign.get(0));
+        assert!((sign.get(1) - sign_descent).abs() < 1e-5, "{size}px: depth {}", sign.get(1));
+        assert!((sign.get(4) - preferred).abs() < 1e-5, "{size}px: width {}", sign.get(4));
+    }
+}
+
+#[test]
 fn a_radical_over_a_tall_base_is_assembled() {
     let cells: String = (1..=6).map(|n| format!("<mtr><mtd><mn>{n}</mn></mtd></mtr>")).collect();
     let page = compile(
