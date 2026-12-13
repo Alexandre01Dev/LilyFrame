@@ -36,6 +36,8 @@ mod cpu;
 mod damage;
 mod diff;
 mod electron;
+#[cfg(windows)]
+mod file_drag;
 mod engine;
 mod frame_shots;
 #[cfg(windows)]
@@ -2782,6 +2784,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
     }
     // The Electron side of the window: what its main process asks of it, and what happens to it, told.
+    #[cfg(windows)]
+    let mut transfers = file_drag::Transfers::new(main_hwnd);
     let mut electron_window = electron_start.as_ref().map(|s| {
         let mut w = electron::ElectronWindow::new(s, capture.is_some() || args.hidden);
         w.place(e, window, s);
@@ -3287,6 +3291,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let mut electron_redraw = false;
         if let Some(w) = electron_window.as_mut() {
             let out = w.apply(e, window, view.app_window.as_mut());
+            #[cfg(windows)]
+            transfers.update(out.accept_files, out.drag_file);
             if out.close {
                 break;
             }
@@ -5111,6 +5117,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         window_motion::trace("closed");
     }
+    #[cfg(windows)]
+    drop(transfers);
     unsafe { (e.window_destroy)(window) };
     Ok(())
 }

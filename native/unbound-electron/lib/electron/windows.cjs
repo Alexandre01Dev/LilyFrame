@@ -498,7 +498,13 @@ class WebContents extends EventEmitter {
   getFrameRate() {
     return 60;
   }
-  startDrag() {}
+  // On Windows a file drag transfers to the shell after leaving the client.
+  startDrag(item) {
+    if (!item || typeof item.file !== 'string') throw new TypeError('Expected a file path');
+    this._win._command({op: 'dragFile', file: item.file});
+  }
+  cancelDrag() { this._win._command({op: 'dragFile', file: ''}); }
+  setAcceptFileDrops(flag) { this._win._command({op: 'acceptFiles', flag: !!flag}); }
   findInPage() {
     return 0;
   }
@@ -1404,6 +1410,9 @@ class BrowserWindow extends EventEmitter {
   _windowEvent(msg) {
     const wc = this.webContents;
     switch (msg.ev) {
+      case 'file-drag':
+        wc.emit('file-drag', msg);
+        break;
       case 'close':
         this.close();
         break;

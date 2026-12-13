@@ -1329,6 +1329,23 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
   (a request its session's `webRequest` listeners see): the page host keeps no copy of it for the bridge. One the
   handler does not answer is asked for once.
 
+## Windows file exchange
+
+On Windows, the main process can opt a window into file drops. Only the drop event supplies paths. The hover coordinates are relative to the window's client area.
+
+```js
+win.webContents.on('file-drag', ({phase, x, y, paths}) => {
+  if (phase === 'drop') console.log(x, y, paths)
+})
+win.webContents.setAcceptFileDrops(true)
+```
+
+The other incoming phases are `over` and `leave`. Validate files in the main process before forwarding any data to the page. The shell adapter accepts CF_HDROP and reads up to 180 paths per drop.
+
+For a drag already in progress, call `win.webContents.startDrag({file: absolutePath})` from the main process. The page can continue moving a pane inside the window. Once the pointer leaves with the primary button held, Windows takes over with a copy operation. The host emits `outside`, then `copied` or `cancel`. Use `win.webContents.cancelDrag()` to disarm an internal gesture. A custom icon and multi-file export are unsupported.
+
+Run `node --test test/file-drag.test.cjs` from `native/unbound-electron` and `cargo test --release --bin froglight file_drag` from `native/froglight`.
+
 ## Environment
 
 | Variable | Meaning |

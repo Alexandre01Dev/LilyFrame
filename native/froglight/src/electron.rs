@@ -94,6 +94,10 @@ pub struct Outcome {
     /// The commands for the pages of the window's WebContentsViews (`is_view_command`), in their order: the window's
     /// `ViewPages` (lilyframe-host's view_pages.rs) opens, drops and lays them out.
     pub views: Vec<String>,
+    #[cfg(windows)]
+    pub accept_files: Option<bool>,
+    #[cfg(windows)]
+    pub drag_file: Option<String>,
 }
 
 /// Whether a window command is for the pages of its WebContentsViews (`viewPage`, `viewRemote`, `viewPageDrop`,
@@ -605,6 +609,10 @@ impl ElectronWindow {
             out.redraw = true;
             // SAFETY (each engine and GLFW call below): a live window on its own thread.
             match op {
+                #[cfg(windows)]
+                "acceptFiles" => out.accept_files = Some(flag("flag")),
+                #[cfg(windows)]
+                "dragFile" => out.drag_file = cmd.get("file").and_then(Json::str).map(str::to_owned),
                 "destroy" => out.close = true,
                 op if is_view_command(op) => out.views.push(text),
                 "setTitle" => {
