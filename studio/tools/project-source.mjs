@@ -85,14 +85,28 @@ function blockBinding(text, field, edits) {
     }
     if (!Array.isArray(next) || next.length>48) problem("Use at most 48 components.");
     const ids = new Set();
+    const pages = new Set();
+    if (field.pages) {
+        if (field.kinds.some(k=>k.id==="page") || [...field.slots,...field.targets].some(s=>s.id.startsWith("page")))
+            problem("Page-enabled lists reserve page IDs.");
+        // Resolve forward references too. A page may occur after its links and children.
+        for (const row of next) {
+            if (row?.kind !== "page") continue;
+            if (!/^page[A-Za-z0-9_-]+$/.test(row.id) || row.id==="pages" || row.slot!=="pages" || row.target!=="")
+                problem("Use a page ID starting with page, the pages section and an empty destination.");
+            pages.add(row.id);
+        }
+    }
     for (const row of next) {
         if (!row || Object.keys(row).length !== names.length || names.some(name=>typeof row[name]!=="string") ||
             !key.test(row.id) || ids.has(row.id)) problem("Each component must have a unique ID and five string properties.");
         ids.add(row.id);
-        const kind = field.kinds.find(k=>k.id===row.kind);
-        if (!kind || !field.slots.some(s=>s.id===row.slot)) problem("Unknown component or section.");
         if (!row.text.trim() || row.text.length>240 || /[\x00-\x1f$]/.test(row.text)) problem("Use 1 to 240 plain characters without interpolation.");
-        if (kind.targeted ? !field.targets.some(t=>t.id===row.target) : row.target!=="") problem("Invalid destination.");
+        if (pages.has(row.id) && row.kind==="page") continue;
+        const kind = field.kinds.find(k=>k.id===row.kind);
+        if (!kind || !(field.slots.some(s=>s.id===row.slot) || pages.has(row.slot))) problem("Unknown component or section.");
+        const linkedPage = row.kind==="shortcut" && pages.has(row.target);
+        if (kind.targeted ? !linkedPage && !field.targets.some(t=>t.id===row.target) : row.target!=="") problem("Invalid destination.");
     }
     if (changed) {
         const nl = text.includes("\r\n") ? "\r\n" : "\n";

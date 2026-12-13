@@ -46,6 +46,23 @@ test("Reject ambiguous, executable and undeclared component values",()=>{
     }
 });
 
+const enabled={...field,pages:true,kinds:[...field.kinds,{id:"shortcut",label:"Shortcut",targeted:true}]};
+test("Page records, links and children round trip with their independent Ribbit locations",()=>{
+    const page={id:"page1",kind:"page",slot:"pages",text:"Sales",target:""};
+    const link={...entry,kind:"shortcut",target:"page1"};
+    const child={...entry,id:"child",slot:"page1"};
+    const records=[link,child,page];
+    const draft=bindings(code,[enabled],patch(records));
+    const saved=bindings(draft.text,[enabled]).fields[0];
+    assert.deepEqual(JSON.parse(saved.value),records);
+    assert.deepEqual(saved.lines.map(x=>[x.id,x.line]),[["b1",4],["child",5],["page1",6]]);
+    for (const invalid of [[child],[link],[page,{...child,target:"page1"}],[{...page,id:"pages"}],
+        [{...page,id:"tasks"}],[{...page,slot:"start"}],[{...page,target:"tasks"}],[page,{...page,id:"page2",slot:"page1"}]]) {
+        assert.throws(()=>bindings(code,[enabled],patch(invalid)),{status:422});
+    }
+    assert.throws(()=>bindings(draft.text,[field]),{status:422});
+});
+
 let chromium;
 try { ({chromium}=createRequire(import.meta.url)("playwright-core")); } catch {}
 test("Create, connect, transfer, edit and remove a block with history", {
@@ -80,7 +97,7 @@ test("Create, connect, transfer, edit and remove a block with history", {
             }
             return {preview,fields:[field],file:"src/content.flet",revision:"r"+window.saved.length,name:"Example"};
         }};
-    },{preview,field:{...field,value:"[]"}});
+    },{preview,field:{...enabled,value:"[]"}});
     await page.goto(origin+"/");
     const button=name=>page.getByRole("button",{name,exact:true});
     const save=button("Save and rebuild");
@@ -109,6 +126,22 @@ test("Create, connect, transfer, edit and remove a block with history", {
     await page.getByText("Project rebuilt").waitFor();
     const [row]=await page.evaluate(()=>window.saved[0]);
     assert.deepEqual(row,{id:row.id,kind:"metric",slot:"start",text:"Open",target:"projects"});
+    await button("New page").click();
+    await input.fill("Daily checks");
+    await page.locator('[data-insert="shortcut"]').click();
+    await controls.getByLabel("Source").selectOption("page1");
+    await button("Edit page settings").click();
+    await button("Duplicate page").click();
+    await input.fill("Weekly checks");
+    await button("Earlier in menu").click();
+    await page.getByLabel("Find a layer").fill("daily");
+    await page.locator('[data-page="page1"]').click();
+    assert.equal(await input.inputValue(),"Daily checks");
+    await save.click();
+    await page.waitForFunction(()=>window.saved.length===2);
+    const saved=await page.evaluate(()=>window.saved[1]);
+    assert.deepEqual(saved.filter(x=>x.kind==="page").map(x=>x.text),["Weekly checks","Daily checks"]);
+    assert.deepEqual(saved.filter(x=>x.kind==="shortcut").map(x=>[x.slot,x.target]),[["page2","page2"],["page1","page1"]]);
     assert.deepEqual(errors,[]);
 });
 

@@ -3,10 +3,27 @@
     let inspect=false, selected, lastScene, preview;
     const all = f => f?.selector ? [...document.querySelectorAll(f.selector)] : [];
     const blocks = fields.filter(f=>f.type==="blocks");
+    const pages = blocks.find(f=>f.pages);
+    let designValues;
+    function pageOf(id) {
+        if (!pages) return "";
+        const list = JSON.parse(designValues?.[pages.id] || "[]");
+        const row = list.find(x=>x.id===id);
+        return list.find(x=>x.kind==="page" && (x===row || x.id===row?.slot))?.id || "";
+    }
+    function showPage(id) {
+        document.documentElement.setAttribute("data-lily-current",id);
+        window.dispatchEvent(new Event("lily-page"));
+    }
     const componentAt = el => {
+        if (pages) {
+            const link = el.closest("[data-lily-page-link],[data-lily-page]");
+            const id = link?.dataset.lilyPageLink || link?.dataset.lilyPage;
+            if (id && pageOf(id)) return {node:link,field:pages,id};
+        }
         const node = el.closest("[data-lily-block]");
         const slot = node?.closest("[data-lily-slot]")?.dataset.lilySlot;
-        const field = blocks.find(f=>f.slots.some(s=>s.id===slot));
+        const field = blocks.find(f=>f.slots.some(s=>s.id===slot) || (slot && f.pages && pageOf(slot)===slot));
         return field && {node,field};
     };
     const groups = fields.filter(f=>f.type==="order");
@@ -130,7 +147,7 @@
         if (grip?.contains(e.target)) return;
         const field=fieldAt(e.target);
         const component=componentAt(e.target);
-        if (component) parent.postMessage({type:"lily:select",id:component.field.id,block:component.node.dataset.lilyBlock},origin);
+        if (component) parent.postMessage({type:"lily:select",id:component.field.id,block:component.id || component.node.dataset.lilyBlock},origin);
         else if (field) parent.postMessage({type:"lily:select",id:field.id},origin);
     },true);
     window.addEventListener("message",e=>{
@@ -143,12 +160,22 @@
         }
         if (type==="lily:focus" && inspect) {
             const field=fields.find(f=>f.id===id);
+            if (pages) {
+                const page = field===pages ? pageOf(e.data.block) : "";
+                const previous = document.documentElement.getAttribute("data-lily-current");
+                showPage(page);
+                if (previous!==page && !page && designValues) requestAnimationFrame(()=>apply(designValues));
+            }
             if (field?.type==="blocks") {
                 requestAnimationFrame(()=>{
                     if (!inspect) return;
-                    const el=[...document.querySelectorAll("[data-lily-block]")].find(node=>node.dataset.lilyBlock===e.data.block);
+                    const el=[...document.querySelectorAll("[data-lily-block],[data-lily-page]")].find(node=>
+                        e.data.block && (node.dataset.lilyBlock===e.data.block || node.dataset.lilyPage===e.data.block));
                     outline(el);
-                    el?.scrollIntoView({block:"nearest"});
+                    if (el?.hasAttribute("data-lily-page")) {
+                        // A LilyFrame shell can scroll inside a main element instead of the window.
+                        for (let parent=el.parentElement;parent;parent=parent.parentElement) parent.scrollTop=0;
+                    } else el?.scrollIntoView({block:"nearest"});
                 });
                 return;
             }
@@ -159,6 +186,10 @@
             } else el?.scrollIntoView({block:"nearest"});
         }
         if (type!=="lily:design" || !values) return;
+        designValues = values;
+        apply(values);
+    });
+    function apply(values) {
         for (const field of fields) {
             const value=values[field.id];
             if (value===undefined) continue;
@@ -190,7 +221,11 @@
                 lastScene=value;
             }
             all(field).forEach((el,i)=>{
-                if (field.property==="text") el.textContent=value;
+                if (field.property==="text" && el.textContent!==value) {
+                    // Preserve the text node held by the reactive view when switching pages.
+                    if (el.childNodes.length===1 && el.firstChild.nodeType===Node.TEXT_NODE) el.firstChild.data=value;
+                    else el.textContent=value;
+                }
                 if (field.property==="gap") el.style.gap=Number(value)+"px";
                 if (field.property==="padding") el.style.padding=Number(value)+"px";
                 if (field.property==="radius") el.style.borderRadius=Number(value)+"px";
@@ -203,5 +238,5 @@
                 if (field.property==="limit") el.style.display=i<value?"flex":"none";
             });
         }
-    });
+    }
 })();

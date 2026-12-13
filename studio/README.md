@@ -389,3 +389,24 @@ actif> » et ouvre le panneau choisi à la place de la fiche. Deux sont branché
 
 LilyFrame Studio comes with the same three licensing options as LilyFrame: AGPL-3.0-only, Community or Enterprise. See
 [the licensing options](../LICENSE) and [the exceptions](../LICENSES/EXCLUSIONS.md).
+
+## Author pages alongside fixed sections
+
+Enable `"pages": true` on one blocks field. In Design open Add component, then New page.
+Rename the page in the inspector and add components. Select a page in Layers or search by
+name. To relocate a component, select it and change Section. A targeted `shortcut` can link
+to a page. An existing incoming link must be changed before removing its destination.
+Duplicating a page copies the children and retargets internal links to the duplicate.
+
+Use a literal record such as
+`Block(id: "page1", kind: "page", slot: "pages", text: "Operations", target: "")`.
+Set a child's slot to `page1`. Page IDs begin with `page` followed by a nonempty identifier
+suffix. Reserve `pages` for the page list. Each page counts toward the field limit of 48.
+Keep the page ID stable in Ribbit or update all child and shortcut references together.
+
+The application renders the menu and page body, including in the standalone build.
+Mark links with `data-lily-page-link` and the current heading with `data-lily-page`.
+Use the ID for both and for the content region's `data-lily-slot`. In a Studio preview,
+listen for `lily-page` and read `data-lily-current` on the document element. An empty
+string selects the initial view. Only accept declared destinations. The component
+draft still arrives through `lily-components`. Keep both listeners out of normal runs.

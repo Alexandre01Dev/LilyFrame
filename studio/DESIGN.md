@@ -252,3 +252,15 @@ in the same slot. Without a local connection, identify the scope of the text che
 At 1194 × 614 keep all mode switches reachable. Give Code its file list and editor width.
 Keep Tests actions beside their result and give the server connector a visible state.
 The compact inspector must have a keyboard-accessible toggle.
+
+## Pages in local projects
+
+Expose authored pages above the property groups in Layers. Search includes page names.
+Keep page actions beside the name, above long lists of children. Selecting a page returns
+the canvas to the heading. Keep a section selector for moving content with a keyboard.
+When deletion would break a link, reveal that link and explain what must change.
+
+References for this workflow include [Webflow Pages](https://help.webflow.com/hc/en-us/articles/33961360067987-Pages-panel-overview)
+for independent duplication, [Budibase Navigation](https://docs.budibase.com/docs/navigation)
+for links between screens and [FlutterFlow](https://docs.flutterflow.io/flutterflow-ui/toolbar)
+for switching pages while editing.
