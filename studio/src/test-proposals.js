@@ -5,7 +5,8 @@
         location.pathname !== "/studio/src/studio.html" || window.top !== window) return;
     const token = new URLSearchParams(location.hash.slice(1)).get("token");
     if (!/^[\w-]{43}$/.test(token || "")) return;
-    history.replaceState(null, "", location.pathname + location.search + "#/tests");
+    const start = new URLSearchParams(location.search).get("mode") === "design" ? "design" : "tests";
+    history.replaceState(null, "", location.pathname + location.search + "#/" + start);
     document.documentElement.setAttribute("data-test-proposals", "");
 
     function element(tag, parent, style, text) {
@@ -19,27 +20,52 @@
     // Keep the frame alive on dismissal so a pending or completed proposal remains reviewable.
     let active;
     document.addEventListener("click", event => {
-        const button = event.target.closest("#tests button[data-ask]");
+        const button = event.target.closest("#tests button[data-ask], #canvas-translate, #design-propose");
         if (!button || button.getAttribute("aria-disabled") === "true" || !button.dataset.summary) return;
-        const labels = document.getElementById("test-proposal-labels").dataset;
+        const translation = button.id === "canvas-translate";
+        const design = button.id === "design-propose";
+        const labels = document.getElementById(translation ? "canvas-proposal-labels" :
+            design ? "design-proposal-labels" : "test-proposal-labels").dataset;
+        const original = document.getElementById("canvas-draft");
+        const baseline = original?.value;
+        const context = { ...button.dataset };
+        if (translation && (!original || !context.lang || !context.key || !context.revision)) return;
         if (active && active.reopen()) return;
 
         const dialog = element("dialog", document.body, labels.dialog);
         dialog.id = "test-proposal";
         dialog.setAttribute("aria-labelledby", "test-proposal-title");
-        const title = element("strong", dialog, "", button.textContent.trim());
+        const title = element("strong", dialog, "", button.textContent.trim() +
+            (translation ? " · FR → " + context.lang.toUpperCase() : ""));
         title.id = "test-proposal-title";
         const status = element("div", dialog, "", labels.review);
         status.setAttribute("role", "status");
-        const preview = element("textarea", dialog, labels.preview);
+        if (translation) {
+            const source = element("p", dialog, labels.source, context.summary);
+            source.lang = "fr";
+        }
+        const preview = element(translation ? "input" : "textarea", dialog, labels.preview);
         preview.setAttribute("aria-labelledby", title.id);
-        preview.value = button.dataset.summary;
+        preview.value = context.summary + (design ? "\n\n" : "");
         preview.maxLength = 8000;
+        if (translation) {
+            preview.setAttribute("aria-label", labels.target);
+            preview.removeAttribute("aria-labelledby");
+            preview.maxLength = 500;
+            preview.value = "";
+            preview.lang = context.lang;
+            preview.dir = "auto";
+            preview.remove();
+        }
         const row = element("div", dialog, labels.row);
         const send = element("button", row, labels.primary, labels.send);
         const close = element("button", row, labels.button, labels.close);
         close.onclick = () => dialog.close();
-        preview.oninput = () => { send.disabled = !preview.value.trim(); };
+        function empty() {
+            return !preview.value.trim() || (design && preview.value.trim() === context.summary.trim());
+        }
+        preview.oninput = () => { send.disabled = empty(); };
+        if (design) send.disabled = true;
         let request, timer, frame, observer, waiting = false, presented = false;
 
         function post(type, value) {
@@ -55,7 +81,14 @@
             window.removeEventListener("message", receive);
             if (code === "unavailable") {
                 const settings = element("button", row, labels.button, labels.settings);
-                settings.onclick = () => post("open", "reglages.modeles");
+                settings.onclick = () => {
+                    if (translation) {
+                        frame.hidden = false;
+                        frame.style.removeProperty("display");
+                        dialog.className = labels.expanded;
+                    }
+                    post("open", "reglages.modeles");
+                };
             }
             presented = dialog.open;
         }
@@ -67,7 +100,20 @@
             try {
                 const reply = JSON.parse(data.payload);
                 if (reply.lily !== 1) return;
-                if (reply.type === "proposal-ready" && reply.section === request && /^\d+$/.test(reply.value)) {
+                if (translation && reply.type === "proposal-ready" && reply.section === request) {
+                    const draft = JSON.parse(reply.value);
+                    if (draft.target !== context.lang || typeof draft.translation !== "string" ||
+                        !draft.translation.trim() || draft.translation.length > 500 || /[\r\n]/.test(draft.translation)) {
+                        finish(labels.error);
+                        return;
+                    }
+                    finish(labels.review);
+                    preview.value = draft.translation;
+                    row.before(preview);
+                    row.prepend(send);
+                    preview.focus();
+                    preview.select();
+                } else if (!translation && reply.type === "proposal-ready" && reply.section === request && /^\d+$/.test(reply.value)) {
                     finish(labels.ready + " #" + reply.value);
                 } else if (reply.type === "proposal-error") {
                     const error = JSON.parse(reply.value);
@@ -90,18 +136,40 @@
             return false;
         } };
 
-        send.onclick = () => {
-            if (frame || !preview.value.trim()) return;
+        function submit() {
+            if (translation && frame) {
+                if (waiting || !send.isConnected || !preview.value.trim()) return;
+                const current = document.getElementById("canvas-translate");
+                if (!current || original !== document.getElementById("canvas-draft") || original.value !== baseline ||
+                    ["key", "lang", "project", "revision", "summary"].some(k => current.dataset[k] !== context[k])) {
+                    status.textContent = labels.stale;
+                    send.disabled = true;
+                    return;
+                }
+                original.value = preview.value.trim();
+                original.dispatchEvent(new Event("input", { bubbles: true }));
+                dialog.close();
+                original.focus();
+                return;
+            }
+            if (frame || (!translation && empty())) return;
             waiting = true;
             request = crypto.randomUUID();
-            const value = JSON.stringify({ kind: button.dataset.ask, text: preview.value.trim(), request });
+            const value = JSON.stringify({ kind: context.ask, text: translation ? context.summary : preview.value.trim(),
+                target: translation ? context.lang : undefined, request });
             status.textContent = labels.wait;
-            preview.remove();
-            send.remove();
-            dialog.className = labels.expanded;
-            row.prepend(title, status);
+            if (translation) {
+                send.remove();
+            } else {
+                preview.remove();
+                send.remove();
+                dialog.className = labels.expanded;
+                row.prepend(title, status);
+            }
             close.focus();
             frame = element("iframe", dialog, labels.frame);
+            frame.hidden = translation;
+            if (translation) frame.style.display = "none";
             frame.title = "Kassina";
             frame.referrerPolicy = "no-referrer";
             window.addEventListener("message", receive);
@@ -129,8 +197,24 @@
             const theme = root.dataset.theme === "dark" ? "nd_olive" : "nl_olive";
             const lang = root.lang === "en" ? "en" : "fr";
             frame.src = "/embed.html#token=" + token + "&screen=spec&theme=" + theme + "&lang=" + lang;
-        };
+        }
+        send.onclick = submit;
+        dialog.addEventListener("keydown", e => e.stopPropagation());
         dialog.showModal();
-        preview.focus();
+        if (translation) {
+            dialog.dataset.translation = "true";
+            dialog.addEventListener("close", () => {
+                waiting = false;
+                presented = true;
+                clearTimeout(timer);
+                observer?.disconnect();
+                window.removeEventListener("message", receive);
+                dialog.remove();
+            }, { once: true });
+            submit();
+        } else {
+            preview.focus();
+            if (design) preview.setSelectionRange(preview.value.length, preview.value.length);
+        }
     });
 })();

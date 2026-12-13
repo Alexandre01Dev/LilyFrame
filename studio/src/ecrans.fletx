@@ -1078,7 +1078,7 @@ fun cote(): Node {
         return coteServeur();
     }
     if (m == "design") {
-        return coteDesign(fun() { choisir("cablage"); });
+        return coteDesign();
     }
     if (m == "spec" || m == "kassina.spec") {
         return ka.documents();

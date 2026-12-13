@@ -3,6 +3,7 @@ include std.dom;
 include std.ui;
 include std.json as json;
 include "design.moss" as d;
+include "testsvue.moss" as proposalStyles;
 include gen.strings as t;
 import executer.{onCanvasLocale, envoyerLanceur, lanceurConnecte, projetExecuter};
 
@@ -225,6 +226,27 @@ fun submit() {
     else if (sheet() == "edit") { request("save", selectedLanguage()); }
 }
 
+fun translateLabel(source: String): Node {
+    if (selectedLanguage() == "fr") { return <span class={d.copyHelp}>{label("sourceOnly")}</span>; }
+    if (!document.documentElement.hasAttribute("data-test-proposals")) {
+        return <span class={d.copyHelp}>{label("manual")}</span>;
+    }
+    return <div class={d.copyForm}>
+        <span class={d.copyHelp} id="canvas-consent">{label("disclosure")}</span>
+        <button type="button" class={d.b(kind: BKind.q, sm: true)} id="canvas-translate"
+            aria-describedby="canvas-consent" aria-disabled={if (pending()) "true" else "false"}
+            data-ask="translate" data-summary={source} data-lang={selectedLanguage()} data-key={editing()}
+            data-revision={revision} data-project={projectId}>{label("translate")}</button>
+        <span hidden="hidden" id="canvas-proposal-labels" data-dialog={className(proposalStyles.proposal)}
+            data-preview={className(d.copyInput) + " " + className(proposalStyles.suggestion)} data-frame={className(proposalStyles.proposalFrame)} data-expanded={className(proposalStyles.proposal(expanded: true))}
+            data-row={className(proposalStyles.actions)} data-button={className(proposalStyles.action)} data-primary={className(proposalStyles.go)}
+            data-review={label("review")} data-close={t.text("tests.closeRequest")} data-send={label("use")}
+            data-wait={t.text("tests.waiting")} data-error={t.text("tests.proposalError")} data-stale={label("stale")}
+            data-busy={t.text("tests.proposalBusy")} data-offline={t.text("tests.proposalOffline")} data-timeout={t.text("tests.proposalTimeout")}
+            data-target={label("target")} data-source={className(proposalStyles.sourceLabel)} data-settings={t.text("tests.proposalSettings")}></span>
+    </div>;
+}
+
 fun editor(): Node {
     Bool adding = sheet() == "add";
     String source = lookup(editing(), "").source;
@@ -233,7 +255,7 @@ fun editor(): Node {
         <input id="canvas-draft" class={d.copyInput} value={draft()} placeholder={if (adding) "de, nl, pt-BR" else label("empty")}
             onInput={fun(e: Event) { setDraft(field("canvas-draft")); }}
             onKeyDown={fun(e: Event) { if (e.key == "Enter") { e.preventDefault(); submit(); } }}/>
-        <span class={d.copyHelp}>{if (adding) label("blank") else label("manual")}</span>
+        {if (adding) <span class={d.copyHelp}>{label("blank")}</span> else translateLabel(source)}
         <div class={d.copyChoices}>
             <button type="button" class={d.b(kind: BKind.p, sm: true)} id="canvas-apply" aria-disabled={if (pending()) "true" else "false"}
                 onClick={fun(e: Event) { submit(); }}>{if (adding) label("add") else label("save")}</button>

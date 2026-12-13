@@ -285,6 +285,21 @@ style proposal {
     variant expanded { width: min(96vw, 1380px) }
 }
 
+style sourceLabel {
+    margin: 20px 0 0
+    font-weight: 600
+    color: var(text)
+    white-space: normal
+    overflow-wrap: anywhere
+}
+
+style suggestion {
+    display: block
+    width: 100%
+    margin: 12px 0 16px
+    font: inherit
+}
+
 style preview {
     display: block
     width: 100%

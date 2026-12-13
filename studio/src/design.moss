@@ -352,12 +352,7 @@ style row {
     letter-spacing: inherit
     line-height: inherit
     text-align: left
-    cursor: pointer
-    :hover { background: var(hover) }
-    :focus {
-        outline: 2px solid var(acc)
-        outline-offset: 2px
-    }
+    cursor: default
     variant sel {
         background: var(acc11)
         border: 1px solid var(acc35)

@@ -140,6 +140,27 @@ export fun text(key: String): String {
     if (key == "canvas.manual") {
         return canvasManual();
     }
+    if (key == "canvas.sourceOnly") {
+        return canvasSourceOnly();
+    }
+    if (key == "canvas.translate") {
+        return canvasTranslate();
+    }
+    if (key == "canvas.disclosure") {
+        return canvasDisclosure();
+    }
+    if (key == "canvas.review") {
+        return canvasReview();
+    }
+    if (key == "canvas.use") {
+        return canvasUse();
+    }
+    if (key == "canvas.stale") {
+        return canvasStale();
+    }
+    if (key == "canvas.target") {
+        return canvasTarget();
+    }
     if (key == "canvas.save") {
         return canvasSave();
     }
@@ -1537,6 +1558,15 @@ export fun text(key: String): String {
     }
     if (key == "design.assistant") {
         return designAssistant();
+    }
+    if (key == "design.designRequest") {
+        return designDesignRequest();
+    }
+    if (key == "design.designReview") {
+        return designDesignReview();
+    }
+    if (key == "design.designOffline") {
+        return designDesignOffline();
     }
     if (key == "design.assistantAsk") {
         return designAssistantAsk();
@@ -3696,9 +3726,72 @@ export fun canvasBlank(): String {
 export fun canvasManual(): String {
     String current = locale();
     if (current == "en") {
-        return "Kassina translation · not connected";
+        return "Enter the text to display. Launch Studio with Kassina to request a translation.";
     }
-    return "Traduction Kassina · non branché";
+    return "Saisissez le texte à afficher. Lancez Studio avec Kassina pour demander une traduction.";
+}
+
+/// canvas.sourceOnly
+export fun canvasSourceOnly(): String {
+    String current = locale();
+    if (current == "en") {
+        return "French is the source for translations into other languages.";
+    }
+    return "Le français sert de référence pour les autres langues.";
+}
+
+/// canvas.translate
+export fun canvasTranslate(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Translate with Kassina";
+    }
+    return "Traduire avec Kassina";
+}
+
+/// canvas.disclosure
+export fun canvasDisclosure(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Only the French label and target language will be sent to the model configured in Kassina.";
+    }
+    return "Kassina enverra au modèle uniquement le libellé français et la langue cible.";
+}
+
+/// canvas.review
+export fun canvasReview(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Review the translation. It remains a draft until you save.";
+    }
+    return "Relisez la traduction. Elle restera en brouillon jusqu’à l’enregistrement.";
+}
+
+/// canvas.use
+export fun canvasUse(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Use this draft";
+    }
+    return "Utiliser ce brouillon";
+}
+
+/// canvas.stale
+export fun canvasStale(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The label has changed. Close this window and request a new translation.";
+    }
+    return "Le libellé a changé. Fermez cette fenêtre et relancez la demande.";
+}
+
+/// canvas.target
+export fun canvasTarget(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Suggested translation";
+    }
+    return "Traduction proposée";
 }
 
 /// canvas.save
@@ -8064,6 +8157,33 @@ export fun designAssistant(): String {
         return "Design assistant";
     }
     return "Assistant de design";
+}
+
+/// design.designRequest
+export fun designDesignRequest(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Suggest a change";
+    }
+    return "Proposer un changement";
+}
+
+/// design.designReview
+export fun designDesignReview(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Describe the change below. Check the context before sending it to the model configured in Kassina. Review any spec changes in Kassina before applying them.";
+    }
+    return "Décris le changement ci-dessous. Vérifie le contexte avant l’envoi au modèle configuré dans Kassina. Tu pourras ensuite y relire les changements de spec avant de les appliquer.";
+}
+
+/// design.designOffline
+export fun designDesignOffline(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Launch Studio with Kassina to request a change. You can still edit the canvas here.";
+    }
+    return "Lance Studio avec Kassina pour demander un changement. Tu peux toujours modifier le canevas ici.";
 }
 
 /// design.assistantAsk

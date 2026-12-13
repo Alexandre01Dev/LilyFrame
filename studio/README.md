@@ -42,8 +42,14 @@ Confirm with Enter or Save. Escape cancels the draft. The list includes hidden s
 
 The runner stores the 21 labels separately in `design/locales/commandes.<language>.json`. French and English
 start from the Studio catalogue. Adding a language creates an empty catalogue. Bindings such as customers,
-amounts and dates retain their sample data. This editor targets design previews only. It does not generate
-the app's runtime messages or send text to a translation service.
+amounts and dates retain their sample data. This editor targets design previews only.
+When launched with Kassina you can request a translation of a French label. The configured
+model receives one source label and the locale. Review or edit its reply, use the draft,
+then save it in the language editor. Closing the dialog preserves any unsaved input.
+
+The Design inspector can also open a draft request with the page, format and selected layer.
+Edit this context and describe the desired change before sending it. Kassina uses the project
+specification for this request. Review its proposal in Kassina. This does not edit the canvas automatically.
 
 Run `node studio/tools/canvas-locales.mjs check studio/exemples/boutique-demo de` after adding German.
 It lists the same missing keys as the editor and exits with status 1 while any are missing.

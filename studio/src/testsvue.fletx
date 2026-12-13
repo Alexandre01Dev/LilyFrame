@@ -843,15 +843,19 @@ fun enregistreur(): Node {
 
 // ---- L'écran. ----
 
-export fun testsCanvas(): Node {
-    return <main class={v.main} id="tests" data-connecte={if (lanceurConnecte()) "oui" else "non"} data-encours={if (enCours()) "oui" else "non"}>
-        <span hidden="hidden" id="test-proposal-labels" data-dialog={className(v.proposal)}
+export fun proposalLabels(id: String, review: String): Node {
+    return <span hidden="hidden" id={id} data-dialog={className(v.proposal)}
             data-preview={className(v.preview)} data-frame={className(v.proposalFrame)} data-expanded={className(v.proposal(expanded: true))}
             data-row={className(v.actions)} data-button={className(v.action)} data-primary={className(v.go)}
-            data-review={tx("review")} data-close={tx("closeRequest")} data-send={tx("sendRequest")}
+            data-review={review} data-close={tx("closeRequest")} data-send={tx("sendRequest")}
             data-wait={tx("waiting")} data-ready={tx("proposalReady")} data-error={tx("proposalError")}
             data-busy={tx("proposalBusy")} data-offline={tx("proposalOffline")} data-timeout={tx("proposalTimeout")}
-            data-settings={tx("proposalSettings")}></span>
+            data-settings={tx("proposalSettings")}></span>;
+}
+
+export fun testsCanvas(): Node {
+    return <main class={v.main} id="tests" data-connecte={if (lanceurConnecte()) "oui" else "non"} data-encours={if (enCours()) "oui" else "non"}>
+        {proposalLabels("test-proposal-labels", tx("review"))}
         {barre()}
         {if (enr()) enregistreur() else <div class={v.ecran}>
             {bandeau()}

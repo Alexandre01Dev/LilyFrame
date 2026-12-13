@@ -41,7 +41,9 @@ test("Tests sends a reviewed failure to Kassina and leaves the proposal pending"
         let body = "";
         for await (const chunk of req) body += chunk;
         calls.push(body);
-        const answer = { seeds: ["e-lire"], summary: "Vérifier la lecture du fichier vide.", ops: [], conflicts: [] };
+        const answer = body.includes("French interface label") ? { translation: "Bestellungen" } :
+            { seeds: ["e-lire"], summary: body.includes("Agrandir le bouton") ?
+                "Agrandir le bouton d’export." : "Vérifier la lecture du fichier vide.", ops: [], conflicts: [] };
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(answer) },
             finish_reason: "stop" }] }));
@@ -104,6 +106,100 @@ test("Tests sends a reviewed failure to Kassina and leaves the proposal pending"
         await page.waitForFunction(() => / #\d+/.test(document.querySelector("#test-proposal [role=status]")?.textContent));
         await shot("runner-ready");
         assert.ok(calls.some(text => text.includes("testReadEmptyFile")));
+        const from = calls.length;
+        await page.goto(base + "&mode=design" + address.hash);
+        const title = page.locator('[data-copy="pageOrders"]').first();
+        await title.waitFor();
+        await page.click("#canvas-language");
+        await page.click("#canvas-add");
+        await page.fill("#canvas-draft", "de");
+        await page.click("#canvas-apply");
+        await page.locator('[data-missing="true"]').first().waitFor();
+        const file = path.join(project, "design", "locales", "commandes.de.json");
+        const empty = await fs.readFile(file, "utf8");
+        await title.dblclick();
+        const draft = page.locator("#canvas-draft");
+        await draft.fill("Unsaved");
+        await shot("translation-before");
+        const translate = page.locator("#canvas-translate");
+        await translate.click();
+        const result = page.locator("#test-proposal input");
+        await result.waitFor();
+        assert.equal(await result.inputValue(), "Bestellungen");
+        assert.equal(await page.locator("#test-proposal iframe").isVisible(), false);
+        assert.ok((await page.locator("#test-proposal").boundingBox()).height < 450);
+        assert.equal(await fs.readFile(file, "utf8"), empty);
+        await shot("translation-review");
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#test-proposal", { state: "detached" });
+        assert.equal(await draft.inputValue(), "Unsaved");
+        // A message belonging to an earlier edit cannot overwrite a newer draft.
+        await translate.click();
+        await result.waitFor();
+        await draft.evaluate(el => {
+            el.value = "Retained";
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await page.locator("#test-proposal button").first().click();
+        assert.equal(await draft.inputValue(), "Retained");
+        assert.equal(await page.locator("#test-proposal button").first().isDisabled(), true);
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#test-proposal", { state: "detached" });
+        await translate.click();
+        await result.waitFor();
+        await result.fill("Meine Bestellungen");
+        await page.locator("#test-proposal button").first().click();
+        assert.equal(await draft.inputValue(), "Meine Bestellungen");
+        assert.equal(await fs.readFile(file, "utf8"), empty);
+        await shot("translation-draft");
+        await page.click("#canvas-apply");
+        await page.waitForFunction(() => document.querySelector('[data-copy="pageOrders"]')?.textContent === "Meine Bestellungen");
+        assert.equal(JSON.parse(await fs.readFile(file, "utf8")).pageOrders, "Meine Bestellungen");
+        assert.equal(calls.length, from + 3);
+        for (const call of calls.slice(from)) {
+            const user = JSON.parse(call).messages.find(m => m.role === "user");
+            assert.deepEqual(JSON.parse(user.content), { source: "Commandes", target: "de" });
+        }
+        await shot("translation-saved");
+        const change = page.locator("#design-propose");
+        await page.click("#calque-bouton-exporter");
+        await page.locator("#design-context").filter({ hasText: "Exporter" }).waitFor({ timeout: 5000 });
+        const context = await page.locator("#design-context").innerText();
+        assert.match(context, /Commandes.+Exporter/);
+        assert.equal(await page.locator("#valider-proposition, #lancer-tache").count(), 0);
+        await change.focus();
+        await page.keyboard.press("Enter");
+        const request = page.locator("#test-proposal textarea");
+        assert.equal((await request.inputValue()).trim(), context);
+        assert.ok(await page.locator("#test-proposal button").first().isDisabled());
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#test-proposal", { state: "hidden" });
+        assert.equal(calls.length, from + 3);
+        await change.click();
+        await request.fill(context + "\n\nAgrandir le bouton d’export.");
+        await shot("design-review");
+        await page.click("#test-proposal button");
+        await page.waitForFunction(() => / #\d+/.test(document.querySelector("#test-proposal [role=status]")?.textContent));
+        // Design requests select the affected elements before proposing spec operations.
+        assert.equal(calls.length, from + 5);
+        assert.ok(calls.at(-1).includes("Agrandir le bouton") && calls.at(-1).includes("demande de design"));
+        const approval = page.frameLocator("#test-proposal iframe").getByRole("button", { name: /Valider l.ensemble/ });
+        await approval.waitFor({ timeout: 5000 });
+        const colors = await approval.evaluate(button => {
+            const probe = document.createElement("span");
+            probe.style.color = "var(--lf-onAccent)";
+            button.append(probe);
+            const expected = getComputedStyle(probe).color;
+            probe.remove();
+            return { actual: getComputedStyle(button).color, expected, background: getComputedStyle(button).backgroundColor };
+        });
+        assert.equal(colors.actual, colors.expected);
+        const luminance = color => color.match(/\d+/g).slice(0, 3).map(n => n / 255)
+            .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+            .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+        const [low, high] = [colors.actual, colors.background].map(luminance).sort((a, b) => a - b);
+        assert.ok((high + 0.05) / (low + 0.05) >= 4.5, JSON.stringify(colors));
+        await shot("design-ready");
         assert.ok(!seen.includes("validate"));
         assert.deepEqual(await contents(), before);
         assert.deepEqual(errors, []);

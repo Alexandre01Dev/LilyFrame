@@ -9,6 +9,7 @@ include std.math as mt;
 include std.json as json;
 include "design.moss" as d;
 include gen.strings as t;
+import testsvue.{proposalLabels};
 import canvas_languages.{canvasLabel, languageButton, languageSheet, exportInspector, dismissLanguages, closeLanguageList, loadCanvasLanguages};
 import gen.model.{open, Bibliotheque};
 import catalogue.{Skill};
@@ -47,18 +48,12 @@ store {
     menuEntre: Bool = false
     /// La recherche du menu.
     cherche: String = ""
-    /// La page ouverte et le calque choisi.
-    page: String = "commandes"
+    /// Currently selected layer.
     calque: String = "bouton-exporter"
     /// La commande montrée dans le détail.
     ligne: Int = 0
     /// L'onglet de l'inspecteur : "style", "donnees", "spec", "acces".
     onglet: String = "style"
-    /// La proposition de l'assistant : "ouverte", "validee", "rejetee".
-    proposition: String = "ouverte"
-    /// Ce qu'on écrit à l'assistant, et ce qu'on lui a écrit.
-    message: String = ""
-    envoyes: List<String> = []
     /// Le canevas rejoue son entrée quand le format change.
     tour: Int = 0
     /// Les entrées jouent 450 ms à l'arrivée dans le Design ; ensuite choisir un calque ou une commande ne rejoue rien.
@@ -804,15 +799,7 @@ fun statut(s: String): Node {
     return <span class={d.status}>{canvasLabel("toShip", dt("toShip"))}</span>;
 }
 
-// ---- Le panneau de gauche : pages, calques, Kassina. ----
-
-fun lignePage(id: String, nom: String, chemin: String, ico: String, rang: Int): Node {
-    Bool la = page() == id;
-    return <button type="button" class={d.row(sel: la, enter: entre())} style={delai(rang)} id={"page-" + id}
-        aria-current={if (la) "page" else "false"} onClick={fun(e: Event) { setPage(id); }}>
-        <span class={d.rowIcon}>{icone(ico)}</span>{nom}<span class={d.path}>{chemin}</span>
-    </button>;
-}
+// The canvas currently supports only the Orders page.
 
 fun ligneCalque(id: String, nom: String, ico: String, profondeur: Int, rang: Int): Node {
     Bool la = calque() == id;
@@ -899,27 +886,16 @@ fun poignees(): Node {
     </span>;
 }
 
-fun jauge(nom: String, fait: Int, tout: Int, part: Int): Node {
-    Map<String, String> largeur = {"width": str(part) + "%"};
-    return <div class={d.meter}>
-        <span class={d.meterHead}>{nom}<span class={d.mono}>{str(fait) + " / " + str(tout)}</span></span>
-        <span class={d.track}><span class={d.fill(enter: entre())} style={largeur}></span></span>
-    </div>;
-}
-
 /// Le panneau de gauche du Design.
-export fun coteDesign(lancer: fun(): Void): Node {
+export fun coteDesign(): Node {
     return <div class={d.side}>
         <div class={d.head}>
             <span class={d.lbl}>{dt("pages")}</span>
-            <button type="button" class={d.ib} aria-label={dt("addPage")}>{icone("plus")}</button>
         </div>
         <div class={d.navList}>
-            {lignePage("catalogue", dt("pageCatalogue"), "/", "maison", 0)}
-            {lignePage("commandes", dt("pageOrders"), "/orders", "recu", 1)}
-            {lignePage("fiche", dt("pageProduct"), "/p/:id", "etiquette", 2)}
-            {lignePage("panier", dt("pageCart"), "/cart", "panier", 3)}
-            {lignePage("clients", dt("pageClients"), "/clients", "clients", 4)}
+            <div class={d.row(sel: true)} id="page-commandes" aria-current="page">
+                <span class={d.rowIcon}>{icone("recu")}</span>{dt("pageOrders")}<span class={d.path}>/orders</span>
+            </div>
         </div>
         <div class={d.rule}></div>
         <div class={d.head}>
@@ -936,18 +912,6 @@ export fun coteDesign(lancer: fun(): Void): Node {
             {ligneCalque("detail", dt("layerDetail"), "fichier", 0, 10)}
         </div>
         <div class={d.grow}></div>
-        <div class={d.card}>
-            <div class={d.kassina(enter: entre())}>
-                <div class={d.kassinaHead}>
-                    {icone("doc")}Kassina<span class={d.chip(tone: ChipTone.w, push: true)}>{dt("oneProposal")}</span>
-                </div>
-                {jauge(dt("specElements"), 64, 125, 51)}
-                {jauge(dt("tasksDone"), 21, 60, 35)}
-                <button type="button" class={className(d.b(kind: BKind.p, sm: true)) + " " + className(d.launch)} id="lancer-tache" onClick={fun(e: Event) { lancer(); }}>
-                    <span class={d.launchDot}></span>{dt("launch") + " t-export-csv"}
-                </button>
-            </div>
-        </div>
     </div>;
 }
 
@@ -2181,47 +2145,18 @@ fun ongletCourant(): Node {
     </div>;
 }
 
-fun envoyer() {
-    String m = message().trim();
-    if (m == "") {
-        return;
-    }
-    List<String> v = [];
-    for (x in envoyes()) {
-        v.add(x);
-    }
-    v.add(m);
-    setEnvoyes(v);
-    setMessage("");
-}
-
-fun messages(): List<Node> {
-    List<Node> out = [<div class={d.bubble}>{dt("assistantAsk")}</div>];
-    for (m in envoyes()) {
-        out.add(<div class={d.bubble(enter: true)}>{m}</div>);
-    }
-    return out;
-}
-
-fun blocProposition(): Node {
-    String p = proposition();
-    if (p == "validee") {
-        return <div class={d.done}>{icone("coche")}{dt("proposalApplied")}</div>;
-    }
-    if (p == "rejetee") {
-        return <div class={d.done(muted: true)}>{dt("proposalRejected")}</div>;
-    }
-    return <div class={className(d.card) + " " + className(d.proposalCard)}>
-        <span class={d.propTitle}>{icone("baguette")}{dt("proposalTitle")}</span>
-        <span class={d.propLine(tone: PropLineTone.ok)}>{icone("plus")}<span class={d.propLineText}>{dt("proposal1")}</span></span>
-        <span class={d.propLine(tone: PropLineTone.warn)}>{icone("vague")}<span class={d.propLineText}>{dt("proposal2")}</span></span>
-        <span class={d.propLine(tone: PropLineTone.warn)}>{icone("vague")}<span class={d.propLineText}>{dt("proposal3")}</span></span>
-        <div class={d.propActions}>
-            <button type="button" class={className(d.b(kind: BKind.p, sm: true)) + " " + className(d.acceptBtn)} id="valider-proposition"
-                onClick={fun(e: Event) { setProposition("validee"); }}>{iconeBtn("coche")}{dt("acceptAll")}</button>
-            <button type="button" class={className(d.b(kind: BKind.s, sm: true)) + " " + className(d.rejectBtn)} id="rejeter-proposition"
-                onClick={fun(e: Event) { setProposition("rejetee"); }}>{dt("reject")}</button>
-        </div>
+fun designAssistant(): Node {
+    Bool available = document.documentElement.hasAttribute("data-test-proposals");
+    String frameName = if (duo()) dt("duoHint") else nomCadre(if (variante() == "") format() else variante());
+    String context = dt("pageOrders") + " · " + frameName + " · " + nomCalque(calque());
+    return <div class={d.assistant}>
+        <div class={d.assistantHead}><span class={d.lbl}>{dt("assistant")}</span><span class={d.chip(tone: ChipTone.n, push: true)}>Kassina</span></div>
+        {if (available) <div class={d.copyForm}>
+            <span class={d.copyHelp} id="design-context">{context}</span>
+            <button type="button" class={d.b(kind: BKind.s, sm: true)} id="design-propose"
+                aria-describedby="design-context" data-ask="design" data-summary={context}>{dt("designRequest")}</button>
+            {proposalLabels("design-proposal-labels", dt("designReview"))}
+        </div> else <span class={d.copyHelp}>{dt("designOffline")}</span>}
     </div>;
 }
 
@@ -2273,18 +2208,7 @@ export fun inspecteurDesign(): Node {
             {ongletCourant()}
         </div>
         <div class={d.grow}></div>
-        <div class={d.assistant}>
-            <div class={d.assistantHead}><span class={d.lbl}>{dt("assistant")}</span><span class={d.chip(tone: ChipTone.n, push: true)}>Claude</span></div>
-            {messages()}
-            {blocProposition()}
-            <label class={d.ask}>
-                <span class={d.hidden}>{dt("describe")}</span>
-                <input class={d.askInput} id="assistant-q" value={message()} placeholder={dt("describe")}
-                    onInput={fun(e: Event) { setMessage(champ("assistant-q")); }}
-                    onKeyDown={fun(e: Event) { if (e.key == "Enter") { envoyer(); } }}/>
-                <button type="button" class={className(d.b(kind: BKind.p)) + " " + className(d.send)} aria-label={dt("send")} onClick={fun(e: Event) { envoyer(); }}>{iconeBtn("fleche")}</button>
-            </label>
-        </div>
+        {designAssistant()}
     </div>;
 }
 
