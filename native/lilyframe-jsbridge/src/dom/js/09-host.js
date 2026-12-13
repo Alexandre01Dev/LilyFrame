@@ -1810,6 +1810,7 @@
         case 'v': return pasteAction(id, null);
       }
     }
+    if (!ctrl && isElementId(id) && isHtml(id, 'select') && selectKey(id, key, i.altKey)) return true;
     if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(id, shift); return true; }
     if ((key === 'Enter' || key === ' ') && isElementId(id) && (isHtml(id, 'button') || (key === 'Enter' && isHtml(id, 'a') && getA(id, 'href') !== null))) {
       wrap(id).click();
@@ -2055,6 +2056,7 @@
       return '';
     },
     __lily_mutations() {
+      if (selectPopup && (!selectPopup.panel.isConnected || !canPick(selectPopup.id))) closeSelectPopup();
       flushNative();
       flushAnimationRecords();
       flushCanvases();
@@ -2070,6 +2072,7 @@
       const r = JSON.parse(text);
       // One [host id or null, x, y], or a list of them (the window and the boxes the user scrolled in the same frame).
       for (const [h, x, y] of Array.isArray(r[0]) ? r : [r]) {
+        if (selectPopup && (h === null || N.byHostId(+h) !== idOf(selectPopup.panel))) closeSelectPopup();
         if (h === null) { windowScrolledTo(finite(x), finite(y)); continue; }
         const id = N.byHostId(+h);
         if (id) boxScrolledTo(id, finite(x), finite(y));
@@ -2081,6 +2084,7 @@
       layoutChanged();
     },
     __lily_viewport(text) {
+      closeSelectPopup();
       viewport = JSON.parse(text);
       mediaChanged();
       layoutChanged();

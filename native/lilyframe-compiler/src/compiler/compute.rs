@@ -97,6 +97,14 @@ impl Compilation {
             return None;
         }
         if tag == "select" {
+            // Vertically centre the sole caption as for a single-line text field.
+            // A page that removes the native appearance controls the alignment itself.
+            if c.appearance != "none" && matches!(s.display, UiDisplay::InlineBlock | UiDisplay::Block) {
+                s.display = if s.display == UiDisplay::InlineBlock { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+                super::finish::inline_box_only(s);
+                s.direction = UiFlexDirection::Row;
+                s.align_items = UiAlign::Center;
+            }
             // Chromium's menu list: its widest option's text, 4 px before it and 16 px after (the arrow), its border.
             let face = self.face_of(c);
             let widest = option_texts(&self.dom, element)

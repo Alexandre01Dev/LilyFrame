@@ -694,6 +694,7 @@
       if (!isFocusable(id)) return;
     }
     if (id === focused) return;
+    if (selectPopup && selectPopup.id !== id) closeSelectPopup();
     invalidateLayoutCache();
     const old = focused;
     if (old) {
@@ -857,15 +858,23 @@
     if (size > 1) return 0;
     return options.find((o) => !N.matches(o, ':disabled')) || 0;
   }
-  function setOptionSelected(option, on, fromUser) {
-    const select = selectOf(option);
-    if (select && !isMultiple(select) && on) for (const o of optionsOf(select)) if (o !== option) { const c = control(o); c.selected = false; c.selectedDirty = true; N.setState(o, STATE_CHECKED_DIRTY, true); N.setState(o, STATE_CHECKED, false); }
+  function setSelectedState(option, on, notify) {
     const c = control(option);
+    const was = c.selectedDirty ? c.selected : getA(option, 'selected') !== null;
     c.selected = !!on;
     c.selectedDirty = true;
     N.setState(option, STATE_CHECKED_DIRTY, true);
     N.setState(option, STATE_CHECKED, !!on);
-    if (!fromUser) hostProperty(option, 'selected', !!on);
+    // The host derives a collapsed caption from the last selected attribute. Clear
+    // the previous one too when stepping back to an earlier option.
+    if (notify && (was || on)) hostProperty(option, 'selected', !!on);
+  }
+  function setOptionSelected(option, on, fromUser) {
+    const select = selectOf(option);
+    if (select && !isMultiple(select) && on) {
+      for (const o of optionsOf(select)) if (o !== option) setSelectedState(o, false, !fromUser);
+    }
+    setSelectedState(option, on, !fromUser);
   }
   function textareaValue(id) {
     const c = controls.get(id);
@@ -905,6 +914,15 @@
   function activationOf(id) {
     if (N.kind(id) !== 1 || N.ns(id) !== 1) return null;
     const local = N.string(id, 0);
+    if (local === 'select') {
+      const owned = selectPopup?.id === id;
+      const managed = getA(id, 'aria-expanded') === 'true';
+      return { run(event) {
+        if (!eventTrusted.has(event) || event.button > 0) return;
+        if (owned) closeSelectPopup();
+        else if (!managed && getA(id, 'aria-expanded') !== 'true') openSelectPopup(id);
+      } };
+    }
     if (local === 'input') {
       const type = inputType(id);
       if (type === 'checkbox' || type === 'radio') {
@@ -2086,8 +2104,7 @@
         set(i) {
           const list = optionsOf(this[ID]);
           i = toLong(i);
-          for (const o of list) { const s = control(o); s.selected = false; s.selectedDirty = true; N.setState(o, STATE_CHECKED_DIRTY, true); N.setState(o, STATE_CHECKED, false); }
-          if (i >= 0 && i < list.length) setOptionSelected(list[i], true, false);
+          for (const o of list) setSelectedState(o, o === list[i], true);
           hostProperty(this[ID], 'selectedIndex', i);
         },
         configurable: true,
@@ -2121,7 +2138,15 @@
         const o = optionsOf(this[ID])[toLong(index)];
         if (o) removeNode(o);
       },
-      showPicker() {},
+      showPicker() {
+        const id = this[ID];
+        if (isDisabledControl(id)) throw fail('InvalidStateError', 'The select is disabled.');
+        if (inDocument(id) !== mainDocument && isConnected(id)) throw fail('NotSupportedError', 'The picker requires a top-level page.');
+        if (!transientActivation()) throw fail('NotAllowedError', 'Opening a picker needs a user gesture.');
+        if (!isConnected(id) || !this.getBoundingClientRect().height) throw fail('NotSupportedError', 'The select is not rendered.');
+        consumeActivation();
+        openSelectPopup(id);
+      },
       [Symbol.iterator]() { return this.options[Symbol.iterator](); },
     });
   });

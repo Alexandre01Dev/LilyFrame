@@ -312,6 +312,15 @@ const BUTTON_FACE_PRESSED: u32 = 0xF5F5F5FF;
 const FOCUS_RING: u32 = 0x101010FF;
 const RESIZE_GRIP: u32 = 0x666666FF;
 const CONTROL_RADIUS: f32 = 2.0;
+/// Keep the default control frame only when the page has not styled the select's box.
+fn select_page_frame(node: &crate::page::Node) -> bool {
+    node.control == Control::Select
+        && (node.page_look
+            || node.style.radii() != [0.0; 4]
+            || node.border_sides.is_some()
+            || !matches!(node.style.border_rgba(), CONTROL_BORDER | CONTROL_BORDER_DISABLED))
+}
+
 /// A node whose background is its image only (LilyImage.FillMarker): the core paints a FILL, the host no colour.
 pub const FILL_MARKER: u32 = 0x0000_0001;
 
@@ -4099,7 +4108,9 @@ impl View {
                 }
                 self.paint_gauge(list, rect, n);
             }
-            Some(n) if self.page.nodes[n].control != Control::None && !(self.page.nodes[n].is_toggle() && self.page.nodes[n].page_look) => {
+            Some(n) if self.page.nodes[n].control != Control::None
+                && !(self.page.nodes[n].is_toggle() && self.page.nodes[n].page_look)
+                && !select_page_frame(&self.page.nodes[n]) => {
                 let rgba = self.doc.fill_rgba(c);
                 self.paint_control_face(list, rect, n, rgba)
             }
@@ -4391,8 +4402,18 @@ impl View {
     ) {
         let [left, top, right, bottom] = c.border;
         if let Some(n) = owner {
-            if self.page.nodes[n].control != Control::None && !self.page.nodes[n].page_look {
-                self.paint_control_frame(host, list, rect, n, scale);
+            let node = &self.page.nodes[n];
+            if node.control == Control::Select && !node.page_look {
+                let colour = node.children.first().map_or(0x000000FF, |&leaf| self.page.nodes[leaf].text_style.rgba);
+                self.paint_chevron(host, list, rect, colour, scale);
+                let (focused, visible) = self.doc.focused();
+                if focused == Some(n) && visible && node.outline.is_none() {
+                    let radius = c.radii[0].max(CONTROL_RADIUS);
+                    list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), colour, 2.0, radius + 2.0);
+                }
+            }
+            if node.control != Control::None && !node.page_look && !select_page_frame(node) {
+                self.paint_control_frame(list, rect, n, scale);
                 return;
             }
             if let Some(sides) = &self.page.nodes[n].border_sides {
@@ -5727,11 +5748,11 @@ impl View {
         list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
     }
 
-    /// A drop-down list's arrow, as Edge 158 draws it (the C# LilyTogglePainter.PaintChevron): a chevron 8 px wide and 4
-    /// deep, its stroke about 1.6 px, centred 9.5 px from the box's right edge and 9 px below its top.
+    /// The arrow follows the field's height, including when a page enlarges the control.
     fn paint_chevron(&self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, rgba: u32, scale: f32) {
         let scale = scale.max(1.0);
-        let rect = Rect::new(bounds.x + bounds.w - 14.5, bounds.y + 5.5, 10.0, 6.0);
+        let inset = (bounds.h * 0.42).clamp(9.5, 17.0).min(bounds.w * 0.5);
+        let rect = Rect::new(bounds.x + bounds.w - inset - 5.0, bounds.y + (bounds.h - 6.0) * 0.5, 10.0, 6.0);
         let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
         let key = format!("lily-chevron|{rgba:08x}|{w}x{h}");
         let texture = host.texture(&key, w, h, &mut || {
@@ -5740,7 +5761,7 @@ impl View {
         list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
     }
 
-    fn paint_control_frame(&self, host: &mut dyn Host, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
+    fn paint_control_frame(&self, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
         let node = &self.page.nodes[n];
         let pressed = node.control == Control::Button && self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered);
         // A disabled control's frame at 0.3 opacity, whatever the pointer does (Edge 158).
@@ -5773,10 +5794,6 @@ impl View {
                 list.rect(Rect::new(right - 3.0 - i as f32, bottom - 5.0 + i as f32, 1.0, 1.0), RESIZE_GRIP, 0.0, None);
             }
         }
-        // A drop-down list's arrow, black (its text's colour when disabled).
-        if node.control == Control::Select {
-            self.paint_chevron(host, list, rect, if node.disabled { 0x1010104D } else { 0x000000FF }, scale);
-        }
         // A field's focus ring two pixels inside its border box, over its frame (Edge 158); a button's or a list's outside;
         // a date input's indicator's inside the indicator (outline: 2px solid, offset -2px) when it has the focus.
         if node.date_input.is_some() {
@@ -5798,7 +5815,7 @@ impl View {
             }
         } else {
             let (focused, visible) = self.doc.focused();
-            if matches!(node.control, Control::Button | Control::Select) && !node.page_look && focused == Some(n) && visible {
+            if node.control == Control::Button && !node.page_look && focused == Some(n) && visible {
                 list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
             }
         }
@@ -6444,6 +6461,28 @@ mod named_trace_tests {
             grey.to_string(),
             "<?> node 12: a fill command, fill #5a5a5aff, layer opacity 1, visible, box 110x110 in a view 400x600"
         );
+    }
+}
+
+#[cfg(test)]
+mod select_tests {
+    use super::{select_page_frame, Control, CONTROL_BORDER, CONTROL_BORDER_DISABLED};
+    use crate::page::Node;
+
+    #[test]
+    fn single_select_keeps_author_corners_and_border_without_restyling_other_controls() {
+        let mut field = Node { control: Control::Select, ..Node::default() };
+        field.style.set_border_rgba(CONTROL_BORDER);
+        assert!(!select_page_frame(&field));
+        field.style.set_border_rgba(CONTROL_BORDER_DISABLED);
+        assert!(!select_page_frame(&field));
+        field.style.set_radii([8.0; 4]);
+        assert!(select_page_frame(&field));
+        field.style.set_radii([0.0; 4]);
+        field.style.set_border_rgba(0x123456FF);
+        assert!(select_page_frame(&field));
+        field.control = Control::Button;
+        assert!(!select_page_frame(&field));
     }
 }
 

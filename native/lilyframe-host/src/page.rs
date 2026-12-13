@@ -114,7 +114,7 @@ pub enum Control {
     /// choice (bundle format 9).
     Checkbox = 4,
     Radio = 5,
-    /// A drop-down list: its face and frame as a control's (no menu yet), its chevron.
+    /// A drop-down list. The scripted host opens its menu and supplies the selected caption.
     Select = 6,
     /// A list box (select multiple, or a size over one): its options in rows.
     ListBox = 7,

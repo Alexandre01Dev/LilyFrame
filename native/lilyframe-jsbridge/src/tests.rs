@@ -1616,6 +1616,145 @@ fn xpath_gives_what_edge_gives() {
     assert_eq!(w.eval("document.body.append('x'); [it.invalidIteratorState, (() => { try { it.iterateNext(); } catch (e) { return e.name; } })()].join()"), "true,InvalidStateError");
 }
 
+fn select_world() -> World {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"file:///site/test.html","viewport":[480,320,1],"document":{"i":0,"t":"#document","c":[
+        {"i":1,"t":"html","c":[{"i":2,"t":"body","c":[
+            {"i":3,"t":"select","a":{"aria-controls":"results"},"c":[
+                {"i":4,"t":"option","a":{"value":"name"},"c":[{"i":5,"x":"Name"}]},
+                {"i":6,"t":"optgroup","a":{"label":"Usage"},"c":[
+                    {"i":7,"t":"option","a":{"disabled":""}},
+                    {"i":8,"t":"option","a":{"hidden":""}},
+                    {"i":9,"t":"option","a":{"value":"players","label":"Players"}},
+                    {"i":10,"t":"option","a":{"value":"uptime","selected":""}}
+                ]},
+                {"i":11,"t":"optgroup","a":{"disabled":""},"c":[{"i":12,"t":"option"}]}
+            ]},{"i":13,"t":"button","a":{"id":"next"}}
+        ]}]}
+    ]}}"##);
+    w.call("__lily_run", "");
+    w.eval(
+        "const s = document.querySelector('select'), changes = [], popup = () => document.querySelector('[role=listbox]');
+         s.getBoundingClientRect = () => ({ top: 265, left: 320, width: 140, height: 36, bottom: 301 });
+         for (const t of ['input', 'change']) document.body.addEventListener(t, e => changes.push(e.type + ':' + e.target.value));
+         s.focus()",
+    );
+    w
+}
+
+fn select_key(w: &World, key: &str) -> String {
+    w.call("__lily_event", &format!(r#"{{"class":"keyboard","target":"active","type":"keydown","init":{{"key":"{key}"}}}}"#))
+}
+
+#[test]
+fn single_select_waits_for_confirmation_and_updates_the_native_caption_in_both_directions() {
+    let w = select_world();
+    assert_eq!(select_key(&w, "Enter"), "prevented");
+    assert_eq!(w.eval("popup().querySelectorAll('[role=option]').length + ':' + (parseFloat(popup().style.top) < 265)"), "5:true");
+    select_key(&w, "ArrowUp");
+    assert_eq!(w.eval("s.value + '|' + changes.join()"), "uptime|");
+    select_key(&w, "Escape");
+    assert_eq!(w.eval("s.value + '|' + popup() + '|' + s.getAttribute('aria-controls')"), "uptime|null|results");
+    select_key(&w, " ");
+    select_key(&w, "ArrowUp");
+    select_key(&w, "Enter");
+    assert_eq!(w.eval("changes.join() + '|' + s.selectedIndex + '|' + (document.activeElement === s)"), "input:players,change:players|3|true");
+    let records = w.call("__lily_mutations", "");
+    assert!(records.contains(r#""i":10,"n":"selected","v":false"#), "{records}");
+    assert!(records.contains(r#""i":9,"n":"selected","v":true"#), "{records}");
+    select_key(&w, "ArrowUp");
+    assert_eq!(w.eval("s.value"), "name");
+    select_key(&w, "End");
+    select_key(&w, "ArrowDown");
+    assert_eq!(w.eval("s.value + '|' + changes.length"), "uptime|6");
+    select_key(&w, "Enter");
+    select_key(&w, "Tab");
+    assert_eq!(w.eval("document.activeElement.id + '|' + popup()"), "next|null");
+}
+
+#[test]
+fn single_select_handles_cancellation_custom_pickers_and_stale_options() {
+    let w = select_world();
+    let click = || w.call("__lily_event", r#"{"class":"mouse","type":"click","target":3}"#);
+    w.eval("s.click(); s.addEventListener('click', e => e.preventDefault(), { once: true })");
+    click();
+    assert_eq!(w.eval("String(popup())"), "null");
+    w.eval("s.addEventListener('click', () => s.setAttribute('aria-expanded', 'true'), { once: true })");
+    click();
+    assert_eq!(w.eval("String(popup())"), "null");
+    w.eval("s.removeAttribute('aria-expanded'); s.addEventListener('keydown', e => e.preventDefault(), { once: true })");
+    select_key(&w, "Home");
+    assert_eq!(w.eval("s.value"), "uptime");
+    click();
+    assert_eq!(w.eval("s.getAttribute('aria-expanded')"), "true");
+    select_key(&w, "Home");
+    w.eval("s.firstElementChild.remove()");
+    select_key(&w, "Enter");
+    assert_eq!(w.eval("s.value + '|' + changes.length + '|' + popup()"), "uptime|0|null");
+    click();
+    w.call("__lily_viewport", "[360,240,1]");
+    assert_eq!(w.eval("String(popup())"), "null");
+    click();
+    w.eval("s.remove()");
+    w.call("__lily_mutations", "");
+    assert_eq!(w.eval("String(popup())"), "null");
+}
+
+#[test]
+fn single_select_show_picker_requires_activation_and_scripted_selection_does_not_dispatch_events() {
+    let w = select_world();
+    w.eval("const attempt = () => { try { s.showPicker(); return 'ok' } catch (e) { return e.name } }");
+    assert_eq!(w.eval("attempt()"), "NotAllowedError");
+    w.eval("s.disabled = true");
+    assert_eq!(w.eval("attempt()"), "InvalidStateError");
+    w.eval("s.disabled = false; s.focus()");
+    select_key(&w, "Shift");
+    assert_eq!(w.eval("attempt() + '|' + attempt() + '|' + !!popup()"), "ok|NotAllowedError|true");
+    w.eval("document.querySelector('button').focus()");
+    assert_eq!(w.eval("String(popup())"), "null");
+    w.eval("s.selectedIndex = 0");
+    assert_eq!(w.eval("s.value + '|' + changes.length"), "name|0");
+    let records = w.call("__lily_mutations", "");
+    assert!(records.contains(r#""i":10,"n":"selected","v":false"#), "{records}");
+    assert!(records.contains(r#""i":4,"n":"selected","v":true"#), "{records}");
+}
+
+#[test]
+fn single_select_type_ahead_cycles_and_scroll_or_blur_cancels_the_preview() {
+    let w = select_world();
+    w.eval("s.add(new Option('Plans', 'plans')); s.add(new Option('Play time', 'time'))");
+    select_key(&w, "p");
+    assert_eq!(w.eval("s.value"), "plans");
+    select_key(&w, "p");
+    assert_eq!(w.eval("s.value"), "time");
+    select_key(&w, "Enter");
+    select_key(&w, "p");
+    select_key(&w, "l");
+    select_key(&w, "a");
+    select_key(&w, "n");
+    select_key(&w, "Enter");
+    assert_eq!(w.eval("s.value"), "plans");
+    select_key(&w, "Enter");
+    select_key(&w, "Home");
+    w.call("__lily_scrolled", "[null,0,50]");
+    assert_eq!(w.eval("s.value + '|' + popup()"), "plans|null");
+    select_key(&w, "Enter");
+    w.eval("s.hidden = true");
+    w.call("__lily_mutations", "");
+    assert_eq!(w.eval("s.value + '|' + popup()"), "plans|null");
+}
+
+#[test]
+fn single_select_leaves_list_boxes_and_disabled_fields_alone() {
+    let w = select_world();
+    for setup in ["s.multiple = true", "s.multiple = false; s.size = 3", "s.size = 1; s.disabled = true"] {
+        w.eval(setup);
+        w.call("__lily_event", r#"{"class":"mouse","type":"click","target":3}"#);
+        select_key(&w, "Enter");
+        assert_eq!(w.eval("String(popup())"), "null", "{setup}");
+    }
+}
+
 #[test]
 fn a_typed_character_fires_keypress_before_its_input_and_a_cancelled_keypress_inserts_nothing() {
     let w = World::new();
