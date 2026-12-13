@@ -63,19 +63,24 @@ test("the canvas changes language without switching Studio or modifying another 
     page.setDefaultTimeout(7500);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
+    const port = Number(process.env.STUDIO_TEST_RUNNER_PORT || "8770");
+    assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
     const host = http.createServer((req, res) => {
         const url = new URL(req.url, "http://127.0.0.1");
         const file = path.join(STUDIO_SITE, url.pathname);
         const type = { ".js": "text/javascript", ".html": "text/html", ".css": "text/css", ".woff2": "font/woff2" };
         if (!type[path.extname(file)] || !fs.existsSync(file)) return res.writeHead(404).end();
         res.writeHead(200, { "content-type": type[path.extname(file)] });
+        if (url.pathname === "/src/studio.html") {
+            return res.end(fs.readFileSync(file, "utf8").replace("127.0.0.1:8770/message", "127.0.0.1:" + port + "/message"));
+        }
         fs.createReadStream(file).pipe(res);
     });
     host.listen(0, "127.0.0.1");
     await once(host, "listening");
     t.after(() => host.close());
     const origin = "http://127.0.0.1:" + host.address().port;
-    const runner = spawn(process.execPath, [path.join(import.meta.dirname, "lily-run.mjs"), "--projet", dir], {
+    const runner = spawn(process.execPath, [path.join(import.meta.dirname, "lily-run.mjs"), "--projet", dir, "--port", String(port)], {
         windowsHide: true, env: { ...process.env, LILY_RUN_ORIGINS: origin }
     });
     t.after(() => runner.kill());

@@ -58,6 +58,10 @@ class StudioHost extends EditorHost {
 
     override fun activeFileChanged(uri: String) { post("active", pathOf(uri), ""); }
 
+    override fun selectionChanged(model: EditorModel, range: Range, text: String) {
+        post("caret", pathOf(model.uri), ",\"line\":" + str(model.cursorPos().line + 1));
+    }
+
     override fun notify(message: String) { post("notice", "", ",\"message\":" + json.quote(message)); }
 
     override fun save(model: EditorModel) {

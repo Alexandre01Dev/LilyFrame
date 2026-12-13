@@ -29,6 +29,12 @@ test("Design measures on entry and keeps keyboard edits on the selected layer", 
     const width = page.locator("#geo-2");
     const layer = page.locator("#zone-bouton-exporter");
     await layer.waitFor();
+    // Font loading and a Studio rerender can replace the first layer before measurement.
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    await page.waitForFunction(() => {
+        const node = document.querySelector("#zone-bouton-exporter");
+        return node?.clientWidth && node.clientHeight;
+    });
     const initial = await layer.evaluate(el => [el.clientWidth, el.clientHeight]);
     assert.ok(initial.every(v => v > 0));
     const checkWidth = value => page.waitForFunction(w =>

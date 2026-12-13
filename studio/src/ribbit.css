@@ -67,7 +67,7 @@
     outline: 2px solid var(--acc);
     outline-offset: 2px;
 }
-@container (max-width: 600px) {
+@container (max-width: 780px) {
     #ribbit-pane code { display: none; }
     #ribbit-pane footer { gap: 6px; flex-wrap: wrap; }
     #ribbit-pane [role="status"] { margin-right: auto; max-width: 100%; }

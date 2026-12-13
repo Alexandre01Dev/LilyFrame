@@ -33,11 +33,14 @@ test("Ribbit keeps edits across modes, saves the right snapshot and guards a con
         if (window !== parent) return;
         const files = {
             "app.flet": { file: "app.flet", text: "// entry", revision: 1 },
-            "src/view.fletx": { file: "src/view.fletx", text: "// original", revision: 1 }
+            "src/view.fletx": { file: "src/view.fletx", text: "// original\n// title", revision: 1 }
         };
         window.lilyProject = {
             files,
             async request(url, options) {
+                if (url.endsWith("/design")) return {
+                    file: "src/view.fletx", revision: 1, fields: [{ id: "title", label: "Title", line: 2 }]
+                };
                 if (url.endsWith("/files")) return { name: "Studio", files: Object.keys(files) };
                 if (!options) return { ...files[new URL(url, location).searchParams.get("file")] };
                 const { file, text, revision } = JSON.parse(options.body);
@@ -53,9 +56,19 @@ test("Ribbit keeps edits across modes, saves the right snapshot and guards a con
     const status = pane.getByRole("status");
     await pane.getByText("src/view.fletx", { exact: true }).waitFor();
     await frame.locator("textarea:focus").waitFor({ state: "attached" });
+    const reveal = pane.getByRole("button", { name: "Show in Design" });
+    await page.keyboard.press("Control+Home");
+    await reveal.waitFor({state:"hidden"});
+    await page.keyboard.press("ArrowDown");
+    await reveal.waitFor();
+    await page.evaluate(() => addEventListener("lily:reveal", e => window.selectionTarget = e.detail));
+    await reveal.click();
+    assert.deepEqual(await page.evaluate(() => window.selectionTarget), {file:"src/view.fletx", revision:1, id:"title"});
+    await frame.locator("textarea").first().focus();
     await page.keyboard.press("Control+a");
     await page.keyboard.insertText("// draft");
     await pane.getByText("Unsaved changes").waitFor();
+    await reveal.waitFor({state:"hidden"});
     await page.evaluate(() => document.querySelector("main").replaceWith(document.createElement("section")));
     await pane.waitFor({ state: "hidden" });
     await page.evaluate(() => {

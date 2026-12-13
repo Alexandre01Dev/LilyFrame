@@ -9,7 +9,7 @@
         theme: html.dataset.theme === "light" ? "lily-light" : "lily-dark",
         locale: t("fr", "en")
     });
-    let slot, host, pane, frame, path, status, jump, reload, save, timer;
+    let slot, host, pane, frame, path, status, reveal, jump, reload, save, timer;
     let active = "", mounted = false, target, failed, theme;
     const files = new Map();
 
@@ -17,6 +17,26 @@
         frame.contentWindow.postMessage({
             froglet: "message", channel: "ribbit", payload: JSON.stringify(data)
         }, location.origin);
+    }
+
+    let design;
+    async function readBindings() {
+        try {
+            const data = await host.request("/__project/design");
+            if (data?.fields && files.get(data.file)?.revision === data.revision) {
+                design = data;
+                paint();
+            }
+        } catch (error) {
+            // Code remains available to repair a broken Design descriptor.
+            console.warn("Design links unavailable", error.message);
+        }
+    }
+
+    function binding(f) {
+        if (!mounted || !f || f.dirty || f.busy || f.conflict || design?.file !== active ||
+            design.revision !== f.revision) return;
+        return design.fields.find(item => item.line === f.line);
     }
 
     function paint() {
@@ -35,6 +55,12 @@
         path.textContent = path.title = active || "Ribbit";
         status.textContent = message;
         status.dataset.error = String(!!(failed || f?.error || f?.conflict));
+        const field = binding(f);
+        reveal.hidden = !field;
+        if (field) {
+            reveal.textContent = t("Voir dans Design", "Show in Design");
+            reveal.title = reveal.textContent + " · " + t(field.labelFr || field.label, field.label);
+        }
         jump.hidden = !f?.diagnostic;
         if (f?.diagnostic) {
             jump.textContent = t("Ligne ", "Line ") + f.diagnostic.line;
@@ -72,7 +98,8 @@
             if (!project.files.length) throw new Error(t("Aucun fichier source", "No source files"));
             const rows = await Promise.all(project.files.map(read));
             files.clear();
-            for (const { file, revision } of rows) files.set(file, { revision, change: 0 });
+            for (const { file, revision } of rows) files.set(file, { revision, change: 0, line: 1 });
+            readBindings();
             frame = document.createElement("iframe");
             frame.title = "Ribbit IDE";
             frame.src = "/__ribbit/index.html";
@@ -116,6 +143,7 @@
             });
             if (data.file !== file || data.revision == null) throw new Error(t("Réponse invalide", "Invalid response"));
             f.revision = data.revision;
+            if (!design || design.file === file) readBindings();
             send({ op: "saved", file, version });
             window.dispatchEvent(new CustomEvent("lily:source", { detail: { file, revision: f.revision } }));
         } catch (error) {
@@ -183,6 +211,10 @@
             focus();
         } else if (msg.op === "active") {
             active = f ? msg.file : "";
+        } else if (msg.op === "caret" && f && Number.isSafeInteger(msg.line) && msg.line > 0) {
+            if (f.line === msg.line) return;
+            f.line = msg.line;
+            if (msg.file !== active) return;
         } else if (msg.op === "changed" && f) {
             if (f.change === msg.change && f.dirty === msg.dirty) return;
             f.change = msg.change;
@@ -197,7 +229,10 @@
             files.get(active).error = msg.message;
         } else if ((msg.op === "replaced" || msg.op === "conflict") && f && f.pending != null) {
             f.conflict = msg.op === "conflict";
-            if (!f.conflict) f.revision = f.pending;
+            if (!f.conflict) {
+                f.revision = f.pending;
+                if (!design || design.file === msg.file) readBindings();
+            }
             f.pending = null;
             f.busy = "";
         } else return;
@@ -213,6 +248,13 @@
         path = document.createElement("code");
         status = document.createElement("span");
         status.setAttribute("role", "status");
+        reveal = document.createElement("button");
+        reveal.onclick = () => {
+            const field = binding(files.get(active));
+            if (field) window.dispatchEvent(new CustomEvent("lily:reveal", {
+                detail: { file: active, id: field.id, revision: design.revision }
+            }));
+        };
         jump = document.createElement("button");
         jump.onclick = () => send({ op: "open", ...files.get(active).diagnostic });
         reload = document.createElement("button");
@@ -220,7 +262,7 @@
         save = document.createElement("button");
         save.setAttribute("aria-keyshortcuts", "Control+S Meta+S");
         save.onclick = () => send({ op: "save" });
-        bar.append(path, status, jump, reload, save);
+        bar.append(path, status, reveal, jump, reload, save);
         pane.append(bar);
         document.body.append(pane);
         start();

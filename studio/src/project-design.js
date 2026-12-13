@@ -159,9 +159,14 @@
             }
         } finally {
             s.busy = false;
+            const reveal = s.reveal;
+            s.reveal = null;
             if (mounted?.host === host) {
                 if (rebuild) mounted.render();
                 else update();
+                if (rebuild && reveal && reveal.file === s.data.file && reveal.revision === s.data.revision) {
+                    mounted.choose(reveal.id, true);
+                }
             }
         }
     }
@@ -643,7 +648,7 @@
             if (key === "s") save();
             else history(key === "z" && !event.shiftKey);
         }, { capture: true, signal });
-        return { root, host, render, update, lang: french(), destroy() {
+        return { root, host, render, update, choose, lang: french(), destroy() {
             lifetime.abort();
             observer.disconnect();
             clearTimeout(renderTimer);
@@ -663,6 +668,12 @@
     }
     const observer = new MutationObserver(connect);
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["lang"] });
+    window.addEventListener("lily:reveal", ({ detail }) => {
+        const rail = document.getElementById("rail-design");
+        if (!rail || !window.lilyProject || !document.getElementById("project-code")) return;
+        session(window.lilyProject).reveal = detail;
+        rail.click();
+    });
     window.addEventListener("load", connect);
     window.addEventListener("lily:project", connect);
     window.addEventListener("beforeunload", event => {
