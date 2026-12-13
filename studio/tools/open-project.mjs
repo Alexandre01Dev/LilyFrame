@@ -1,3 +1,4 @@
+import { delivery } from "./project-delivery.mjs";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -49,20 +50,24 @@ export async function launch({folder,studio,site,ribbit,frog,kassina}) {
     let generation = 0;
     const page = asset(studio,"/src/studio.html")?.toString();
     if (!page || !asset(ribbit,"/index.html") || !asset(site,entry)) fail(422,"Build Studio, the project and Ribbit first.");
-    const preview = await listen((req,res,url) => {
-        res.setHeader("Content-Security-Policy","frame-ancestors "+editor.origin);
-        if (req.method !== "GET") fail(405,"Read only");
-        if (url.pathname === "/__canvas.js") return asset(assets,"/project-canvas.js");
-        if (!url.pathname.startsWith("/src/") && url.pathname!=="/froglet-page.js") return null;
-        const content = asset(active,url.pathname) ?? asset(site,url.pathname);
-        if (url.pathname !== entry || !content) return content;
-        const document = content.toString();
+    function decorate(document) {
         const original = asset(site,entry).toString();
         const loader = original.match(/<!--lily-loading-->[\s\S]*?<!--\/lily-loading-->/)?.[0] || "";
         let body = document;
         if (loader && !document.includes("<!--lily-loading-->")) body = body.replace("<body>",()=>"<body>"+loader);
         const scene = sources.design().fields.find(f=>f.property==="loading");
-        body = applyArtwork(body,scene);
+        return applyArtwork(body,scene);
+    }
+    const exports = delivery(sources,frog,site,decorate);
+    const preview = await listen((req,res,url) => {
+        res.setHeader("Content-Security-Policy","frame-ancestors "+editor.origin);
+        if (req.method !== "GET") fail(405,"Read only");
+        if (url.pathname.startsWith("/__release/")) return exports.preview(url.pathname);
+        if (url.pathname === "/__canvas.js") return asset(assets,"/project-canvas.js");
+        if (!url.pathname.startsWith("/src/") && url.pathname!=="/froglet-page.js") return null;
+        const content = asset(active,url.pathname) ?? asset(site,url.pathname);
+        if (url.pathname !== entry || !content) return content;
+        let body = decorate(content.toString());
         if (url.searchParams.has("canvas")) {
             const options = JSON.stringify({origin:editor.origin,fields:sources.project.fields}).replaceAll("<","\\u003c");
             body = body.replace("</head>",()=>'<script type="application/json" id="project-schema">'+options+
@@ -85,12 +90,13 @@ export async function launch({folder,studio,site,ribbit,frog,kassina}) {
                 fail(403,"Open the project from the launcher");
             }
             if (req.method === "GET") {
+                if (path==="/__project/delivery") return exports.details();
                 if (path==="/__project/spec" && specification) return specification.start();
                 if (path==="/__project/files") return {name:sources.project.name,files:sources.files(),preview:preview.origin+entry};
                 if (path==="/__project/design") return design();
                 if (path==="/__project/source") return sources.source(url.searchParams.get("file"));
             }
-            if (req.method==="POST" && ["/__project/source","/__project/design"].includes(path)) {
+            if (req.method==="POST" && ["/__project/source","/__project/design","/__project/delivery"].includes(path)) {
                 if (req.headers.origin!==editor.origin || !req.headers["content-type"]?.startsWith("application/json")) fail(403,"Invalid request");
                 let raw = "";
                 req.setEncoding("utf8");
@@ -100,6 +106,10 @@ export async function launch({folder,studio,site,ribbit,frog,kassina}) {
                 }
                 let change;
                 try { change = JSON.parse(raw); } catch { fail(400,"Invalid JSON"); }
+                if (path==="/__project/delivery") {
+                    const result=await exports.publish();
+                    return {...result,url:preview.origin+"/__release/"+result.sha256+"/index.html"};
+                }
                 const visual = path.endsWith("/design");
                 const data = await sources.save(change,visual,build);
                 return visual ? design() : data;

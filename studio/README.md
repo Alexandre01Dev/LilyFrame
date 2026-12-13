@@ -429,3 +429,23 @@ Use **Section** to choose a destination without dragging. **Move out** places
 a child directly after its former parent. Ctrl+Up and Ctrl+Down reorder siblings.
 Moving or removing a group is one undo operation. Pages and groups share the
 48-record limit. Studio rejects cycles, leaf parents and orphaned references.
+
+## Connected project web export
+
+In a source project, save your changes and choose Export next to Preview.
+The dialog shows the project's module and the local Studio plugin catalog.
+Only public identifiers, versions, runtimes and modes are read. The catalog
+does not install plugins or add them to the app.
+
+Set widget to true on a non-container kind to group it under Dashboard. Set
+webFiles in design/project.json to an array of output paths. Include
+froglet-page.js, src/index.html and src/index.js. Add only flat src assets
+(CSS, SVG, PNG, ICO, WOFF2 or *-LICENSE.txt). The compiler supplies the entry
+and runtime. Supporting assets may come from the trusted launch build.
+Reopen the project after changing these assets or the project schema.
+
+Each export compiles the saved project in a fresh directory, writes a new
+dist/web-* directory with a root redirect and reports a SHA-256 digest.
+Serve that directory over HTTP. The four latest results can be tested locally
+while Studio is open. Hosting and installation are separate operations.
+Run node --test studio/tools/project-delivery.test.mjs to check the contract.

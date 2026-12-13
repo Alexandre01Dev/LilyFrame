@@ -5,6 +5,9 @@
     const icons = {
         add: "M12 5v14M5 12h14",
         note: "M4 3h16v12l-6 6H4zM14 21v-6h6M8 8h8M8 12h4",
+        trend: "M3 4v16h18M5 15l4-6 4 3 7-8",
+        gauges: "M3 17a10 10 0 1 1 18 0M12 14l5-6M10 15a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
+        capacity: "M3 5h18v5H3zM3 14h18v5H3zM7 5v5M14 14v5",
         columns: "M3 4h18v16H3zM12 4v16",
         stack: "M3 4h18v6H3zM3 14h18v6H3z",
         row: "M3 4h6v16H3zM13 4h8v16h-8z",
@@ -512,7 +515,7 @@
                 s.issuedBlocks.add(id);
                 return id;
             }
-            const glyph = key => ({title:"text",text:"order",metric:"number",shortcut:"open",note:"note",columns:"columns",panel:"panel",row:"row",stack:"stack"})[key] || "blocks";
+            const glyph = key => ({title:"text",text:"order",metric:"number",shortcut:"open",note:"note",columns:"columns",panel:"panel",row:"row",stack:"stack",trend:"trend",totals:"blocks",capacity:"capacity",gauges:"gauges"})[key] || "blocks";
             let shown, moving, overlay;
             const folded=s.foldedBlocks ??= new Set();
             function commit(list, id, type = false) {
@@ -633,7 +636,9 @@
                 };
                 el.ondragend = cleanup;
             }
-            for (const template of [...f.kinds.filter(k=>!k.container),...containers]) {
+            const widgets=f.kinds.filter(k=>k.widget && !k.container);
+            for (const template of [...f.kinds.filter(k=>!k.container && !k.widget),...widgets,...containers]) {
+                if (template===widgets[0]) palette.append(node("strong","layout-title",t("Tableau de bord","Dashboard")));
                 if (template===containers[0]) palette.append(node("strong","layout-title",t("Disposition","Layout")));
                 const add = action(fieldLabel(template),glyph(template.id),()=>insert(template.id,activeSlot()),true);
                 add.dataset.insert = template.id;

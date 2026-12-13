@@ -4822,6 +4822,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let mut content = match stretched {
             Some(stretched) => stretched,
+            // A stretched grid in a column must count automatic tracks in the same inline space
+            // as its flex base. A shrink-to-fit measurement can turn one row into many (§4.5).
+            None if !row && style.display == Display::Grid && cross.is_some() && style.width.is_auto() => {
+                let base = self.basis_node(child, false, true)?;
+                let record = self.compute(
+                    base, depth, cb_width, cb_height, cross, None, cb_width, None, false, false,
+                )?;
+                self.ws.records[record as usize].height
+            }
             None => self.intrinsic_content(child, depth, row, true, cb_width, cb_height, own)? + extra,
         };
         let specified = dimension(

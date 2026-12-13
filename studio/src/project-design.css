@@ -494,3 +494,37 @@ html[data-lily-project] :is(#project-kassina,#ribbit-pane)[hidden] { display: no
     background: var(--acc);
     outline: 1px solid var(--solid);
 }
+
+/* Local project delivery uses the same controls and focus colors as the inspector. */
+#project-delivery, #project-release button {
+    border: 0; border-radius: 6px; min-height: 34px; padding: 6px 12px;
+    background: var(--hover); color: var(--text); font: 600 13px/1.4 var(--font-ui); cursor: pointer;
+}
+#project-delivery { display: flex; align-items: center; gap: 7px; }
+#project-release {
+    box-sizing: border-box; position: fixed; inset: 0; margin: auto;
+    width: min(460px,94vw); height: fit-content; max-height: 90dvh; overflow-y: auto;
+    padding: 22px; background: var(--solid); color: var(--text); border: 1px solid var(--bd);
+    border-radius: 12px; font: 14px/1.5 var(--font-ui); text-align: left; overflow-wrap: anywhere;
+}
+#project-release:not([open]) { display: none; }
+#project-release[open], #project-release section, #project-release code { display: block; }
+#project-release::backdrop { background: color-mix(in srgb,var(--page) 66%,transparent); }
+#project-release header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#project-release h2 { font: 650 21px/1.3 var(--font-ui); margin: 0; }
+#project-release h3 { font: 600 15px/1.4 var(--font-ui); margin: 0 0 8px; }
+#project-release p { color: var(--muted); margin: 12px 0 16px; }
+#project-release section:last-child { padding-top: 16px; border-top: 1px solid var(--bd); margin-top: 18px; }
+#project-release summary { cursor: pointer; margin-block: 10px; }
+#project-release a { display: inline-block; color: var(--sel-t); text-decoration: underline; }
+#project-release code { font-size: 13px; padding-block: 6px; }
+#project-release ul { list-style: none; padding: 0; margin: 8px 0; }
+#project-release li { padding: 6px 0; border-top: 1px solid var(--bd); }
+#project-delivery,#project-release #release-build { background: var(--acc); color: var(--on-acc); }
+#project-delivery:hover,#project-release #release-build:hover { background: var(--acc-hover); }
+#project-release button:disabled { opacity: .65; cursor: default; }
+#project-delivery:focus-visible,#project-release :focus-visible { outline: 2px solid var(--acc); outline-offset: 3px; }
+@media (max-width: 860px) {
+    #project-delivery { padding: 6px 8px; }
+    #project-delivery span { display: none; }
+}

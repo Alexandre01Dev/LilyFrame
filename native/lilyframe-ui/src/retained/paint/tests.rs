@@ -19889,3 +19889,37 @@ fn a_paint_window_paints_the_rows_in_its_band() {
     document.set_paint_window(None);
     assert_eq!(fills(&document), all);
 }
+
+/// A column's automatic minimum uses the stretched grid width for automatic track counts.
+/// Four cards in 430 px share a row. At 210 px the same repeat wraps onto two rows.
+#[test]
+fn stretched_column_grid_counts_auto_tracks_at_its_layout_width() {
+    use crate::flex::{FlexDirection, GridLine};
+    use crate::retained::grid_part;
+    for (width, height) in [(430.0, 60.0), (210.0, 130.0)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut column = sized(width, 0.0);
+        column.layout.direction = FlexDirection::Column;
+        column.layout.align_items = Align::Stretch;
+        column.layout.height = Length::Auto;
+        let mut grid = grid_container(
+            &mut text,
+            width,
+            (10.0, 10.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fit, minmax(100px, 1fr))")],
+        );
+        grid.layout.width = Length::Auto;
+        grid.layout.min_height = Length::Auto;
+        grid.layout.align_self = Align::Auto;
+        let lines = (GridLine::Auto, GridLine::Auto);
+        let mut ops = vec![insert(None, column), insert(Some(0), grid)];
+        for _ in 0..4 {
+            ops.push(insert(Some(1), grid_item(60.0, lines, lines)));
+        }
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height);
+        assert_eq!(rects[5].1 + rects[5].3, height);
+    }
+}

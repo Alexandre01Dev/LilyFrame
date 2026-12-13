@@ -276,3 +276,11 @@ Distinguish insertion inside a group from insertion before it.
 Interaction references include the [Webflow Navigator](https://help.webflow.com/hc/en-us/articles/33961320786451-Navigator),
 [WordPress Group block](https://wordpress.org/documentation/article/group-block/)
 and [Penpot flexible layouts](https://help.penpot.app/user-guide/designing/flexible-layouts/).
+
+## Export from a connected workspace
+
+Keep Preview and Export adjacent. Describe the saved source requirement before
+building. Separate the project module from the optional catalog. After success
+show a direct preview link, the directory, size and an expandable checksum.
+The dialog must support keyboard dismissal during compilation. Preserve the
+last result when reopened. Collapse the toolbar label at narrow widths.
