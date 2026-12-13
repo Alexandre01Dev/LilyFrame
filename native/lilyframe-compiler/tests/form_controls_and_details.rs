@@ -258,6 +258,40 @@ fn gauges_inherit_the_accent_and_file_buttons_take_their_own_box_style() {
 }
 
 #[test]
+fn fieldset_takes_its_first_in_flow_legend_out_of_the_content_grid() {
+    let p = page(
+        "fieldset { display:grid; grid-template-columns: 1fr 2fr; gap:8px; padding: 6px 12px; border: 1px solid }
+         #gone {display:none} #pop {position:absolute} #later {padding: 3px}",
+        "<fieldset id=group><legend id=gone>Hidden</legend><legend id=pop>Overlay</legend>
+         <input id=a><legend id=title>Access</legend><input id=b><legend id=later>Note</legend></fieldset>",
+    );
+    let group = node(&p, "group");
+    assert_eq!(group.children.len(), 2);
+    let row = &p.tree[group.children[0]];
+    assert_eq!(row.style.min_height, UiLength::Points(1.0));
+    let title = &p.tree[row.children[0]];
+    assert_eq!(title.name.as_deref(), Some("title"));
+    assert_eq!(title.style.padding.left, UiLength::Points(2.0));
+    let body = &p.tree[group.children[1]];
+    assert_eq!(body.style.display, UiDisplay::Grid);
+    assert!(body.grid.is_some());
+    assert_eq!(body.style.row_gap, UiLength::Points(8.0));
+    assert_eq!(node(&p,"later").parent, Some(group.children[1]));
+    assert_eq!(node(&p,"later").style.padding.left, UiLength::Points(3.0));
+    assert_eq!(node(&p,"a").parent, node(&p,"b").parent);
+}
+
+#[test]
+fn fieldset_without_a_rendered_legend_does_not_change_its_layout() {
+    let p = page(
+        "#one {display:flex} legend {display:none}",
+        "<fieldset id=one><legend>Hidden</legend><input id=n></fieldset>",
+    );
+    assert_eq!(node(&p,"one").style.display, UiDisplay::Flex);
+    assert_eq!(p.tree[node(&p,"n").parent.unwrap()].name.as_deref(),Some("one"));
+}
+
+#[test]
 fn disabled_fieldset_exempts_its_first_legend_and_disables_nested_fields() {
     let p = page(
         "input:disabled {color:#991111}",

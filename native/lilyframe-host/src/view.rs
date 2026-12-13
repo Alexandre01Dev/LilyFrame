@@ -3501,10 +3501,19 @@ impl View {
                 continue;
             }
             let mut rect = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + dy, c.rect.width, c.rect.height);
+            // Offset the fieldset before snapping its edges. Two half-pixel
+            // offsets can otherwise turn a one-pixel border into two faint lines.
+            let mut legend_gap = None;
+            if matches!(c.kind, core::PAINT_FILL | core::PAINT_BORDER)
+                && let Some((frame, gap)) = owner.and_then(|n| self.fieldset_frame(n, rect))
+            {
+                rect = frame;
+                legend_gap = Some(if matrices == 0 { snap(gap, scale) } else { gap });
+            }
             // A list item's marker keeps its place between pixels (a circle's ring stroked about its square's edge, as
             // Chromium).
             let marker = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.name.as_deref() == Some("::marker")));
-            if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 && !marker {
+            if (step.clip || matches!(c.kind, core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_COLUMN_RULE)) && matrices == 0 && !marker {
                 let raw = rect;
                 rect = snap(rect, scale);
                 // A box with a picture shrunk under half a pixel by a scale keeps its size: snapped to nothing, its picture
@@ -3553,7 +3562,19 @@ impl View {
                         self.paint_border_shape(host, list, &shape, rect, scale, true);
                     }
                 }
-                core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale, view),
+                core::PAINT_BORDER => {
+                    if let Some(gap) = legend_gap {
+                        for clip in fieldset_clips(rect, gap) {
+                            if clip.w > 0.0 && clip.h > 0.0 {
+                                list.push_clip(clip);
+                                self.paint_border(host, list, c, owner, rect, scale, view);
+                                list.pop_clip();
+                            }
+                        }
+                    } else {
+                        self.paint_border(host, list, c, owner, rect, scale, view);
+                    }
+                }
                 core::PAINT_TEXT => {
                     // A single-line field's text, and its selection, within the field (`field_text_clip`).
                     let clip = self.field_text_clip(owner, c);
@@ -4034,6 +4055,39 @@ impl View {
         let [left, top, right, bottom] = self.page.nodes[n].style.border();
         let less = |r: f64, a: f64, b: f64| (r - a.max(b)).max(0.0) as f32;
         [less(k[0], left, top), less(k[1], right, top), less(k[2], right, bottom), less(k[3], left, bottom)]
+    }
+
+    /// The compiler puts the rendered legend in its own first row. Its
+    /// margin box reserves a band, but only the legend's border box cuts
+    /// the frame. Use laid-out coordinates so wrapping and auto margins
+    /// are resolved before the cut is made.
+    fn fieldset_frame(&self, n: usize, rect: Rect) -> Option<(Rect, Rect)> {
+        let group = &self.page.nodes[n];
+        if group.tag.as_deref() != Some("fieldset") {
+            return None;
+        }
+        let &row = group.children.first()?;
+        let heading = &self.page.nodes[row];
+        if heading.tag.is_some() || heading.name.as_deref() != Some("#fieldset-legend") {
+            return None;
+        }
+        let layout = self.doc.box_of(n)?;
+        let band = self.doc.box_of(row)?;
+        let legend = self.doc.box_of(*heading.children.first()?)?;
+        if layout.width <= 0.0 || layout.height <= 0.0 {
+            return None;
+        }
+        let sx = rect.w / layout.width as f32;
+        let sy = rect.h / layout.height as f32;
+        let shift = ((band.height - group.style.border()[1]).max(0.0) * 0.5) as f32 * sy;
+        let frame = Rect::new(rect.x, rect.y + shift, rect.w, (rect.h - shift).max(0.0));
+        let gap = Rect::new(
+            rect.x + (legend.x - layout.x) as f32 * sx,
+            rect.y + (legend.y - layout.y) as f32 * sy,
+            legend.width as f32 * sx,
+            legend.height as f32 * sy,
+        );
+        Some((frame, gap))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6372,6 +6426,21 @@ fn border_shapes(
         band(list, half, std::array::from_fn(|i| widths[i] - half[i]), 0, &|i| (line(i) == BorderLine::TwoTone).then_some(sides[i].inner_rgba));
     }
     true
+}
+
+/// Only the border is clipped. Drawing a patch on top would hide the
+/// fieldset's gradients, images and translucent backgrounds.
+fn fieldset_clips(frame: Rect, legend: Rect) -> [Rect; 4] {
+    let gap = legend.intersect(&frame);
+    if gap.w <= 0.0 || gap.h <= 0.0 {
+        return [frame, Rect::default(), Rect::default(), Rect::default()];
+    }
+    [
+        Rect::new(frame.x, frame.y, frame.w, gap.y - frame.y),
+        Rect::new(frame.x, gap.y, gap.x - frame.x, gap.h),
+        Rect::new(gap.right(), gap.y, frame.right() - gap.right(), gap.h),
+        Rect::new(frame.x, gap.bottom(), frame.w, frame.bottom() - gap.bottom()),
+    ]
 }
 
 /// Corners as ellipses when a corner's two radii differ and all are numbers (None: circles of the first ones).

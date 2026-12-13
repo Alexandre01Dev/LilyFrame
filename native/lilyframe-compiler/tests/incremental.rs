@@ -77,6 +77,39 @@ fn same(body: &str, change: impl FnOnce(&mut Dom) -> DomChanges) -> usize {
     r.count
 }
 
+#[test]
+fn fieldset_promotes_and_restores_its_legend_on_hover() {
+    let mut page = page_of(
+        "<style>fieldset:hover > #title { display:none }</style>
+         <fieldset id=group><legend id=title>Access</legend><input id=a><legend id=notes>Notes</legend></fieldset>",
+    );
+    page.set_restructures(true);
+    let group = id(&page.dom, "group");
+    let before = records(&page);
+    let node = page.element_nodes().unwrap()[&group];
+    page.apply_states(Some(node), None, None, false);
+    let group_node = page.element_nodes().unwrap()[&group];
+    let row = page.tree[group_node].children[0];
+    let legend = page.tree[row].children[0];
+    assert_eq!(page.tree[legend].name.as_deref(), Some("notes"));
+    page.apply_states(None, None, None, false);
+    assert_eq!(records(&page), before);
+}
+
+#[test]
+fn fieldset_keeps_the_rendered_legend_when_its_content_or_style_changes() {
+    let markup = "<fieldset id=group><legend id=title>Access</legend><input id=a><legend>Notes</legend></fieldset>";
+    for (element, class) in [("group", "wide"), ("group", "row"), ("title", "hide"), ("title", "big")] {
+        same(markup, |dom| attributes(&[set(dom, element, "class", Some(class))]));
+    }
+    same(markup, |dom| {
+        let group = id(dom, "group");
+        let field = element(dom, "input", &[], None);
+        dom.add(group, field);
+        parents(&[group])
+    });
+}
+
 fn parents(list: &[ElementId]) -> DomChanges {
     DomChanges { parents: list.iter().copied().collect(), ..Default::default() }
 }

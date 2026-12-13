@@ -366,7 +366,8 @@ impl Compilation {
         // under the pointer was replaced, until the pointer came back to it.
         let moved = self.states_moved();
         add_reached(&mut region, &mut reached, moved);
-        let restyled = self.forget_region(region, &keeps_rules, &reached);
+        let mut restyled = self.forget_region(region, &keeps_rules, &reached);
+        self.include_legend_groups(&mut restyled);
         let verify = std::env::var_os("LF_VERIFY_RESTYLE").is_some();
         if restyled.is_empty() && !verify {
             return Ok(Restructured { in_place: true, ..Restructured::default() });

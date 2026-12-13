@@ -19890,6 +19890,97 @@ fn a_paint_window_paints_the_rows_in_its_band() {
     assert_eq!(fills(&document), all);
 }
 
+/// A multicolumn flex item in a column, as in the HTML/CSS gallery. Its four
+/// forced lines balance into two 48 px columns, including for a zero basis.
+#[test]
+fn column_flex_minimum_uses_the_balanced_lines() {
+    use crate::flex::{JustifyContent, Multicol, multicol_flags};
+    use crate::retained::Strut;
+    for (width, basis, flags, height) in [
+        (Length::Percent(100.0), Length::Auto, 0, 48.0),
+        (Length::Auto, Length::Auto, 0, 48.0),
+        (Length::Points(342.0), Length::ZERO, 0, 48.0),
+        (Length::Percent(100.0), Length::Auto, multicol_flags::FILL_AUTO, 96.0),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut column = sized(342.0, 104.0);
+        column.layout.direction = FlexDirection::Column;
+        column.layout.justify_content = JustifyContent::Center;
+        column.layout.align_items = if width == Length::Auto { Align::Stretch } else { Align::FlexStart };
+        let mut item = static_block(342.0, 0.0);
+        item.layout.width = width;
+        item.layout.height = Length::Auto;
+        item.layout.min_height = Length::Auto;
+        item.layout.basis = basis;
+        item.layout.shrink = 1.0;
+        item.layout.column_gap = Length::Points(16.0);
+        item.multicol = Some(Multicol { count: 2, flags, ..Multicol::default() });
+        let style = TextStyle { line_height: crate::text::LineHeight::Number(1.5), ..SET };
+        item.strut = Some(Strut { font, style });
+        let mut ops = vec![insert(None, column), insert(Some(0), item)];
+        for label in ["West", "North", "South", "East"] {
+            if ops.len() > 2 {
+                let mut br = inline_level(Style::default());
+                br.line_break = true;
+                ops.push(insert(Some(1), br));
+            }
+            let mut word = inline_level(text_leaf(Style::default(), font, &mut text, label));
+            word.text.as_mut().unwrap().style = style;
+            ops.push(insert(Some(1), word));
+        }
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        let top = (104.0 - height) / 2.0;
+        assert_eq!(rects[1], (0.0, top, 342.0, height), "{width:?}, {basis:?}, {flags}");
+        let first = drawn_lines(&document, ids[2])[0];
+        let third = drawn_lines(&document, ids[6])[0];
+        assert_eq!(first, (0.0, top));
+        assert_eq!(third, if flags == 0 { (179.0, top) } else { (0.0, top + 48.0) });
+    }
+}
+
+/// A 100 px block split into two columns needs 50 px plus the vertical padding.
+/// A 40 px container tests shrinkage, a 140 px one tests growth up to a keyword maximum.
+#[test]
+fn column_flex_minimum_respects_padding_and_height_limits() {
+    use crate::flex::{JustifyContent, Multicol};
+    for (room, minimum, maximum, height) in [
+        (40.0, Length::Auto, Length::Auto, 56.0),
+        (40.0, Length::MinContent, Length::Auto, 56.0),
+        (40.0, Length::MaxContent, Length::Auto, 56.0),
+        (40.0, Length::FitContent, Length::Auto, 56.0),
+        (40.0, Length::Auto, Length::Points(42.0), 42.0),
+        (40.0, Length::ZERO, Length::Auto, 40.0),
+        (140.0, Length::Auto, Length::MinContent, 56.0),
+        (140.0, Length::Auto, Length::MaxContent, 56.0),
+        (140.0, Length::Auto, Length::FitContent, 56.0),
+    ] {
+        let (mut document, _) = document();
+        let mut column = sized(342.0, room);
+        column.layout.direction = FlexDirection::Column;
+        column.layout.justify_content = JustifyContent::Center;
+        column.layout.align_items = Align::Stretch;
+        let mut item = static_block(0.0, 0.0);
+        item.layout.width = Length::Auto;
+        item.layout.height = Length::Auto;
+        item.layout.min_height = minimum;
+        item.layout.max_height = maximum;
+        item.layout.grow = 1.0;
+        item.layout.shrink = 1.0;
+        item.layout.padding.top = Length::Points(3.0);
+        item.layout.padding.bottom = Length::Points(3.0);
+        item.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+        let mut child = static_block(0.0, 100.0);
+        child.layout.width = Length::Auto;
+        let ops = [insert(None, column), insert(Some(0), item), insert(Some(1), child)];
+        let ids = apply(&mut document, &ops, "");
+        let rects = rects_of(&document, &ids);
+        let top = (room - height) / 2.0;
+        assert_eq!(rects[1], (0.0, top, 342.0, height), "{minimum:?}, {maximum:?}");
+    }
+}
+
 /// A column's automatic minimum uses the stretched grid width for automatic track counts.
 /// Four cards in 430 px share a row. At 210 px the same repeat wraps onto two rows.
 #[test]

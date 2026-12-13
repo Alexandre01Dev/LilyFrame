@@ -486,8 +486,31 @@ impl Compilation {
         keyed.into_iter().map(|(_, e)| e).collect()
     }
 
+    /// A legend that stops generating a box can promote a later sibling.
+    /// Both can change anonymous parents, so neither the row nor the body
+    /// may contain stand-ins for the nodes that move between them.
+    pub(super) fn include_legend_groups(&self, restyled: &mut HashSet<ElementId>) {
+        let groups: HashSet<_> = restyled.iter().copied()
+            .filter(|&e| self.dom[e].tag == "legend")
+            .filter_map(|e| self.dom[e].parent)
+            .filter(|&p| self.dom[p].tag == "fieldset")
+            .collect();
+        if groups.is_empty() {
+            return;
+        }
+        let mut pending: Vec<_> = groups.into_iter().collect();
+        let mut seen = HashSet::new();
+        while let Some(element) = pending.pop() {
+            if seen.insert(element) {
+                restyled.insert(element);
+                pending.extend(self.dom.elements(element));
+            }
+        }
+    }
+
     /// Each element built again in the current state and viewport, from the outermost, its node patched with what changed.
-    fn rebuild(&mut self, restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+    fn rebuild(&mut self, mut restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+        self.include_legend_groups(&mut restyled);
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });

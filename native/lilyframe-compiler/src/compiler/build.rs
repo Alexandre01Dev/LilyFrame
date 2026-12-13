@@ -854,6 +854,9 @@ impl Compilation {
             self.button_content(node, &c, &children);
             return node;
         }
+        if !inside && tag == "fieldset" && self.fieldset_content(node, &mut children) {
+            return node;
+        }
         // Its first letter's box (::first-letter), then a list item's marker before it in its first line.
         if !inside
             && let Some(reasons) = self.first_letter(element, &c, &mut children)
@@ -898,6 +901,86 @@ impl Compilation {
         self.tree[node].style.margin.bottom = UiLength::default();
         super::finish::inline_box_only(&mut self.tree[node].style);
         self.unsupported.extend(reasons.iter().cloned());
+    }
+
+    /// HTML rendering, the fieldset and legend elements. The legend reserves
+    /// at least the top border's height. Grid tracks, flex gaps and padding
+    /// start with the other children, even when the legend follows them.
+    fn fieldset_content(&mut self, node: NodeId, children: &mut Vec<NodeId>) -> bool {
+        let s = &self.tree[node].style;
+        if s.writing_mode != UiWritingMode::HorizontalTb || s.display == UiDisplay::Contents {
+            return false;
+        }
+        let Some(at) = children.iter().position(|&id| {
+            // A restyle can keep this element through an anonymous stand-in.
+            let original = self.pass.as_ref().and_then(|pass| pass.stand_ins.get(&id));
+            let child = &self.tree[original.copied().unwrap_or(id)];
+            child.tag.as_deref() == Some("legend")
+                && !matches!(child.style.display, UiDisplay::None | UiDisplay::Contents)
+                && !matches!(child.style.position, UiPosition::Absolute | UiPosition::Fixed)
+                && !child.style.floats()
+        }) else { return false };
+        let legend = children.remove(at);
+        let inline = matches!(s.display, UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid);
+        let mut row = Node::new(UiStyle {
+            display: UiDisplay::Flex,
+            text_direction: s.text_direction,
+            direction: UiFlexDirection::Row,
+            align_items: UiAlign::Center,
+            justify_content: match self.tree[legend].style.justify_self {
+                UiJustify::Center => UiJustifyContent::Center,
+                UiJustify::End => UiJustifyContent::FlexEnd,
+                _ => UiJustifyContent::FlexStart,
+            },
+            min_height: UiLength::Points(s.border.top),
+            shrink: 0.0,
+            ..UiStyle::initial()
+        });
+        row.name = Some("#fieldset-legend".into());
+        row.style.margin.top = UiLength::Points(-s.border.top);
+        let mut body = Node::new(UiStyle {
+            display: match s.display {
+                UiDisplay::Flex | UiDisplay::InlineFlex => UiDisplay::Flex,
+                UiDisplay::Grid | UiDisplay::InlineGrid => UiDisplay::Grid,
+                _ => UiDisplay::FlowRoot,
+            },
+            text_direction: s.text_direction,
+            text_align: s.text_align,
+            text_indent: s.text_indent,
+            white_space: s.white_space,
+            direction: s.direction,
+            align_items: s.align_items,
+            align_content: s.align_content,
+            justify_items: s.justify_items,
+            justify_content: s.justify_content,
+            wrap: s.wrap,
+            grid_auto_flow: s.grid_auto_flow,
+            row_gap: s.row_gap,
+            column_gap: s.column_gap,
+            grow: 1.0,
+            min_height: UiLength::Zero,
+            ..UiStyle::initial()
+        });
+        body.name = Some("#fieldset-content".into());
+        body.style.padding.top = s.padding.top;
+        body.strut = self.tree[node].strut.clone();
+        body.grid = self.tree[node].grid.take();
+        body.multicol = self.tree[node].multicol.take();
+        let s = &mut self.tree[node].style;
+        s.display = if inline { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+        s.direction = UiFlexDirection::Column;
+        s.padding.top = UiLength::Zero;
+        s.align_items = UiAlign::Stretch;
+        s.justify_content = UiJustifyContent::FlexStart;
+        s.wrap = UiFlexWrap::NoWrap;
+        s.row_gap = UiLength::Zero;
+        s.column_gap = UiLength::Zero;
+        let row = self.tree.add_node(row);
+        let body = self.tree.add_node(body);
+        self.tree.add(row, &[legend]);
+        self.tree.add(body, children);
+        self.tree.add(node, &[row, body]);
+        true
     }
 
     /// A <button>'s content in one anonymous block, centred in it from top to bottom.

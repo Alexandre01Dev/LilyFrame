@@ -21,6 +21,7 @@ $env:CONTROL_LOCALE = 'fr-BE'
 & $env:FROGLIGHT --site tests/fidelity/controls --page index.html --size 1200x840 --color-scheme light
 node tests/fidelity/controls/compare.cjs "$env:TEMP\lf-controls-current"
 node tests/fidelity/controls/baselines.cjs "$env:TEMP\lf-captions" --exact
+node tests/fidelity/controls/groups.cjs "$env:TEMP\lf-groups" --check
 Start-Process "$env:TEMP\lf-controls-current\report.html"
 ```
 
@@ -67,3 +68,14 @@ The audio example has no source. For local playback on Windows, run
 It generates a silent PCM WAV in the build output and checks the player
 without requiring a network connection. A focused player accepts Space for
 play or pause, M to mute, left and right to seek and up and down for volume.
+
+## Fieldsets and CSS columns
+
+The third command generates a standalone index.html and captures it at 1000 × 882.
+It checks seven examples at widths of 232, 300 and 372 pixels in both colour
+schemes. These include checkbox labels, a wrapped legend, a centred grid
+caption and a multicolumn item in a vertical flex container. Each cell has
+its own fixed measurement area. Inspect the two PNG files per theme and
+groups.json for pixel counts. With `--check`, the command fails if any of the
+42 cells differs on at least 1% of its pixels using the same RGB threshold as
+the main gallery. Run without the flag to collect results on other platforms.
