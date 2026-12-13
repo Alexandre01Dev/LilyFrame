@@ -1,6 +1,6 @@
 (() => {
     const {origin,fields}=JSON.parse(document.getElementById("project-schema").textContent);
-    let inspect=false, selected, lastScene;
+    let inspect=false, selected, lastScene, preview;
     const all = f => f?.selector ? [...document.querySelectorAll(f.selector)] : [];
     function outline(el) {
         if (selected === el) return;
@@ -34,11 +34,13 @@
             const value=values[field.id];
             if (value===undefined) continue;
             if (field.property==="loading" && field.options.includes(value)) {
-                if (lastScene && lastScene!==value) {
+                if (lastScene && lastScene!==value && field.artwork?.[value]) {
+                    preview?.remove();
                     const image=document.createElement("img");
                     image.alt=value;
                     const pose=matchMedia("(prefers-reduced-motion: reduce)").matches?"still":"motion";
-                    image.src="dn-"+(value==="dnc"?"":value+"-")+pose+".svg";
+                    image.src=field.artwork[value][pose];
+                    preview=image;
                     image.style.cssText="position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:9999;pointer-events:none";
                     document.body.append(image);
                     setTimeout(()=>image.remove(),2200);

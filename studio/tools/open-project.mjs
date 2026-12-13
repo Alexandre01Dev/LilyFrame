@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openSources, compile, fail } from "./project-source.mjs";
+import { openSources, compile, fail, applyArtwork } from "./project-source.mjs";
 import { projectSpec } from "./project-spec.mjs";
 
 const assets = fileURLToPath(new URL("../src/", import.meta.url));
@@ -62,8 +62,7 @@ export async function launch({folder,studio,site,ribbit,frog,kassina}) {
         let body = document;
         if (loader && !document.includes("<!--lily-loading-->")) body = body.replace("<body>",()=>"<body>"+loader);
         const scene = sources.design().fields.find(f=>f.property==="loading");
-        if (scene) body = body.replace(/dn-(?:(?:universal|racing|space)-)?(motion|still)\.svg/g,
-            (_,pose)=>"dn-"+(scene.value==="dnc"?"":scene.value+"-")+pose+".svg");
+        body = applyArtwork(body,scene);
         if (url.searchParams.has("canvas")) {
             const options = JSON.stringify({origin:editor.origin,fields:sources.project.fields}).replaceAll("<","\\u003c");
             body = body.replace("</head>",()=>'<script type="application/json" id="project-schema">'+options+

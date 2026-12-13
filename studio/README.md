@@ -19,6 +19,10 @@ and fields. Each field names an exported zero-argument function returning a Stri
 Bool literal. Supply id, label, group, type, selector and property. Supported preview properties
 include text, placeholder, visible, gap, radius, padding, first and limit. Numbers require min
 and max. Select fields require options. The preview bridge only runs on the editor canvas.
+For a loading screen, use a select field with property "loading" and an "artwork" object.
+Each option maps to "motion" and "still" SVG filenames relative to the entry page.
+In the entry HTML wrap the loading picture in <!--lily-loading--> and <!--/lily-loading-->.
+Use the motion file in img src and its reduced-motion variant in source srcset.
 
 Ribbit opens app.flet and source files under src, excluding generated files. Saves compile a
 fresh candidate and check the content hash before writing a single file. Keep the design

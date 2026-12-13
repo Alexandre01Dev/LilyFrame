@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {mkdirSync,mkdtempSync,writeFileSync,readFileSync} from "node:fs";
-import {bindings,openSources} from "./project-source.mjs";
+import {bindings,openSources,applyArtwork} from "./project-source.mjs";
 
 const fields = [
     {id:"title",type:"text"}, {id:"visible",type:"boolean"},
@@ -63,4 +63,16 @@ test("Ribbit and Design share one content revision",async()=>{
     const second=await project.save({file,revision:first.revision,text:text.replace("Hello","Ribbit")},false,build);
     assert.equal(project.design().revision,second.revision);
     assert.equal(project.design().fields[0].value,"Ribbit");
+});
+
+test("Only the declared artwork inside the loading region changes",()=>{
+    const field={type:"select",options:["a","b"],value:"b",artwork:{
+        a:{motion:"day.svg",still:"day.still.svg"}, b:{motion:"night.svg",still:"night.still.svg"}
+    }};
+    const image='<img src="day.svg">';
+    const region='<!--lily-loading--><source srcset="day.still.svg">'+image+'<img src="mark.svg"><!--/lily-loading-->';
+    assert.equal(applyArtwork(image+region,field),image+region.replaceAll("day","night"));
+    assert.equal(applyArtwork(image+region),image+region);
+    field.artwork.a.motion="../unsafe.svg";
+    assert.throws(()=>applyArtwork(region,field),{status:422});
 });

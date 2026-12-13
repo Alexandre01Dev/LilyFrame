@@ -40,6 +40,24 @@ export function bindings(text, fields, edits) {
     return {text,fields:parsed};
 }
 
+export function applyArtwork(body, field) {
+    if (!field?.artwork) return body;
+    if (field.type !== "select" || !Array.isArray(field.options) || !field.options.includes(field.value)) {
+        fail(422,"Select a loading artwork option");
+    }
+    const pairs = field.options.map(key => field.artwork[key]);
+    const file = name => typeof name === "string" && /^[\w-]+(?:\.[\w-]+)*\.svg$/.test(name);
+    if (!pairs.every(pair => file(pair?.motion) && file(pair?.still))) {
+        fail(422,"Expected local motion and still SVG filenames");
+    }
+    const selected = field.artwork[field.value];
+    return body.replace(/<!--lily-loading-->[\s\S]*?<!--\/lily-loading-->/, block =>
+        block.replace(/\b(src|srcset)="([^"]+)"/g, (original,attr,name) => {
+            const pose = attr === "src" ? "motion" : "still";
+            return pairs.some(pair => pair[pose] === name) ? attr+'="'+selected[pose]+'"' : original;
+        }));
+}
+
 export function openSources(folder) {
     const root = realpathSync(folder);
     const read = file => readFileSync(join(root,file),"utf8");
