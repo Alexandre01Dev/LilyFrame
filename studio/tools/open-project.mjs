@@ -4,6 +4,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openSources, compile, fail } from "./project-source.mjs";
+import { projectSpec } from "./project-spec.mjs";
 
 const assets = fileURLToPath(new URL("../src/", import.meta.url));
 const mime = {".js":"text/javascript",".css":"text/css",".woff2":"font/woff2",".svg":"image/svg+xml",
@@ -39,8 +40,9 @@ const listen = handler => new Promise((ok,no) => {
     server.listen(0,"127.0.0.1",()=>ok({server,origin:"http://127.0.0.1:"+server.address().port}));
 });
 
-export async function launch({folder,studio,site,ribbit,frog}) {
+export async function launch({folder,studio,site,ribbit,frog,kassina}) {
     const sources = openSources(folder);
+    const specification = kassina && projectSpec(kassina);
     const token = randomBytes(32).toString("base64url");
     const entry = "/"+sources.project.entry;
     let active = site;
@@ -84,6 +86,7 @@ export async function launch({folder,studio,site,ribbit,frog}) {
                 fail(403,"Open the project from the launcher");
             }
             if (req.method === "GET") {
+                if (path==="/__project/spec" && specification) return specification.start();
                 if (path==="/__project/files") return {name:sources.project.name,files:sources.files(),preview:preview.origin+entry};
                 if (path==="/__project/design") return design();
                 if (path==="/__project/source") return sources.source(url.searchParams.get("file"));
@@ -104,7 +107,8 @@ export async function launch({folder,studio,site,ribbit,frog}) {
             }
             return null;
         }
-        if (path==="/src/studio.html") return page.replace("<html>",'<html data-lily-project="true">')
+        if (path==="/src/studio.html") return page.replace("<html>",specification ?
+            '<html data-lily-project="true" data-project-spec>' : '<html data-lily-project="true">')
             .replace("</head>",'<link rel="stylesheet" href="project-design.css"><link rel="stylesheet" href="ribbit.css"></head>')
             .replace("<body>",'<body><script src="project-client.js"></script><script src="project-design.js"></script><script src="ribbit.js"></script>');
         if (path.startsWith("/__ribbit/")) return asset(ribbit,path.slice("/__ribbit".length));
@@ -113,11 +117,15 @@ export async function launch({folder,studio,site,ribbit,frog}) {
         return asset(studio,path);
     });
     return {url:editor.origin+"/src/studio.html#project="+token,preview:preview.origin+entry,
-        close(){editor.server.close(); preview.server.close();}};
+        close(){specification?.stop(); editor.server.close(); preview.server.close();}};
 }
 if (resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
     const [folder,studio,site,ribbit,frog] = process.argv.slice(2);
     if (!frog) fail(400,"Usage: node open-project.mjs PROJECT STUDIO_SITE PROJECT_SITE RIBBIT_SITE FROG");
-    const session = await launch({folder,studio,site,ribbit,frog});
+    const {LILY_PROJECT_SPEC_ROOT:root,LILY_PROJECT_KASSINA:core,LILY_PROJECT_KASSINA_SITE:kSite}=process.env;
+    const kassina = root && core && kSite ? {root,core,site:kSite} : null;
+    const session = await launch({folder,studio,site,ribbit,frog,kassina});
+    process.once("SIGINT",session.close);
+    process.once("SIGTERM",session.close);
     console.log(session.url);
 }

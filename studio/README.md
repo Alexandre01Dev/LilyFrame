@@ -24,8 +24,11 @@ Ribbit opens app.flet and source files under src, excluding generated files. Sav
 fresh candidate and check the content hash before writing a single file. Keep the design
 bindings literal and put computation in other functions. Closing the page discards unsaved
 drafts. New files, Git operations, language servers and arbitrary visual import of Flet code
-are outside this editor. This launcher has its own two-mode rail. The paired Kassina launcher
-and ordinary Studio retain their existing modes.
+are outside this editor. To add Spec beside Design and Code, set LILY_PROJECT_SPEC_ROOT to the
+repository containing spec/, LILY_PROJECT_KASSINA to the local frogspawn executable and
+LILY_PROJECT_KASSINA_SITE to the site containing embed.html. The first visit to Spec opens
+a private Kassina process on its own loopback port. Switching modes preserves the frame.
+The paired Kassina launcher and ordinary Studio retain their existing modes.
 
 LilyFrame Studio, the visual builder for LilyFrame documents, lives in this folder. Its specification is
 [docs/studio-spec.md](../docs/studio-spec.md). What exists today is the **shell** (V4, « hôte de modules »): a

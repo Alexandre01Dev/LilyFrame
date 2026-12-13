@@ -379,7 +379,7 @@ export fun decalage(rang: Int): Map<String, String> {
 }
 
 fun choisir(id: String) {
-    if (sourceProject() && id != "design" && id != "code") { return; }
+    if (sourceProject() && !projectMode(id)) { return; }
     hote.selection[0] = selection();
     String avant = mode();
     if (chooseMode(hote, plugins(), id)) {
@@ -522,7 +522,7 @@ export fun demarrer(hash: String, search: String) {
     document.documentElement.setAttribute("lang", t.locale());
     String voulu = modeOfAddress(plugins(), hash);
     String premier = activeMode(plugins(), voulu);
-    if (sourceProject() && premier != "code") { premier = "design"; }
+    if (sourceProject() && !projectMode(voulu)) { premier = "design"; }
     if (premier != "") {
         choisir(premier);
     }
@@ -682,7 +682,7 @@ fun boutonsRail(): List<Node> {
     List<Node> out = [];
     for (entry in railEntries(actifs(plugins()))) {
         String id = entry;
-        if (sourceProject() && id != "design" && id != "code") {
+        if (sourceProject() && !projectMode(id)) {
             if (id == "bibliotheque") { out.add(<div class={st.railModes}>{modes}</div>); }
             continue;
         }
@@ -909,6 +909,11 @@ fun sourceProject(): Bool {
     return document.documentElement.hasAttribute("data-lily-project");
 }
 
+fun projectMode(id: String): Bool {
+    if (id == "design" || id == "code") { return true; }
+    return (id == "spec" || id == "kassina.spec") && document.documentElement.hasAttribute("data-project-spec");
+}
+
 fun pairedPanels(): Bool {
     String current = modeActif();
     if (sourceProject()) { return false; }
@@ -1109,6 +1114,14 @@ fun contenu(): Node {
     String current = modeActif();
     if (sourceProject()) {
         if (current == "code") { return <section class={st.moduleView} data-mode="code" id="project-code"></section>; }
+        if (current == "spec" || current == "kassina.spec") {
+            return <section class={st.moduleView} data-mode="spec" id="project-spec">
+                <div class={st.empty}>
+                    <p class={st.emptyText} role="status" data-error={t.text("spec.failed")}>{t.text("spec.loading")}</p>
+                    <button class={st.btnQuiet} id="project-spec-retry" type="button" hidden="hidden">{t.text("spec.retry")}</button>
+                </div>
+            </section>;
+        }
         return <section class={st.moduleView} data-mode="design" id="project-design"></section>;
     }
     if (liveSpec()) {
