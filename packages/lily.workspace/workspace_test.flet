@@ -1,0 +1,31 @@
+import lily.workspace.{Registry, Panel, ordered, splitPosition, dropZone};
+
+fun testLayout() {
+    var ids = ordered("missing,logs,logs, tree",["tree","editor","logs","tree"]);
+    assert(ids.join(",") == "logs,tree,editor", "unknown and repeated ids");
+    assert(splitPosition(900,2,160) == 160, "left bound");
+    assert(splitPosition(900,890,160) == 740, "right bound");
+    assert(splitPosition(80,78,160) == 40, "collapsed host");
+    assert(splitPosition(-1,15,12) == 0, "hidden host");
+    assert(dropZone(1.0,100.0,400.0,200.0) == "left", "left edge");
+    assert(dropZone(100.0,50.0,400.0,200.0) == "center", "exact quarter joins");
+    assert(dropZone(40.0,1.0,400.0,200.0) == "top", "nearest edge");
+}
+
+fun testHostContributions() {
+    var registry = Registry(["center","bottom","inspector"]);
+    var edit = Panel(id:"edit", slot:"center", title:"Edit file", command:"editor.open", permission:"file.read");
+    var info = Panel(id:"info", slot:"center", title:"Service", command:"service.show", permission:"");
+    assert(registry.register("dream",info), "core");
+    assert(registry.register("ribbit",edit), "editor");
+    assert(!registry.register("ribbit",edit), "no shadowing");
+    assert(!registry.register("ribbit:alt",info), "invalid namespace");
+    assert(!registry.register("x", Panel(id:"bad",slot:"unknown",title:"X",command:"run",permission:"")), "unknown slot");
+    var order = "ribbit:edit,dream:info";
+    var full = registry.visible("center",["file.read"],order);
+    assert(full.length == 2 && full[0].command == "editor.open", "ordered extensions");
+    var limited = registry.visible("center",[],order);
+    assert(limited.length == 1 && limited[0].id == "dream:info", "revoke at render time");
+    registry.remove("ribbit");
+    assert(registry.visible("center",["file.read"],order).length == 1, "unload");
+}

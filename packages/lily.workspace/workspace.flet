@@ -1,0 +1,87 @@
+/// Shared source of lily.workspace. Hosts supply their own views and permissions.
+export record Panel {
+    id: String, slot: String, title: String, command: String, permission: String
+}
+
+/// User preferences are an ordering hint, never permission to add a panel.
+export fun ordered(raw: String, available: List<String>): List<String> {
+    List<String> result = [];
+    var source = raw + ",";
+    var start = 0;
+    for (i in 0..source.length) {
+        if (source.substring(i,1) != ",") { continue; }
+        var id = source.substring(start,i-start).trim();
+        if (id != "" && available.contains(id) && !result.contains(id)) { result.add(id); }
+        start = i+1;
+    }
+    for (id in available) {
+        if (id != "" && !result.contains(id)) { result.add(id); }
+    }
+    return result;
+}
+
+fun validId(value: String): Bool {
+    if (value.length < 1 || value.length > 64) { return false; }
+    for (i in 0..value.length) {
+        if (!"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.".contains(value.substring(i,1))) { return false; }
+    }
+    return true;
+}
+
+/// Only identifiers travel between applications. Hosts bind commands locally.
+export class Registry {
+    var slots: List<String> = [];
+    var entries: List<Panel> = [];
+    init(slots: List<String>) {
+        for (slot in slots) { if (validId(slot) && !this.slots.contains(slot)) { this.slots.add(slot); } }
+    }
+    fun register(owner: String, item: Panel): Bool {
+        if (!validId(owner) || !validId(item.id) || !this.slots.contains(item.slot) ||
+            item.title.trim() == "" || item.title.length > 120 || !validId(item.command) ||
+            (item.permission != "" && !validId(item.permission))) { return false; }
+        var key = owner + ":" + item.id;
+        for (row in this.entries) { if (row.id == key) { return false; } }
+        this.entries.add(Panel(id: key, slot: item.slot, title: item.title.trim(),
+            command: item.command, permission: item.permission));
+        return true;
+    }
+    fun remove(owner: String) {
+        List<Panel> kept = [];
+        for (row in this.entries) { if (!row.id.startsWith(owner + ":")) { kept.add(row); } }
+        this.entries = kept;
+    }
+    fun visible(slot: String, grants: List<String>, preference: String): List<Panel> {
+        List<String> ids = [];
+        for (row in this.entries) {
+            if (row.slot == slot && (row.permission == "" || grants.contains(row.permission))) { ids.add(row.id); }
+        }
+        List<Panel> result = [];
+        for (key in ordered(preference,ids)) {
+            for (row in this.entries) { if (row.id == key) { result.add(row); break; } }
+        }
+        return result;
+    }
+}
+
+/// Keep both panes usable. Below twice the minimum they share the remaining area.
+export fun splitPosition(extent: Int, requested: Int, minimum: Int): Int {
+    if (extent <= 0) { return 0; }
+    var low = if (minimum < 0) 0 else if (minimum > extent / 2) extent / 2 else minimum;
+    if (requested < low) { return low; }
+    if (requested > extent - low) { return extent - low; }
+    return requested;
+}
+
+/// Use the nearest outer quarter. The host can reserve a tab strip above it.
+export fun dropZone(x: Float, y: Float, w: Float, h: Float): String {
+    if (w <= 0.0 || h <= 0.0) { return "center"; }
+    var fx = x / w;
+    var fy = y / h;
+    var best = "center";
+    var d = 0.25;
+    if (fx < d) { best = "left"; d = fx; }
+    if (1.0 - fx < d) { best = "right"; d = 1.0 - fx; }
+    if (fy < d) { best = "top"; d = fy; }
+    if (1.0 - fy < d) { best = "bottom"; }
+    return best;
+}

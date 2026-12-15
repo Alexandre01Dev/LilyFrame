@@ -1,0 +1,6 @@
+project lily.workspace {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Host-independent panel ordering, placement and contribution rules"
+    include std
+}
