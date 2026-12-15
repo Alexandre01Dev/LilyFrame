@@ -92,6 +92,15 @@ html[data-lily-project] :is(#project-kassina,#ribbit-pane)[hidden] { display: no
 #project-design .pd-name { font-size: 14px; font-weight: 600; margin: 0 10px; }
 #project-design .pd-end, #project-design .pd-viewport { flex: none; }
 #project-design .pd-viewport { gap: 3px; }
+#project-design .pd-view-list {
+    display:flex; gap:3px; overflow-x:auto; min-width:0; max-width:min(27vw,400px); scrollbar-width:thin;
+}
+#project-design .pd-view-list button { flex:none; max-width:142px; gap:5px }
+#project-design .pd-scope { margin-left:auto; font-size:12px; color:var(--sel-t); overflow:hidden; text-overflow:ellipsis }
+@container (max-width: 990px) {
+    #project-design .pd-view-list { max-width:40vw }
+    #project-design .pd-view-list button:not([aria-pressed=true]) .pd-caption { display:none }
+}
 #project-design .pd-divider { height: 20px; width: 1px; background: var(--bd2); margin: 0 5px; }
 #project-design .pd-zoom {
     height: 34px; padding: 0 6px; border: 0; border-radius: 6px; background: var(--solid); color: var(--text);
@@ -527,4 +536,113 @@ html[data-lily-project] :is(#project-kassina,#ribbit-pane)[hidden] { display: no
 @media (max-width: 860px) {
     #project-delivery { padding: 6px 8px; }
     #project-delivery span { display: none; }
+}
+
+/* A project view sets the preview size and selects an optional field layer. */
+#project-views {
+    position: fixed; inset: 0; margin: auto; padding: 0;
+    width: min(736px,96vw); max-width: none; height: fit-content; max-height: 94dvh;
+    background: var(--solid); color: var(--text); border: 1px solid var(--bd);
+    border-radius: 16px; text-align: left; font: 14px/1.45 var(--font-ui);
+    overflow: hidden; color-scheme: inherit;
+}
+#project-views:not([open]) { display: none; }
+#project-views::backdrop { background: color-mix(in srgb,var(--page) 66%,transparent); }
+#project-views, #project-views * { box-sizing: border-box; }
+#project-views[open], #project-views form { display: flex; flex-direction: column; min-height: 0; }
+#project-views :is(header,footer,.pd-views-actions) {
+    display: flex; align-items: center; gap: 8px; padding: 12px 20px; flex: none;
+}
+#project-views header { justify-content: space-between; border-bottom: 1px solid var(--bd); }
+#project-views h2 { font: 650 20px/1.25 var(--font-ui); color: var(--text); margin: 0; }
+#project-views footer { justify-content: end; border-top: 1px solid var(--bd); }
+#project-views :is(button,input) { font: inherit; margin: 0; color: inherit; }
+#project-views button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer;
+    background: none; border: 0; border-radius: 8px; padding: 7px 12px;
+    font: 600 13px/1.4 var(--font-ui); min-width: 36px; min-height: 38px;
+}
+#project-views header button { padding: 6px; }
+#project-views svg {
+    display: block; width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor;
+    stroke-linejoin: round; stroke-linecap: round; stroke-width: 1.65;
+}
+#project-views button:disabled { color: var(--faint); cursor: default; }
+#project-views button:enabled:hover, #project-views .pd-view-layers label:hover { background: var(--hover); }
+#project-views button:enabled:active { background: var(--text12); }
+#project-views :is(button,input):focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+#project-views .pd-views-content {
+    display: grid; grid-template-columns: 220px minmax(0,1fr); overflow: auto; min-height: 0;
+}
+#project-views .pd-views-rail {
+    display: flex; flex-direction: column; background: var(--page); border-right: 1px solid var(--bd);
+    padding: 12px; min-width: 0; gap: 8px;
+}
+#project-views .pd-views-actions { padding: 0 6px 0 0; justify-content: space-between; }
+#project-views .pd-views-total { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#project-views .pd-views-list {
+    display: flex; flex-direction: column; gap: 4px; max-height: 304px; overflow: auto; scrollbar-width: thin;
+}
+#project-views .pd-view-item {
+    width: 100%; justify-content: flex-start; text-align: left; gap: 12px; flex: none; padding: 9px 12px;
+}
+#project-views .pd-view-item span { min-width: 0; }
+#project-views .pd-view-item strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#project-views .pd-view-item small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+#project-views button:is([aria-current=true],[aria-pressed=true]) {
+    color: var(--sel-t); background: var(--acc12);
+}
+#project-views .pd-views-controls { display: flex; flex-direction: column; gap: 16px; padding: 20px 24px; }
+#project-views .pd-view-field { display: grid; gap: 6px; min-width: 0; }
+#project-views :is(.pd-view-field, legend) { color: var(--text); font: 600 13px/1.4 var(--font-ui); }
+#project-views .pd-view-field input {
+    width: 100%; min-width: 0; padding: 8px 10px; height: 38px; background: var(--page);
+    border: 1px solid var(--bd); border-radius: 8px; font: 400 14px/1.4 var(--font-ui);
+}
+#project-views .pd-view-field input:hover { border-color: var(--muted); }
+#project-views .pd-view-field input[aria-invalid=true] { border-color: var(--err); }
+#project-views fieldset { display: block; min-width: 0; padding: 0; border: none; margin: 0; }
+#project-views legend { padding: 0; margin-bottom: 6px; }
+#project-views .pd-view-formats {
+    display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px;
+    border-radius: 10px; padding: 3px; background: var(--page);
+}
+#project-views .pd-view-formats button { padding-inline: 5px; }
+#project-views .pd-view-size { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#project-views .pd-view-layers {
+    display: flex; flex-wrap: wrap; gap: 2px 6px; max-height: 124px; overflow-y: auto;
+}
+#project-views .pd-view-layers label {
+    display: inline-flex; align-items: center; gap: 8px; cursor: pointer; min-height: 36px;
+    padding: 5px 8px; font-size: 14px; border-radius: 6px; overflow-wrap: anywhere;
+}
+#project-views .pd-view-layers input {
+    appearance: auto; width: 16px; height: 16px; flex: none; cursor: pointer; accent-color: var(--acc);
+}
+#project-views .pd-view-layers label:focus-within { outline: 2px solid var(--acc); outline-offset: -2px; }
+#project-views .pd-view-layers input:focus-visible { outline: none; }
+#project-views .pd-view-note { margin: 6px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+#project-views .pd-view-error:empty { display: none; }
+#project-views .pd-view-error { color: var(--err); font-size: 13px; margin: 0; }
+#project-views #pd-view-remove { margin-right: auto; }
+#project-views #pd-view-remove:enabled:hover { color: var(--err); }
+#project-views #pd-view-add { padding: 6px 8px; color: var(--sel-t); }
+#project-views #pd-view-add:disabled { color: var(--faint); }
+#project-views #pd-view-apply {
+    background: var(--acc); color: var(--on-acc); padding-inline: 18px; box-shadow: var(--btn-primary);
+}
+#project-views #pd-view-apply:hover { background: var(--acc-hover); }
+#project-views #pd-view-apply:focus-visible { outline-color: var(--on-acc); outline-offset: -4px; }
+@media (max-width: 660px) {
+    #project-views .pd-views-content { grid-template-columns: minmax(0,1fr); }
+    #project-views .pd-views-rail { border-right: none; border-bottom: 1px solid var(--bd); padding: 8px 12px; }
+    #project-views .pd-views-list { flex-direction: row; max-height: none; }
+    #project-views .pd-view-item { width: auto; max-width: 180px; }
+    #project-views .pd-views-controls { padding: 16px; }
+    #project-views :is(header,footer) { padding: 8px 12px; gap: 4px; }
+    #project-views .pd-view-formats button { flex-direction: column; gap: 4px; font-size: 12px; }
+    #project-views footer button, #project-views #pd-view-apply { padding-inline: 8px; }
+}
+@media (max-width: 370px) {
+    #project-views #pd-view-remove span { display: none; }
 }

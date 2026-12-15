@@ -1,9 +1,10 @@
 (() => {
-    const {origin,fields}=JSON.parse(document.getElementById("project-schema").textContent);
+    const {origin,fields:schema}=JSON.parse(document.getElementById("project-schema").textContent);
+    let fields=schema.filter(f=>!f.layer);
     let inspect=false, selected, lastScene, preview;
     const all = f => f?.selector ? [...document.querySelectorAll(f.selector)] : [];
-    const blocks = fields.filter(f=>f.type==="blocks");
-    const pages = blocks.find(f=>f.pages);
+    let blocks = fields.filter(f=>f.type==="blocks");
+    let pages = blocks.find(f=>f.pages);
     let designValues;
     // The Flet module can mount after iframe load. Replay any early draft and selection
     // once the application owns its page heading and its event listeners are installed.
@@ -43,7 +44,7 @@
         const field = blocks.find(f=>f.slots.some(s=>s.id===slot) || (slot && f.pages && pageOf(slot)===slot));
         return field && {node,field};
     };
-    const groups = fields.filter(f=>f.type==="order");
+    let groups = fields.filter(f=>f.type==="order");
     let grip, hovered, drag, drop, locale;
     function panels(group) {
         const board = all(group)[0];
@@ -170,6 +171,25 @@
     window.addEventListener("message",e=>{
         if (e.source!==parent || e.origin!==origin) return;
         const {type,values,id,enabled}=e.data || {};
+        if (type==="lily:device") {
+            const form=e.data.formFactor;
+            if (!["desktop","tablet","mobile"].includes(form)) return;
+            const root=document.documentElement;
+            if(Array.isArray(e.data.fields)) {
+                const active=new Set(e.data.fields);
+                fields=schema.filter(f=>active.has(f.id));
+                blocks=fields.filter(f=>f.type==="blocks");
+                pages=blocks.find(f=>f.pages);
+                groups=fields.filter(f=>f.type==="order");
+                root.dataset.lilyView=e.data.id;
+                root.dataset.lilyLayer=e.data.layer || "";
+            }
+            if (root.dataset.formFactor!==form) {
+                root.dataset.formFactor=form;
+                window.dispatchEvent(new Event("resize"));
+            }
+            return;
+        }
         if (type==="lily:inspect") {
             inspect=!!enabled;
             if (e.data.locale) locale=e.data.locale;

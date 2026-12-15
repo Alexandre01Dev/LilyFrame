@@ -57,12 +57,15 @@ struct FrogLightHost {
 };
 using RunFn = int (*)(const FrogLightHost*, int, const char* const*);
 using BackFn = int (*)();
+using NightFn = void (*)(int);
 
 namespace {
 
 std::atomic<BackFn> g_back{nullptr};  // froglight_android_back, once libfroglight.so is open
 
 std::mutex g_lock;                     // the surface and the window id, between the UI thread and the render thread
+NightFn g_setNight = nullptr;          // under g_lock: the UI mode can change while libfroglight.so is loading
+bool g_night = false;
 std::condition_variable g_wake;
 ANativeActivity* g_activity = nullptr;
 ANativeWindow* g_surface = nullptr;    // the activity's surface while it has one (our own reference)
@@ -194,7 +197,10 @@ int makeWindow(const char* title) {
 void windowGone(int id) {
     std::lock_guard<std::mutex> lock(g_lock);
     LOGI("FrogLight's window %d is gone", id);
-    if (g_windowId == id) g_windowId = -1;
+    if (g_windowId == id) {
+        if (g_activity && !g_quit) ANativeActivity_hideSoftInput(g_activity, 0);
+        g_windowId = -1;
+    }
 }
 
 int surfaceSize(int* width, int* height) {
@@ -352,6 +358,12 @@ void* renderMain(void*) {
         return nullptr;
     }
     g_back = reinterpret_cast<BackFn>(dlsym(handle, "froglight_android_back"));
+    // Publish the current mode before the first page compiles. Keep the host ABI compatible with older libraries.
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        g_setNight = reinterpret_cast<NightFn>(dlsym(handle, "froglight_android_night"));
+        if (g_setNight) g_setNight(g_night);
+    }
     const std::string site = g_filesDir + "/site";
     if (!g_systemBarsArg.empty() && g_systemBarsArg != "shown" && g_systemBarsArg != "navigation" && g_systemBarsArg != "all" &&
         g_systemBarsArg != "hidden") {
@@ -372,6 +384,84 @@ void* renderMain(void*) {
 // ---------------------------------------------------------------------------------------------------------------
 // Input (UI thread, through the UI looper)
 // ---------------------------------------------------------------------------------------------------------------
+// NativeActivity's content is a plain View. Let it keep focus in touch mode,
+// otherwise the Android IME refuses showSoftInput (PHASE_CLIENT_VIEW_SERVED).
+void prepareInput(ANativeActivity* activity) {
+    auto* env = activity->env;
+    if (env->PushLocalFrame(12) != JNI_OK) { env->ExceptionClear(); return; }
+    bool ready = false;
+    do {
+        auto clazz = env->GetObjectClass(activity->clazz);
+        if (!clazz) break;
+        auto find = env->GetMethodID(clazz, "findViewById", "(I)Landroid/view/View;");
+        if (!find) break;
+        auto content = env->CallObjectMethod(activity->clazz, find, 0x01020002); // android.R.id.content
+        if (!content || env->ExceptionCheck()) break;
+        auto group = env->FindClass("android/view/ViewGroup");
+        if (!group || !env->IsInstanceOf(content, group)) break;
+        auto child = env->GetMethodID(group, "getChildAt", "(I)Landroid/view/View;");
+        if (!child) break;
+        auto view = env->CallObjectMethod(content, child, 0);
+        if (!view || env->ExceptionCheck()) break;
+        auto cls = env->FindClass("android/view/View");
+        if (!cls) break;
+        auto focusable = env->GetMethodID(cls, "setFocusableInTouchMode", "(Z)V");
+        if (!focusable) break;
+        auto focus = env->GetMethodID(cls, "requestFocus", "()Z");
+        if (!focus) break;
+        env->CallVoidMethod(view, focusable, JNI_TRUE);
+        if (env->ExceptionCheck()) break;
+        ready = env->CallBooleanMethod(view, focus) && !env->ExceptionCheck();
+    } while (false);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    if (!ready) LOGE("NativeActivity content could not take focus for the soft keyboard");
+}
+
+// NativeActivity queues these requests onto the UI thread.
+void textInput(int window, int active, int, int, int, int) {
+    if (!g_activity || g_quit || window != g_windowId) return;
+    if (active) ANativeActivity_showSoftInput(g_activity, 0);
+    else ANativeActivity_hideSoftInput(g_activity, 0);
+}
+
+// NativeActivity's default input connection sends commits made of mappable
+// characters back as key events. A key and its text are distinct in GLFW.
+void sendKeyText(int id, AInputEvent* event, int key, int meta) {
+    if (!g_activity || (meta & (AMETA_CTRL_ON | AMETA_META_ON))) return;
+    auto* env = g_activity->env;
+    if (env->PushLocalFrame(8) != JNI_OK) { env->ExceptionClear(); return; }
+    jint cp = 0;
+    auto cls = env->FindClass("android/view/KeyCharacterMap");
+    if (cls) {
+        auto load = env->GetStaticMethodID(cls, "load", "(I)Landroid/view/KeyCharacterMap;");
+        auto map = load ? env->CallStaticObjectMethod(cls, load, AInputEvent_getDeviceId(event)) : nullptr;
+        if (map && !env->ExceptionCheck()) {
+            auto get = env->GetMethodID(cls, "get", "(II)I");
+            if (get) cp = env->CallIntMethod(map, get, key, meta);
+        }
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        cp = 0;
+    }
+    env->PopLocalFrame(nullptr);
+    // Ignore controls, isolated surrogates and dead keys (COMBINING_ACCENT).
+    // The engine expects UTF-8 rather than JNI's modified UTF-8.
+    if (cp < 32 || (cp >= 127 && cp < 160) || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return;
+    char text[5] = {};
+    if (cp < 128) text[0] = static_cast<char>(cp);
+    else {
+        const int length = cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+        for (int i = length - 1; i > 0; --i) {
+            text[i] = static_cast<char>(0x80 | (cp & 63));
+            cp >>= 6;
+        }
+        text[0] = static_cast<char>((length == 2 ? 0xc0 : length == 3 ? 0xe0 : 0xf0) | cp);
+    }
+    native_ime_commit(id, text);
+}
+
 int32_t handleInput(AInputEvent* event) {
     const int id = g_windowId;
     if (id < 0) return 0;
@@ -420,6 +510,7 @@ int32_t handleInput(AInputEvent* event) {
         if (meta & AMETA_CTRL_ON) mods |= 0x0002;
         if (meta & AMETA_ALT_ON) mods |= 0x0004;
         native_key(id, key, AKeyEvent_getScanCode(event), a == AKEY_EVENT_ACTION_DOWN ? (AKeyEvent_getRepeatCount(event) ? 2 : 1) : 0, mods);
+        if (a == AKEY_EVENT_ACTION_DOWN) sendKeyText(id, event, code, meta);
         return 1;
     }
     return 0;
@@ -516,7 +607,8 @@ bool systemInsets(ANativeActivity* activity, int out[4]) {
         if (env->ExceptionCheck() || !insets) break;
         jclass typeClass = env->FindClass("android/view/WindowInsets$Type");
         if (env->ExceptionCheck() || !typeClass) break;
-        const jint types = env->CallStaticIntMethod(typeClass, env->GetStaticMethodID(typeClass, "systemBars", "()I")) |
+        const jint types = env->CallStaticIntMethod(typeClass, env->GetStaticMethodID(typeClass, "ime", "()I")) |
+                           env->CallStaticIntMethod(typeClass, env->GetStaticMethodID(typeClass, "systemBars", "()I")) |
                            env->CallStaticIntMethod(typeClass, env->GetStaticMethodID(typeClass, "displayCutout", "()I"));
         jclass insetsClass = env->FindClass("android/view/WindowInsets");
         jobject values = env->CallObjectMethod(insets,
@@ -571,11 +663,50 @@ void onInputQueueDestroyed(ANativeActivity*, AInputQueue* queue) {
     g_inputQueue = nullptr;
 }
 
-void onConfigurationChanged(ANativeActivity*) { LOGI("onConfigurationChanged"); }
+// The asset manager held by NativeActivity at launch can keep the old UI mode after Android replaces the activity's
+// resources. Read its current Resources.Configuration on the UI thread, keeping the previous mode on a failed read.
+bool currentNight(ANativeActivity* activity) {
+    JNIEnv* env = activity->env;
+    if (env->PushLocalFrame(8) != 0) {
+        env->ExceptionClear();
+        return g_night;
+    }
+    jint mode = 0;
+    do {
+        auto resourcesMethod = env->GetMethodID(env->GetObjectClass(activity->clazz), "getResources", "()Landroid/content/res/Resources;");
+        if (!resourcesMethod) break;
+        jobject resources = env->CallObjectMethod(activity->clazz, resourcesMethod);
+        if (env->ExceptionCheck() || !resources) break;
+        auto configMethod = env->GetMethodID(env->GetObjectClass(resources), "getConfiguration", "()Landroid/content/res/Configuration;");
+        if (!configMethod) break;
+        jobject config = env->CallObjectMethod(resources, configMethod);
+        if (env->ExceptionCheck() || !config) break;
+        auto uiMode = env->GetFieldID(env->GetObjectClass(config), "uiMode", "I");
+        if (uiMode) mode = env->GetIntField(config, uiMode);
+    } while (false);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    // Configuration.UI_MODE_NIGHT_MASK, UI_MODE_NIGHT_NO and UI_MODE_NIGHT_YES.
+    switch (mode & 0x30) {
+        case 0x10: return false;
+        case 0x20: return true;
+        default: return g_night;
+    }
+}
+
+void onConfigurationChanged(ANativeActivity* activity) {
+    const bool night = currentNight(activity);
+    LOGI("onConfigurationChanged: night %d", night);
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (g_night == night) return;
+    g_night = night;
+    if (g_setNight) g_setNight(night);
+}
 
 void onDestroy(ANativeActivity*) {
     LOGI("onDestroy");
     g_quit = true;
+    native_set_text_input_handler(nullptr);
     g_wake.notify_all();
     const int id = g_windowId;
     if (id >= 0) native_window_request_close(id);
@@ -632,9 +763,10 @@ extern "C" JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, vo
     const int density = AConfiguration_getDensity(config);
     // The screen's smaller side in dp: FrogLight tells pages a tablet from 600 (data-form-factor), as sw600dp resources.
     const int smallest = AConfiguration_getSmallestScreenWidthDp(config);
+    g_night = AConfiguration_getUiModeNight(config) == ACONFIGURATION_UI_MODE_NIGHT_YES;
     AConfiguration_delete(config);
     g_scale = density > 0 && density != ACONFIGURATION_DENSITY_NONE ? density / 160.0f : 1.0f;
-    LOGI("density %d dpi: scale %.2f, smallest width %d dp", density, g_scale, smallest);
+    LOGI("density %d dpi: scale %.2f, smallest width %d dp, night %d", density, g_scale, smallest, g_night);
     if (smallest > 0 && smallest != ACONFIGURATION_SMALLEST_SCREEN_WIDTH_DP_ANY)
         setenv("FROGLIGHT_SMALLEST_WIDTH_DP", std::to_string(smallest).c_str(), 1);
 
@@ -656,6 +788,8 @@ extern "C" JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, vo
     LOGI("libraries in %s, files in %s", g_libDir.c_str(), g_filesDir.c_str());
 
     native_set_asset_manager(activity->assetManager);
+    prepareInput(activity);
+    native_set_text_input_handler(textInput);
     copySite(activity->assetManager);
 
     if (g_barsPipe[0] < 0 && pipe(g_barsPipe) == 0) {

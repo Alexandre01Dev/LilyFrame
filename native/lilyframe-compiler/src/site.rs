@@ -1833,7 +1833,7 @@ pub fn set_color_scheme(dark: Option<bool>) {
 /// The options LilyFrameDesktop compiles a site with on this machine (Windows 11: its 15 px scrollbar, 10 px thin).
 /// The platform's colour scheme as Edge reads it (or the one `set_color_scheme` chose): the apps' theme on Windows
 /// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`, 0 for dark); light
-/// elsewhere or when it cannot be read (the C# `LilyColorSchemes.Platform`).
+/// when unknown. Android follows the activity's night mode.
 pub fn platform_dark() -> bool {
     match COLOR_SCHEME.load(std::sync::atomic::Ordering::Relaxed) {
         1 => return false,
@@ -1882,7 +1882,11 @@ fn read_platform_dark() -> bool {
             };
             status == 0 && value == 0
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "android")]
+        {
+            crate::device::ANDROID_NIGHT.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        #[cfg(not(any(windows, target_os = "android")))]
         false
     }
 }

@@ -2988,6 +2988,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     // The modifiers last held (a pointer event gets them), and a character to drop (its key was cancelled by the page).
     let mut held_mods = 0i32;
+    #[cfg(target_os = "android")]
+    let mut text_input_active = false;
     // Whether the page took the trackpad's pinch under way (decided at its first step, as Chromium: the page's wheel
     // cancelled or not), None between pinches.
     let mut pinch_taken: Option<bool> = None;
@@ -4498,6 +4500,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         android::begin_page(&mut list);
         host.font_reporter = host::FontReporter::Page;
         let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
+        #[cfg(target_os = "android")]
+        android::sync_text_input(&view, &mut text_input_active, events.iter().any(|e| matches!(e, Event::Button(0, 1, _))));
         #[cfg(any(target_os = "android", target_os = "ios"))]
         android::end_page(&mut list);
         inspector.end_page(&mut list);

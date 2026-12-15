@@ -2,11 +2,83 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { cpSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync, mkdtempSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
 const run = promisify(execFile);
 export function fail(status, message) { throw Object.assign(new Error(message), {status}); }
+
+const viewName = name => typeof name === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(name);
+const dimension = n => Number.isInteger(n) && n >= 240 && n <= 4096;
+const layerName = layer => layer === "" || viewName(layer);
+const viewKeys = ["id","label","formFactor","width","height","layer"];
+function viewsOf(views) {
+    if (views === undefined) return [
+        {id:"desktop",label:"PC",formFactor:"desktop",width:1280,height:800,layer:""},
+        {id:"phone",label:"Mobile",formFactor:"mobile",width:390,height:844,layer:""}
+    ];
+    if (!Array.isArray(views) || views.length < 1 || views.length > 12) fail(422,"Use 1 to 12 design views.");
+    const seen = new Set();
+    for (const view of views) {
+        if (!view || !viewName(view.id) || seen.has(view.id) ||
+            Object.keys(view).some(key=>!viewKeys.includes(key))) fail(422,"Invalid or duplicate view ID or property.");
+        seen.add(view.id);
+        if (typeof view.label !== "string" || !view.label.trim() || view.label.length > 40 ||
+            /[\x00-\x1f\x7f]/.test(view.label)) fail(422,"Use 1 to 40 printable characters for the view label.");
+        if (!["desktop","mobile","tablet"].includes(view.formFactor) || !layerName(view.layer))
+            fail(422,"Invalid form factor or layer for view "+view.id);
+        if (!dimension(view.width) || !dimension(view.height))
+            fail(422,"Use whole dimensions from 240 to 4096 pixels for view "+view.id);
+    }
+    return views;
+}
+
+// Keep unrelated fields byte-for-byte, including hand-formatted component catalogues.
+// The manifest is already parsed and validated. Only replace its top-level views array.
+function writeViews(text, views) {
+    const nl = text.includes("\r\n") ? "\r\n" : "\n";
+    const indent = text.match(/\n([ \t]*)"/)?.[1] ?? "";
+    const rendered = JSON.stringify(views,null,indent).replaceAll("\n",nl+indent);
+    let depth=0, start=-1, end=-1;
+    for (const token of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:\s*)?|[{}\[\]]/g)) {
+        if (token[1]) {
+            if (depth===1 && token[2] && JSON.parse(token[1])==="views") {
+                if (start!==-1) fail(422,"Declare project views only once.");
+                start=token.index+token[0].length;
+            }
+        } else if (token[0]==="[" || token[0]==="{") depth++;
+        else if (--depth===1 && start!==-1 && end===-1) end=token.index+1;
+    }
+    if (start!==-1) return text.slice(0,start)+rendered+text.slice(end);
+    const insert = text.slice(0,text.lastIndexOf("}")).trimEnd().length;
+    return text.slice(0,insert)+","+(indent ? nl+indent : "")+'"views":'+(indent ? " " : "")+rendered+text.slice(insert);
+}
+
+// A layer can be reused by several views or left dormant. Only the manifest may
+// establish an override. A view change never renames or deletes a Flet binding.
+function checkLayers(fields) {
+    const byId = new Map(), overrides = new Set();
+    for (const field of fields) {
+        if (typeof field?.id !== "string" || !/^[a-zA-Z]\w*$/.test(field.id) || byId.has(field.id))
+            fail(422,"Invalid or duplicate binding name");
+        if (field.layer !== undefined && !layerName(field.layer)) fail(422,"Invalid layer for "+field.id);
+        if (field.layer && !["blocks","order","text","boolean","select","color","number"].includes(field.type))
+            fail(422,"Invalid field type for "+field.id);
+        byId.set(field.id,field);
+    }
+    for (const field of fields) {
+        if (field.overrides === undefined) continue;
+        if (typeof field.overrides !== "string") fail(422,"Invalid override by "+field.id);
+        const base = byId.get(field.overrides);
+        const key = field.layer+"/"+field.overrides;
+        if (!field.layer || !base || base.layer || overrides.has(key) || base.type !== field.type ||
+            typeof base.selector !== "string" || !base.selector.trim() || base.selector !== field.selector ||
+            base.property !== field.property) fail(422,"Invalid or repeated override by "+field.id);
+        overrides.add(key);
+    }
+    return byId;
+}
+
 function checked(value, field) {
     if (field.type === "order") {
         const items = field.items;
@@ -26,8 +98,8 @@ function checked(value, field) {
     }
     const valid = field.type === "boolean" ? typeof value === "boolean" :
         field.type === "number" ? Number.isSafeInteger(value) && value >= field.min && value <= field.max :
-        field.type === "select" ? field.options.includes(value) :
-        field.type === "color" ? /^#[\da-f]{6}$/i.test(value) :
+        field.type === "select" ? typeof value === "string" && Array.isArray(field.options) && field.options.includes(value) :
+        field.type === "color" ? typeof value === "string" && /^#[\da-f]{6}$/i.test(value) :
         typeof value === "string" && value.trim().length && value.length <= 100 && !/[\x00-\x1f$]/.test(value);
     if (!valid) fail(422, "Invalid value for " + field.id);
     return value;
@@ -137,11 +209,12 @@ function blockBinding(text, field, edits) {
 
 // Edit only literal return expressions. Never reprint the surrounding Flet file.
 export function bindings(text, fields, edits) {
-    if (edits && Object.keys(edits).some(id => !fields.some(f => f.id === id))) fail(422,"Unknown binding");
+    const byId = checkLayers(fields);
+    if (edits && Object.keys(edits).some(id => !byId.has(id))) fail(422,"Unknown binding");
     const parsed = fields.map(field => {
-        if (!/^[a-zA-Z]\w*$/.test(field.id)) fail(422,"Invalid binding name");
         if (field.type === "blocks") {
             const result = blockBinding(text,field,edits);
+            if (field.overrides) blockBinding(result.text,{...byId.get(field.overrides),id:field.id});
             text = result.text;
             return result.field;
         }
@@ -158,6 +231,7 @@ export function bindings(text, fields, edits) {
             text = text.replace(re, (_,prefix) => prefix + JSON.stringify(value));
         }
         const line = text.slice(0,matches[0].index).split("\n").length;
+        if (field.overrides) checked(value,byId.get(field.overrides));
         return {...field,value:checked(value,field),line};
     });
     // A longer list may have shifted fields that appeared earlier in the descriptor.
@@ -185,9 +259,26 @@ export function applyArtwork(body, field) {
 
 export function openSources(folder) {
     const root = realpathSync(folder);
-    const read = file => readFileSync(join(root,file),"utf8");
-    const project = JSON.parse(read("design/project.json"));
-    if (project.version !== 1 || !/^src\/[\w/-]+\.html$/.test(project.entry)) fail(422,"Unsupported design project");
+    const manifest = "design/project.json";
+    let project, viewsRevision;
+    function descriptor(snapshot) {
+        let data;
+        try { data = JSON.parse(snapshot.text); } catch { fail(422,"Invalid design/project.json"); }
+        if (data?.version !== 1 || !/^src\/[\w/-]+\.html$/.test(data.entry) || !Array.isArray(data.fields))
+            fail(422,"Unsupported design project");
+        if (project && (data.entry !== project.entry || data.file !== project.file))
+            fail(409,"Project entry or design source changed. Reopen this project.");
+        checkLayers(data.fields);
+        if (data.views !== undefined) viewsOf(data.views);
+        return data;
+    }
+    function reload() {
+        const snapshot = read(manifest);
+        project = descriptor(snapshot);
+        project.views ??= viewsOf();
+        viewsRevision = snapshot.revision;
+    }
+    reload();
     function files() {
         const list = ["app.flet"];
         function visit(relative) {
@@ -201,43 +292,80 @@ export function openSources(folder) {
         visit("src");
         return list;
     }
-    function source(file) {
-        if (!files().includes(file)) fail(404,"Unknown source file");
+    function read(file) {
         const path = join(root,file);
-        const stat = lstatSync(path);
-        if (!stat.isFile() || stat.nlink !== 1 || !realpathSync(path).startsWith(root+sep) || stat.size > 1048576) {
+        const stat = lstatSync(path,{throwIfNoEntry:false});
+        if (!stat?.isFile() || stat.nlink !== 1 || realpathSync(path)!==path || stat.size > 1048576) {
             fail(403,"Unsupported project file");
         }
-        const text = read(file);
+        const text = readFileSync(path,"utf8");
         return {file,text,revision:createHash("sha256").update(text).digest("hex")};
     }
+    function source(file) {
+        if (!files().includes(file)) fail(404,"Unknown source file");
+        return read(file);
+    }
     function design() {
+        reload();
         const {text,revision} = source(project.file);
-        return {...project,revision,fields:bindings(text,project.fields).fields};
+        return {...project,revision,viewsRevision,fields:bindings(text,project.fields).fields};
     }
     let writing = false;
     async function save(change, visual, build) {
         if (writing) fail(423,"A build is in progress. Try again when it finishes.");
-        const file = visual ? project.file : change.file;
+        if (!change || typeof change !== "object" || Array.isArray(change)) fail(422,"Invalid project change");
+        const config = read(manifest);
+        const editViews = Object.hasOwn(change,"views");
+        if (editViews && !visual) fail(422,"Edit views in Design.");
+        if (editViews && typeof change.viewsRevision !== "string") fail(422,"Missing views revision");
+        const expected = visual && Object.hasOwn(change,"viewsRevision") ? change.viewsRevision : viewsRevision;
+        if (config.revision !== expected) fail(409,"Design changed on disk. Reload before saving.");
+        const current = descriptor(config);
+        const file = visual ? current.file : change.file;
         const before = source(file);
-        const fresh = () => {
-            if (source(file).revision !== change.revision) fail(409,"File changed on disk. Reload before saving.");
-        };
-        fresh();
-        if (visual && (!change.values || typeof change.values !== "object")) fail(422,"Missing field values");
-        const text = visual ? bindings(before.text,project.fields,change.values).text : change.text;
+        if (before.revision !== change.revision) fail(409,"File changed on disk. Reload before saving.");
+        if (visual && (!change.values || typeof change.values !== "object" || Array.isArray(change.values)))
+            fail(422,"Missing field values");
+        const text = visual ? bindings(before.text,current.fields,change.values).text : change.text;
         if (typeof text !== "string" || Buffer.byteLength(text)>1048576) fail(422,"Invalid source");
-        if (file === project.file) bindings(text,project.fields);
+        if (file === current.file && !visual) bindings(text,current.fields);
+        let next = config.text;
+        if (editViews) {
+            const views = viewsOf(change.views);
+            if (JSON.stringify(views) !== JSON.stringify(current.views)) {
+                next = writeViews(config.text,views);
+                if (Buffer.byteLength(next)>1048576) fail(422,"Design manifest too large");
+            }
+        }
         writing = true;
         try {
             const publish = await build(file,text);
-            fresh();
-            if (before.text !== text) writeFileSync(join(root,file),text,"utf8");
-            publish();
+            if (source(file).revision !== before.revision) fail(409,"File changed on disk. Reload before saving.");
+            if (read(manifest).revision !== config.revision) fail(409,"Design changed on disk. Reload before saving.");
+            // Both revisions have to survive the same build. Keep the two writes
+            // synchronous and restore the old files if the second write fails.
+            const writes = [[before,text],[config,next]].filter(([old,value])=>old.text!==value);
+            const started = [];
+            try {
+                for (const [old,value] of writes) {
+                    started.push(old);
+                    writeFileSync(join(root,old.file),value,"utf8");
+                }
+                publish();
+            } catch (error) {
+                const failures = [];
+                for (const old of started.reverse()) {
+                    try {
+                        if (read(old.file).revision !== old.revision) writeFileSync(join(root,old.file),old.text,"utf8");
+                    } catch (rollback) { failures.push(rollback); }
+                }
+                if (failures.length) throw new AggregateError([error,...failures],"Could not restore the project.");
+                throw error;
+            }
             return visual ? design() : source(file);
         } finally { writing = false; }
     }
-    return {root,project,files,source,design,save};
+    return {root,get project(){return project;},files,source,design,save};
 }
 
 // Build candidates outside the checkout. The editor cannot supply a command or dependency.

@@ -84,6 +84,16 @@ pub fn form_factor_named(name: &str) -> Option<&'static str> {
 
 static DEVICE: RwLock<Device> = RwLock::new(Device::native());
 
+// Separate from the viewport state the render thread writes: the UI thread reports a change while the page runs.
+#[cfg(target_os = "android")]
+pub(crate) static ANDROID_NIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reports Android's current night mode. An explicit colour scheme still takes precedence in `site::platform_dark`.
+#[cfg(target_os = "android")]
+pub fn set_android_night(night: bool) {
+    ANDROID_NIGHT.store(night, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The device pages are shown on.
 pub fn get() -> Device {
     *DEVICE.read().unwrap_or_else(|e| e.into_inner())

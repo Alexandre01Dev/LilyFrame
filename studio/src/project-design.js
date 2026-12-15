@@ -1,6 +1,229 @@
 // Optional web editor for a connected project. Only the host owns file access and builds.
 (() => {
     "use strict";
+    // Edit copies only. The project session owns applying and saving the result.
+    function editProjectViews(views, fields, current, onApply) {
+        const formats = {
+            desktop: [t("Ordinateur", "Desktop"), "desktop", 1280, 800],
+            tablet: [t("Tablette", "Tablet"), "tablet", 768, 1024],
+            mobile: [t("Téléphone", "Phone"), "phone", 390, 844]
+        };
+        const safe = /^[a-z][a-z0-9-]{0,31}$/;
+        const draft = views.map(v => ({...v, layer: v.layer || ""}));
+        const bound = fields.map(f => f.layer).filter(key => key && safe.test(key));
+        const reserved = new Set([...bound, ...draft.flatMap(v => [v.id,v.layer])]);
+        let active = draft.find(v => v.id === current) || draft[0];
+
+        const dialog = node("dialog");
+        dialog.id = "project-views";
+        const heading = node("h2", "", t("Vues du projet", "Project views"));
+        heading.id = "pd-view-title";
+        dialog.setAttribute("aria-labelledby", heading.id);
+        const header = node("header");
+        const close = () => { dialog.close(); dialog.remove(); };
+        header.append(heading, action(t("Fermer", "Close"), "close", close));
+        dialog.oncancel = event => { event.preventDefault(); close(); };
+
+        const form = node("form");
+        form.noValidate = true;
+        const content = node("div", "views-content");
+        const rail = node("section", "views-rail");
+        const list = node("div", "views-list");
+        const controls = node("section", "views-controls");
+        const add = action(t("Ajouter une vue", "Add view"), "add", create, true);
+        add.id = "pd-view-add";
+        const remove = action(t("Supprimer", "Remove"), "trash", discard, true);
+        remove.id = "pd-view-remove";
+        const total = node("span", "views-total");
+        const actions = node("div", "views-actions");
+        actions.append(add,total);
+        rail.append(actions,list);
+
+        function input(key, title, type) {
+            const wrapper = node("label", "view-field", title);
+            const el = node("input");
+            el.id = "pd-view-" + key;
+            el.type = type;
+            el.required = true;
+            el.autocomplete = "off";
+            if (type === "number") {
+                el.min = "240"; el.max = "4096"; el.step = "1";
+                el.inputMode = "numeric";
+            } else el.maxLength = 40;
+            el.oninput = () => {
+                active[key === "name" ? "label" : key] = el.value;
+                clearError();
+                updateList();
+            };
+            wrapper.append(el);
+            controls.append(wrapper);
+            return el;
+        }
+        const name = input("name", t("Nom de la vue", "View name"), "text");
+        const reference = node("fieldset", "view-reference");
+        reference.append(node("legend", "", t("Format de référence", "Reference layout")));
+        const choices = node("div", "view-formats");
+        for (const [key,[title,glyph]] of Object.entries(formats)) {
+            const button = action(title, glyph, () => {
+                const previous = formats[active.formFactor];
+                const preset = Number(active.width) === previous[2] && Number(active.height) === previous[3];
+                active.formFactor = key;
+                if (preset) {
+                    active.width = formats[key][2];
+                    active.height = formats[key][3];
+                }
+                show();
+            }, true);
+            button.dataset.viewFormat = key;
+            choices.append(button);
+        }
+        reference.append(choices);
+        controls.append(reference);
+        const size = node("div", "view-size");
+        const width = input("width", t("Largeur (px)", "Width (px)"), "number");
+        const height = input("height", t("Hauteur (px)", "Height (px)"), "number");
+        size.append(width.parentElement,height.parentElement);
+        const layer = node("fieldset", "view-layer");
+        const radios = node("div", "view-layers");
+        const note = node("p", "view-note");
+        note.id = "pd-view-layer-note";
+        note.setAttribute("role","status");
+        layer.append(node("legend", "", t("Couche de réglages", "Settings layer")),radios,note);
+        const error = node("p","view-error");
+        error.id = "pd-view-error";
+        error.setAttribute("role","alert");
+        controls.append(size,layer,error);
+        const footer = node("footer");
+        const cancel = action(t("Annuler", "Cancel"), "", close, true);
+        cancel.id = "pd-view-cancel";
+        const apply = node("button", "", t("Appliquer", "Apply"));
+        apply.id = "pd-view-apply";
+        apply.type = "submit";
+        footer.append(remove,cancel,apply);
+        content.append(rail,controls);
+        form.append(content,footer);
+        dialog.append(header,form);
+
+        function updateList() {
+            list.replaceChildren();
+            for (const view of draft) {
+                const button = node("button", "view-item");
+                button.type = "button";
+                button.dataset.viewId = view.id;
+                button.setAttribute("aria-current",String(view === active));
+                const caption = node("span");
+                caption.append(node("strong","",view.label.trim() || t("Sans nom","Untitled")),
+                    node("small","",(view.width || "—") + " × " + (view.height || "—")));
+                button.append(icon(formats[view.formFactor][1]),caption);
+                button.onclick = () => {
+                    active = view;
+                    show();
+                    list.querySelector('[aria-current=true]').focus();
+                };
+                list.append(button);
+            }
+            total.textContent = draft.length + " / 12";
+            add.disabled = draft.length >= 12;
+            remove.disabled = draft.length <= 1;
+        }
+        function describeLayer() {
+            const key = active.layer;
+            const count = bound.filter(id => id === key).length;
+            const shared = draft.filter(v => v.layer === key).length > 1;
+            note.textContent = !key ? t("Les champs communs s’appliquent à toutes les vues.",
+                "Shared fields apply to every view.") :
+                !count ? t("Aucun champ lié à « " + key + " ». Associez les champs dans design/project.json.",
+                    "No fields are linked to “" + key + "”. Link fields in design/project.json.") :
+                shared ? t("Ces réglages sont partagés avec les autres vues de cette couche.",
+                    "These settings are shared with other views on this layer.") :
+                t("Seuls les champs liés à cette couche ont leurs propres valeurs.",
+                    "Only fields linked to this layer have separate values.");
+        }
+        function show() {
+            clearError();
+            updateList();
+            name.value = active.label;
+            width.value = active.width;
+            height.value = active.height;
+            for (const button of choices.children) pressed(button,button.dataset.viewFormat === active.formFactor);
+            radios.replaceChildren();
+            const keys = new Set(["",active.id,...bound,...views.map(v => v.layer || ""),...draft.map(v => v.layer)]);
+            for (const key of keys) {
+                const option = node("label");
+                const radio = node("input");
+                radio.type = "radio";
+                radio.name = "view-layer";
+                radio.value = key;
+                radio.dataset.viewLayer = key;
+                radio.checked = key === active.layer;
+                radio.onchange = () => { active.layer = key; describeLayer(); };
+                const title = !key ? t("Commune","Shared") : key === active.id ?
+                    t("Dédiée · ","Dedicated · ") + key : key;
+                option.append(radio,node("span","",title));
+                radios.append(option);
+            }
+            describeLayer();
+        }
+        function create() {
+            if (draft.length >= 12) return;
+            let number = 1;
+            while (reserved.has("view-" + number)) number++;
+            const id = "view-" + number;
+            reserved.add(id);
+            const [, , w, h] = formats[active.formFactor];
+            active = {id, label:t("Vue ","View ") + number, formFactor:active.formFactor,
+                width:w, height:h, layer:""};
+            draft.push(active);
+            show();
+            list.lastElementChild.scrollIntoView({block:"nearest"});
+            name.focus();
+            name.select();
+        }
+        function discard() {
+            if (draft.length <= 1) return;
+            const index = draft.indexOf(active);
+            draft.splice(index,1);
+            active = draft[Math.min(index,draft.length-1)];
+            show();
+            name.focus();
+        }
+        function clearError() {
+            error.textContent = "";
+            for (const el of [name,width,height]) {
+                el.removeAttribute("aria-invalid");
+                el.removeAttribute("aria-describedby");
+            }
+        }
+        function fail(view, el, message) {
+            active = view;
+            show();
+            error.textContent = message;
+            el.setAttribute("aria-invalid","true");
+            el.setAttribute("aria-describedby",error.id);
+            el.focus();
+        }
+        form.onsubmit = event => {
+            event.preventDefault();
+            const validSize = value => /^\d+$/.test(String(value)) && Number(value)>=240 && Number(value)<=4096;
+            for (const view of draft) {
+                if (!safe.test(view.id) || (view.layer && !safe.test(view.layer)))
+                    return fail(view,name,t("Identifiant de vue ou de couche invalide.","Invalid view or layer identifier."));
+                if (!view.label.trim() || view.label.length>40 || /[\x00-\x1f\x7f]/.test(view.label))
+                    return fail(view,name,t("Indiquez un nom de 1 à 40 caractères.","Enter a name of 1 to 40 characters."));
+                if (!validSize(view.width) || !validSize(view.height))
+                    return fail(view,!validSize(view.width) ? width : height,t("Saisissez un entier entre 240 et 4 096 px.",
+                        "Enter a whole number between 240 and 4,096 px."));
+            }
+            const result = draft.map(v => ({...v,label:v.label.trim(),width:Number(v.width),height:Number(v.height)}));
+            close();
+            onApply(result,active.id);
+        };
+        show();
+        document.body.append(dialog);
+        dialog.showModal();
+        list.querySelector('[aria-current=true]').focus();
+    }
+
     const endpoint = "/__project/design";
     const icons = {
         add: "M12 5v14M5 12h14",
@@ -38,7 +261,13 @@
         search: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14M15 15l6 6",
         open: "M14 4h6v6m0-6L10 14M10 5H4v15h15v-6"
     };
-    const devices = { desktop: [1280, 800], tablet: [768, 1024], phone: [390, 844] };
+    const currentView = s => s.views.find(v=>v.id===s.device) || s.views[0];
+    function viewFields(s, view = currentView(s)) {
+        const overrides = new Set(s.data.fields.filter(f=>f.layer && f.layer===view.layer).map(f=>f.overrides));
+        return s.data.fields.filter(f=>f.layer ? f.layer===view.layer : !overrides.has(f.id));
+    }
+    const viewsChanged = s => Boolean(s.data && JSON.stringify(s.views)!==JSON.stringify(s.data.views));
+    const pendingCount = s => changed(s).length + Number(viewsChanged(s));
     const french = () => !/^en(?:-|$)/i.test(document.documentElement.lang);
     const t = (fr, en) => french() ? fr : en;
     const fieldLabel = f => t(f.labelFr || f.label, f.label);
@@ -120,6 +349,11 @@
     }
     function checked(data) {
         if (!data || !data.file || typeof data.revision !== "string" || !Array.isArray(data.fields)) throw Error("schema");
+        data.views ??= [
+            {id:"desktop",label:"PC",formFactor:"desktop",width:1280,height:800,layer:""},
+            {id:"phone",label:"Mobile",formFactor:"mobile",width:390,height:844,layer:""}
+        ];
+        if(!Array.isArray(data.views)||!data.views.length) throw Error("views");
         const url = new URL(data.preview);
         if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
             !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) throw Error("preview");
@@ -142,6 +376,8 @@
     function changed(s) { return s.data?.fields.filter(f => s.values.get(f.id) !== f.value) || []; }
     function replace(s, data) {
         s.data = data;
+        s.views = data.views;
+        s.device = currentView(s).id;
         s.values = new Map(data.fields.map(f => [f.id, f.value]));
         s.undo.length = s.redo.length = 0;
         s.conflict = false;
@@ -160,11 +396,17 @@
         let rebuild = false;
         try {
             const options = saving ? { method: "POST", body: JSON.stringify({
-                revision: s.data.revision, values: Object.fromEntries(s.values)
+                revision: s.data.revision, values: Object.fromEntries(s.values),
+                viewsRevision:s.data.viewsRevision, ...(viewsChanged(s) ? {views:s.views} : {})
             }) } : undefined;
             const data = checked(await host.request(endpoint, options));
             const staged = changed(s);
-            if (!saving && operation !== "discard" && staged.length) {
+            if (!saving && operation !== "discard" && pendingCount(s)) {
+                if (data.viewsRevision !== s.data.viewsRevision) {
+                    s.conflict = true;
+                    s.notice = "collision";
+                    return;
+                }
                 if (data.revision === s.data.revision) {
                     s.data = data;
                     s.conflict = false;
@@ -182,7 +424,9 @@
                         }
                         if (next.value !== value) edits.set(original.id, value);
                     }
+                    const views = s.views;
                     replace(s, data);
+                    s.views = views;
                     for (const [id, value] of edits) {
                         s.undo.push({ id, from: s.values.get(id), to: value });
                         s.values.set(id, value);
@@ -218,10 +462,6 @@
 
     function createEditor(root, host) {
         const s = session(host);
-        if (!s.initialViewport && root.clientWidth > 0) {
-            if (root.clientWidth < 480) s.device = "phone";
-            s.initialViewport = true;
-        }
         const lifetime = new AbortController();
         const signal = lifetime.signal;
         const narrow = () => root.clientWidth < 990;
@@ -231,21 +471,26 @@
         const selected = () => s.data?.fields.find(f => f.id === s.selected);
         const load = () => request(host, "read");
         const save = () => {
-            if (!s.busy && !s.conflict && changed(s).length &&
+            if (!s.busy && !s.conflict && pendingCount(s) &&
                 s.data.fields.every(f => valid(f, s.values.get(f.id)))) request(host, "save");
         };
         function message(payload) {
             if (ui?.frame && origin) ui.frame.contentWindow?.postMessage(payload, origin);
         }
         function preview() {
-            const values = s.data.fields.map(f => [f.id, f.type==="blocks" || valid(f, s.values.get(f.id)) ? s.values.get(f.id) : f.value]);
+            previewDevice();
+            const values = viewFields(s).map(f => [f.id, f.type==="blocks" || valid(f, s.values.get(f.id)) ? s.values.get(f.id) : f.value]);
             message({ type: "lily:design", values: Object.fromEntries(values) });
             message({ type: "lily:inspect", enabled: s.inspect, locale: french() ? "fr" : "en" });
             if (s.inspect && s.selected) message({ type: "lily:focus", id: s.selected, panel:s.panel, block:s.block });
         }
+        function previewDevice() {
+            const {id,formFactor,layer} = currentView(s);
+            message({type:"lily:device", id, formFactor, layer, fields:viewFields(s).map(f=>f.id)});
+        }
         function resize() {
             if (!ui?.frame) return;
-            const [w, h] = devices[s.device];
+            const {width:w, height:h} = currentView(s);
             const fit = Math.min(1, (ui.stage.clientWidth - 32) / w, (ui.stage.clientHeight - 32) / h);
             const scale = s.zoom === "fit" ? Math.max(.05, fit) : Number(s.zoom);
             ui.frame.style.width = w + "px";
@@ -274,6 +519,13 @@
         }
         function choose(id, focus) {
             if (s.busy || !s.values.has(id)) return;
+            if (!viewFields(s).some(f=>f.id===id)) {
+                const view=s.views.find(v=>viewFields(s,v).some(f=>f.id===id));
+                if(!view)return;
+                s.device=view.id;
+                s.selected=id;
+                render();
+            }
             s.selected = id;
             editGroup = null;
             right = true;
@@ -314,19 +566,25 @@
             const entry = (back ? s.undo : s.redo).pop();
             if (!entry) return;
             (back ? s.redo : s.undo).push(entry);
+            if (entry.views) {
+                [s.views,s.device]=back ? entry.from : entry.to;
+                s.saved=false;
+                render();
+                return;
+            }
             s.values.set(entry.id, back ? entry.from : entry.to);
             if ("fromBlock" in entry) s.block = back ? entry.fromBlock : entry.toBlock;
             s.saved = false;
             choose(entry.id, false);
             const control = fields.get(entry.id);
-            control.sync(true);
-            control.focusPanel?.(s.panel);
+            control?.sync(true);
+            control?.focusPanel?.(s.panel);
             preview();
         }
         function layers() {
             rows.clear();
             const groups = new Map();
-            for (const f of s.data.fields) {
+            for (const f of viewFields(s)) {
                 if (!groups.has(f.group)) groups.set(f.group, []);
                 groups.get(f.group).push(f);
             }
@@ -337,7 +595,7 @@
             label(search, search.placeholder);
             const box = node("div", "search-box");
             box.append(icon("search"), search);
-            const pageField = s.data.fields.find(f=>f.type==="blocks" && f.pages);
+            const pageField = viewFields(s).find(f=>f.type==="blocks" && f.pages);
             const pageTree = node("div","page-tree");
             const empty = node("p","muted",t("Aucun résultat","No matches"));
             if (pageField) {
@@ -406,6 +664,10 @@
                         const row = action(fieldLabel(f), f.type, () => choose(f.id, true), true);
                         row.classList.add("pd-layer");
                         row.dataset.field = f.id;
+                        if(f.layer) {
+                            row.dataset.layer=f.layer;
+                            row.append(node("small","scope",f.layer));
+                        }
                         list.append(row);
                         rows.set(f.id, row);
                     }
@@ -1123,17 +1385,18 @@
             if (!selected()) return;
             selectedGroup = selected().group;
             const selector = label(node("select", "group"), t("Groupe de propriétés", "Property group"));
-            const groups = new Map(s.data.fields.map(f => [f.group, groupLabel(f)]));
+            const visible = viewFields(s);
+            const groups = new Map(visible.map(f => [f.group, groupLabel(f)]));
             for (const [group, title] of groups) selector.add(new Option(title, group));
             selector.value = selectedGroup;
-            selector.onchange = () => choose(s.data.fields.find(f => f.group === selector.value).id, true);
+            selector.onchange = () => choose(visible.find(f => f.group === selector.value).id, true);
             ui.form.append(selector);
-            s.data.fields.forEach((f, index) => {
+            visible.forEach((f, index) => {
                 if (f.group === selectedGroup) ui.form.append(control(f, index));
             });
         }
         function status() {
-            const count = changed(s).length;
+            const count = pendingCount(s);
             const invalid = s.data.fields.find(f => !valid(f, s.values.get(f.id)));
             let text = t("À jour", "Up to date");
             if (s.saved) text = t("Projet reconstruit", "Project rebuilt");
@@ -1156,6 +1419,7 @@
             ui.undo.disabled = Boolean(!s.undo.length || s.busy);
             ui.redo.disabled = Boolean(!s.redo.length || s.busy);
             ui.reload.disabled = ui.code.disabled = Boolean(s.busy);
+            ui.configureViews.disabled = Boolean(s.busy || !s.data.viewsRevision);
             ui.save.setAttribute("aria-busy", String(s.busy === "save"));
         }
         function notice() {
@@ -1231,6 +1495,13 @@
                 return;
             }
             const data = s.data;
+            s.device=currentView(s).id;
+            const visible=viewFields(s);
+            if(!visible.some(f=>f.id===s.selected)) {
+                const base=selected()?.overrides || s.selected;
+                s.selected=(visible.find(f=>f.id===base || f.overrides===base) || visible[0])?.id;
+                s.block=s.panel="";
+            }
             const bar = node("div", "toolbar");
             const start = node("div", "start");
             const middle = node("div", "viewport");
@@ -1250,7 +1521,7 @@
             const name = node("strong", "name", data.name);
             name.title = data.name;
             start.append(ui.showLayers, name, ui.undo, ui.redo);
-            const blocks = data.fields.find(f=>f.type==="blocks");
+            const blocks = visible.find(f=>f.type==="blocks");
             if (blocks) {
                 const insert=action(t("Ajouter un composant","Add component"),"add",()=>{
                     choose(blocks.id,false);
@@ -1267,18 +1538,39 @@
                 preview();
             });
             middle.append(ui.inspect, node("span", "divider"));
-            ui.devices = {};
-            for (const [key, title] of [["desktop", t("Ordinateur", "Desktop")], ["tablet", t("Tablette", "Tablet")],
-                ["phone", t("Téléphone", "Phone")]]) {
-                const button = action(title + " · " + devices[key].join(" × "), key, () => {
-                    s.device = key;
-                    update();
-                    resize();
+            ui.devices = Object.create(null);
+            const strip = node("div","view-list");
+            strip.setAttribute("role","group");
+            strip.setAttribute("aria-label",t("Vues du projet","Project views"));
+            for (const view of s.views) {
+                const key=view.id;
+                const button = action(view.label+" · "+view.width+" × "+view.height, view.formFactor==="mobile"?"phone":view.formFactor, () => {
+                    if(s.device===key || s.busy)return;
+                    s.device=key;
+                    // A fresh frame clears any inline draft styles from the previous layer.
+                    render();
+                    ui.devices[key].focus();
                 });
                 button.dataset.device = key;
+                button.append(node("span","caption",view.label));
                 ui.devices[key] = button;
-                middle.append(button);
+                strip.append(button);
             }
+            ui.configureViews=action(t("Configurer les vues","Configure views"),"properties",()=>{
+                editProjectViews(s.views,s.data.fields,s.device,(views,id)=>{
+                    if(JSON.stringify(views)!==JSON.stringify(s.views)) {
+                        s.undo.push({views:true,from:[s.views,s.device],to:[views,id]});
+                        s.redo.length=0;
+                        s.saved=false;
+                    }
+                    s.views=views;
+                    s.device=id;
+                    render();
+                    ui.devices[s.device]?.focus();
+                });
+            });
+            ui.configureViews.id="pd-configure-views";
+            middle.append(strip,ui.configureViews);
             const zoom = label(node("select", "zoom"), "Zoom");
             for (const [key, title] of [["fit", t("Ajuster", "Fit")], [".5", "50%"], [".75", "75%"], ["1", "100%"], ["1.25", "125%"]]) {
                 zoom.add(new Option(title, key));
@@ -1357,7 +1649,9 @@
             foot.append(ui.status, path, ui.size, open);
             body.append(ui.layers, board, ui.shade, ui.props);
             shell.append(bar, noticeBar, body, foot);
-            if (!data.fields.length) s.notice = "empty";
+            if (!visible.length) s.notice = "empty";
+            else if(s.notice==="empty")s.notice=null;
+            ui.devices[s.device].scrollIntoView({block:"nearest",inline:"nearest"});
             inspector();
             layers();
             panels();
@@ -1371,7 +1665,8 @@
             if (!s.inspect) return;
             if (event.data?.type === "lily:move") {
                 const {id, panel, target} = event.data;
-                movePanel(s.data.fields.find(f => f.id === id), panel, target);
+                const field=viewFields(s).find(f=>f.id===id && f.type==="order");
+                if(field)movePanel(field, panel, target);
             }
             if (event.data?.type === "lily:select") {
                 if (event.data.block) s.block = event.data.block;
@@ -1428,7 +1723,7 @@
     window.addEventListener("lily:project", connect);
     window.addEventListener("beforeunload", event => {
         const host = window.lilyProject;
-        if (host && changed(session(host)).length) {
+        if (host && pendingCount(session(host))) {
             event.preventDefault();
             event.returnValue = "";
         }

@@ -57,6 +57,50 @@ static BACK: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
 /// The engine's window FrogLight draws in, or -1.
 static WINDOW: AtomicI32 = AtomicI32::new(-1);
 
+/// Text input follows the *editable* field after DOM events, focus and layout
+/// have settled. A second tap should bring it back after Android Back.
+#[cfg(target_os = "android")]
+pub fn sync_text_input(view: &lilyframe_host::view::View, active: &mut bool, tapped: bool) {
+    // Let programmatic focus and a hardware keyboard work without popping
+    // up the soft keyboard on page load.
+    if !tapped && !*active {
+        return;
+    }
+    let editable = view
+        .editing_field()
+        .and_then(|n| view.page.nodes.get(n))
+        .and_then(|n| n.field.as_ref())
+        .is_some_and(|f| !f.disabled && !f.read_only);
+    if editable == *active && !tapped {
+        return;
+    }
+    let window = WINDOW.load(Ordering::SeqCst);
+    if window < 0 || (!editable && !*active) {
+        return;
+    }
+    *active = editable;
+    // These optional FrogEngine exports use engine.h's window id, field
+    // rectangle (unused by the Android shell), and no retained pointers.
+    unsafe {
+        if editable {
+            if let Some(p) = engine::symbol(b"window_text_input_start\0") {
+                let start: unsafe extern "C" fn(i32, i32, i32, i32, i32) = std::mem::transmute(p);
+                start(window, 0, 0, 0, 0);
+            }
+        } else if let Some(p) = engine::symbol(b"window_text_input_stop\0") {
+            let stop: unsafe extern "C" fn(i32) = std::mem::transmute(p);
+            stop(window);
+        }
+    }
+}
+
+/// The activity's UI mode, before launch and then from the UI thread. ThemeWatch handles changes on the render thread.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "C" fn froglight_android_night(night: i32) {
+    lilyframe_host::device::set_android_night(night != 0);
+}
+
 /// The shell's entry: runs FrogLight with `argv` (its program's name first), then again for each page it opened in its
 /// place, and returns when FrogLight is done (its window closed: the activity finishing). 0, or 1 after a panic.
 ///
