@@ -1274,6 +1274,13 @@ pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
 }
 
+/// A menu caption's intrinsic block size excludes the font's external leading.
+pub(crate) fn caption_height(face: &str, size: f64) -> Option<f64> {
+    let font = loaded_font(&face_file(face)?)?;
+    let (ascent, descent, gap) = font.line_metrics(size);
+    (gap > 0.0).then_some(ascent + descent)
+}
+
 /// The platform's interface language, two letters (.NET's CultureInfo.CurrentUICulture.TwoLetterISOLanguageName): on
 /// Windows the user's UI language (GetUserDefaultUILanguage's primary language), elsewhere LANG's first two letters.
 pub fn ui_language() -> &'static str {

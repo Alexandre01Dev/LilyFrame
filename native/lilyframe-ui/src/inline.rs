@@ -1017,6 +1017,127 @@ pub(crate) struct Lines {
     pub widest: f64,
 }
 
+/// The painter's last visible line, before bidi reordering or column shifts.
+/// Trim only the words emitted to the painter, at the same cluster boundaries
+/// used when breaking a long word. The marker shares the final text run.
+struct EllipsizedLine<'a> {
+    source: &'a dyn Source,
+    sink: &'a mut dyn Sink,
+    run: Run,
+    edge: f64,
+    spare: f64,
+    end: f64,
+    owner: Option<u32>,
+    trimmed: bool,
+}
+
+impl EllipsizedLine<'_> {
+    fn marker(font: &Font, style: &TextStyle) -> (&'static str, f64) {
+        let dots = if font.advance('…') > 0.0 { "…" } else { "..." };
+        (dots, text::word_width(font, style, dots))
+    }
+
+    fn text_node(&self, node: u32) -> u32 {
+        // A link's own colour and font stop with the link. Use a direct text
+        // child of the block for the marker when the run starts with one.
+        if self.source.parent(node) != Some(self.run.container)
+            && matches!(self.source.item(self.run.first), Item::Text { .. })
+        {
+            self.run.first
+        } else {
+            node
+        }
+    }
+
+    fn room(&self, owner: u32, x: f64) -> f64 {
+        let Item::Text { font, style, .. } = self.source.item(owner) else { return 0.0 };
+        let width = Self::marker(font, style).1;
+        // Chromium keeps the existing alignment when the complete text and
+        // marker fit the line, even when end alignment clips the marker.
+        if width <= self.spare + FIT_EPSILON { f64::INFINITY } else { self.edge - width - x }
+    }
+
+    fn finish(self, baseline: f64) {
+        // A blank line between two forced breaks can use the run's first face.
+        let node = self.owner.unwrap_or(self.run.first);
+        if let Item::Text { font, style, .. } = self.source.item(node) {
+            let (dots, width) = Self::marker(font, style);
+            self.sink.word(node, dots, self.end, width, baseline);
+        }
+    }
+}
+
+impl Sink for EllipsizedLine<'_> {
+    fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
+        if self.trimmed {
+            return;
+        }
+        let Item::Text { font, style, .. } = self.source.item(node) else { return };
+        let owner = self.text_node(node);
+        let room = self.room(owner, x);
+        let (word, width) = if width > room + FIT_EPSILON {
+            self.trimmed = true;
+            // split_point keeps at least one cluster. Drop even that one if
+            // the remaining room after a previous word cannot contain it.
+            let cut = text::split_point(font, style, word, width, room).unwrap_or(word.len());
+            let head = &word[..cut];
+            let advance = text::word_width(font, style, head);
+            if advance > room + FIT_EPSILON && self.owner.is_some() {
+                return;
+            }
+            (head, advance)
+        } else {
+            (word, width)
+        };
+        self.sink.word(node, word, x, width, baseline);
+        self.owner = Some(owner);
+        self.end = x + width;
+    }
+
+    fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+        if self.trimmed {
+            return;
+        }
+        let Item::Text { style, .. } = self.source.item(node) else { return };
+        let owner = self.text_node(node);
+        let room = self.room(owner, x);
+        let kept = width.min(room.max(0.0));
+        if kept > 0.0 {
+            self.sink.space(node, x, kept, baseline);
+            if style.white_space.keeps_spaces() {
+                self.owner = Some(owner);
+                self.end = x + kept;
+            }
+        }
+    }
+
+    fn open_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.sink.open_sized(node, x, baseline, width);
+    }
+
+    fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.sink.close_sized(node, x, baseline, width);
+        if !self.trimmed && width > 0.0 {
+            self.end = x + width;
+        }
+    }
+
+    fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
+        self.sink.atomic_sized(node, x, top, width);
+        if !self.trimmed {
+            self.end = x + width;
+        }
+    }
+
+    fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.sink.block(node, x, top);
+    }
+
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
+        self.sink.line_break(node, x, baseline);
+    }
+}
+
 /// A piece of a line.
 #[derive(Clone, Copy)]
 enum Piece<'s> {
@@ -2660,6 +2781,12 @@ impl<'s, S: Source> Breaker<'s, S> {
 
     /// Lay the run out in lines into `sink`.
     pub(crate) fn lay_out(&self, sink: &mut dyn Sink) -> Lines {
+        self.lay_out_with_clamp(sink, 0)
+    }
+
+    /// Only text painting requests an ellipsis. Keep the same line breaks,
+    /// geometry and subsequent overflow as layout and hit testing.
+    pub(crate) fn lay_out_with_clamp(&self, sink: &mut dyn Sink, limit: usize) -> Lines {
         if self.rtl || self.has_right_to_left() {
             let mut bidi = BidiSink {
                 inner: sink,
@@ -2673,9 +2800,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                     _ => 0.0,
                 },
             };
-            return self.lay_out_into(&mut bidi);
+            return self.lay_out_into(&mut bidi, limit);
         }
-        self.lay_out_into(sink)
+        self.lay_out_into(sink, limit)
     }
 
     /// Whether the run holds right-to-left text (its lines need the bidi algorithm in a left-to-right paragraph).
@@ -2788,7 +2915,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
-    fn lay_out_into(&self, sink: &mut dyn Sink) -> Lines {
+    fn lay_out_into(&self, sink: &mut dyn Sink, limit: usize) -> Lines {
         let narrower = self.narrower();
         let mut lines = Lines::default();
         let mut forced_start = true;
@@ -2829,12 +2956,32 @@ impl<'s, S: Source> Breaker<'s, S> {
                 bottom: top + height,
                 aligned: &line.aligned,
             };
-            self.walk(
-                &line.start,
-                Some((sink, offset, share, line_box)),
-                forced_start,
-                (line_width - narrower).max(0.0),
-            );
+            let emit = |target: &mut dyn Sink| {
+                self.walk(
+                    &line.start,
+                    Some((target, offset, share, line_box)),
+                    forced_start,
+                    (line_width - narrower).max(0.0),
+                );
+            };
+            // A final <br> alone does not produce another line. The lookahead
+            // already accounts for collapsed space, empty runs and soft wraps.
+            if limit == lines.count + 1 && next.is_some() {
+                let mut visible = EllipsizedLine {
+                    source: self.source,
+                    sink,
+                    run: self.run,
+                    edge: left + line_width,
+                    spare: room,
+                    end: offset,
+                    owner: None,
+                    trimmed: false,
+                };
+                emit(&mut visible);
+                visible.finish(baseline);
+            } else {
+                emit(sink);
+            }
             forced_start = line.forced;
             sink.line(top, height, baseline);
             lines.first_baseline.get_or_insert(baseline);

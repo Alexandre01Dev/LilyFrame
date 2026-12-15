@@ -531,7 +531,7 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   beside a `table-caption`) were 0 by 0 in a table as wide as its caption.
 - A broken image (`compute::fallback_image`): no address, or one this host does not reach, never `loading="lazy"`; with
   both sizes (or a ratio and one) and no alt a replaced box as before, else an inline box: empty (an inline-block of no
-  size) or `#broken-image-icon` (16 by 16, an inline-block on the text's bottom) and its alt (else title).
+  size) or `#broken-image-icon` (16 by 16, an inline-block at the top of the line) and its alt (else title).
 - The browser's sheet (`ua.rs`): italics, small/big/sub/sup, u/ins/s/strike/del/abbr[title], as Chromium's html.css.
 - `examples/compile_site --oracle` warns when it has no per-character fallback (no `FROG_ENGINE`): fx-media-queries'
   " ▾" was one text here and a run box in the C# for that alone (553 nodes against 568); with the engine both split it

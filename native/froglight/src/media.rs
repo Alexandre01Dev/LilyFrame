@@ -8,6 +8,14 @@
 
 use lilyframe_host::video::VideoPlayer;
 
+/// Audio never requests a GPU or a frame texture.
+pub fn open_audio(address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn VideoPlayer>> {
+    #[cfg(windows)]
+    return Some(Box::new(windows::MediaEngineVideo::open(address, muted, looping, autoplay, false)?));
+    #[cfg(not(windows))]
+    open(address, muted, looping, autoplay)
+}
+
 #[cfg(windows)]
 pub fn open(address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn VideoPlayer>> {
     let hardware = std::env::var("FROGLIGHT_VIDEO_CPU").is_err();
@@ -389,13 +397,19 @@ mod windows {
         // IMFMediaEngine's methods (IUnknown's three first).
         const SET_SOURCE: usize = 6;
         const GET_CURRENT_TIME: usize = 16;
+        const SET_CURRENT_TIME: usize = 17;
         const GET_DURATION: usize = 19;
         const IS_PAUSED: usize = 20;
+        const GET_PLAYBACK_RATE: usize = 23;
+        const SET_PLAYBACK_RATE: usize = 24;
         const SET_AUTO_PLAY: usize = 29;
         const SET_LOOP: usize = 31;
+        const PLAY: usize = 32;
+        const PAUSE: usize = 33;
         const GET_MUTED: usize = 34;
         const SET_MUTED: usize = 35;
         const GET_VOLUME: usize = 36;
+        const SET_VOLUME: usize = 37;
         const HAS_VIDEO: usize = 38;
         const GET_NATIVE_VIDEO_SIZE: usize = 40;
         const SHUTDOWN: usize = 42;
@@ -651,6 +665,37 @@ mod windows {
     }
 
     impl VideoPlayer for MediaEngineVideo {
+        fn playback_rate(&self) -> f64 {
+            self.get_f64(Self::GET_PLAYBACK_RATE)
+        }
+
+        fn audio_command(&mut self, command: lilyframe_host::video::AudioCommand) -> bool {
+            use lilyframe_host::video::AudioCommand::*;
+            // SAFETY: IMFMediaEngine in mfmediaengine.h. Play and Pause have no
+            // argument, SetMuted takes BOOL, the three numeric setters take double.
+            unsafe {
+                let number = |method, value| {
+                    let f: unsafe extern "system" fn(Ptr, f64) -> Hresult = self.engine.method(method);
+                    f(self.engine.0, value) >= 0
+                };
+                match command {
+                    Play | Pause => {
+                        let method = if command == Play { Self::PLAY } else { Self::PAUSE };
+                        let f: unsafe extern "system" fn(Ptr) -> Hresult = self.engine.method(method);
+                        f(self.engine.0) >= 0
+                    }
+                    Muted(muted) => {
+                        let f: unsafe extern "system" fn(Ptr, i32) -> Hresult = self.engine.method(Self::SET_MUTED);
+                        f(self.engine.0, i32::from(muted)) >= 0
+                    }
+                    Seek(at) if at.is_finite() && at >= 0.0 => number(Self::SET_CURRENT_TIME, at),
+                    Volume(v) if (0.0..=1.0).contains(&v) => number(Self::SET_VOLUME, v),
+                    Rate(rate) if (0.25..=4.0).contains(&rate) => number(Self::SET_PLAYBACK_RATE, rate),
+                    _ => false,
+                }
+            }
+        }
+
         fn video_size(&self) -> Option<(u32, u32)> {
             if !self.get_bool(Self::HAS_VIDEO) {
                 return None;
@@ -726,6 +771,48 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::url_of;
+
+    #[cfg(windows)]
+    #[test]
+    fn local_pcm_audio_obeys_playback_commands_without_a_video_frame() {
+        use lilyframe_host::video::{AudioCommand::*, local_audio_file, local_file};
+        use std::time::{Duration, Instant};
+        // Two seconds of silent 8 kHz mono PCM, kept with the build artifacts.
+        let file = std::env::current_exe().unwrap().with_file_name("lilyframe-silent-audio.wav");
+        let mut bytes = b"RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\x7d\0\0".to_vec();
+        bytes.resize(44 + 32_000, 0);
+        std::fs::write(&file, &bytes).unwrap();
+        let path = file.to_str().unwrap();
+        assert!(local_file(path).is_err(), "WAV must stay off the video path");
+        let checked = local_audio_file(path).unwrap();
+        let mut player = super::open_audio(checked.to_str().unwrap(), true, false, false).unwrap();
+        let wait = |condition: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !condition() && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(condition());
+        };
+        wait(&|| player.duration() > 0.0 || player.failed());
+        assert!(!player.failed());
+        assert_eq!(player.video_size(), None);
+        assert!((player.duration() - 2.0).abs() < 0.01);
+        assert!(player.paused() && player.muted());
+        assert!(player.audio_command(Volume(0.5)));
+        assert!((player.volume() - 0.5).abs() < 0.01);
+        assert!(player.audio_command(Seek(0.75)));
+        wait(&|| (player.current_time() - 0.75).abs() < 0.05);
+        assert!(player.audio_command(Play));
+        wait(&|| player.current_time() > 0.80);
+        assert!(player.audio_command(Pause));
+        wait(&|| player.paused());
+        assert!(player.audio_command(Rate(1.5)));
+        wait(&|| (player.playback_rate() - 1.5).abs() < 0.01);
+        assert!(player.audio_command(Muted(false)));
+        assert!(!player.muted());
+        assert!(!player.audio_command(Seek(f64::NAN)));
+        assert!(!player.audio_command(Volume(1.5)));
+    }
 
     #[test]
     fn a_file_becomes_its_url() {

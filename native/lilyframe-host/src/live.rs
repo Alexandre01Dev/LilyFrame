@@ -2313,6 +2313,12 @@ impl LiveSite {
                             self.dom.el(e).set_attr("value", v);
                         }
                     }
+                    "popoverOpen" => {
+                        self.dom.el(e).popover_open = *value == crate::record::PropValue::On(true);
+                    }
+                    "indeterminate" if self.dom[e].tag == "input" => {
+                        self.dom.el(e).indeterminate = *value == crate::record::PropValue::On(true);
+                    }
                     "checked" | "selected" => {
                         let on = *value == crate::record::PropValue::On(true);
                         if on {
@@ -3201,6 +3207,20 @@ mod tests {
         assert!(dom[live.element(c).unwrap()].has_attr("checked"));
         let text = dom[live.element(t).unwrap()].children[0];
         assert_eq!(dom[text].text.as_deref(), Some("typed"));
+    }
+
+    #[test]
+    fn mixed_is_a_live_property_independent_of_checkedness() {
+        let html = "<!doctype html><input type=checkbox id=c checked>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let element = live.dom().find_by_id(DOCUMENT, "c").unwrap();
+        let id = live.js_id(element).unwrap();
+        for mixed in [true, false] {
+            live.apply(&record_of(&format!(r#"{{"o":"prop","i":{id},"n":"indeterminate","v":{mixed}}}"#)));
+            assert_eq!(live.dom()[element].indeterminate, mixed);
+            assert!(!live.dom()[element].has_attr("indeterminate"));
+            assert!(live.dom()[element].has_attr("checked"));
+        }
     }
 
     /// The records that change an element's children note whether it was empty before the batch's first of them

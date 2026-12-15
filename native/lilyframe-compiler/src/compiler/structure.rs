@@ -79,17 +79,17 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             "id" => features.extend(before.as_deref().into_iter().chain(now).map(|i| (1, i.to_string()))),
             "style" | "role" | "title" | "tabindex" | "draggable" => {}
             n if n.starts_with("data-") || n.starts_with("aria-") => {}
-            // A field's value and checkedness, which the compiler reads from its attributes (`selector::matches`:
-            // `:checked` is an input's `checked`, an option's `selected`; the other pseudo-classes of a form control's
-            // value, `:placeholder-shown`, `:valid`…, are not known whatever it is): the element and what the rules
-            // naming them reach. Monaco sets its textarea's value at each key, which built every element after it, the
-            // whole editor, again (691 elements, some 80 ms a key).
-            "value" if element.tag == "input" => {}
-            "checked" if element.tag == "input" => features.push((4, "checked".to_string())),
+            // Follow only the pseudo-classes that can change with the value (a textarea changes on every key).
+            "value" if element.tag == "input" => {
+                features.extend(["placeholder-shown", "valid", "invalid"].map(|p| (4, p.to_string())));
+            }
+            "checked" if element.tag == "input" => {
+                features.extend(["checked", "valid", "invalid"].map(|p| (4, p.to_string())));
+            }
             "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
             // A textarea's value is its text: what `:empty` says of it.
             TEXTAREA_VALUE if element.tag == "textarea" => {
-                features.push((4, "empty".to_string()));
+                features.extend(["empty", "placeholder-shown", "valid", "invalid"].map(|p| (4, p.to_string())));
                 continue;
             }
             _ => return None,
@@ -366,7 +366,8 @@ impl Compilation {
         // under the pointer was replaced, until the pointer came back to it.
         let moved = self.states_moved();
         add_reached(&mut region, &mut reached, moved);
-        let restyled = self.forget_region(region, &keeps_rules, &reached);
+        let mut restyled = self.forget_region(region, &keeps_rules, &reached);
+        self.include_legend_groups(&mut restyled);
         let verify = std::env::var_os("LF_VERIFY_RESTYLE").is_some();
         if restyled.is_empty() && !verify {
             return Ok(Restructured { in_place: true, ..Restructured::default() });

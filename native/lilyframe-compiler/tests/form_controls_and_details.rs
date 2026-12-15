@@ -44,6 +44,19 @@ fn shown_text(page: &CompiledPage, id: &str) -> String {
 }
 
 #[test]
+fn word_break_opportunities_are_optional_and_obey_display() {
+    let p = page(
+        "p { width: 110px } .omit { display: none }",
+        "<p id=path>services/<wbr id=break>survival/<wbr>primary<br id=next>Ready</p>\
+         <p id=omit>one<wbr class=omit>two</p>",
+    );
+    assert_eq!(shown_text(&p, "path"), "services/\u{200B}survival/\u{200B}primaryReady");
+    assert_eq!(shown_text(&p, "omit"), "onetwo");
+    assert!(!node(&p, "break").line_break);
+    assert!(node(&p, "next").line_break);
+}
+
+#[test]
 fn a_closed_details_shows_its_first_summary_only() {
     let p = page(
         "#d3 > * { display: block }",
@@ -154,4 +167,248 @@ fn an_svgs_size_attributes_keep_their_units() {
     // Upper case, a percentage.
     let r = page("", "<div style='width: 200px'><svg id=r width=2.5REM height=50% viewBox='0 0 16 16'><rect width=16 height=16 /></svg></div>");
     assert_eq!(node(&r, "r").style.width.value, 40.0);
+}
+
+#[test]
+fn placeholder_opacity_composes_with_the_colour_and_does_not_change_the_value() {
+    let p = page(
+        "input,textarea { color: #233344; --hint:#be1955; --fade:50% }
+         input::placeholder { opacity:var(--fade); color:var(--hint) }
+         textarea::placeholder { color:rgba(20,40,60,.5); opacity:.5 }",
+        "<input id=name placeholder=Name><textarea id=notes placeholder=Notes></textarea>",
+    );
+    let name = node(&p, "name").field.as_ref().unwrap();
+    assert_eq!(name.placeholder_rgba, 0xBE195580);
+    assert_eq!(name.value_rgba, 0x233344FF);
+    assert_eq!(node(&p, "notes").field.as_ref().unwrap().placeholder_rgba, 0x14283C40);
+}
+
+#[test]
+fn author_field_frames_do_not_use_the_native_one_pixel_ring() {
+    let p = page(
+        "#edges { border:4px dashed #767676 }
+         #split { border-left:3px solid #1855cc }
+         #plain { appearance:none }",
+        "<input id=edges><input id=split><textarea id=plain></textarea><input id=standard>",
+    );
+    for id in ["edges", "split", "plain"] {
+        assert!(!node(&p, id).field.as_ref().unwrap().native_look, "{id}");
+    }
+    assert!(node(&p, "standard").field.as_ref().unwrap().native_look);
+}
+
+#[test]
+fn checkboxes_and_radios_use_the_inherited_accent_and_respect_appearance() {
+    let p = page(
+        "body { --brand:#019966; accent-color:var(--brand); color-scheme:dark }
+         #local { accent-color:currentColor; color:#aa2244 }
+         #reset { accent-color:auto }
+         #painted { appearance:none }
+         #invalid { accent-color:#338899; accent-color:invalid }",
+        "<input type=checkbox id=child><input type=radio id=local><input type=checkbox id=reset>
+         <input type=checkbox id=painted><input type=checkbox id=invalid>",
+    );
+    assert_eq!(node(&p, "child").control_accent, Some(0x019966FF));
+    assert!(node(&p, "child").control_dark);
+    assert_eq!(node(&p, "local").control_accent, Some(0xAA2244FF));
+    assert_eq!(node(&p, "reset").control_accent, None);
+    assert_eq!(node(&p, "invalid").control_accent, Some(0x338899FF));
+    assert!(node(&p, "painted").page_look);
+    assert_eq!(node(&p, "painted").control_accent, None);
+    assert!(!node(&p, "painted").control_dark);
+}
+
+#[test]
+fn required_invalid_and_placeholder_selectors_follow_field_values() {
+    let p = page(
+        "input:required:invalid,textarea:invalid {color:#b52334}
+         input:optional:valid {color:#227766}
+         input:placeholder-shown {border-left:6px solid red}",
+        "<input id=bad type=email required value=not-an-email>
+         <input id=good type=email value=ops@example.org>
+         <input id=blank required placeholder=Required><textarea id=notes required></textarea>
+         <input id=fixed required readonly><input id=off disabled required>
+         <input id=multi type=email required multiple value='a@b,broken'>",
+    );
+    let ink = |id| node(&p, id).field.as_ref().unwrap().value_rgba;
+    for id in ["bad", "blank", "notes", "multi"] {
+        assert_eq!(ink(id), 0xB52334FF, "{id}");
+    }
+    assert_eq!(ink("good"), 0x227766FF);
+    assert_eq!(node(&p, "blank").style.border.left, 6.0);
+    for id in ["off", "fixed"] {
+        assert_ne!(ink(id), 0xB52334FF);
+    }
+}
+
+#[test]
+fn gauges_inherit_the_accent_and_file_buttons_take_their_own_box_style() {
+    let p = page(
+        "body {accent-color:#883388}
+         input::file-selector-button {color:#126712;background:#edeffa;padding:8px 12px;border:0;border-radius:6px}",
+        "<input type=range id=slider><progress id=bar value=0.5></progress><input type=file id=files>",
+    );
+    for id in ["slider", "bar"] {
+        assert_eq!(node(&p, id).control_accent, Some(0x883388FF));
+    }
+    let button = node(&p, "::file-selector-button");
+    assert_eq!(button.style.rgba, 0xEDEFFAFF);
+    assert_eq!(button.style.padding.left.value, 12.0);
+    assert_eq!(button.style.border.top, 0.0);
+}
+
+#[test]
+fn fieldset_takes_its_first_in_flow_legend_out_of_the_content_grid() {
+    let p = page(
+        "fieldset { display:grid; grid-template-columns: 1fr 2fr; gap:8px; padding: 6px 12px; border: 1px solid }
+         #gone {display:none} #pop {position:absolute} #later {padding: 3px}",
+        "<fieldset id=group><legend id=gone>Hidden</legend><legend id=pop>Overlay</legend>
+         <input id=a><legend id=title>Access</legend><input id=b><legend id=later>Note</legend></fieldset>",
+    );
+    let group = node(&p, "group");
+    assert_eq!(group.children.len(), 2);
+    let row = &p.tree[group.children[0]];
+    assert_eq!(row.style.min_height, UiLength::Points(1.0));
+    let title = &p.tree[row.children[0]];
+    assert_eq!(title.name.as_deref(), Some("title"));
+    assert_eq!(title.style.padding.left, UiLength::Points(2.0));
+    let body = &p.tree[group.children[1]];
+    assert_eq!(body.style.display, UiDisplay::Grid);
+    assert!(body.grid.is_some());
+    assert_eq!(body.style.row_gap, UiLength::Points(8.0));
+    assert_eq!(node(&p,"later").parent, Some(group.children[1]));
+    assert_eq!(node(&p,"later").style.padding.left, UiLength::Points(3.0));
+    assert_eq!(node(&p,"a").parent, node(&p,"b").parent);
+}
+
+#[test]
+fn fieldset_without_a_rendered_legend_does_not_change_its_layout() {
+    let p = page(
+        "#one {display:flex} legend {display:none}",
+        "<fieldset id=one><legend>Hidden</legend><input id=n></fieldset>",
+    );
+    assert_eq!(node(&p,"one").style.display, UiDisplay::Flex);
+    assert_eq!(p.tree[node(&p,"n").parent.unwrap()].name.as_deref(),Some("one"));
+}
+
+#[test]
+fn disabled_fieldset_exempts_its_first_legend_and_disables_nested_fields() {
+    let p = page(
+        "input:disabled {color:#991111}",
+        "<fieldset disabled><legend><input id=keep type=checkbox></legend>
+           <input id=deny type=checkbox checked><div><input id=name></div>
+           <legend><input id=second type=checkbox></legend></fieldset>",
+    );
+    assert!(!node(&p,"keep").disabled);
+    assert!(node(&p,"deny").disabled);
+    assert!(node(&p,"second").disabled);
+    let name = node(&p,"name");
+    assert_eq!(name.tab_index, None);
+    assert!(name.field.as_ref().unwrap().disabled);
+    assert_eq!(name.field.as_ref().unwrap().value_rgba, 0x991111FF);
+}
+
+#[test]
+fn closed_popovers_are_hidden_without_an_extra_attribute() {
+    let p = page("", "<div id=tip popover>Hidden</div><button id=target popovertarget=tip>Open</button>");
+    assert_eq!(node(&p, "tip").style.display, UiDisplay::None);
+    assert!(has(&p, "target"));
+}
+
+#[test]
+fn list_boxes_keep_css_padding_and_options_use_their_own_font_and_box() {
+    let p = compile(
+        "<!doctype html><style>
+          select {padding:4px 7px; font:16px/28px Arial; scrollbar-width:none}
+          #more {padding: 3px 8px; background:#acbbcc; color:#213243}
+         </style><select multiple id=worlds size=3>
+          <option id=start>Start</option><option id=more>More</option>
+         </select>",
+        CompileOptions {
+            best_effort: true,
+            font_metrics: Some(std::rc::Rc::new(|_, _| Some((8.0, 21.0)))),
+            text_width: Some(std::rc::Rc::new(|_, _, text| Some(text.len() as f64 * 8.0))),
+            ..CompileOptions::default()
+        },
+    );
+    let list = node(&p, "worlds");
+    assert_eq!(list.style.padding.right, UiLength::Points(7.0));
+    assert_eq!(list.style.height, UiLength::Points(3.0 * 27.0 + 8.0 + 2.0));
+    let start = node(&p, "start");
+    assert_eq!(start.style.padding.bottom, UiLength::Points(1.0));
+    assert_eq!(start.style.height, UiLength::Points(21.0));
+    let option = node(&p, "more");
+    assert_eq!(option.style.padding.left, UiLength::Points(8.0));
+    assert_eq!(option.style.rgba, 0xACBBCCFF);
+    assert_eq!(p.tree[option.children[0]].text_style.rgba, 0x213243FF);
+}
+
+#[test]
+fn file_button_has_platform_defaults_and_accepts_explicit_font_and_margin() {
+    for (css, family, margin) in [
+        ("color:#223344", "arial", 4.0),
+        ("font-family:Consolas;margin-right:11px", "consolas", 11.0),
+    ] {
+        let p = compile(
+            &format!("<!doctype html><style>input {{font:italic 600 18px/30px Georgia}} input::file-selector-button {{{css}}}</style><input type=file>"),
+            CompileOptions {
+                best_effort: true,
+                font_faces: Some(["arial".to_string(), "consolas".to_string()].into_iter().collect()),
+                ..CompileOptions::default()
+            },
+        );
+        let button = node(&p, "::file-selector-button");
+        let label = &p.tree[button.children[0]].text_style;
+        assert_eq!(label.face.as_deref(), Some(family));
+        assert_eq!(label.font_size, 18.0);
+        assert_eq!(button.style.box_sizing, lilyframe_compiler::ui::UiBoxSizing::BorderBox);
+        assert_eq!(button.style.margin.right, UiLength::Points(margin));
+        assert_eq!(button.style.padding.left, UiLength::Points(6.0));
+    }
+}
+
+#[test]
+fn audio_controls_keep_their_intrinsic_height_when_width_is_styled() {
+    let p = page(
+        "body {color-scheme:dark} #narrow {width:180px} #tall {height:68px}",
+        "<audio controls id=empty></audio><audio id=narrow controls muted loop>
+            <source src=sample.wav>Fallback</audio><audio controls id=tall></audio><audio id=silent></audio>",
+    );
+    for (id, w, h) in [("empty", 300.0, 54.0), ("narrow", 180.0, 54.0), ("tall", 300.0, 68.0)] {
+        let n = node(&p, id);
+        assert_eq!(n.style.width, UiLength::Points(w));
+        assert_eq!(n.style.height, UiLength::Points(h));
+        assert!(n.control_dark);
+        let media = n.media.as_ref().unwrap();
+        assert!(media.controls && !media.auto_width && !media.auto_height);
+        assert!(media.no_picture_in_picture);
+        assert!(media.controls_list.iter().any(|token| token == "nofullscreen"));
+        assert!(n.children.is_empty());
+    }
+    let track = node(&p, "narrow").media.as_ref().unwrap();
+    assert!(track.muted && track.looping);
+    assert_eq!(node(&p, "silent").style.display, UiDisplay::None);
+}
+
+#[test]
+fn a_container_query_in_a_grid_uses_the_track_width_and_gaps() {
+    for (tracks, placement, expected) in [
+        ("repeat(3,minmax(0,1fr))", "auto", true),
+        ("repeat(3,minmax(0,1fr))", "span 2", false),
+        ("repeat(2,1fr)", "auto", false),
+        ("1fr 1fr 1fr", "auto", true),
+        ("120px 1fr", "1", true),
+        ("120px 1fr", "2", false),
+    ] {
+        let p = page(
+            &format!(
+                "main {{display:grid; width:1110px; gap:15px; grid-template-columns:{tracks}}}
+                 section {{grid-column:{placement}; padding:10px}}
+                 aside {{container-type:inline-size; width:100%}}
+                 @container (max-width:340px) {{#item {{background:#abcdef}}}}"
+            ),
+            "<main><section><aside><span id=item>Inside</span></aside></section></main>",
+        );
+        assert_eq!(node(&p, "item").style.rgba == 0xABCDEFFF, expected, "{tracks}, {placement}");
+    }
 }

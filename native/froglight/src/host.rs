@@ -689,6 +689,11 @@ impl Host for EngineHost<'_> {
         open_checked(address, |file| crate::media::open(file, muted, looping, autoplay))
     }
 
+    fn open_audio(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn lilyframe_host::video::VideoPlayer>> {
+        let file = lilyframe_host::video::local_audio_file(address).ok()?;
+        crate::media::open_audio(&file.to_string_lossy(), muted, looping, autoplay)
+    }
+
     fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
         let mut views = self.webviews.take()?;
         let (e, window) = (self.e, self.window);

@@ -11147,6 +11147,120 @@ fn a_column_wrap_item_fits_in_its_line() {
     );
 }
 
+/// Paint text runs separated by forced breaks. The face uses 8 px letters,
+/// 4 px spaces and a 12 px ellipsis or three 4 px dots.
+fn painted_clamp(
+    width: f64,
+    lines: u32,
+    height: Length,
+    style: TextStyle,
+    ellipsis: bool,
+    runs: &[&str],
+) -> DisplayList {
+    use crate::retained::Strut;
+    let (mut document, _) = document();
+    let mut glyphs = vec![(32, 4.0), (46, 4.0)];
+    glyphs.extend(('a'..='z').map(|c| (c as u32, 8.0)));
+    if ellipsis {
+        glyphs.push(('…' as u32, 12.0));
+    }
+    let face = Font::new(font().metrics(), &glyphs).unwrap();
+    let font = document.add_font(Arc::new(face)).unwrap();
+    let mut block = static_block(width, 0.0);
+    block.layout.display = Display::FlowRoot;
+    block.layout.height = height;
+    block.layout.line_clamp = lines;
+    block.strut = Some(Strut { font, style });
+    let mut br = inline_level(Style::default());
+    br.line_break = true;
+    let mut text = String::new();
+    let mut ops = vec![insert(None, static_block(400.0, 200.0)), insert(Some(0), block)];
+    for (index, run) in runs.iter().enumerate() {
+        if index > 0 {
+            ops.push(insert(Some(1), br));
+        }
+        if !run.is_empty() {
+            let mut word = inline_level(text_leaf(Style::default(), font, &mut text, run));
+            word.text.as_mut().unwrap().style = style;
+            ops.push(insert(Some(1), word));
+        }
+    }
+    apply(&mut document, &ops, &text);
+    let list = document.display_list();
+    assert_eq!(list, document.display_list());
+    list
+}
+
+/// The marker only appears when another line follows. A final break alone
+/// and trailing collapsible whitespace do not count as additional lines.
+#[test]
+fn line_clamp_paints_the_last_visible_line() {
+    for (width, lines, height, tail, expected, marker) in [
+        (84.0, 2, Length::Auto, Some("third"), "secondli…", Some(68.0)),
+        (96.0, 2, Length::Auto, Some("third"), "secondline…", Some(84.0)),
+        (84.0, 2, Length::Auto, None, "secondline", None),
+        (84.0, 2, Length::Auto, Some(""), "secondline", None),
+        (84.0, 2, Length::Auto, Some(" "), "secondline", None),
+        (84.0, 3, Length::Auto, Some("third"), "secondline", None),
+        (84.0, 0, Length::Auto, Some("third"), "secondline", None),
+        (84.0, 2, Length::Points(90.0), Some("third"), "secondline", None),
+    ] {
+        let mut runs = vec!["first", "second line"];
+        runs.extend(tail);
+        let list = painted_clamp(width, lines, height, SET, true, &runs);
+        let run = list.commands.iter().find_map(|command| match *command {
+            PaintCommand::Text { first_glyph, glyph_count, line, .. } if line.y == 18.0 => {
+                assert!(line.width <= width);
+                Some(&list.glyphs[first_glyph as usize..(first_glyph + glyph_count) as usize])
+            }
+            _ => None,
+        }).unwrap();
+        assert_eq!(run.iter().map(|glyph| glyph.character).collect::<String>(), expected);
+        assert_eq!(run.iter().find(|glyph| glyph.character == '…').map(|glyph| glyph.x), marker);
+    }
+}
+
+#[test]
+fn line_clamp_accounts_for_alignment_and_indent() {
+    use crate::text::TextIndent;
+    for (width, align, indent, expected, x) in [
+        (40.0, TextAlign::Center, 0.0, "abc…", 28.0),
+        (40.0, TextAlign::End, 0.0, "ab…", 24.0),
+        (64.0, TextAlign::Center, 0.0, "abcd…", 48.0),
+        (40.0, TextAlign::Start, 8.0, "ab…", 24.0),
+    ] {
+        let indent = TextIndent { value: indent, percent: false };
+        let style = TextStyle { align, indent, ..SET };
+        let list = painted_clamp(width, 1, Length::Auto, style, true, &["abcd", "e"]);
+        let marker = list.glyphs.iter().position(|g| g.character == '…').unwrap();
+        let shown = list.glyphs[..=marker].iter().map(|g| g.character).collect::<String>();
+        assert_eq!(shown, expected, "{width}, {align:?}, {indent:?}");
+        assert_eq!(list.glyphs[marker].x, x);
+        assert!(x + 12.0 <= width);
+    }
+}
+
+#[test]
+fn line_clamp_keeps_clusters_and_preserved_spaces() {
+    use crate::text::WhiteSpace;
+    for (width, first, white_space, ellipsis, expected, x) in [
+        (28.0, "aa\u{301}bc", WhiteSpace::Normal, true, "aa\u{301}…", 16.0),
+        (40.0, "abcd", WhiteSpace::Normal, false, "abc...", 24.0),
+        (84.0, "abc  ", WhiteSpace::Normal, true, "abc…", 24.0),
+        (84.0, "abc  ", WhiteSpace::Pre, true, "abc…", 32.0),
+    ] {
+        let style = TextStyle { white_space, ..SET };
+        let list = painted_clamp(width, 1, Length::Auto, style, ellipsis, &[first, "d"]);
+        let glyphs = &list.glyphs[..expected.chars().count()];
+        assert_eq!(glyphs.iter().map(|glyph| glyph.character).collect::<String>(), expected);
+        assert_eq!(glyphs.iter().find(|g| matches!(g.character, '…' | '.')).unwrap().x, x);
+    }
+    let soft = painted_clamp(36.0, 1, Length::Auto, SET, true, &["abcd e"]);
+    assert_eq!(soft.glyphs.iter().take(4).map(|g| g.character).collect::<String>(), "abc…");
+    let blank = painted_clamp(40.0, 2, Length::Auto, SET, true, &["a", "", "b"]);
+    assert_eq!(blank.glyphs.iter().map(|g| g.character).collect::<String>(), "a…b");
+}
+
 /// `-webkit-line-clamp` (document ABI 32) as Edge 158 lays it out: a clamping box with an automatic height counts the
 /// line boxes of its formatting context (into its in-flow blocks, not into a flex box) and ends after the Nth, its
 /// bottom padding after it; a block holding that line ends there too; what comes after keeps its place and overflows;
@@ -19888,6 +20002,97 @@ fn a_paint_window_paints_the_rows_in_its_band() {
     assert_eq!(band, vec![ids[3], ids[101], ids[25], ids[26], ids[27], ids[102]]);
     document.set_paint_window(None);
     assert_eq!(fills(&document), all);
+}
+
+/// A multicolumn flex item in a column, as in the HTML/CSS gallery. Its four
+/// forced lines balance into two 48 px columns, including for a zero basis.
+#[test]
+fn column_flex_minimum_uses_the_balanced_lines() {
+    use crate::flex::{JustifyContent, Multicol, multicol_flags};
+    use crate::retained::Strut;
+    for (width, basis, flags, height) in [
+        (Length::Percent(100.0), Length::Auto, 0, 48.0),
+        (Length::Auto, Length::Auto, 0, 48.0),
+        (Length::Points(342.0), Length::ZERO, 0, 48.0),
+        (Length::Percent(100.0), Length::Auto, multicol_flags::FILL_AUTO, 96.0),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut column = sized(342.0, 104.0);
+        column.layout.direction = FlexDirection::Column;
+        column.layout.justify_content = JustifyContent::Center;
+        column.layout.align_items = if width == Length::Auto { Align::Stretch } else { Align::FlexStart };
+        let mut item = static_block(342.0, 0.0);
+        item.layout.width = width;
+        item.layout.height = Length::Auto;
+        item.layout.min_height = Length::Auto;
+        item.layout.basis = basis;
+        item.layout.shrink = 1.0;
+        item.layout.column_gap = Length::Points(16.0);
+        item.multicol = Some(Multicol { count: 2, flags, ..Multicol::default() });
+        let style = TextStyle { line_height: crate::text::LineHeight::Number(1.5), ..SET };
+        item.strut = Some(Strut { font, style });
+        let mut ops = vec![insert(None, column), insert(Some(0), item)];
+        for label in ["West", "North", "South", "East"] {
+            if ops.len() > 2 {
+                let mut br = inline_level(Style::default());
+                br.line_break = true;
+                ops.push(insert(Some(1), br));
+            }
+            let mut word = inline_level(text_leaf(Style::default(), font, &mut text, label));
+            word.text.as_mut().unwrap().style = style;
+            ops.push(insert(Some(1), word));
+        }
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        let top = (104.0 - height) / 2.0;
+        assert_eq!(rects[1], (0.0, top, 342.0, height), "{width:?}, {basis:?}, {flags}");
+        let first = drawn_lines(&document, ids[2])[0];
+        let third = drawn_lines(&document, ids[6])[0];
+        assert_eq!(first, (0.0, top));
+        assert_eq!(third, if flags == 0 { (179.0, top) } else { (0.0, top + 48.0) });
+    }
+}
+
+/// A 100 px block split into two columns needs 50 px plus the vertical padding.
+/// A 40 px container tests shrinkage, a 140 px one tests growth up to a keyword maximum.
+#[test]
+fn column_flex_minimum_respects_padding_and_height_limits() {
+    use crate::flex::{JustifyContent, Multicol};
+    for (room, minimum, maximum, height) in [
+        (40.0, Length::Auto, Length::Auto, 56.0),
+        (40.0, Length::MinContent, Length::Auto, 56.0),
+        (40.0, Length::MaxContent, Length::Auto, 56.0),
+        (40.0, Length::FitContent, Length::Auto, 56.0),
+        (40.0, Length::Auto, Length::Points(42.0), 42.0),
+        (40.0, Length::ZERO, Length::Auto, 40.0),
+        (140.0, Length::Auto, Length::MinContent, 56.0),
+        (140.0, Length::Auto, Length::MaxContent, 56.0),
+        (140.0, Length::Auto, Length::FitContent, 56.0),
+    ] {
+        let (mut document, _) = document();
+        let mut column = sized(342.0, room);
+        column.layout.direction = FlexDirection::Column;
+        column.layout.justify_content = JustifyContent::Center;
+        column.layout.align_items = Align::Stretch;
+        let mut item = static_block(0.0, 0.0);
+        item.layout.width = Length::Auto;
+        item.layout.height = Length::Auto;
+        item.layout.min_height = minimum;
+        item.layout.max_height = maximum;
+        item.layout.grow = 1.0;
+        item.layout.shrink = 1.0;
+        item.layout.padding.top = Length::Points(3.0);
+        item.layout.padding.bottom = Length::Points(3.0);
+        item.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+        let mut child = static_block(0.0, 100.0);
+        child.layout.width = Length::Auto;
+        let ops = [insert(None, column), insert(Some(0), item), insert(Some(1), child)];
+        let ids = apply(&mut document, &ops, "");
+        let rects = rects_of(&document, &ids);
+        let top = (room - height) / 2.0;
+        assert_eq!(rects[1], (0.0, top, 342.0, height), "{minimum:?}, {maximum:?}");
+    }
 }
 
 /// A column's automatic minimum uses the stretched grid width for automatic track counts.

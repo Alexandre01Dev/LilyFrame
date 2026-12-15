@@ -602,12 +602,37 @@
     enumerable: true, configurable: true,
   });
   const popoverOpen = new Set();
+  const STATE_POPOVER_OPEN = 1 << 13;
+  function autoPopover() {
+    for (const id of [...popoverOpen].reverse()) {
+      if (!isConnected(id)) { popoverOpen.delete(id); continue; }
+      if (asciiLower(getA(id, 'popover') || 'auto') !== 'manual') return id;
+    }
+    return 0;
+  }
+  function activatePopover(id) {
+    const name = getA(id, 'popovertarget');
+    if (!name) return;
+    const target = N.elements(N.root(id), 3, name)[0];
+    if (!target || getA(target, 'popover') === null) return;
+    const action = asciiLower(getA(id, 'popovertargetaction') || 'toggle');
+    setPopover(wrap(target), action === 'show' || (action !== 'hide' && !popoverOpen.has(target)));
+  }
   function setPopover(element, open) {
     const id = element[ID];
     if (getA(id, 'popover') === null) throw fail('NotSupportedError', 'The element is not a popover.');
     if (open === popoverOpen.has(id)) return;
-    if (open) popoverOpen.add(id);
-    else popoverOpen.delete(id);
+    const before = new ToggleEvent('beforetoggle', { cancelable: open, oldState: open ? 'closed' : 'open', newState: open ? 'open' : 'closed' });
+    if (!element.dispatchEvent(before)) return;
+    if (open) {
+      const current = autoPopover();
+      if (current && !N.contains(current, id) && asciiLower(getA(id, 'popover') || 'auto') !== 'manual') {
+        setPopover(wrap(current), false);
+      }
+      popoverOpen.add(id);
+    } else popoverOpen.delete(id);
+    N.setState(id, STATE_POPOVER_OPEN, open);
+    hostProperty(id, 'popoverOpen', open);
     element.dispatchEvent(new ToggleEvent('toggle', { oldState: open ? 'closed' : 'open', newState: open ? 'open' : 'closed' }));
   }
   const internals = new WeakMap(); // element's wrapper -> its ElementInternals
@@ -694,6 +719,7 @@
       if (!isFocusable(id)) return;
     }
     if (id === focused) return;
+    if (selectPopup && selectPopup.id !== id) closeSelectPopup();
     invalidateLayoutCache();
     const old = focused;
     if (old) {
@@ -803,6 +829,11 @@
     const c = controls.get(id);
     return c && c.checkedDirty ? !!c.checked : getA(id, 'checked') !== null;
   }
+  function setIndeterminate(id, on) {
+    control(id).indeterminate = !!on;
+    N.setState(id, STATE_INDETERMINATE, !!on);
+    hostProperty(id, 'indeterminate', !!on);
+  }
   function setCheckedness(id, on, fromUser) {
     const c = control(id);
     c.checked = !!on;
@@ -857,15 +888,23 @@
     if (size > 1) return 0;
     return options.find((o) => !N.matches(o, ':disabled')) || 0;
   }
-  function setOptionSelected(option, on, fromUser) {
-    const select = selectOf(option);
-    if (select && !isMultiple(select) && on) for (const o of optionsOf(select)) if (o !== option) { const c = control(o); c.selected = false; c.selectedDirty = true; N.setState(o, STATE_CHECKED_DIRTY, true); N.setState(o, STATE_CHECKED, false); }
+  function setSelectedState(option, on, notify) {
     const c = control(option);
+    const was = c.selectedDirty ? c.selected : getA(option, 'selected') !== null;
     c.selected = !!on;
     c.selectedDirty = true;
     N.setState(option, STATE_CHECKED_DIRTY, true);
     N.setState(option, STATE_CHECKED, !!on);
-    if (!fromUser) hostProperty(option, 'selected', !!on);
+    // The host derives a collapsed caption from the last selected attribute. Clear
+    // the previous one too when stepping back to an earlier option.
+    if (notify && (was || on)) hostProperty(option, 'selected', !!on);
+  }
+  function setOptionSelected(option, on, fromUser) {
+    const select = selectOf(option);
+    if (select && !isMultiple(select) && on) {
+      for (const o of optionsOf(select)) if (o !== option) setSelectedState(o, false, !fromUser);
+    }
+    setSelectedState(option, on, !fromUser);
   }
   function textareaValue(id) {
     const c = controls.get(id);
@@ -905,6 +944,15 @@
   function activationOf(id) {
     if (N.kind(id) !== 1 || N.ns(id) !== 1) return null;
     const local = N.string(id, 0);
+    if (local === 'select') {
+      const owned = selectPopup?.id === id;
+      const managed = getA(id, 'aria-expanded') === 'true';
+      return { run(event) {
+        if (!eventTrusted.has(event) || event.button > 0) return;
+        if (owned) closeSelectPopup();
+        else if (!managed && getA(id, 'aria-expanded') !== 'true') openSelectPopup(id);
+      } };
+    }
     if (local === 'input') {
       const type = inputType(id);
       if (type === 'checkbox' || type === 'radio') {
@@ -916,7 +964,7 @@
               setCheckedness(id, !before, false);
               const c = control(id);
               c.wasIndeterminate = !!c.indeterminate;
-              if (c.indeterminate) { c.indeterminate = false; N.setState(id, STATE_INDETERMINATE, false); }
+              if (c.indeterminate) setIndeterminate(id, false);
             } else {
               beforeGroup = radioGroup(id).find(checkedness) || 0;
               setCheckedness(id, true, false);
@@ -926,7 +974,7 @@
             if (type === 'checkbox') {
               setCheckedness(id, before, false);
               const c = control(id);
-              if (c.wasIndeterminate) { c.indeterminate = true; N.setState(id, STATE_INDETERMINATE, true); }
+              if (c.wasIndeterminate) setIndeterminate(id, true);
             } else if (beforeGroup) setCheckedness(beforeGroup, true, false);
             else if (!before) setCheckedness(id, false, false);
           },
@@ -938,6 +986,7 @@
           },
         };
       }
+      if (type === 'button') return { run() { if (!isDisabledControl(id)) activatePopover(id); } };
       if (type === 'submit' || type === 'image') return { run() { if (!isDisabledControl(id)) submitForm(formOwner(id), id); } };
       if (type === 'reset') return { run() { const f = formOwner(id); if (f) wrap(f).reset(); } };
       return null;
@@ -948,6 +997,7 @@
         run() {
           if (isDisabledControl(id)) return;
           const f = formOwner(id);
+          if (!f || type === 'button') activatePopover(id);
           if (type === 'submit' || !['reset', 'button'].includes(type)) submitForm(f, id);
           else if (type === 'reset' && f) wrap(f).reset();
         },
@@ -1994,7 +2044,7 @@
       checked: { get() { return checkedness(this[ID]); }, set(v) { setCheckedness(this[ID], !!v, false); }, enumerable: true, configurable: true },
       indeterminate: {
         get() { return !!control(this[ID]).indeterminate; },
-        set(v) { control(this[ID]).indeterminate = !!v; N.setState(this[ID], STATE_INDETERMINATE, !!v); },
+        set(v) { setIndeterminate(this[ID], v); },
         enumerable: true, configurable: true,
       },
       valueAsNumber: {
@@ -2086,8 +2136,7 @@
         set(i) {
           const list = optionsOf(this[ID]);
           i = toLong(i);
-          for (const o of list) { const s = control(o); s.selected = false; s.selectedDirty = true; N.setState(o, STATE_CHECKED_DIRTY, true); N.setState(o, STATE_CHECKED, false); }
-          if (i >= 0 && i < list.length) setOptionSelected(list[i], true, false);
+          for (const o of list) setSelectedState(o, o === list[i], true);
           hostProperty(this[ID], 'selectedIndex', i);
         },
         configurable: true,
@@ -2121,7 +2170,15 @@
         const o = optionsOf(this[ID])[toLong(index)];
         if (o) removeNode(o);
       },
-      showPicker() {},
+      showPicker() {
+        const id = this[ID];
+        if (isDisabledControl(id)) throw fail('InvalidStateError', 'The select is disabled.');
+        if (inDocument(id) !== mainDocument && isConnected(id)) throw fail('NotSupportedError', 'The picker requires a top-level page.');
+        if (!transientActivation()) throw fail('NotAllowedError', 'Opening a picker needs a user gesture.');
+        if (!isConnected(id) || !this.getBoundingClientRect().height) throw fail('NotSupportedError', 'The select is not rendered.');
+        consumeActivation();
+        openSelectPopup(id);
+      },
       [Symbol.iterator]() { return this.options[Symbol.iterator](); },
     });
   });

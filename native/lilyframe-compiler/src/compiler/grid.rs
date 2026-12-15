@@ -5,6 +5,89 @@
 use crate::node::GridLine;
 use crate::ui::{UiGridFlow, UiGridLineKind};
 
+/// A grid area's inline size for container queries evaluated before layout.
+/// Only resolve lengths and flexible tracks with no content-dependent sizes.
+/// An auto-placed item has a known width here only if every column is equal.
+pub(super) fn query_area_width(grid: &crate::computed::Computed, item: &crate::computed::Computed, width: f64) -> Option<f64> {
+    use crate::ui::UiLengthUnit;
+    if !matches!(grid.display.as_str(), "grid" | "inline-grid")
+        || matches!(item.position.as_str(), "absolute" | "fixed")
+        || grid.writing_mode != "horizontal-tb"
+    {
+        return None;
+    }
+    let columns = grid.grid_columns.as_deref()?;
+    let gap = grid.style.column_gap;
+    let gap = match gap.unit {
+        UiLengthUnit::Auto => 0.0,
+        UiLengthUnit::Points => gap.value,
+        UiLengthUnit::Percent => gap.value * width / 100.0,
+        UiLengthUnit::Calc => gap.value + f64::from(gap.calc_percent()) * width / 100.0,
+        _ => return None,
+    };
+    // Keep a fixed upper bound even when CSS uses very large repeat counts.
+    const LIMIT: usize = 1000;
+    let mut tracks = Vec::new();
+    for token in tokens(columns)? {
+        if token.starts_with('[') {
+            continue;
+        }
+        let (count, parts) = if let Some(inner) = token.strip_prefix("repeat(").and_then(|s| s.strip_suffix(')')) {
+            let (n, sizes) = inner.split_once(',')?;
+            (n.trim().parse::<usize>().ok()?, tokens(sizes)?)
+        } else {
+            (1, vec![token])
+        };
+        let mut group = Vec::new();
+        for part in parts.iter().filter(|s| !s.starts_with('[')) {
+            let size = part.strip_prefix("minmax(0px, ").and_then(|s| s.strip_suffix(')')).unwrap_or(part);
+            let number = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+            let track = if let Some(n) = size.strip_suffix("fr") {
+                (0.0, number(n)?)
+            } else if let Some(n) = size.strip_suffix("px") {
+                (number(n)?, 0.0)
+            } else {
+                (width * number(size.strip_suffix('%')?)? / 100.0, 0.0)
+            };
+            group.push(track);
+        }
+        if group.is_empty() || count > (LIMIT - tracks.len()) / group.len() {
+            return None;
+        }
+        for _ in 0..count {
+            tracks.extend_from_slice(&group);
+        }
+    }
+    let n = tracks.len();
+    if n == 0 {
+        return None;
+    }
+    let fixed = tracks.iter().map(|t| t.0).sum::<f64>() + gap * (n - 1) as f64;
+    let fraction = (width - fixed).max(0.0) / tracks.iter().map(|t| t.1).sum::<f64>().max(1.0);
+    let line = |l: &GridLine| {
+        if l.kind != UiGridLineKind::Line {
+            return Some(None);
+        }
+        let i = i64::from(l.integer);
+        let index = if i < 0 { n as i64 + 1 + i } else { i - 1 };
+        (0..=n as i64).contains(&index).then_some(Some(index as usize))
+    };
+    let (a, b) = (&item.grid_column_start, &item.grid_column_end);
+    if a.name.is_some() || b.name.is_some() {
+        return None;
+    }
+    let span = [a, b].iter().find(|l| l.kind == UiGridLineKind::Span).map_or(1, |l| l.integer.max(1) as usize);
+    let (start, end) = match (line(a)?, line(b)?) {
+        (Some(i), Some(j)) if i != j => (i.min(j), i.max(j)),
+        (Some(i), _) => (i, i.checked_add(span)?),
+        (_, Some(j)) => (j.checked_sub(span)?, j),
+        _ if span == n || tracks.iter().all(|t| t == &tracks[0]) => (0, span),
+        _ => return None,
+    };
+    let sizes = tracks.get(start..end)?;
+    Some(sizes.iter().map(|(px, fr)| px + fr * fraction).sum::<f64>() + gap * (sizes.len() - 1) as f64)
+}
+
 /// A track list in the core's syntax, None when it is not one.
 pub fn tracks(value: &str, auto_tracks: bool) -> Option<String> {
     let tokens = tokens(value)?;

@@ -929,7 +929,12 @@ impl Compilation {
             kids
         };
         self.build_depth += 1;
-        let built: Vec<NodeId> = kids.iter().map(|&child| self.build(child, c, false, false, elements)).collect();
+        // A recursive call inside map/collect keeps the iterator's stack
+        // frames alive at each level in debug builds on Windows.
+        let mut built = Vec::with_capacity(kids.len());
+        for &child in &kids {
+            built.push(self.build(child, c, false, false, elements));
+        }
         self.build_depth -= 1;
         self.math_close(element, c, node, kids, built, font, sink)
     }
@@ -990,7 +995,20 @@ impl Compilation {
                 self.tree.add(node, &[leaf]);
                 self.add_assembly_parts(node, &parts, c);
             }
-            let token = large.unwrap_or_else(|| token_math(&text, c, font.as_deref(), k, UiMathKind::Token));
+            let token = large.unwrap_or_else(|| {
+                let mut token = token_math(&text, c, font.as_deref(), k, UiMathKind::Token);
+                // A radical stretches to its base's ink. At sizes with a
+                // bitmap strike, use the same pixel grid as the sign.
+                if self.dom[element].parent.is_some_and(|p| matches!(self.dom[p].tag.as_str(), "msqrt" | "mroot"))
+                    && let Some(f) = font.as_deref()
+                    && let Some(ch) = ops::single_code_point(&text)
+                    && let Some((a, d)) = f.strike_ink(c.font_size, f.glyph(ch), (token.get(0) as f64, token.get(1) as f64))
+                {
+                    token.set(0, a as f32);
+                    token.set(1, d as f32);
+                }
+                token
+            });
             self.set_math(element, Some(node), token);
             self.math_metrics.insert(element, (token.get(0) as f64, token.get(1) as f64));
             if let Some(width) = large_width.or_else(|| self.text_width_of(&text, c)) {
@@ -1375,7 +1393,14 @@ impl Compilation {
             // Unstretched, a radical's sign is as wide as its widest variant; stretched, as its variant (or its
             // assembly).
             if !stretched.stretched {
-                surd.set(4, (f.preferred_width(f.glyph(0x221A)) as f64 * k) as f32);
+                let glyph = f.glyph(0x221A);
+                let mut preferred = f.preferred_width(glyph) as f64 * k;
+                if let Some((a, d)) = f.strike_ink(c.font_size, glyph, (surd.get(0) as f64, surd.get(1) as f64)) {
+                    surd.set(0, a as f32);
+                    surd.set(1, d as f32);
+                    preferred = preferred.round();
+                }
+                surd.set(4, preferred as f32);
             }
             sign_width = Some(net_max(stretched.width, surd.get(4) as f64));
         }

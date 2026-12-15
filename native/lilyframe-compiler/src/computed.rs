@@ -368,6 +368,8 @@ pub struct Computed {
     pub justify_items_side: Option<&'static str>,
     pub justify_self_side: Option<&'static str>,
     pub caret_color: Option<u32>,
+    /// None for auto, Some(None) for currentColor, otherwise the specified RGBA.
+    pub accent_color: Option<Option<u32>>,
     pub clip_empty: bool,
     /// A clip-path that leaves nothing of the box (inset(50%), the visually hidden pattern; a polygon of no area).
     pub clip_path_empty: bool,
@@ -557,6 +559,7 @@ impl Computed {
             justify_items_side: None,
             justify_self_side: None,
             caret_color: None,
+            accent_color: None,
             clip_empty: false,
             clip_path_empty: false,
             clip_path: None,
@@ -656,6 +659,7 @@ impl Computed {
         };
         c.inherited_opacity = parent.group_opacity();
         c.caret_color = parent.caret_color;
+        c.accent_color = parent.accent_color;
         c.border_collapse = parent.border_collapse;
         c.border_spacing_x = parent.border_spacing_x;
         c.border_spacing_y = parent.border_spacing_y;

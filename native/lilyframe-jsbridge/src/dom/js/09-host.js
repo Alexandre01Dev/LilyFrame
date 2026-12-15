@@ -1577,7 +1577,7 @@
           const a = new Set(composedChain(pressed));
           clickTarget = composedChain(target).find((n) => a.has(n)) || 0;
         }
-        if (clickTarget) {
+        if (clickTarget && !isDisabledControl(clickTarget)) {
           if (button === 0) {
             fireEvent(wrap(clickTarget), pointerEvent('click', m, { button, detail: input.clicks }));
             if (input.clicks === 2 && isConnected(clickTarget)) fireEvent(wrap(clickTarget), mouseEvent('dblclick', m, { button, detail: 2 }));
@@ -1809,6 +1809,16 @@
         case 'x': return clipboardAction(id, 'cut', null, null);
         case 'v': return pasteAction(id, null);
       }
+    }
+    if (!ctrl && isElementId(id) && isHtml(id, 'select') && selectKey(id, key, i.altKey)) return true;
+    if (key === ' ' && !ctrl && !i.altKey && isElementId(id) && isHtml(id, 'input') &&
+        ['checkbox', 'radio'].includes(inputType(id))) {
+      if (!isDisabledControl(id) && !i.repeat) wrap(id).click();
+      return true;
+    }
+    if (key === 'Escape' && !ctrl && !i.altKey) {
+      const open = autoPopover();
+      if (open) { setPopover(wrap(open), false); return true; }
     }
     if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(id, shift); return true; }
     if ((key === 'Enter' || key === ' ') && isElementId(id) && (isHtml(id, 'button') || (key === 'Enter' && isHtml(id, 'a') && getA(id, 'href') !== null))) {
@@ -2055,6 +2065,7 @@
       return '';
     },
     __lily_mutations() {
+      if (selectPopup && (!selectPopup.panel.isConnected || !canPick(selectPopup.id))) closeSelectPopup();
       flushNative();
       flushAnimationRecords();
       flushCanvases();
@@ -2070,6 +2081,7 @@
       const r = JSON.parse(text);
       // One [host id or null, x, y], or a list of them (the window and the boxes the user scrolled in the same frame).
       for (const [h, x, y] of Array.isArray(r[0]) ? r : [r]) {
+        if (selectPopup && (h === null || N.byHostId(+h) !== idOf(selectPopup.panel))) closeSelectPopup();
         if (h === null) { windowScrolledTo(finite(x), finite(y)); continue; }
         const id = N.byHostId(+h);
         if (id) boxScrolledTo(id, finite(x), finite(y));
@@ -2081,6 +2093,7 @@
       layoutChanged();
     },
     __lily_viewport(text) {
+      closeSelectPopup();
       viewport = JSON.parse(text);
       mediaChanged();
       layoutChanged();

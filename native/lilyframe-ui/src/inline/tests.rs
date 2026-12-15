@@ -260,6 +260,44 @@ fn word(node: u32, text: &str, x: f64, baseline: f64) -> (u32, String, f64, f64)
     (node, text.to_owned(), x, baseline)
 }
 
+/// The marker follows the last inline box's outer edge. The bidi pass must
+/// still see its open and close events, and the full width of its icon.
+#[test]
+fn line_clamp_preserves_inline_boxes_and_icons() {
+    let mut tree = Tree::new();
+    let first = tree.add(0, Node::Text("ab", STYLE));
+    let link = tree.add(0, Node::Boxed(3.0, 5.0));
+    tree.add(link, Node::Text("cd", STYLE));
+    tree.add(link, Node::Atomic(10.0, 12.0, 10.0));
+    tree.add(0, Node::Break);
+    tree.add(0, Node::Text("ef", STYLE));
+    let breaker = Breaker {
+        source: &tree,
+        run: Run { container: 0, first, end: None },
+        width: 120.0,
+        shape: None,
+        strut: None,
+        align: TextAlign::Start,
+        align_last: Default::default(),
+        wrap_style: Default::default(),
+        em: EM,
+        indent: 0.0,
+        rtl: false,
+    };
+    for rtl in [false, true] {
+        let breaker = Breaker { rtl, ..breaker };
+        let mut all = Collect::default();
+        let mut visible = Collect::default();
+        let lines = breaker.lay_out(&mut all);
+        assert_eq!(breaker.lay_out_with_clamp(&mut visible, 1), lines);
+        assert_eq!(visible.edges, all.edges);
+        assert_eq!(visible.atomics, all.atomics);
+        if !rtl {
+            assert_eq!(visible.words[2], word(first, "...", 50.0, 13.0));
+        }
+    }
+}
+
 #[test]
 fn runs_share_lines_and_collapse_spaces_across_them() {
     let mut tree = Tree::new();

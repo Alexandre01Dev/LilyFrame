@@ -78,6 +78,7 @@ macro_rules! dom_source {
             include_str!("dom/js/087-observable.js"),
             include_str!("dom/js/088-xpath.js"),
             include_str!("dom/js/089-opaque-range.js"),
+            include_str!("dom/js/0895-select.js"),
             include_str!("dom/js/09-host.js"),
             include_str!("dom/js/99-end.js"),
             "\0"

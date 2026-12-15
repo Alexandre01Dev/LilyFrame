@@ -486,8 +486,31 @@ impl Compilation {
         keyed.into_iter().map(|(_, e)| e).collect()
     }
 
+    /// A legend that stops generating a box can promote a later sibling.
+    /// Both can change anonymous parents, so neither the row nor the body
+    /// may contain stand-ins for the nodes that move between them.
+    pub(super) fn include_legend_groups(&self, restyled: &mut HashSet<ElementId>) {
+        let groups: HashSet<_> = restyled.iter().copied()
+            .filter(|&e| self.dom[e].tag == "legend")
+            .filter_map(|e| self.dom[e].parent)
+            .filter(|&p| self.dom[p].tag == "fieldset")
+            .collect();
+        if groups.is_empty() {
+            return;
+        }
+        let mut pending: Vec<_> = groups.into_iter().collect();
+        let mut seen = HashSet::new();
+        while let Some(element) = pending.pop() {
+            if seen.insert(element) {
+                restyled.insert(element);
+                pending.extend(self.dom.elements(element));
+            }
+        }
+    }
+
     /// Each element built again in the current state and viewport, from the outermost, its node patched with what changed.
-    fn rebuild(&mut self, restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+    fn rebuild(&mut self, mut restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+        self.include_legend_groups(&mut restyled);
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
@@ -805,6 +828,10 @@ impl Compilation {
             if o.tab_index != f.tab_index
                 || o.href != f.href
                 || o.control != f.control
+                || o.page_look != f.page_look
+                || o.control_accent != f.control_accent
+                || o.control_dark != f.control_dark
+                || o.mixed != f.mixed
                 || o.line_break != f.line_break
                 || o.selectable != f.selectable
                 || o.gauge != f.gauge
@@ -814,11 +841,13 @@ impl Compilation {
             {
                 let (tab, href, control, line_break, selectable) = (f.tab_index, f.href.clone(), f.control, f.line_break, f.selectable);
                 let (gauge, cursor, shadows) = (f.gauge.clone(), f.cursor.clone(), f.shadows.clone());
+                let toggle = (f.page_look, f.control_accent, f.control_dark, f.mixed);
                 // A select's options, its choice kept while they are the same.
                 let options = (o.options != f.options).then(|| (f.options.clone(), f.selected_index));
                 let o = &mut self.tree[old];
                 (o.tab_index, o.href, o.control, o.line_break, o.selectable) = (tab, href, control, line_break, selectable);
                 (o.gauge, o.cursor, o.shadows) = (gauge, cursor, shadows);
+                (o.page_look, o.control_accent, o.control_dark, o.mixed) = toggle;
                 if let Some((options, selected)) = options {
                     (o.options, o.selected_index) = (options, selected);
                 }
@@ -1111,6 +1140,8 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.text_shadows == b.text_shadows
         && a.group_opacity() == b.group_opacity()
         && a.caret_color == b.caret_color
+        && a.accent_color == b.accent_color
+        && a.color_scheme == b.color_scheme
         && a.display == b.display
         && a.style.display == b.style.display
         && a.style.wrap == b.style.wrap

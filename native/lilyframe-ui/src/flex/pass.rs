@@ -4738,6 +4738,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok((widths[0], widths[1]))
     }
 
+    /// The block size of a multicolumn flex item for its content-based limits (§4.5).
+    /// Measuring it as one column would undo the balancing. Use the same available
+    /// inline size as for its flex base and leave the block size to fragmentation.
+    fn multicol_flex_height(
+        &mut self,
+        child: u32,
+        depth: usize,
+        cb_width: Option<f64>,
+        cb_height: Option<f64>,
+        cross: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let base = self.basis_node(child, false, true)?;
+        let room = cb_width.map(|width| {
+            (width - self.style(child).margin.resolve(cb_width).horizontal()).max(0.0)
+        });
+        let record = self.compute(
+            base, depth, cb_width, cb_height, cross, None, room, None, false, false,
+        )?;
+        Ok(self.ws.records[record as usize].height)
+    }
+
     /// `cross`: the cross size its single-line container's definite one stretches the item to, which its ratio
     /// takes as definite (CSS Flexbox §9.8; Edge 158: `aspect-ratio: 2`, `flex-basis: 30px`, stretched to 100, is
     /// 200 wide).
@@ -4783,6 +4804,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if let Some(stretched) = stretched {
                 return Ok(stretched);
             }
+            if !row && style.aspect_ratio.is_none() && self.multicol_of(child).is_some() {
+                return self.multicol_flex_height(child, depth, cb_width, cb_height, cross);
+            }
             let least = minimum == Length::MinContent;
             let size = self.intrinsic_content(child, depth, row, least, cb_width, cb_height, None)? + extra;
             // `fit-content` in a row of a definite width: within the room the row leaves the item (Chromium
@@ -4823,6 +4847,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let mut content = match stretched {
             Some(stretched) => stretched,
+            None if !row && style.aspect_ratio.is_none() && self.multicol_of(child).is_some() => {
+                self.multicol_flex_height(child, depth, cb_width, cb_height, cross)?
+            }
             // A stretched grid in a column must count automatic tracks in the same inline space
             // as its flex base. A shrink-to-fit measurement can turn one row into many (§4.5).
             None if !row && style.display == Display::Grid && cross.is_some() && style.width.is_auto() => {
@@ -5244,16 +5271,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 main_maximum,
                 Length::MinContent | Length::MaxContent | Length::FitContent
             ) {
-                let least = main_maximum == Length::MinContent;
-                self.intrinsic_content(
-                    child,
-                    depth + 1,
-                    row,
-                    least,
-                    inner_width,
-                    percent_height,
-                    None,
-                )? + child_extra
+                if !row && child_style.aspect_ratio.is_none() && self.multicol_of(child).is_some() {
+                    self.multicol_flex_height(child, depth + 1, inner_width, percent_height, cross_force)?
+                } else {
+                    let least = main_maximum == Length::MinContent;
+                    self.intrinsic_content(
+                        child,
+                        depth + 1,
+                        row,
+                        least,
+                        inner_width,
+                        percent_height,
+                        None,
+                    )? + child_extra
+                }
             } else {
                 dimension(main_maximum, percent_main, child_extra, &child_style).unwrap_or(INFINITY)
             };

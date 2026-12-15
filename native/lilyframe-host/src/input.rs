@@ -346,6 +346,7 @@ impl View {
 
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
+        let dom_release = e.kind == PointerKind::Up && e.button == 0 && std::mem::take(&mut self.dom_release);
         // Magnified by a pinch, then zoomed: the pointer in the page's units (the window's corner fixed). The window's
         // own bars are not magnified: they read where it is before the magnification (`window_pointer`).
         let mut e = e;
@@ -449,8 +450,13 @@ impl View {
                 if let Some(p) = pressed {
                     let rgba = self.background(p, p == over.unwrap_or(usize::MAX));
                     self.doc.set_background(p, rgba);
-                    if Some(p) == over {
-                        self.activate(p);
+                    // Preserve native press cleanup, but never flip a DOM checkbox a second time.
+                    if Some(p) == over && !(dom_release && self.toggle_of(p).is_some()) {
+                        if let Some(player) = self.audio_player(p) {
+                            player.audio_click(e.x, e.y);
+                        } else {
+                            self.activate(p);
+                        }
                     }
                 }
             }
@@ -1037,6 +1043,7 @@ impl View {
                 if e.button == 0
                     && !over.is_some_and(|o| {
                         self.page.nodes[o].is_clickable()
+                            || self.page.nodes[o].audio_controls()
                             || matches!(
                                 self.page.nodes[o].control,
                                 Control::Checkbox | Control::Radio | Control::Select | Control::ListBox | Control::ListOption
@@ -1572,6 +1579,14 @@ impl View {
             return;
         }
         if self.list_box_key(key) {
+            return;
+        }
+        if mods & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0
+            && let Some(n) = self.doc.focused().0
+            && let Some(player) = self.audio_player(n)
+            && player.audio_key(key, action == PRESS)
+        {
+            self.swallow_text = true;
             return;
         }
         let shift = mods & MOD_SHIFT != 0;
