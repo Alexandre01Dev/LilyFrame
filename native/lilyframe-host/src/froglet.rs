@@ -1099,6 +1099,10 @@ impl FrogletWorld {
     /// name and its site's key. Never granted by default.
     pub fn grant_system(&mut self, library: &str, site: &std::path::Path) {
         self.system = Some(std::sync::Arc::new(std::sync::Mutex::new(process::SystemAccess::for_site(library, site))));
+        // Windows' counters cost a third of a second the first time a process asks for one: paid from now on a thread
+        // of its own, not by the page's first read on the thread that draws.
+        #[cfg(windows)]
+        process_windows::warm();
     }
 
     /// Grants std.system with the access given (a test's settings folder and copy of /proc).

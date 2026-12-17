@@ -229,6 +229,22 @@ impl Counter {
     }
 }
 
+/// Pays PDH's first counter on a thread of its own, once a process: called when a page is granted std.system, before
+/// its first read. The first `PdhAddEnglishCounterW` of a process loads the system's counter names and their
+/// providers (340 ms of Scalpel's first read, on the thread that draws; 530 to 670 ms in a process that loaded nothing
+/// yet: this machine, 2026-12-17); every counter after it is made in under 3 ms, the first one's query closed or not.
+/// PDH serializes the two: a read that comes before this is done waits for what is left of it, never longer than it
+/// waited without it.
+pub fn warm() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // (No thread to be had: the first read pays it, as before.)
+        let _ = std::thread::Builder::new()
+            .name("std.system counters".into())
+            .spawn(|| drop(Counter::new(r"\GPU Process Memory(*)\Dedicated Usage")));
+    });
+}
+
 /// "pid_1234_…" → 1234.
 fn instance_pid(name: &str) -> Option<u32> {
     let rest = name.strip_prefix("pid_")?;
@@ -520,6 +536,22 @@ mod tests {
         let mut again = String::new();
         state.processes(&mut again);
         assert!(again.lines().count() > 5);
+    }
+
+    /// The warm-up is asked for by every page granted std.system: once a process whatever the number of calls, and the
+    /// counters made after it (here while it may still run: PDH has the two wait for each other) read as before.
+    #[test]
+    fn the_counters_read_after_the_warm_up() {
+        for _ in 0..3 {
+            warm();
+        }
+        let mut state = State::default();
+        let (mut first, mut again) = (String::new(), String::new());
+        state.gpu_memory(&mut first);
+        state.gpu_memory(&mut again);
+        // (A machine without the GPU counters answers nothing, both times.)
+        assert_eq!(first.is_empty(), again.is_empty(), "{first:?} then {again:?}");
+        assert!(first.lines().all(|l| l.split(' ').count() >= 3), "{first}");
     }
 
     #[test]

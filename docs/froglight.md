@@ -1289,6 +1289,49 @@ The difference left is the text's rasterization.
 - A frame takes 0.2 ms (states) to 4 ms (cheatsheet, 8,078 quads).
 - At rest, two frames a second are drawn and the CPU otherwise sleeps.
 
+### Start-up (Scalpel v4, Ryzen 7 5700X3D, RX 7800 XT, Direct3D 11, 2026-12-17)
+
+`FROGLIGHT_TRACE_START=1` prints when each start-up stage was reached, counted from the process's creation by the
+system; `FROGLIGHT_TRACE_TIMES=1` prints each frame's phases. `scripts/froglight-start-times.mjs` starts one command
+several times with both and prints the table by phase:
+
+```powershell
+$env:FROG_ENGINE = '<folder>\Engine.dll'
+# Five starts as the user's (the start-up snapshot of the start before is shown first):
+node scripts/froglight-start-times.mjs --froglight <folder>\froglight.exe --runs 5 --seconds 4 -- --site C:\lf-build\scalpel-v4-run\dist.screens --page scalpel.html --app --grant froglet-native,system --size 1180x820
+# Five starts each with an empty cache (no snapshot: what a first start shows):
+node scripts/froglight-start-times.mjs --froglight <folder>\froglight.exe --runs 5 --seconds 4 --fresh-cache -- --site C:\lf-build\scalpel-v4-run\dist.screens --page scalpel.html --app --grant froglet-native,system --size 1180x820
+```
+
+Medians of five starts, in milliseconds; "before" is c6be8adb, "after" has the counters' warm-up below:
+
+| Phase | With the snapshot, before | after | No snapshot, before | after | Driver's shaders not cached (one start) |
+|---|---:|---:|---:|---:|---:|
+| Process to `main` | 15 | 13 | 13 | 13 | 23 |
+| Engine library and start, the page compiled beside | 48 | 53 | 55 | 50 | 101 |
+| Window and graphics device | 142 | 120 | 157 | 135 | 136 |
+| First layout | 136 | 146 | 12 | 4 | 19 |
+| First frame drawn and presented | 2 | 2 | 1 | 1 | **1299** |
+| **First frame on screen** | 367 | 342 | 241 | 202 | **1582** |
+| Longest frame after it (the page's first read of the machine) | 640 | 264 | 702 | 382 | 1290 |
+| **Last frame over 50 ms done** | 1131 | 683 | 1063 | 749 | **3034** |
+
+- **A start is slow when the graphics driver has no compiled shaders for this executable.** AMD's cache
+  (`%LOCALAPPDATA%\AMD\DxCache`) is one file per executable name and driver: the same `froglight.exe` copied as
+  `froglight-renamed.exe` drew its first frame in 1299 ms instead of 1 ms and its first text in 640 ms instead of 2,
+  once, and a new cache file appeared; a CPU profile (`FROG_CPU_PROFILE=0`) has 56 % of the main thread's samples in
+  the driver's shader compiler, under the engine's first draws. Every start after it is a normal one. It comes back
+  whenever the driver changes its cache's key (on this machine: 11-10, 11-24 and 12-17, the last one a driver
+  reinstalled that morning) and for a FrogLight shipped under a new name. The window is not on screen before that
+  first frame: nothing is seen for those two seconds, where an empty window was. The cure is the engine's (its
+  shaders compiled before the first frame needs them, or smaller ones): not done.
+- **A new copy of the files** costs 40 to 200 ms once (the engine library read and checked by the system).
+- **A build running beside** (cargo on four cores) adds 100 to 150 ms to the first frame, not seconds.
+- **The window and its graphics device** are the longest fixed phase of an ordinary start: 110 to 170 ms.
+- **std.system's counters**: the first PDH counter of a process costs 340 ms (530 to 670 ms in a process that loaded
+  nothing). It was paid by Scalpel's first read, on the thread that draws; it is paid from the grant on a thread of
+  its own (`process_windows::warm`), and the page's first long frame went from 640 to 264 ms.
+
 ### Tests
 
 `cargo test` in `native/lilyframe-host` runs 23 tests:
