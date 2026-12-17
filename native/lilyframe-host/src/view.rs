@@ -1922,6 +1922,14 @@ impl View {
         self.motion.start(self.scroll_y as f64, target, duration);
     }
 
+    /// Scrolls by `delta` at once from where the page is now (a precise scroll: a trackpad's fingers); a wheel's
+    /// animation still running stops where it is.
+    pub(crate) fn scroll_now(&mut self, delta: f64) {
+        self.motion.stop();
+        let target = (self.scroll_y as f64 + delta).clamp(0.0, self.max_scroll_y() as f64);
+        self.set_scroll_y(target as f32);
+    }
+
     /// How far a node's commands move up: the scroll, unless it is the window's own box or placed in the window.
     pub(crate) fn shift(&self, n: Option<usize>) -> f32 {
         match n {

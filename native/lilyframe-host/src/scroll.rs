@@ -90,6 +90,15 @@ impl ScrollBehavior {
     }
 }
 
+/// Whether `notches` of the wheel are a precise scroll's (a precision touchpad, a free-spinning wheel) rather than whole
+/// clicks: Windows gives those in fractions of WHEEL_DELTA (120), and Chromium marks such a wheel event
+/// `has_precise_scrolling_deltas` and scrolls it at once, not animated. Animating each of a trackpad's 100+ small deltas a
+/// second over 0.1–0.2 s left the page trailing the fingers, then gliding on after they stopped.
+pub fn precise_notches(notches: f64) -> bool {
+    let delta = (notches * 120.0).round();
+    delta != 0.0 && delta % 120.0 != 0.0
+}
+
 /// Windows' lines per wheel notch (`SPI_GETWHEELSCROLLLINES`, -1 for a page), 3 elsewhere.
 pub fn system_lines_per_notch() -> i32 {
     #[cfg(windows)]
@@ -210,6 +219,9 @@ mod tests {
         let page = ScrollBehavior { lines_per_notch: Some(-1), ..ScrollBehavior::chromium() };
         assert_eq!(page.wheel_delta(1.0, 800.0), 800.0);
         assert_eq!(ScrollBehavior::parse("60").unwrap().wheel_delta(2.0, 0.0), 120.0);
+        // Whole clicks of the wheel ease; a trackpad's fractions of WHEEL_DELTA (and a sum of them) do not.
+        assert!(!super::precise_notches(1.0) && !super::precise_notches(-2.0) && !super::precise_notches(0.0));
+        assert!(super::precise_notches(3.0 / 120.0) && super::precise_notches(-30.0 / 120.0) && super::precise_notches(1.25));
         assert_eq!(ScrollBehavior::parse("12.5%").unwrap().wheel_delta(1.0, 800.0), 100.0);
     }
 

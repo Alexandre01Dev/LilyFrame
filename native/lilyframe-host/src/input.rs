@@ -939,7 +939,13 @@ impl View {
                 let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64) as f32;
                 let (_, rest) = self.pan_magnified(0.0, delta / self.pinch.scale());
                 if rest != 0.0 {
-                    self.scroll_by(rest as f64, true);
+                    // A trackpad's fractions of a notch follow the fingers at once (Chromium's precise deltas); whole
+                    // notches ease to their target.
+                    if crate::scroll::precise_notches(e.notches as f64) {
+                        self.scroll_now(rest as f64);
+                    } else {
+                        self.scroll_by(rest as f64, true);
+                    }
                 }
                 true
             }
