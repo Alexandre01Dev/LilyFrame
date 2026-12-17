@@ -309,6 +309,26 @@ pub fn viewport_of(dom: &Dom) -> Option<lilyframe_compiler::device::ViewportMeta
     })
 }
 
+/// The title a page's markup gives its document, as `document.title` reads it before any script runs: the text of the
+/// first `<title>` in document order that is the document's own (not an SVG's, which describes a shape, nor one inside
+/// a `<template>`, which is no part of the document), made a window's title (`window_title`). None without one, or
+/// for one that says nothing. Read as the page opens, so that its window is titled before its first frame.
+pub fn document_title_of(dom: &Dom) -> Option<String> {
+    let own = |mut id: usize| {
+        while let Some(parent) = dom[id].parent {
+            if matches!(dom[parent].tag.as_str(), "svg" | "template") {
+                return false;
+            }
+            id = parent;
+        }
+        true
+    };
+    let title = dom.descendants_and_self(0).into_iter().find(|&id| dom[id].tag == "title" && own(id))?;
+    let text: String = dom[title].children.iter().filter_map(|&c| dom[c].text.as_deref()).collect();
+    let title = window_title(&text);
+    (!title.is_empty()).then_some(title)
+}
+
 /// What a page's `media` attributes are answered for in a viewport `width` by `height` CSS pixels: the colour scheme
 /// `dark` (`site::platform_dark`, or the one the system just changed to), scripting on.
 pub fn viewport_media(width: f64, height: f64, dark: bool) -> lilyframe_compiler::cascade::Media {
@@ -1004,6 +1024,21 @@ mod tests {
         let mut m = AppWindow::new(AppManifest { theme_color: Some(0x0078_D400), ..manifest });
         m.dark = true;
         assert_eq!(m.frame_rgba(), 0x0078_D4FF, "the manifest's too");
+    }
+
+    /// The document's title as its markup gives it: the first `<title>` of the document's own, its white space
+    /// collapsed and what a title must not carry taken out; an SVG's and a template's are not the document's.
+    #[test]
+    fn the_documents_title_is_read_from_its_markup() {
+        let title = |page: &str| document_title_of(&lilyframe_compiler::html::parse(page, false));
+        assert_eq!(title("<!doctype html><html><head><title>  Scalpel \n v4 </title></head><body></body></html>").as_deref(), Some("Scalpel v4"));
+        assert_eq!(title("<html><head><title>First</title><title>Second</title></head></html>").as_deref(), Some("First"));
+        assert_eq!(title("<html><head></head><body><p>no title</p></body></html>"), None);
+        assert_eq!(title("<html><head><title> \n </title></head></html>"), None, "a title that says nothing");
+        let shapes = "<html><head></head><body><template><title>In a template</title></template>\
+            <svg><title>A shape</title><circle r=\"4\"/></svg></body></html>";
+        assert_eq!(title(shapes), None, "neither a template's nor an SVG's");
+        assert_eq!(title("<html><head><title>photo\u{202E}gpj.exe</title></head></html>").as_deref(), Some("photogpj.exe"));
     }
 
     /// The theme colour as Chromium takes it: the first `<meta name="theme-color">` in document order whose media the

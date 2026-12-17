@@ -59,6 +59,22 @@ fn an_app_with_a_window_controls_overlay_draws_its_title_bar_beside_the_buttons(
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The page's `<title>` is the view's document title as soon as the page is opened, before any frame or script: the
+/// host titles the window with it as it makes it. A page without one has none (its manifest's name is the window's).
+#[test]
+fn a_pages_title_is_known_as_the_page_opens() {
+    let (dir, folder) = site(r#"{"name":"App","display":"standalone"}"#);
+    let opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
+    assert_eq!(opened.view.document_title, None, "the page has no <title>");
+    assert_eq!(opened.view.app_window.as_ref().and_then(|a| a.manifest.name.as_deref()), Some("App"));
+    std::fs::write(dir.join("titled.html"), PAGE.replace("<head>", "<head><title> The  page's\ttitle </title>")).unwrap();
+    let app = lilyframe_host::open_app(&folder, "titled.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
+    assert_eq!(app.view.document_title.as_deref(), Some("The page's title"));
+    let page = lilyframe_host::open_site(&folder, "titled.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    assert_eq!(page.view.document_title.as_deref(), Some("The page's title"), "a page that is no app too");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn an_app_without_the_overlay_keeps_its_fallbacks_and_has_no_title_bar_regions() {
     let (dir, folder) = site(r#"{"name":"App","display":"standalone"}"#);

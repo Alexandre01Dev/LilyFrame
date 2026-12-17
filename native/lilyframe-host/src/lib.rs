@@ -126,6 +126,8 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
     let bundle = live.compile()?;
     let mut opened = open_bundle(bundle, options)?;
     (opened.view.math_budget, opened.view.math_budget_key) = (budget, key);
+    // (The document's title as its markup gives it, known before any script runs: the window's from its first frame.)
+    opened.view.document_title = app_window::document_title_of(live.dom());
     opened.live = Some(live);
     opened.site = Some(folder.to_owned());
     Ok(opened)
@@ -184,6 +186,7 @@ pub fn open_app_as(
         app.theme_color = app_window::theme_color_of(live.dom(), app_window::viewport_media(width, height, lilyframe_compiler::site::platform_dark()));
         opened.view.app_window = Some(app);
     }
+    opened.view.document_title = app_window::document_title_of(live.dom());
     opened.live = Some(live);
     opened.site = Some(folder.to_owned());
     Ok(opened)

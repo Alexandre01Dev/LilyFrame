@@ -1092,7 +1092,18 @@ what FrogLight adds. The sample is [examples/AppIdentity](../examples/AppIdentit
 - **Ids** are 1 to 128 letters, digits, `.`, `_` or `-`, not starting or ending with `.`. FrogLight refuses any other
   `--app-id` at start.
 - **The window's title** is not part of this: an app window's title follows `document.title`, else the manifest's
-  name ("The desktop around the window" above).
+  name ("The desktop around the window" above). The window is made with that title: the page's `<title>` is read as
+  the page is opened, before any script runs, so the window is never titled "FrogLight — <folder>" first. Without a
+  manifest it is made with `--app-name`. On Windows, as on macOS, it comes on screen once its first frame is in it:
+  no empty frame, and no system title bar before the page's own. To see it:
+
+  ```powershell
+  # Every title the window shows as it starts, hidden or on screen, with the time; exit code 1 if FrogLight's own showed.
+  $env:FROG_ENGINE = '<folder>\Engine.dll'
+  .\scripts\froglight-window-titles.ps1 -FrogLight <folder>\froglight.exe --site <site> --page <page>.html --app
+  #    181 ms  hidden     "Scalpel"
+  #    304 ms  on screen  "Scalpel"
+  ```
 
 **The manifest's icons**: the W3C Web App Manifest's `icons`. FrogLight takes an entry that is:
 - for any purpose (`purpose` absent or containing `any`: a `maskable` or `monochrome` icon is drawn for a mask);
@@ -1294,6 +1305,9 @@ The difference left is the text's rasterization.
   gesture only, one a gesture, the chosen file the page's, a cancelled one, a folder chosen kept for the app's next
   start and no other app's), `user_agent.rs` (`--user-agent` is the page's `navigator.userAgent` and `appVersion`,
   trimmed; blank or absent, the bridge's own).
+- **A real window's titles** (`native/froglight/tests/window_title.rs`, Windows, the engine in `FROG_ENGINE`): an
+  app's window is watched from its process's start to its end, and the only title it has on screen is its page's
+  `<title>`, else its manifest's name, else `--app-name`; it is shown at its first frame.
 - **Cursors**: `tests/cursor_updates.rs` (a hover rule's cursor over a box and its text, with and without another
   move; a script's inline style, class, stylesheet and click handler; `pointer-events` given back; an iframe's hover
   rule and its script's cursor), `tests/data_iframes.rs` (a `data:` iframe percent-encoded and in base64, its cursor

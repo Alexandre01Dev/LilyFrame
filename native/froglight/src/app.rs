@@ -52,7 +52,27 @@ pub enum Answer {
     GiveUp,
 }
 
+/// The title an app's window takes from its page: the document's (its `<title>` as the page opens, then what its
+/// scripts set), else its manifest's name. None when neither says anything: the window keeps the title it has.
+pub fn page_title(document_title: Option<&str>, manifest_name: Option<&str>) -> Option<String> {
+    document_title.filter(|t| !t.trim().is_empty()).or(manifest_name).map(str::to_owned)
+}
+
+/// The title a window of FrogLight's own is made with, so that it never shows another before its page's: an app's
+/// with a manifest (`app`), the one its page gives it at every frame (`page_title`, known once the page is opened);
+/// else the name the app was started as (`--app-name`); else FrogLight's, with the folder or the bundle `shown`.
+pub fn opening_title(app: Option<&AppWindow>, document_title: Option<&str>, app_name: Option<&str>, shown: &str) -> String {
+    app.and_then(|a| page_title(document_title, a.manifest.name.as_deref()))
+        .or_else(|| app_name.map(str::to_owned))
+        .unwrap_or_else(|| format!("FrogLight — {shown}"))
+}
+
 impl AppChrome {
+    /// A window made with this title (`opening_title`): it is set again only when the page's becomes another.
+    pub fn opened_with(title: &str) -> AppChrome {
+        AppChrome { title: Some(title.to_owned()), ..AppChrome::default() }
+    }
+
     /// The engine's answer (`window_set_title_regions`), taken: yes, or "not yet" for three more frames (window_set_decorated
     /// is applied at the next event pump; the engine of lf-window-controls 40331df on answers for the queued change, an
     /// older one only once applied), then no.
@@ -98,7 +118,7 @@ impl AppChrome {
     /// screen.rs.)
     pub fn sync(&mut self, e: &Engine, window: i32, view: &mut View, scale: f32) -> bool {
         let Some(app) = view.app_window.as_ref() else { return false };
-        let title = view.document_title.clone().filter(|t| !t.trim().is_empty()).or_else(|| app.manifest.name.clone());
+        let title = page_title(view.document_title.as_deref(), app.manifest.name.as_deref());
         if !self.title_from_main && title.is_some() && title != self.title {
             if let Some(t) = &title {
                 unsafe { (e.window_set_title)(window, c(t).as_ptr()) };
@@ -265,6 +285,30 @@ impl AppChrome {
 #[cfg(test)]
 mod tests {
     use super::{AppChrome, Answer};
+
+    /// The window is made with the title its page gives it a frame later (its `<title>`, else its manifest's name),
+    /// so that it never shows FrogLight's own first; without a manifest it keeps the name it was started as.
+    #[test]
+    fn a_window_is_made_with_the_title_its_page_gives_it() {
+        use super::{opening_title, page_title};
+        use lilyframe_host::app_window::{AppManifest, AppWindow};
+        let named = AppWindow::new(AppManifest { name: Some("Scalpel".into()), ..Default::default() });
+        let unnamed = AppWindow::new(AppManifest::default());
+        // An app with a manifest: its page's title, else its manifest's name, whatever name it was started as.
+        assert_eq!(opening_title(Some(&named), Some("Scalpel: processes"), Some("started as"), "dist"), "Scalpel: processes");
+        assert_eq!(opening_title(Some(&named), None, Some("started as"), "dist"), "Scalpel");
+        assert_eq!(opening_title(Some(&named), Some("  "), None, "dist"), "Scalpel", "a blank title says nothing");
+        // A manifest without a name and a page without a title: the name it was started as, else FrogLight's.
+        assert_eq!(opening_title(Some(&unnamed), None, Some("started as"), "dist"), "started as");
+        assert_eq!(opening_title(Some(&unnamed), None, None, "dist"), "FrogLight — dist");
+        // No manifest (pond's Tadpole: `--app --app-name`, a page titled "tadpole"): the name it was started as.
+        assert_eq!(opening_title(None, Some("tadpole"), Some("Tadpole"), "dist"), "Tadpole");
+        assert_eq!(opening_title(None, Some("a page"), None, "site"), "FrogLight — site");
+        // What `sync` sets at each frame is the same title: the window opened with it is not titled again.
+        let chrome = AppChrome::opened_with("Scalpel");
+        assert_eq!(chrome.title, page_title(None, Some("Scalpel")));
+        assert_eq!(page_title(Some(""), None), None);
+    }
 
     /// The engine's "no" is taken as "not yet" for three frames, then as "no" (the audit's N5): an engine answering only
     /// once the window's frame is out keeps the overlay; one that never hit-tests gives the window its frame back.

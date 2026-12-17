@@ -2149,6 +2149,12 @@ fn script_input(
     lilyframe_host::session::script_input(w, s, view, input)
 }
 
+/// Whether a window of FrogLight's own is made hidden and shown once its first frame is in it: on macOS, and on
+/// Windows unless this FrogLight is resident (its window is another start's to show again: resident.rs).
+fn shown_at_first_frame() -> bool {
+    cfg!(target_os = "macos") || (cfg!(windows) && !resident::active())
+}
+
 fn trace(stage: &str) {
     // FROGLIGHT_TRACE_START=1: when each start-up stage was reached, counted from the process's creation by the system.
     if std::env::var_os("FROGLIGHT_TRACE_START").is_some() {
@@ -2377,10 +2383,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             {
                 preset(engine::c("edge").as_ptr());
             }
-            // Every window made hidden on macOS, and every Electron window: shown once a frame is in it (below and
-            // electron.rs), placed where it was asked first, AppKit's opening animation then showing the page, not an empty
-            // window (window_motion.rs).
-            if args.capture.is_some() || args.hidden || electron_start.is_some() || cfg!(target_os = "macos") {
+            // Every window made hidden on macOS and on Windows, and every Electron window: shown once a frame is in it
+            // (below and electron.rs), placed where it was asked first, AppKit's opening animation then showing the page,
+            // not an empty window (window_motion.rs). On Windows the empty window stayed for as long as the first frame
+            // took (1.3 s when the graphics driver has no shaders cached for this executable yet), under the system's
+            // title bar even when the page draws its own.
+            if args.capture.is_some() || args.hidden || electron_start.is_some() || shown_at_first_frame() {
                 (e.window_set_hidden_hint)(1);
             }
         }
@@ -2497,24 +2505,29 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         .clone()
         .or_else(|| args.test.as_ref().map(|t| format!("{t}.frame.bmp")))
         .or_else(|| args.test_serve.then(|| "test-serve.frame.bmp".to_owned()));
-    // macOS: a window of FrogLight's own (not an Electron one: its main process says when) shown at its first frame.
-    let mut show_at_first_frame =
-        cfg!(target_os = "macos") && electron_start.is_none() && capture.is_none() && !args.hidden && !window_motion::hidden_by_env();
+    // macOS and Windows: a window of FrogLight's own (not an Electron one: its main process says when) shown at its
+    // first frame; one --hot adopted is shown already.
+    let mut show_at_first_frame = shown_at_first_frame()
+        && electron_start.is_none()
+        && capture.is_none()
+        && !args.hidden
+        && !window_motion::hidden_by_env()
+        && adopted.is_none();
     let title = match electron_start.as_ref().and_then(|s| s.title.clone()) {
         Some(t) => t,
-        // An app's own window is titled by the app it was started as (a browser's PWA window shows the app, not the
-        // folder it was installed in); the page's `<title>` replaces it as a script sets one.
-        None => match (args.app, args.app_name.as_ref()) {
-            (true, Some(name)) => name.clone(),
-            _ => format!(
-                "FrogLight — {}",
-                opened
-                    .meta
-                    .get("site")
-                    .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
-                    .unwrap_or_else(|| bundle.to_owned())
-            ),
-        },
+        // An app's own window is titled by its page (its `<title>`, else its manifest's name: what `AppChrome::sync`
+        // gives it at each frame, known here before the window is made, so that it never shows another), else by the
+        // app it was started as (a browser's PWA window shows the app, not the folder it was installed in).
+        None => app::opening_title(
+            opened.view.app_window.as_ref().filter(|_| electron_start.is_none()),
+            opened.view.document_title.as_deref(),
+            args.app_name.as_deref().filter(|_| args.app),
+            &opened
+                .meta
+                .get("site")
+                .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
+                .unwrap_or_else(|| bundle.to_owned()),
+        ),
     };
     // (The page's file: a query or a fragment is its address's only.)
     let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
@@ -3071,7 +3084,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut exit_tester = false;
-    let mut app_chrome = app::AppChrome::default();
+    let mut app_chrome = app::AppChrome::opened_with(&title);
     app_chrome.title_from_main = electron_start.is_some();
     // macOS: the last press on the page's title bar (a second one soon after is a double click), and whether the release
     // of a press the window took (the engine posts one after the window server's drag) is still to come.
@@ -5069,6 +5082,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             show_at_first_frame = false;
             window_motion::trace("first frame presented: show");
             unsafe { (e.window_show)(window) };
+            // (Windows: what was presented into a hidden window may never reach the screen; the next frame is drawn
+            // again, whatever its picture.)
+            if cfg!(windows) {
+                shown = None;
+            }
             // (Applied at the next poll: woken for it.)
             if let Some(post) = e.optional.window_post_empty_event {
                 unsafe { post() };
