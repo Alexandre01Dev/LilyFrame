@@ -659,6 +659,34 @@ fn scripts_run_in_order_each_seeing_the_elements_before_it_and_their_changes_com
     assert_eq!(w.call("__lily_mutations", ""), "[]");
 }
 
+/// TextEncoder and TextDecoder give the web's UTF-8 whether the engine does it (V8's bridge) or the DOM's loops do: a
+/// lone surrogate encoded as U+FFFD, each maximal invalid part decoded as one U+FFFD, a byte order mark dropped (kept with
+/// ignoreBOM), a fatal decode throwing, a streamed one holding back a sequence cut in two.
+#[test]
+fn text_encoder_and_decoder_give_the_webs_utf8() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let got = w.eval(
+        r#"(() => {
+            const hex = (u) => Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('');
+            const codes = (s) => Array.from(s, (c) => c.codePointAt(0).toString(16)).join(',');
+            const d = new TextDecoder();
+            const fatal = () => { try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xff])); return 'none'; } catch (e) { return e.name; } };
+            const streamed = new TextDecoder();
+            return [
+                hex(new TextEncoder().encode('aé€😀\ud800z')),
+                codes(d.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80]))),
+                codes(new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x61]))),
+                codes(d.decode(new Uint8Array([0x61, 0xe2, 0x82, 0x62, 0xff, 0xf0, 0x9f, 0x63, 0xed, 0xa0, 0x80]))),
+                codes(d.decode(new Uint8Array(new Uint8Array([0x78, 0x61, 0x62, 0x79]).buffer, 1, 2))),
+                fatal(),
+                codes(streamed.decode(new Uint8Array([0xe2, 0x82]), { stream: true }) + streamed.decode(new Uint8Array([0xac]))),
+            ].join('|');
+        })()"#,
+    );
+    assert_eq!(got, "61c3a9e282acf09f9880efbfbd7a|61,e9,20ac,1f600|feff,61|61,fffd,62,fffd,fffd,63,fffd,fffd,fffd|61,62|TypeError|20ac");
+}
+
 #[test]
 fn a_click_bubbles_through_capture_target_inline_handler_and_window() {
     let w = World::new();

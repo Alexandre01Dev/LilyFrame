@@ -994,6 +994,7 @@
     get encoding() { return 'utf-8'; }
     encode(input = '') {
       const s = String(input);
+      if (nativeUtf8) return new Uint8Array(nativeUtf8(s));
       const out = [];
       for (let i = 0; i < s.length; i++) {
         let c = s.charCodeAt(i);
@@ -1046,6 +1047,11 @@
       if (this._pending.length) bytes = Uint8Array.from([...this._pending, ...bytes]);
       this._pending = [];
       const stream = !!options.stream;
+      // Native when the engine has it, neither fatal nor streaming (the loop below holds back an incomplete sequence).
+      if (this._encoding === 'utf-8' && nativeFromUtf8 && !this._fatal && !stream) {
+        const s = nativeFromUtf8(bytes);
+        return !this._ignoreBOM && s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+      }
       let out = '';
       let i = 0;
       if (this._encoding === 'windows-1252') {

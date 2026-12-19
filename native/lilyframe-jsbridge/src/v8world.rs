@@ -765,6 +765,40 @@ fn binary_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     }
 }
 
+/// `__lily_utf8(s)`: an ArrayBuffer of a string's UTF-8, a lone surrogate as U+FFFD (TextEncoder's encode);
+/// `__lily_from_utf8(view)`: the string of a typed array's UTF-8, each invalid sequence as U+FFFD (TextDecoder's decode,
+/// neither fatal nor streaming; a byte order mark kept, the script drops it). A script loop costs a page some 50 ns a
+/// byte and a string or array as large again: VS Code decodes every file it reads with TextDecoder, and a Blob of a
+/// worker's 1.6 MB bootstrap was encoded and decoded so on the page's thread.
+fn utf8_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Some(s) = args.get(0).to_string(scope) else { return };
+    let mut bytes = vec![0u8; s.utf8_length(scope)];
+    let written = s.write_utf8_v2(scope, &mut bytes, v8::WriteFlags::kReplaceInvalidUtf8, None);
+    bytes.truncate(written);
+    let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+    rv.set(v8::ArrayBuffer::with_backing_store(scope, &store).into());
+}
+
+fn from_utf8_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(0)) else {
+        let m = utf8(scope, b"__lily_from_utf8: not a typed array");
+        let e = v8::Exception::type_error(scope, m);
+        scope.throw_exception(e);
+        return;
+    };
+    let mut bytes = vec![0u8; view.byte_length()];
+    view.copy_contents(&mut bytes);
+    // (A string past V8's longest is an exception, as the script's loop would have met.)
+    match v8::String::new_from_utf8(scope, &bytes, v8::NewStringType::Normal) {
+        Some(s) => rv.set(s.into()),
+        None => {
+            let m = utf8(scope, b"__lily_from_utf8: the text is longer than a string can be");
+            let e = v8::Exception::range_error(scope, m);
+            scope.throw_exception(e);
+        }
+    }
+}
+
 fn base64_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(0)) else {
@@ -958,6 +992,7 @@ fn install_globals(scope: &mut v8::PinScope, worker: bool) {
     put_functions!(scope, global, "__lily_host" => host_call, "__lily_eval" => eval_call, "__lily_microtasks" => microtasks_call,
         "__lily_entries" => entries_call,
         "__lily_bytes" => bytes_call, "__lily_binary" => binary_call, "__lily_base64" => base64_call,
+        "__lily_utf8" => utf8_call, "__lily_from_utf8" => from_utf8_call,
         "__lily_value_kind" => value_kind_call, "__lily_error_where" => error_where_call);
     if console_detail() {
         let k = utf8(scope, b"__lily_console_detail");

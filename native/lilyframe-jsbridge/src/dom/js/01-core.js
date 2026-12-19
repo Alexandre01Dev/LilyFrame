@@ -24,6 +24,10 @@
   const nativeBytes = globalThis.__lily_bytes;
   const nativeBinary = globalThis.__lily_binary;
   const nativeBase64 = globalThis.__lily_base64;
+  // UTF-8 to and from strings, native (V8's bridge only: TextEncoder and TextDecoder in 07-window.js; their loops stand
+  // in elsewhere, and for a fatal or streaming decode).
+  const nativeUtf8 = globalThis.__lily_utf8;
+  const nativeFromUtf8 = globalThis.__lily_from_utf8;
   // The system's time zone, its IANA name (QuickJS's engine only: the Intl of 015-intl.js asks it; V8 has its own).
   const nativeTimeZone = globalThis.__lily_time_zone;
   // A WebAssembly.Module's structured clone (V8's bridge only; src/wasm.js gives it to this script through __dom, never
@@ -38,7 +42,7 @@
   // LFJS_CONSOLE_DETAIL: the console's detailed text for developers (07-window.js), told by the engine to every realm.
   const consoleDetail = globalThis.__lily_console_detail === true;
   for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm',
-    '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary', '__lily_base64', '__lily_time_zone', '__lily_value_kind',
+    '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary', '__lily_base64', '__lily_utf8', '__lily_from_utf8', '__lily_time_zone', '__lily_value_kind',
     '__lily_error_where', '__lily_console_detail']) delete globalThis[k];
   // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.
   const engineGlobals = workerOptions ? new Set(Object.getOwnPropertyNames(globalThis)) : null;
