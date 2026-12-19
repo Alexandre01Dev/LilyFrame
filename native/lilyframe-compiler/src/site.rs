@@ -128,15 +128,17 @@ const MAX_LINKS: usize = 40;
 /// so; `within_root` and `confine` do too.
 pub fn no_link_off_the_drive(path: &std::path::Path) -> Result<(), &'static str> {
     let mut links = 0;
-    walk_links(path, &mut links)
+    walk_links(path, 0, &mut links)
 }
 
-fn walk_links(path: &std::path::Path, links: &mut usize) -> Result<(), &'static str> {
+/// `walk_links`, its first `skip` components not read (`confine`: those of a granted folder already walked,
+/// `resolved_root`).
+fn walk_links(path: &std::path::Path, skip: usize, links: &mut usize) -> Result<(), &'static str> {
     use std::path::{Component, PathBuf};
     let mut here = PathBuf::new();
     for (i, part) in path.components().enumerate() {
         here.push(part);
-        if i == 0 || matches!(part, Component::RootDir) {
+        if i == 0 || i < skip || matches!(part, Component::RootDir) {
             continue;
         }
         // (A junction is a link here too: Rust's file type says so of every name surrogate; a cloud file's placeholder,
@@ -157,7 +159,7 @@ fn walk_links(path: &std::path::Path, links: &mut usize) -> Result<(), &'static 
         if on_a_network_drive(&next) {
             return Err("a link to a network drive");
         }
-        walk_links(&next, links)?;
+        walk_links(&next, 0, links)?;
     }
     Ok(())
 }
@@ -318,25 +320,34 @@ pub fn confine(roots: &[std::path::PathBuf], path: &str, follow: bool) -> Result
     // No link on the way may lead off the drive (a share, a device): read, never followed, before the system resolves
     // anything (M1 of image-file-urls' short check: a link to `\\192.0.2.1\share` held the caller 21 s on that address).
     // The folder's links refuse at once; the entry's own only an operation that follows it (one on the link itself, a
-    // delete or a rename, does not open what it names, and is not made to).
+    // delete or a rename, does not open what it names, and is not made to). The names of a granted folder found
+    // resolved (`resolved_root`) are not read again: only those below it, about 30 µs each on Windows, 25 of them a
+    // call before (a page's start-up asks thousands).
+    let walked = roots.iter().filter_map(|r| within_resolved_root(r, &full)).max().unwrap_or(0);
     if let Some(parent) = full.parent() {
-        no_link_off_the_drive(parent).map_err(|_| "EACCES")?;
+        let mut links = 0;
+        walk_links(parent, walked, &mut links).map_err(|_| "EACCES")?;
     }
-    let off_the_drive = no_link_off_the_drive(&full).is_err();
+    // (The entry's own name: walked from the drive as before only when it is a link; any other adds nothing to its
+    // folder's walk.)
+    let off_the_drive = std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) && no_link_off_the_drive(&full).is_err();
     if off_the_drive && follow {
         return Err("EACCES");
     }
     let inside = |p: &Path| roots.iter().any(|r| components_within(r, p));
     let same = |p: &Path| roots.iter().any(|r| components_within(r, p) && r.components().count() == p.components().count());
-    // The entry itself: its folder resolved, its own name kept (a link is the link, not what it names).
-    let entry = match (full.parent(), full.file_name()) {
-        (Some(parent), Some(name)) => {
-            let mut e = resolve_deepest(parent).ok_or("EACCES")?;
-            e.push(name);
-            e
+    // The entry itself: its folder resolved, its own name kept (a link is the link, not what it names). Resolved only
+    // when what the path names does not decide alone (a second resolution of each call before).
+    let entry = || -> Result<std::path::PathBuf, &'static str> {
+        match (full.parent(), full.file_name()) {
+            (Some(parent), Some(name)) => {
+                let mut e = resolve_deepest(parent).ok_or("EACCES")?;
+                e.push(name);
+                Ok(e)
+            }
+            // A drive's or the file system's root.
+            _ => resolve_deepest(&full).ok_or("EACCES"),
         }
-        // A drive's or the file system's root.
-        _ => resolve_deepest(&full).ok_or("EACCES")?,
     };
     // What it names once resolved (a link followed), when it exists (never through a link off the drive).
     match if off_the_drive { None } else { std::fs::canonicalize(&full).ok() } {
@@ -349,10 +360,17 @@ pub fn confine(roots: &[std::path::PathBuf], path: &str, follow: bool) -> Result
         }
         // A granted folder itself, named through what leads to it.
         Some(t) if same(&t) => Ok(t),
-        // A link that names nothing (yet): written through, it could make a file anywhere.
-        None if follow && std::fs::symlink_metadata(&entry).is_ok() => Err("EACCES"),
-        _ if inside(&entry) => Ok(entry),
-        _ => Err("EACCES"),
+        target => {
+            let entry = entry()?;
+            // A link that names nothing (yet): written through, it could make a file anywhere.
+            if target.is_none() && follow && std::fs::symlink_metadata(&entry).is_ok() {
+                Err("EACCES")
+            } else if inside(&entry) {
+                Ok(entry)
+            } else {
+                Err("EACCES")
+            }
+        }
     }
 }
 
@@ -394,10 +412,46 @@ fn lexical_path(s: &str) -> Result<std::path::PathBuf, &'static str> {
     Ok(full)
 }
 
+/// How many of `path`'s first components are a granted folder's (`root`'s, a drive written `C:` or `\\?\C:` alike) when
+/// that folder is resolved (`resolved_root`); None otherwise.
+fn within_resolved_root(root: &std::path::Path, path: &std::path::Path) -> Option<usize> {
+    use std::path::{Component, Prefix};
+    let disk = |c: &Component| match c {
+        Component::Prefix(p) => match p.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(d.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let same = |a: &Component, b: &Component| match (disk(a), disk(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ if cfg!(windows) => a.as_os_str().to_string_lossy().lower_invariant() == b.as_os_str().to_string_lossy().lower_invariant(),
+        _ => a == b,
+    };
+    let (r, p): (Vec<_>, Vec<_>) = (root.components().collect(), path.components().collect());
+    (p.len() >= r.len() && r.iter().zip(&p).all(|(a, b)| same(a, b)) && resolved_root(root)).then_some(r.len())
+}
+
+/// Whether a granted folder has no link on its way (`no_link_off_the_drive`) and is named as the system resolves it
+/// (`canonicalize` gives it back as it is): its own names need no walk again. Found once a process for each folder
+/// (what a host grants is resolved when granted: `\\?\C:\...` on Windows).
+fn resolved_root(root: &std::path::Path) -> bool {
+    static FOUND: OnceLock<Mutex<HashMap<std::path::PathBuf, bool>>> = OnceLock::new();
+    let found = FOUND.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = found.lock().ok().and_then(|f| f.get(root).copied()) {
+        return known;
+    }
+    let resolved = no_link_off_the_drive(root).is_ok() && std::fs::canonicalize(root).is_ok_and(|c| c == root);
+    if let Ok(mut f) = found.lock() {
+        f.insert(root.to_path_buf(), resolved);
+    }
+    resolved
+}
+
 /// The deepest folder of `path` that exists, resolved by the system; the names below it appended as written. None
 /// when a name that is there does not resolve (a link to nothing, or out of reach): what is made through it would be
 /// made where it leads.
-fn resolve_deepest(path: &std::path::Path) -> Option<std::path::PathBuf> {
+pub fn resolve_deepest(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut existing = path.to_path_buf();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
@@ -2195,6 +2249,38 @@ mod tests {
             assert_eq!(confine(&roots, p, true), Err("EACCES"), "{p}");
         }
         assert_eq!(confine(&roots, &base.join("site-secret").join("key.txt").to_string_lossy(), true), Err("EACCES"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `confine` walks only below a granted folder found resolved: its names as the system gives them back, a drive
+    /// written `C:` or `\\?\C:` alike. A folder written otherwise (a `..` on its way, a name not there) is walked whole
+    /// as before, and a path outside it is not its.
+    #[test]
+    fn only_a_resolved_granted_folder_is_not_walked_again() {
+        let base = std::env::temp_dir().join(format!("lf-site-resolved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("site").join("a")).unwrap();
+        let root = std::fs::canonicalize(base.join("site")).unwrap();
+        let written = |p: &std::path::Path| {
+            let t = p.to_string_lossy().replace('\\', "/");
+            lexical_path(t.strip_prefix("//?/").unwrap_or(&t)).unwrap()
+        };
+        let inside = written(&root.join("a").join("b.txt"));
+        assert_eq!(within_resolved_root(&root, &inside), Some(root.components().count()));
+        assert_eq!(within_resolved_root(&root, &written(&base.join("elsewhere.txt"))), None);
+        let roundabout = base.join("site").join("a").join("..");
+        assert_eq!(within_resolved_root(&roundabout, &inside), None);
+        if cfg!(windows) {
+            // The same folder by other names: its drive without `\\?\`, its own name in capitals.
+            assert_eq!(within_resolved_root(&written(&root), &inside), None);
+            let capitals = root.parent().unwrap().join("SITE");
+            assert_eq!(within_resolved_root(&capitals, &inside), None);
+        }
+        let missing = base.join("missing");
+        assert_eq!(within_resolved_root(&missing, &written(&missing.join("x.txt"))), None);
+        // What `confine` answers is the same either way.
+        assert!(confine(std::slice::from_ref(&root), &inside.to_string_lossy(), false).is_ok());
+        assert_eq!(confine(std::slice::from_ref(&root), &written(&base.join("elsewhere.txt")).to_string_lossy(), false), Err("EACCES"));
         let _ = std::fs::remove_dir_all(&base);
     }
 

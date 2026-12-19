@@ -260,8 +260,14 @@ fn millis(t: std::io::Result<std::time::SystemTime>) -> u128 {
 
 /// `fs.stat`: {"type": 1 file, 2 folder (64 more for a link), "size", "mtime", "ctime"} or {"e": code}.
 fn stat(path: &Path) -> String {
-    let link = fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
-    match fs::metadata(path) {
+    let own = fs::symlink_metadata(path);
+    let link = own.as_ref().is_ok_and(|m| m.file_type().is_symlink());
+    // (A name that is no reparse point at all is what it names: its own metadata, without the system's second look.)
+    let named = match own {
+        Ok(m) if no_reparse_point(&m) => Ok(m),
+        _ => fs::metadata(path),
+    };
+    match named {
         Ok(m) => format!(
             "{{\"type\":{},\"size\":{},\"mtime\":{},\"ctime\":{}}}",
             (if m.is_dir() { 2 } else { 1 }) | if link { 64 } else { 0 },
@@ -270,6 +276,43 @@ fn stat(path: &Path) -> String {
             millis(m.created())
         ),
         Err(e) => error(e),
+    }
+}
+
+/// Whether a name's own metadata is no link nor any other reparse point (a cloud file's placeholder, a mount point).
+fn no_reparse_point(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }
+    #[cfg(not(windows))]
+    {
+        !m.file_type().is_symlink()
+    }
+}
+
+/// A folder as the system names it, kept for the process: `protected_folders` and `program_folders` are asked at every
+/// `fs.*` call, and resolved again each time they took half a millisecond of it. One that is there: `canonicalize`'s;
+/// one not there yet: its deepest folder that is, resolved, and the names below it as written (`resolve_deepest`: what
+/// makes it later makes it there). As written, and asked again next time, when neither resolves.
+pub fn resolved_folder(path: &Path) -> PathBuf {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static FOUND: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+    let found = FOUND.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = found.lock().ok().and_then(|f| f.get(path).cloned()) {
+        return known;
+    }
+    match fs::canonicalize(path).ok().or_else(|| lilyframe_compiler::site::resolve_deepest(path)) {
+        Some(resolved) => {
+            if let Ok(mut f) = found.lock() {
+                f.insert(path.to_path_buf(), resolved.clone());
+            }
+            resolved
+        }
+        None => path.to_path_buf(),
     }
 }
 
@@ -348,8 +391,8 @@ pub fn protected_folders() -> Vec<PathBuf> {
     if let Some(data) = variable("XDG_DATA_HOME") {
         out.push(Path::new(&data).join("lilyframe"));
     }
-    // As the system names them (links resolved), when they are there.
-    out.into_iter().map(|p| fs::canonicalize(&p).unwrap_or(p)).collect()
+    // As the system names them (links resolved), resolved once a process (`resolved_folder`).
+    out.iter().map(|p| resolved_folder(p)).collect()
 }
 
 /// Whether a resolved path is in one of LilyFrame's own folders (or is one).
@@ -381,7 +424,7 @@ pub fn program_folders() -> Vec<PathBuf> {
         }
     }
     out.extend(crate::plugins::folders());
-    out.into_iter().map(|p| fs::canonicalize(&p).unwrap_or(p)).collect()
+    out.iter().map(|p| resolved_folder(p)).collect()
 }
 
 /// Whether a resolved path is loaded as code the next time the application starts, which no `fs` grant changes (the
@@ -715,6 +758,28 @@ mod tests {
         assert_eq!(path_of("file:///c%3A/Users/x%20y/a.json"), PathBuf::from("c:/Users/x y/a.json"));
         assert_eq!(path_of("file:///C:/a"), PathBuf::from("C:/a"));
         assert_eq!(path_of("C:\\a\\b"), PathBuf::from("C:\\a\\b"));
+    }
+
+    /// `resolved_folder`: a folder there as `canonicalize` names it, one not there yet below its deepest folder that is
+    /// (as `confine` names what is made there), each kept; `fs.stat` answers a file and a folder as before.
+    #[test]
+    fn folders_are_resolved_once_and_stat_is_unchanged() {
+        let base = std::env::temp_dir().join(format!("lf-resolved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("there")).unwrap();
+        fs::write(base.join("there").join("f.txt"), "four").unwrap();
+        let real = fs::canonicalize(&base).unwrap();
+        assert_eq!(resolved_folder(&base.join("there")), real.join("there"));
+        assert_eq!(resolved_folder(&base.join("later").join("deeper")), real.join("later").join("deeper"));
+        fs::create_dir_all(base.join("later").join("deeper")).unwrap();
+        assert_eq!(resolved_folder(&base.join("later").join("deeper")), fs::canonicalize(base.join("later").join("deeper")).unwrap());
+        let roots = vec![real.clone()];
+        let file = operate(&roots, "fs.stat", &base.join("there").join("f.txt").to_string_lossy()).unwrap();
+        assert!(file.starts_with("{\"type\":1,\"size\":4,"), "{file}");
+        let folder = operate(&roots, "fs.stat", &base.join("there").to_string_lossy()).unwrap();
+        assert!(folder.starts_with("{\"type\":2,"), "{folder}");
+        assert_eq!(operate(&roots, "fs.stat", &base.join("none").to_string_lossy()).unwrap(), "{\"e\":\"ENOENT\"}");
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// C1 (audit 2026-11-25): with `fs` granted for one folder, every operation stays in it, whatever the path says:

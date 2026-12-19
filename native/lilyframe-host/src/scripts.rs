@@ -697,10 +697,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let code: Vec<std::path::PathBuf> = data
                 .site_root
                 .iter()
-                .map(|r| {
-                    let p = lilyframe_compiler::site::os_path(r).into_owned();
-                    std::fs::canonicalize(&p).unwrap_or_else(|_| std::path::PathBuf::from(p))
-                })
+                .map(|r| crate::files::resolved_folder(std::path::Path::new(&*lilyframe_compiler::site::os_path(r))))
                 .collect();
             crate::files::operate_in(&crate::files::FsScope { read: &granted_fs, write: &write, code: &code }, op, arg)
         }
