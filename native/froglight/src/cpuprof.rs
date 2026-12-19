@@ -54,6 +54,7 @@ unsafe extern "system" {
         pointers: *mut c_void,
     ) -> *mut c_void;
     fn Sleep(ms: u32);
+    fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
 }
 
 fn delay() -> Option<f64> {
@@ -69,6 +70,11 @@ pub fn start() {
         return;
     }
     let main = main as usize;
+    // The main thread's stack: every read of the suspended thread's stack stays in it.
+    let (mut low, mut high) = (0usize, 0usize);
+    // SAFETY: two out values, the calling (main) thread's stack limits.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    let stack = low..high;
     std::thread::spawn(move || {
         let main = main as *mut c_void;
         // SAFETY: a plain wait.
@@ -85,7 +91,7 @@ pub fn start() {
                 }
                 context.0[FLAGS_AT..FLAGS_AT + 4].copy_from_slice(&CONTEXT_FULL.to_le_bytes());
                 if GetThreadContext(main, &mut *context) != 0 {
-                    unwind(&mut context, &mut frames);
+                    unwind(&mut context, &mut frames, &stack);
                 }
                 ResumeThread(main);
             }
@@ -102,24 +108,28 @@ pub fn start() {
     });
 }
 
-/// The suspended thread's return addresses, innermost first.
-unsafe fn unwind(context: &mut Context, frames: &mut [usize; FRAMES]) {
-    for slot in frames.iter_mut() {
-        let pc = context.get(RIP_AT);
-        if pc == 0 {
+/// The suspended thread's return addresses, innermost first. Its stack is read only inside `stack` (the main thread's),
+/// and only where the frames say: a function without unwind data is a leaf only innermost (it calls nothing); further
+/// out it is code generated without any (a JIT's), whose top of stack is no return address, and the walk stops there.
+/// Before, such a frame's guess sent the walk to an address read off the stack, and RtlVirtualUnwind or the next read
+/// faulted (0xC0000005 in ntdll at a page's start under V8).
+unsafe fn unwind(context: &mut Context, frames: &mut [usize; FRAMES], stack: &std::ops::Range<usize>) {
+    let inside = |rsp: u64| rsp % 8 == 0 && stack.contains(&(rsp as usize)) && stack.contains(&(rsp as usize + 8));
+    for (i, slot) in frames.iter_mut().enumerate() {
+        let (pc, rsp) = (context.get(RIP_AT), context.get(RSP_AT));
+        if pc == 0 || !inside(rsp) {
             break;
         }
         *slot = pc as usize;
         let mut image_base = 0u64;
-        // SAFETY: the unwind tables of the loaded images; the stack read is the suspended thread's.
+        // SAFETY: the unwind tables of the loaded images; the stack read is the suspended thread's, inside its limits.
         unsafe {
             let entry = RtlLookupFunctionEntry(pc, &mut image_base, std::ptr::null_mut());
             if entry.is_null() {
-                // A leaf function: its return address is at the top of the stack.
-                let rsp = context.get(RSP_AT);
-                if rsp == 0 || rsp % 8 != 0 {
+                if i > 0 {
                     break;
                 }
+                // A leaf function: its return address is at the top of the stack.
                 context.set(RIP_AT, *(rsp as *const u64));
                 context.set(RSP_AT, rsp + 8);
             } else {
@@ -128,7 +138,8 @@ unsafe fn unwind(context: &mut Context, frames: &mut [usize; FRAMES]) {
                 RtlVirtualUnwind(0, image_base, pc, entry, context, &mut handler, &mut establisher, std::ptr::null_mut());
             }
         }
-        if context.get(RIP_AT) == pc as u64 && context.get(RSP_AT) == 0 {
+        // Each frame is further out on the stack than the one it called.
+        if context.get(RSP_AT) <= rsp {
             break;
         }
     }
