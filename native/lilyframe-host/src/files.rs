@@ -468,9 +468,107 @@ pub fn operate(roots: &[PathBuf], op: &str, arg: &str) -> Option<String> {
     operate_in(&FsScope { read: roots, write: roots, code: &[] }, op, arg)
 }
 
+/// How long an answer about a folder the page may only read is kept (`kept_answer`).
+const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+/// The most the kept answers hold, their text's bytes; and the most one of them may.
+const KEPT_BYTES: usize = 32 << 20;
+const KEPT_ONE: usize = 4 << 20;
+
+/// The answers kept: (the scope's mark, the operation, its argument) -> (the answer, when it was found).
+struct Kept {
+    answers: std::collections::HashMap<(u64, String, String), (Option<String>, std::time::Instant)>,
+    bytes: usize,
+}
+
+/// The kept answers, the process's (each test thread its own: a test that changes files would forget another's).
+fn with_kept<R>(f: impl FnOnce(&mut Kept) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        static KEPT: std::sync::LazyLock<std::sync::Mutex<Kept>> =
+            std::sync::LazyLock::new(|| std::sync::Mutex::new(Kept { answers: std::collections::HashMap::new(), bytes: 0 }));
+        f(&mut KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+    #[cfg(test)]
+    {
+        thread_local! {
+            static KEPT: std::cell::RefCell<Kept> = std::cell::RefCell::new(Kept { answers: std::collections::HashMap::new(), bytes: 0 });
+        }
+        KEPT.with_borrow_mut(f)
+    }
+}
+
+/// What marks a scope among the kept answers: its folders, so that one page's answers never reach a page granted less.
+fn scope_mark(scope: &FsScope) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (scope.read, scope.write, scope.code).hash(&mut h);
+    h.finish()
+}
+
+/// Whether the answer to `arg` may be kept: a path written inside a folder the page may only read (granted `fs-read`
+/// and not `fs`, or its own code), with no `.` nor `..` on its way. The page changes nothing there, so it never reads
+/// back an answer older than its own change; another program's change is seen within `KEPT_FOR`.
+fn keepable(scope: &FsScope, arg: &str) -> bool {
+    use std::path::Component;
+    let path = path_of(arg);
+    if path.components().any(|c| matches!(c, Component::CurDir | Component::ParentDir)) {
+        return false;
+    }
+    let read_only = scope.read.iter().filter(|r| !scope.write.iter().any(|w| same(w, r)));
+    read_only.chain(scope.code.iter()).any(|r| lilyframe_compiler::site::written_within(r, &path))
+}
+
+/// Every kept answer forgotten: anything the page changes, anywhere (a folder it may change can hold one it may only
+/// read, or be where a link in it leads).
+pub fn forget_answers() {
+    with_kept(|k| {
+        k.answers.clear();
+        k.bytes = 0;
+    });
+}
+
 /// A file operation (`fs.*`) in `scope`: what it reads in `scope.read`, what it changes in `scope.write` and never in a
-/// folder read-only or loaded as code (`EACCES`, before anything touches it).
+/// folder read-only or loaded as code (`EACCES`, before anything touches it). `fs.stat`, `fs.read` and `fs.readdir` of a
+/// folder the page may only read are answered from what was found there in the last `KEPT_FOR` (`keepable`): a page's
+/// start asks the same files again and again (VS Code's workbench, its 80 builtin extensions' manifests eight times),
+/// each answer checked and read from the disk again, a millisecond each.
 pub fn operate_in(scope: &FsScope, op: &str, arg: &str) -> Option<String> {
+    if !matches!(op, "fs.stat" | "fs.read" | "fs.readdir") {
+        let answer = answer_in(scope, op, arg);
+        if !matches!(op, "fs.available" | "fs.home") {
+            forget_answers();
+        }
+        return answer;
+    }
+    if !keepable(scope, arg) {
+        return answer_in(scope, op, arg);
+    }
+    let key = (scope_mark(scope), op.to_owned(), arg.to_owned());
+    let known = with_kept(|k| k.answers.get(&key).filter(|(_, at)| at.elapsed() < KEPT_FOR).map(|(answer, _)| answer.clone()));
+    if let Some(answer) = known {
+        return answer;
+    }
+    let answer = answer_in(scope, op, arg);
+    let size = answer.as_ref().map_or(0, String::len) + arg.len();
+    if size <= KEPT_ONE {
+        with_kept(|k| {
+            if k.bytes + size > KEPT_BYTES {
+                k.answers.retain(|_, (_, at)| at.elapsed() < KEPT_FOR);
+                k.bytes = k.answers.iter().map(|((_, _, a), (v, _))| a.len() + v.as_ref().map_or(0, String::len)).sum();
+            }
+            if k.bytes + size <= KEPT_BYTES {
+                if let Some((old, _)) = k.answers.insert(key, (answer.clone(), std::time::Instant::now())) {
+                    k.bytes -= old.map_or(0, |o| o.len()) + arg.len();
+                }
+                k.bytes += size;
+            }
+        });
+    }
+    answer
+}
+
+/// `operate_in`'s answer, found now.
+fn answer_in(scope: &FsScope, op: &str, arg: &str) -> Option<String> {
     let roots = scope.read;
     let args = || crate::json::parse(arg);
     let text = |j: &crate::json::Json, i: usize| j.array().get(i).and_then(|v| v.str()).map(str::to_owned);
@@ -758,6 +856,45 @@ mod tests {
         assert_eq!(path_of("file:///c%3A/Users/x%20y/a.json"), PathBuf::from("c:/Users/x y/a.json"));
         assert_eq!(path_of("file:///C:/a"), PathBuf::from("C:/a"));
         assert_eq!(path_of("C:\\a\\b"), PathBuf::from("C:\\a\\b"));
+    }
+
+    /// `operate_in` keeps the answers about a folder the page may only read: the same answer again, until the page
+    /// changes anything (then all are found again); never for a folder it may change, nor across scopes.
+    #[test]
+    fn answers_of_a_read_only_folder_are_kept_until_the_page_changes_anything() {
+        let base = std::env::temp_dir().join(format!("lf-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("code")).unwrap();
+        fs::create_dir_all(base.join("work")).unwrap();
+        fs::write(base.join("code").join("a.json"), "1").unwrap();
+        fs::write(base.join("work").join("b.json"), "1").unwrap();
+        let (code, work) = (fs::canonicalize(base.join("code")).unwrap(), fs::canonicalize(base.join("work")).unwrap());
+        let read = vec![code.clone(), work.clone()];
+        let write = vec![work.clone()];
+        let scope = FsScope { read: &read, write: &write, code: &[] };
+        // (As a page names them: their long names, as resolved; the temporary folder's own may be 8.3 ones, ALEXAN~1,
+        // which name no granted folder as written, and are then never kept.)
+        let plain = |p: PathBuf| p.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        let a = plain(code.join("a.json"));
+        let b = plain(work.join("b.json"));
+        let before = (operate_in(&scope, "fs.read", &a), operate_in(&scope, "fs.stat", &a), operate_in(&scope, "fs.read", &b));
+        fs::write(base.join("code").join("a.json"), "22").unwrap();
+        fs::write(base.join("work").join("b.json"), "22").unwrap();
+        // Read-only: the answer kept. A folder it may change: found again.
+        assert_eq!(operate_in(&scope, "fs.read", &a), before.0);
+        assert_eq!(operate_in(&scope, "fs.stat", &a), before.1);
+        assert_ne!(operate_in(&scope, "fs.read", &b), before.2);
+        // Another scope (the code folder alone, read-only too) does not get this one's answers.
+        let only = vec![code.clone()];
+        let other = FsScope { read: &only, write: &[], code: &[] };
+        assert_ne!(operate_in(&other, "fs.read", &a), before.0);
+        // The page changes something anywhere: every answer found again.
+        assert_eq!(operate_in(&scope, "fs.mkdir", &base.join("work").join("new").to_string_lossy()).as_deref(), Some("{}"));
+        assert_ne!(operate_in(&scope, "fs.read", &a), before.0);
+        assert_ne!(operate_in(&scope, "fs.stat", &a), before.1);
+        // A path with `..` on its way is never kept.
+        assert!(!keepable(&scope, &format!("{}{}..{}code{}a.json", base.join("code").display(), std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR)));
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// `resolved_folder`: a folder there as `canonicalize` names it, one not there yet below its deepest folder that is

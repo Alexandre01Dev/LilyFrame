@@ -415,6 +415,12 @@ fn lexical_path(s: &str) -> Result<std::path::PathBuf, &'static str> {
 /// How many of `path`'s first components are a granted folder's (`root`'s, a drive written `C:` or `\\?\C:` alike) when
 /// that folder is resolved (`resolved_root`); None otherwise.
 fn within_resolved_root(root: &std::path::Path, path: &std::path::Path) -> Option<usize> {
+    (written_within(root, path) && resolved_root(root)).then(|| root.components().count())
+}
+
+/// Whether `path`, as written, begins with `root`'s components: a drive written `C:` or `\\?\C:` alike, names
+/// compared as Windows compares them there. Nothing is resolved: `..` and links are the caller's.
+pub fn written_within(root: &std::path::Path, path: &std::path::Path) -> bool {
     use std::path::{Component, Prefix};
     let disk = |c: &Component| match c {
         Component::Prefix(p) => match p.kind() {
@@ -429,7 +435,7 @@ fn within_resolved_root(root: &std::path::Path, path: &std::path::Path) -> Optio
         _ => a == b,
     };
     let (r, p): (Vec<_>, Vec<_>) = (root.components().collect(), path.components().collect());
-    (p.len() >= r.len() && r.iter().zip(&p).all(|(a, b)| same(a, b)) && resolved_root(root)).then_some(r.len())
+    p.len() >= r.len() && r.iter().zip(&p).all(|(a, b)| same(a, b))
 }
 
 /// Whether a granted folder has no link on its way (`no_link_off_the_drive`) and is named as the system resolves it
