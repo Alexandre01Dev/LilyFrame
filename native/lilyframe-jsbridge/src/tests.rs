@@ -3244,6 +3244,43 @@ fn heap_stats_give_the_pages_world_then_its_own_running_workers() {
     assert_eq!(heap_stats(&w).get("worlds").unwrap().array().len(), 1, "the page alone");
 }
 
+/// What a window's heaps use (`lfjs_heap_used`, read by a memory budget every 500 ms): the `heap.used` of
+/// `lfjs_heap_stats`'s worlds added up (the page's and its running workers', from the engines' totals), never another
+/// world's workers, a worker ended no longer counted.
+#[test]
+fn heap_used_adds_up_the_pages_world_and_its_own_workers() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let other = World::granted("");
+    other.call("__lily_load", PAGE);
+    other.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        globalThis.one = new Worker(URL.createObjectURL(new Blob(['globalThis.held = new Array(200000).fill(7); onmessage = () => postMessage(1)'])), { name: 'one' });
+        one.onmessage = (e) => got.push(e.data); one.postMessage('?');"#,
+    );
+    other.eval("globalThis.k = new Worker(URL.createObjectURL(new Blob(['globalThis.held = new Array(400000).fill(7); onmessage = () => postMessage(3)'])), { name: 'another page' }); k.onmessage = () => { globalThis.done = true }; k.postMessage('?');");
+    pump_until(&w, "got.length === 1");
+    pump_until(&other, "globalThis.done === true");
+    wait_for(10, "the workers' heaps given", || heap_labels(&heap_stats(&w)) == ["one"] && heap_labels(&heap_stats(&other)) == ["another page"]);
+    let used = |w: &crate::json::Json| w.get("heap").and_then(|h| h.get("used")).and_then(|u| u.num()).unwrap_or(0.0);
+    let stats = heap_stats(&w);
+    let worlds = stats.get("worlds").unwrap().array();
+    let (page, worker) = (used(&worlds[0]), used(&worlds[1]));
+    let total = unsafe { lfjs_heap_used(w.js) } as f64;
+    assert!(worker > 1_000_000.0, "the worker's heap holds its array: {worker}");
+    assert!((total - (page + worker)).abs() <= (page + worker) * 0.1, "{total} vs page {page} + worker {worker}");
+
+    // A worker ended is no longer counted.
+    w.eval("one.terminate()");
+    wait_for(10, "the worker ended", || live_workers(&w) == 0);
+    let alone = unsafe { lfjs_heap_used(w.js) } as f64;
+    assert!(alone < total - worker * 0.5, "the page alone: {alone}, with its worker {total}");
+    other.eval("k.terminate()");
+    wait_for(10, "the other page's worker ended", || live_workers(&other) == 0);
+}
+
 /// What a worker is called by in its window's heap stats: its name, else its script's file, a blob's or a data URL's
 /// scheme; at most 80 characters.
 #[test]

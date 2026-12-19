@@ -351,6 +351,15 @@ impl JsBridge {
         }
     }
 
+    /// The bytes the bridge's heaps use (`lfjs_heap_used`: no walk of the heap). None from an older bridge (and for a
+    /// Froglet page).
+    pub fn heap_used(&mut self) -> Option<u64> {
+        match &mut self.0 {
+            Inner::Js(w) => w.heap_used(),
+            Inner::Froglet(_) => None,
+        }
+    }
+
     /// The id of the world's ports' hub, for its iframes' pages' worlds (`in_port_hub`).
     pub fn port_hub(&self) -> Option<u64> {
         match &self.0 {

@@ -109,6 +109,9 @@ pub struct Api {
     /// `lfjs_heap_stats`, in bridges since a window's memory is read by scalpel (optional: an older bridge says
     /// nothing of its heaps).
     heap_stats: Option<HeapStatsFn>,
+    /// `lfjs_heap_used`, in bridges since a memory budget reads it every 500 ms (optional: an older bridge gives only
+    /// `lfjs_heap_stats`, whose V8 code statistics walk the whole heap).
+    heap_used: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     /// `lfjs_eval` (every bridge has it; optional so that a host's script is the only thing it is needed for).
     eval: Option<EvalFn>,
     /// `lfjs_port_hub` and `lfjs_new_in_port_hub`, in bridges since a page and its iframes pass MessagePorts to each
@@ -292,6 +295,7 @@ fn open(path: &Path) -> Result<Api, String> {
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
         trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
+        heap_used: sym(b"lfjs_heap_used\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
         heap_stats: sym(b"lfjs_heap_stats\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, HeapStatsFn>(p) }),
         eval: sym(b"lfjs_eval\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, EvalFn>(p) }),
         port_hub: sym(b"lfjs_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
@@ -517,6 +521,17 @@ impl World {
         }
         let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), length) };
         Some(String::from_utf8_lossy(bytes).into_owned())
+    }
+
+    /// The bytes the world's JS heap and its workers' use (`lfjs_heap_used`: the engines' totals, no walk of the heap). None
+    /// when the bridge cannot say so cheaply (then `heap_stats`), or the world is gone.
+    pub fn heap_used(&mut self) -> Option<u64> {
+        let used = self.api.heap_used?;
+        if self.js.is_null() {
+            return None;
+        }
+        // SAFETY: a live world on its owning thread, outside any host callback.
+        Some(unsafe { used(self.js) })
     }
 
     /// After an entry: a world that passed its memory limit runs nothing more, so it is freed now rather than when the

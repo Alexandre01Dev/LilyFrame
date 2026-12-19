@@ -3058,6 +3058,17 @@ pub unsafe fn lilyjs_result(js: *mut Lfjs, text: *const c_char, length: usize) {
     w.result = Some(String::from_utf8_lossy(bytes).into_owned());
 }
 
+/// The bytes a world's heap uses (`lfjs_heap_stats`'s `heap.used`), from the isolate's totals only: no walk of the heap.
+pub unsafe fn lilyjs_heap_used(js: *mut Lfjs) -> u64 {
+    let w = unsafe { &mut *(js as *mut World) };
+    let outer = w.depth == 0;
+    let used = isolate_of(w).get_heap_statistics().used_heap_size() as u64;
+    if outer {
+        w.locker = None;
+    }
+    used
+}
+
 pub unsafe fn lilyjs_memory_used(js: *mut Lfjs) -> usize {
     let w = unsafe { &mut *(js as *mut World) };
     let outer = w.depth == 0;

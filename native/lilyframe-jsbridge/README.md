@@ -243,7 +243,10 @@ its script's file, a blob's or a data URL's scheme), never another world's. Each
 `physical`, `malloced`, `external`, `limit`, `contexts`, `detached`, in bytes, the keys of unbound-electron's
 `lib/heap-stats.cjs`), `code` (`code`, `bytecode`, `sources`) and each of `spaces` (`name`, `size`, `used`,
 `physical`); QuickJS gives `heap.used` only. A worker gives its heap from its thread at each rest, and every two
-seconds while it runs once the stats were asked for; the text is the calling thread's until its next call.
+seconds while it runs once the stats were asked for; the text is the calling thread's until its next call. V8's `code`
+walks the whole heap (10 to 36 ms for VS Code's page): what asks often reads `lfjs_heap_used(js)` instead (optional;
+FrogLight's memory budget, every 500 ms), the sum of those `heap.used` from the engines' totals only, a running worker's
+given every two seconds once it was asked for.
 
 ## Pointer compression
 

@@ -44,7 +44,8 @@ impl Holder for Hold<'_, '_> {
             Kind::Shadows => self.view.shadow_textures_held().1 * 4,
             Kind::Styles => 0,
             Kind::Gpu => self.renderer.target_stats().1 as u64,
-            Kind::Js => self.world.borrow_mut().as_mut().and_then(|w| w.heap_stats()).map_or(0, |j| heap_used(&j)),
+            // The engines' totals (`lfjs_heap_used`); an older bridge's stats, whose V8 code statistics walk the heap.
+            Kind::Js => self.world.borrow_mut().as_mut().map_or(0, |w| w.heap_used().or_else(|| w.heap_stats().map(|j| heap_used(&j))).unwrap_or(0)),
         }
     }
 
