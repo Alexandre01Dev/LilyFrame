@@ -398,7 +398,7 @@ fun choisir(id: String) {
         if (id == "design" && !sourceProject()) {
             entrerDesign();
         }
-        if (id == "serveur") {
+        if (id == "serveur" && !sourceProject()) {
             entrerServeur();
         }
         if (id == "tests") {
@@ -439,10 +439,27 @@ fun selectionner(id: String) {
     noteSent();
 }
 
+// Keep the query in sync with themeOfQuery without changing the route or other launch options.
+fun withTheme(search: String, darkTheme: Bool): String {
+    String query = if (search.startsWith("?")) search.substring(1, search.length - 1) else search;
+    String remaining = query + "&";
+    String result = "?";
+    while (remaining != "") {
+        Int end = remaining.indexOf("&");
+        String part = remaining.substring(0, end);
+        remaining = remaining.substring(end + 1, remaining.length - end - 1);
+        if (part != "" && part != "theme" && !part.startsWith("theme=")) {
+            result = result + part + "&";
+        }
+    }
+    return result + (if (darkTheme) "theme=dark" else "theme=light");
+}
+
 fun appliquerTheme(sombre: Bool) {
     setDark(sombre);
     palette(sombre);
     setTheme(hote, sombre);
+    history.replaceState("0", withTheme(location.search, sombre) + location.hash);
     noteSent();
 }
 
@@ -522,12 +539,13 @@ export fun demarrer(hash: String, search: String) {
     document.documentElement.setAttribute("lang", t.locale());
     String voulu = modeOfAddress(plugins(), hash);
     String premier = activeMode(plugins(), voulu);
-    if (sourceProject() && !projectMode(voulu)) { premier = "design"; }
+    Bool unavailable = sourceProject() && !projectMode(voulu);
+    if (unavailable) { premier = "design"; }
     if (premier != "") {
         choisir(premier);
     }
     if (voulu != "") {
-        history.replaceState("0", hash);
+        history.replaceState("0", if (unavailable) "#/design" else hash);
     }
     window.addEventListener("hashchange", fun(e: Event) {
         suivreAdresse(location.hash);
@@ -539,6 +557,14 @@ export fun demarrer(hash: String, search: String) {
 fun suivreAdresse(hash: String) {
     String voulu = modeOfAddress(plugins(), hash);
     if (voulu != "") {
+        if (sourceProject() && !projectMode(voulu)) {
+            // A stale bookmark must not displace a working editor or an open settings sheet.
+            String sheet = modele.address();
+            String active = modeActif();
+            String page = if (projectMode(active)) active else "design";
+            history.replaceState("0", if (sheet != "" && sheet != "/") "#" + sheet else "#/" + page);
+            return;
+        }
         choisir(voulu);
         return;
     }
@@ -654,7 +680,8 @@ fun ouvrirFenetre(id: String) {
     if (id == "bibliotheque") {
         open(Bibliotheque());
     } else if (id == "modules") {
-        open(Plugins());
+        if (sourceProject()) { open(Modules.Installes); }
+        else { open(Plugins()); }
     } else {
         open(Parametres.Apparence);
     }
@@ -682,7 +709,7 @@ fun boutonsRail(): List<Node> {
     List<Node> out = [];
     for (entry in railEntries(actifs(plugins()))) {
         String id = entry;
-        if (sourceProject() && !projectMode(id)) {
+        if (sourceProject() && !projectMode(id) && id != "modules" && id != "parametres") {
             if (id == "bibliotheque") { out.add(<div class={st.railModes}>{modes}</div>); }
             continue;
         }
@@ -911,6 +938,7 @@ fun sourceProject(): Bool {
 
 fun projectMode(id: String): Bool {
     if (id == "design" || id == "code") { return true; }
+    if (id == "serveur") { return document.documentElement.hasAttribute("data-project-backend"); }
     return (id == "spec" || id == "kassina.spec") && document.documentElement.hasAttribute("data-project-spec");
 }
 
@@ -1060,6 +1088,7 @@ fun aGauche(): Bool {
 }
 
 fun aDroite(): Bool {
+    if (sourceProject()) { return false; }
     if (modeActif() == "serveur") {
         return tiroirServeur();
     }
@@ -1113,6 +1142,7 @@ fun panneaux(p: PluginInfo): List<Node> {
 fun contenu(): Node {
     String current = modeActif();
     if (sourceProject()) {
+        if (current == "serveur") { return <section class={st.moduleView} data-mode="serveur" id="project-backend"></section>; }
         if (current == "code") { return <section class={st.moduleView} data-mode="code" id="project-code"></section>; }
         if (current == "spec" || current == "kassina.spec") {
             return <section class={st.moduleView} data-mode="spec" id="project-spec">

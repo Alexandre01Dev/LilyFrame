@@ -449,3 +449,19 @@ dist/web-* directory with a root redirect and reports a SHA-256 digest.
 Serve that directory over HTTP. The four latest results can be tested locally
 while Studio is open. Hosting and installation are separate operations.
 Run node --test studio/tools/project-delivery.test.mjs to check the contract.
+
+## Inspect backend code
+
+The launcher can explicitly pass the application's `design/backend.json` as its
+last argument after Frog. A list such as
+`[{"label":"Server","file":"backend/main.flet"}]` opts into a read-only Server
+view. File paths are relative to the application folder's parent. Review this
+manifest before opting in. It allows up to 64 Flet or FletX sources, each at most
+1 MiB. Linked files, directory traversal, absolute paths and unknown identifiers
+are rejected. Only the authenticated project session can request a listed ID.
+Changes to a file appear on refresh. Relaunch to change the list. An unavailable
+manifest leaves the editor usable without the Server view.
+
+The Server view inspects source only. The project still owns its runtime and
+service controls. The Plugins and Settings panels are available alongside the
+existing Spec, Design and Code modes.
