@@ -3174,13 +3174,23 @@ impl View {
     /// animation frame after it ask of the layout (a `clientWidth`, a box) is the new size's, not the last frame's. (The
     /// scalpel lays its panes out from #tiling's clientWidth on resize: they kept the previous size, a resize late.)
     pub fn resize_viewport(&mut self, width: f64, height: f64) {
+        self.prepare_viewport(width, height);
+        self.ensure_viewport_layout();
+    }
+
+    /// Native pages often write every pane's bounds in their resize handler.
+    /// Apply media changes now and let those writes share the next layout.
+    pub(crate) fn prepare_viewport(&mut self, width: f64, height: f64) {
         let (w, h) = (width as f32, height as f32);
         if !(w > 0.0 && h > 0.0) || (self.bounds.w, self.bounds.h) == (w, h) {
             return;
         }
         (self.bounds.w, self.bounds.h) = (w, h);
         self.fit_states(w, h);
-        if self.page.refused().is_none() {
+    }
+
+    pub(crate) fn ensure_viewport_layout(&mut self) {
+        if !self.doc.has_viewport(self.bounds.w as f64, self.bounds.h as f64) && self.page.refused().is_none() {
             self.reflow();
         }
     }

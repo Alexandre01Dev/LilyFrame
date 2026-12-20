@@ -1201,7 +1201,10 @@ impl FrogletWorld {
     fn write_style(&mut self, e: i32, map: &[(String, String)]) -> Result<(), Fail> {
         let text = map.iter().map(|(k, v)| format!("{k}: {v};")).collect::<Vec<_>>().join(" ");
         check_css(&text).map_err(|m| (1, m))?;
-        self.write_attr(e, "style", if text.is_empty() { None } else { Some(&text) });
+        let next = (!text.is_empty()).then_some(text.as_str());
+        if self.attr(e, "style") != next {
+            self.write_attr(e, "style", next);
+        }
         Ok(())
     }
 
@@ -3371,6 +3374,26 @@ mod tests {
 
     fn t(text: &str) -> Option<&[u8]> {
         Some(text.as_bytes())
+    }
+
+    #[test]
+    fn resize_styles_keep_the_last_box_and_respect_batch_boundaries() {
+        let mut w = world(PAGE);
+        let id = handle(7);
+        let _ = w.take_records();
+        for (k, v) in [("left", "1px"), ("width", "20px"), ("width", "30px")] {
+            assert_eq!(ask(&mut w, 110, id, 0, 0, t(k), t(v)).0, 0);
+        }
+        assert_eq!(ask(&mut w, 112, id, 0, 0, t("width"), None).2.as_deref(), Some("30px"));
+        let changes = w.take_records().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert!(crate::record::to_json_list(&changes).contains("left: 1px; width: 30px;"));
+        ask(&mut w, 110, id, 0, 0, t("width"), t("30px"));
+        assert!(w.take_records().unwrap().is_empty());
+        ask(&mut w, 110, id, 0, 0, t("width"), t("40px"));
+        ask(&mut w, 48, id, 0, 0, t("title"), t("new"));
+        ask(&mut w, 110, id, 0, 0, t("width"), t("50px"));
+        assert_eq!(w.take_records().unwrap().len(), 3);
     }
 
     /// The worst page's build (H:\lf-build\worst: 3,000 rows of 7 nodes, 3,000 lines of 13) made through the host's
