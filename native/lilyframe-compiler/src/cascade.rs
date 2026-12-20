@@ -1535,7 +1535,9 @@ impl Cascade {
         let mut generated: Vec<(String, Found)> = Vec::new();
         let mut exhausted = false;
         if self.index.is_none() {
+            let started = std::time::Instant::now();
             self.index = Some(Rc::new(RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
+            add_index_ms(started);
         }
         let candidates = self.index.as_ref().unwrap().candidates(dom, element);
         // The ancestor filter: the element's ancestors' keys once, each rule needing one they lack passed over.
@@ -2036,18 +2038,22 @@ impl Cascade {
 
     fn stateful(&mut self) -> &RuleIndex {
         if self.stateful.is_none() {
+            let started = std::time::Instant::now();
             let rules: Vec<usize> =
                 (0..self.entries.len()).filter(|&i| self.entries[i].unknown.is_none() && selector::uses_state(&self.entries[i].selector)).collect();
             self.stateful = Some(Rc::new(RuleIndex::new(&self.entries, rules)));
+            add_index_ms(started);
         }
         self.stateful.as_ref().unwrap()
     }
 
     fn conditional(&mut self) -> &RuleIndex {
         if self.conditional.is_none() {
+            let started = std::time::Instant::now();
             let rules: Vec<usize> =
                 (0..self.entries.len()).filter(|&i| self.entries[i].unknown.is_none() && !self.entries[i].conditions.is_empty()).collect();
             self.conditional = Some(Rc::new(RuleIndex::new(&self.entries, rules)));
+            add_index_ms(started);
         }
         self.conditional.as_ref().unwrap()
     }
@@ -2259,7 +2265,9 @@ impl Cascade {
     /// `:nth-child(2 of .a)`), anything around it.
     pub fn invalidation(&mut self, features: &[(u8, String)]) -> Invalidation {
         if self.invalidation_index.is_none() {
+            let started = std::time::Instant::now();
             self.invalidation_index = Some(invalidation_index(&self.entries));
+            add_index_ms(started);
         }
         let mut out = Invalidation::default();
         for (kind, name) in features {
@@ -2970,6 +2978,21 @@ struct RuleIndex {
 
 /// How many rules naming ancestors a bucket holds before they are found by their ancestors.
 const CROWDED: usize = 16;
+
+thread_local! {
+    /// LF_TRACE_SHEETS: the time the cascade's indexes built since `take_index_ms` took.
+    static INDEX_MS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// LF_TRACE_SHEETS: how long the cascade's indexes (its rules', its state and conditional rules', its invalidation's)
+/// built on this thread since the last call took, in milliseconds.
+pub fn take_index_ms() -> f64 {
+    INDEX_MS.with(|c| c.replace(0.0))
+}
+
+fn add_index_ms(since: std::time::Instant) {
+    INDEX_MS.with(|c| c.set(c.get() + since.elapsed().as_secs_f64() * 1000.0));
+}
 
 impl RuleIndex {
     fn new(entries: &[Rc<Entry>], rules: Vec<usize>) -> RuleIndex {

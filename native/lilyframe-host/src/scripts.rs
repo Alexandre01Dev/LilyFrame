@@ -483,6 +483,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // changed applied now (the records it gives) and the page laid out, before the question it asks next.
         let scripts = unsafe { &mut *scripts };
         if arg.len() > 2 {
+            let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"reflow: changes");
             scripts.apply_text(view, arg);
         }
         view.reflow();

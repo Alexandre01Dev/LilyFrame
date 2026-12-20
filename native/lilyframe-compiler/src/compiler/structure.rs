@@ -250,6 +250,7 @@ impl Compilation {
         }
         let started = std::time::Instant::now();
         let sheets = changes.sheets.then(|| self.reload_sheets());
+        let reloaded = std::time::Instant::now();
         // The elements to build again from: each changed one's nearest element with a node (none: nothing of it is drawn).
         let mut tops: HashSet<ElementId> = HashSet::new();
         // Elements whose attributes alone changed, in ways the invalidation knows: what changed in each.
@@ -264,7 +265,9 @@ impl Compilation {
         // VS Code's context view is a child of the workbench, the whole of which was built again at each tooltip and
         // each menu.
         let mut undrawn_under: HashSet<ElementId> = HashSet::new();
-        for (e, rebuilt) in self.changed_elements(changes, sheets.as_ref(), root)? {
+        let changed_elements = self.changed_elements(changes, sheets.as_ref(), root)?;
+        let found_changed = std::time::Instant::now();
+        for (e, rebuilt) in changed_elements {
             match rebuilt {
                 Rebuilt::Attributes(features, children) => {
                     narrow.push((e, features));
@@ -380,12 +383,17 @@ impl Compilation {
         };
         r.restyled = restyled.len();
         if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+            let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64() * 1000.0;
             eprintln!(
-                "trace: restructure: {} elements found in {:.1} ms (style sheets {}), built again in {:.1} ms",
+                "trace: restructure: {} elements found in {:.1} ms (style sheets {}: reloaded in {:.1} ms, changed elements in {:.1} ms, region in {:.1} ms), built again in {:.1} ms; indexes built meanwhile in {:.1} ms",
                 restyled.len(),
-                (rebuilding - started).as_secs_f64() * 1000.0,
+                ms(started, rebuilding),
                 sheets.is_some(),
-                rebuilding.elapsed().as_secs_f64() * 1000.0
+                ms(started, reloaded),
+                ms(reloaded, found_changed),
+                ms(found_changed, rebuilding),
+                rebuilding.elapsed().as_secs_f64() * 1000.0,
+                crate::cascade::take_index_ms()
             );
         }
         // LF_TRACE_REGION=1: what each change built again, and in how long (VS Code's start: 66 changes, 1.9 s).

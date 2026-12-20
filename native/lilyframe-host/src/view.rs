@@ -3064,9 +3064,14 @@ impl View {
 
     pub fn reflow(&mut self) {
         let (w, h) = (self.bounds.w as f64, self.bounds.h as f64);
-        if w <= 0.0 || h <= 0.0 || self.doc.layout(&self.page, w, h).is_err() {
+        let laid_out = {
+            let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"reflow: layout");
+            w > 0.0 && h > 0.0 && self.doc.layout(&self.page, w, h).is_ok()
+        };
+        if !laid_out {
             return;
         }
+        let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"reflow: scene");
         let _ = self.doc.refresh_scene();
     }
 
