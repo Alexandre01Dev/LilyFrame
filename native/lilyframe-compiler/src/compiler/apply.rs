@@ -139,12 +139,17 @@ impl Compilation {
             own.insert(d.property.clone(), now);
         }
         // The registered properties the element does not declare: their initial value where they do not inherit, and at
-        // the root (what every element then inherits).
+        // the root (what every element then inherits). One that does not inherit is written only where the parent's
+        // value is not already its initial one (under an element that set it): elsewhere the element shares its
+        // parent's layer, as without registrations (VS Code's 4 such properties written on every element made each
+        // element's values cost half again as much).
         if !self.cascade.registered.is_empty() {
             let registered: Vec<(String, Rc<crate::registered::Registered>)> =
                 self.cascade.registered.iter().map(|(n, r)| (n.clone(), Rc::clone(r))).collect();
             for (name, r) in registered {
-                if (!r.inherits || is_root_element || parent.custom.get(&name).is_none()) && !list.iter().any(|d| d.property == name) {
+                let needed = is_root_element
+                    || if r.inherits { parent.custom.get(&name).is_none() } else { parent.custom.get(&name) != r.initial.as_deref() };
+                if needed && !list.iter().any(|d| d.property == name) {
                     own.get_or_insert_with(BTreeMap::new).insert(name, r.initial.clone());
                 }
             }

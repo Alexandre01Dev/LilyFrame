@@ -346,13 +346,15 @@ fn small_large_and_dynamic_viewport_units_are_of_their_viewports() {
 #[test]
 fn registered_custom_properties_inherit_compute_and_fall_back_as_registered() {
     let p = page(
-        "@property --size { syntax: '<length>'; inherits: false; initial-value: 10px; }         @property --gap { syntax: '<length>'; inherits: true; initial-value: 3px; }         @property --tint { syntax: '<color>'; inherits: true; initial-value: red; }         @property --bad { syntax: '<length>'; inherits: false; }         .outer { --size: 50px; --gap: 2em; font-size: 10px; }         .inner { font-size: 20px; width: var(--size); height: var(--gap); }         .invalid { --size: blue; --gap: blue; width: var(--size); height: var(--gap); }         .root-initial { width: var(--gap); background-color: var(--tint); }         .unregistered-bad { --bad: 7px; width: var(--bad, 1px); }",
-        "<div class=outer><div id=inner class=inner></div><div id=invalid class=invalid></div></div>         <div id=r class=root-initial></div><div id=u class=unregistered-bad></div>",
+        "@property --size { syntax: '<length>'; inherits: false; initial-value: 10px; }         @property --gap { syntax: '<length>'; inherits: true; initial-value: 3px; }         @property --tint { syntax: '<color>'; inherits: true; initial-value: red; }         @property --bad { syntax: '<length>'; inherits: false; }         .outer { --size: 50px; --gap: 2em; font-size: 10px; }         .inner { font-size: 20px; width: var(--size); height: var(--gap); }         .deep { width: var(--size); }         .invalid { --size: blue; --gap: blue; width: var(--size); height: var(--gap); }         .root-initial { width: var(--gap); background-color: var(--tint); }         .unregistered-bad { --bad: 7px; width: var(--bad, 1px); }",
+        "<div class=outer><div id=inner class=inner><div id=deep class=deep></div></div><div id=invalid class=invalid></div></div>         <div id=r class=root-initial></div><div id=u class=unregistered-bad></div>",
     );
     // --size does not inherit: the inner element gets its initial 10px. --gap inherits as computed: 2em of the outer
     // element's 10px font is 20px, not the inner's 40px.
     assert_eq!(node(&p, "inner").style.width, px(10.0));
     assert_eq!(node(&p, "inner").style.height, px(20.0));
+    // Below it, the initial value too (the inner element's, shared rather than written again).
+    assert_eq!(node(&p, "deep").style.width, px(10.0));
     // Not of their syntax: --size its initial value, --gap its parent's.
     assert_eq!(node(&p, "invalid").style.width, px(10.0));
     assert_eq!(node(&p, "invalid").style.height, px(20.0));
