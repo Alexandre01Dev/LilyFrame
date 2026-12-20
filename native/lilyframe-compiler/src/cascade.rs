@@ -356,7 +356,7 @@ pub struct Cascade {
     matched_rules: HashMap<ElementId, (selector::MatchState, Rc<[(u32, u32)]>, Rc<[(String, Cascaded)]>)>,
     /// The rules naming each id, class, attribute and pseudo-class (kinds 1, 2, 3, 4 at 0, 1, 2, 3) in a compound
     /// (`invalidation`); None until first asked.
-    invalidation_index: Option<[Lists; 4]>,
+    invalidation_index: Option<Rc<[Lists; 4]>>,
     /// What a change of each reaches, found once asked.
     invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 4],
     /// The subjects' compounds of the rules naming each in their subject (`changes_own_rules`): by their types, and by
@@ -859,6 +859,21 @@ fn keys_of(compound: &selector::Compound) -> Invalidation {
     subject
 }
 
+/// Whether two rules are the same, or alike (a style sheet parsed again): `Cascade::changed_since`'s comparison.
+fn same_rule(a: &Rc<Entry>, b: &Rc<Entry>) -> bool {
+    Rc::ptr_eq(a, b) || content_hash(a) == content_hash(b)
+}
+
+/// Whether a rule is in the state rules' index (`Cascade::stateful`): one the compiler knows naming a state.
+fn is_stateful(entry: &Entry) -> bool {
+    entry.unknown.is_none() && selector::uses_state(&entry.selector)
+}
+
+/// Whether a rule is in the conditional rules' index (`Cascade::conditional`): one the compiler knows under a condition.
+fn is_conditional(entry: &Entry) -> bool {
+    entry.unknown.is_none() && !entry.conditions.is_empty()
+}
+
 /// A rule's content, its place among the others aside: two rules alike (a style sheet parsed again) hash the same.
 fn content_hash(entry: &Entry) -> u64 {
     if let Some(h) = entry.hashed.get() {
@@ -917,11 +932,11 @@ fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector:
 }
 
 /// The rules naming each id, class, attribute and pseudo-class (by kind, as `compound_features` gives them), each rule
-/// once per name: what `Cascade::invalidation` looks up.
-fn invalidation_index(entries: &[Rc<Entry>]) -> [Lists; 4] {
+/// once per name: what `Cascade::invalidation` looks up. Of the rules from `from` on (their places in `entries`).
+fn invalidation_index(entries: &[Rc<Entry>], from: usize) -> [Lists; 4] {
     let mut index: [HashMap<selector::Name, Vec<u32>>; 4] = Default::default();
     let mut found = Vec::new();
-    for (i, entry) in entries.iter().enumerate() {
+    for (i, entry) in entries.iter().enumerate().skip(from) {
         if entry.unknown.is_some() {
             continue;
         }
@@ -2039,8 +2054,7 @@ impl Cascade {
     fn stateful(&mut self) -> &RuleIndex {
         if self.stateful.is_none() {
             let started = std::time::Instant::now();
-            let rules: Vec<usize> =
-                (0..self.entries.len()).filter(|&i| self.entries[i].unknown.is_none() && selector::uses_state(&self.entries[i].selector)).collect();
+            let rules: Vec<usize> = (0..self.entries.len()).filter(|&i| is_stateful(&self.entries[i])).collect();
             self.stateful = Some(Rc::new(RuleIndex::new(&self.entries, rules)));
             add_index_ms(started);
         }
@@ -2050,12 +2064,69 @@ impl Cascade {
     fn conditional(&mut self) -> &RuleIndex {
         if self.conditional.is_none() {
             let started = std::time::Instant::now();
-            let rules: Vec<usize> =
-                (0..self.entries.len()).filter(|&i| self.entries[i].unknown.is_none() && !self.entries[i].conditions.is_empty()).collect();
+            let rules: Vec<usize> = (0..self.entries.len()).filter(|&i| is_conditional(&self.entries[i])).collect();
             self.conditional = Some(Rc::new(RuleIndex::new(&self.entries, rules)));
             add_index_ms(started);
         }
         self.conditional.as_ref().unwrap()
+    }
+
+    /// Takes the rule indexes `before` built (the cascade the page had, its style sheets since changed) for the rules
+    /// alike in both from the start (the same rules in the same places, shared through the seed or parsed again alike),
+    /// and indexes the rules after them alone: VS Code's `<style>` elements, each added or changed before a few others,
+    /// built the indexes of its 15,000 rules again at each change (some 380 ms of its start). The indexes this cascade
+    /// has not built yet: its rules', its state rules', its conditional rules' and its invalidation's. When more than a
+    /// quarter of the rules are new, none (each built from nothing when first needed).
+    pub fn take_indexes_from(&mut self, before: &Cascade) {
+        let n = self.entries.len();
+        let alike = self.entries.iter().zip(&before.entries).take_while(|(a, b)| same_rule(a, b)).count();
+        let tracing = std::env::var_os("LF_TRACE_SHEETS").is_some();
+        if n == 0 || alike * 4 < n * 3 {
+            if tracing {
+                eprintln!("trace: sheets: the indexes built again: {alike} rules of {n} alike from the start");
+            }
+            return;
+        }
+        let started = std::time::Instant::now();
+        if alike == n && alike == before.entries.len() {
+            // The same rules: the same indexes.
+            self.index = self.index.take().or_else(|| before.index.clone());
+            self.stateful = self.stateful.take().or_else(|| before.stateful.clone());
+            self.conditional = self.conditional.take().or_else(|| before.conditional.clone());
+            self.invalidation_index = self.invalidation_index.take().or_else(|| before.invalidation_index.clone());
+        } else {
+            let tail = |keep: fn(&Entry) -> bool| (alike..n).filter(|&i| keep(&self.entries[i])).collect::<Vec<usize>>();
+            if self.index.is_none()
+                && let Some(old) = &before.index
+            {
+                self.index = Some(Rc::new(RuleIndex::rebased(old, &self.entries, alike, tail(|_| true))));
+            }
+            if self.stateful.is_none()
+                && let Some(old) = &before.stateful
+            {
+                self.stateful = Some(Rc::new(RuleIndex::rebased(old, &self.entries, alike, tail(is_stateful))));
+            }
+            if self.conditional.is_none()
+                && let Some(old) = &before.conditional
+            {
+                self.conditional = Some(Rc::new(RuleIndex::rebased(old, &self.entries, alike, tail(is_conditional))));
+            }
+            if self.invalidation_index.is_none()
+                && let Some(old) = &before.invalidation_index
+            {
+                let added = invalidation_index(&self.entries, alike);
+                let mut lists = old.iter().zip(added.iter()).map(|(old, added)| Lists::rebased(old, alike as u32, added, 0));
+                self.invalidation_index = Some(Rc::new(std::array::from_fn(|_| lists.next().unwrap())));
+            }
+        }
+        add_index_ms(started);
+        if tracing {
+            eprintln!(
+                "trace: sheets: the indexes kept for {alike} rules of {n} alike from the start ({} then), in {:.1} ms",
+                before.entries.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
     }
 
     /// Whether a rule of the page names a state of the pointer or the focus.
@@ -2266,7 +2337,7 @@ impl Cascade {
     pub fn invalidation(&mut self, features: &[(u8, String)]) -> Invalidation {
         if self.invalidation_index.is_none() {
             let started = std::time::Instant::now();
-            self.invalidation_index = Some(invalidation_index(&self.entries));
+            self.invalidation_index = Some(Rc::new(invalidation_index(&self.entries, 0)));
             add_index_ms(started);
         }
         let mut out = Invalidation::default();
@@ -2952,6 +3023,34 @@ impl Lists {
         self.get_key_value(name).map(|(_, list)| list)
     }
 
+    /// `old`'s lists cut before their first number from `kept` on, each followed by its name's list in `added` with
+    /// `offset` added to each number (in order, as each list is: `old`'s numbers kept are below `kept`, and those
+    /// added from `kept` on).
+    fn rebased(old: &Lists, kept: u32, added: &Lists, offset: u32) -> Lists {
+        let mut items: Vec<u32> = Vec::with_capacity(old.items.len() + added.items.len());
+        let mut by_name = HashMap::with_capacity(old.by_name.len() + added.by_name.len());
+        let slice = |(at, len): (u32, u32)| -> std::ops::Range<usize> { at as usize..(at + len) as usize };
+        for (name, &place) in &old.by_name {
+            let start = items.len();
+            let list = &old.items[slice(place)];
+            items.extend_from_slice(&list[..list.partition_point(|&i| i < kept)]);
+            if let Some(more) = added.get(name) {
+                items.extend(more.iter().map(|&i| i + offset));
+            }
+            if items.len() > start {
+                by_name.insert(name.clone(), (start as u32, (items.len() - start) as u32));
+            }
+        }
+        for (name, &place) in &added.by_name {
+            if !old.by_name.contains_key(name) {
+                let start = items.len();
+                items.extend(added.items[slice(place)].iter().map(|&i| i + offset));
+                by_name.insert(name.clone(), (start as u32, (items.len() - start) as u32));
+            }
+        }
+        Lists { by_name, items: items.into_boxed_slice() }
+    }
+
     fn get_key_value(&self, name: &str) -> Option<(&selector::Name, &[u32])> {
         let (name, &(at, len)) = self.by_name.get_key_value(name)?;
         Some((name, &self.items[at as usize..(at + len) as usize]))
@@ -2972,8 +3071,11 @@ struct RuleIndex {
     /// anywhere) and name: four hundred `.row .uN:hover > span` were each tried against every span of a page, and its
     /// 24,000 spans spent 29 million of the matching's budget (the worst-case bench of 2026-12-10).
     under: [HashMap<selector::Name, HashMap<u64, Box<[u32]>>>; 4],
-    /// The keys of the last parent's ancestors (`ancestor_keys_of`): its children come one after the other.
-    last_ancestors: RefCell<Option<(ElementId, Rc<[u64]>)>>,
+    /// The keys of the last parent's ancestors (`ancestor_keys_of`): its children come one after the other. With the
+    /// pass they were read in (`selector::pass_number`): a parent's classes may change before the next, or its id be
+    /// another element's (kept until now, a parent's keys missed the class a script gave it, and a crowded bucket's
+    /// rules naming it).
+    last_ancestors: RefCell<Option<(u64, ElementId, Rc<[u64]>)>>,
 }
 
 /// How many rules naming ancestors a bucket holds before they are found by their ancestors.
@@ -3085,11 +3187,56 @@ impl RuleIndex {
         }
     }
 
+    /// The index of `entries` whose first `alike` are those `old` indexed (the same rules in the same places): `old`'s
+    /// rules before `alike`, in their buckets, then `added` (the rules from `alike` on that this index holds, in order)
+    /// indexed alone, as `new` would. A rule is found by any id, class or type its last compound names and any ancestor
+    /// key it needs: their buckets may be others than a new index would choose, not the rules each element's candidates
+    /// are (sorted by their places, which are those a new index gives them).
+    fn rebased(old: &RuleIndex, entries: &[Rc<Entry>], alike: usize, added: Vec<usize>) -> RuleIndex {
+        let kept = old.rules.partition_point(|&r| r < alike);
+        let new = RuleIndex::new(entries, added);
+        let offset = kept as u32;
+        let cut = |list: &[u32]| list[..list.partition_point(|&i| i < offset)].to_vec();
+        let mut rules = old.rules[..kept].to_vec();
+        rules.extend_from_slice(&new.rules);
+        let mut anywhere = cut(&old.anywhere);
+        anywhere.extend(new.anywhere.iter().map(|&i| i + offset));
+        let mut under: [HashMap<selector::Name, HashMap<u64, Box<[u32]>>>; 4] = Default::default();
+        for (kind, (old_keyed, new_keyed)) in old.under.iter().zip(new.under).enumerate() {
+            for (name, keyed) in old_keyed {
+                let lists: HashMap<u64, Box<[u32]>> =
+                    keyed.iter().map(|(&key, list)| (key, cut(list).into_boxed_slice())).filter(|(_, list)| !list.is_empty()).collect();
+                if !lists.is_empty() {
+                    under[kind].insert(name.clone(), lists);
+                }
+            }
+            for (name, keyed) in new_keyed {
+                let lists = under[kind].entry(name).or_default();
+                for (key, list) in keyed {
+                    let mut merged = lists.remove(&key).map(Vec::from).unwrap_or_default();
+                    merged.extend(list.iter().map(|&i| i + offset));
+                    lists.insert(key, merged.into_boxed_slice());
+                }
+            }
+        }
+        RuleIndex {
+            rules,
+            by_id: Lists::rebased(&old.by_id, offset, &new.by_id, offset),
+            by_class: Lists::rebased(&old.by_class, offset, &new.by_class, offset),
+            by_tag: Lists::rebased(&old.by_tag, offset, &new.by_tag, offset),
+            anywhere: anywhere.into(),
+            under,
+            last_ancestors: RefCell::new(None),
+        }
+    }
+
     /// The keys of `element`'s ancestors (its parent up to the document: types, ids and classes, as the ancestor
     /// filter has them), sorted, each once; the last parent's kept for its next child.
     fn ancestor_keys_of(&self, dom: &Dom, element: ElementId) -> Rc<[u64]> {
         let Some(parent) = dom[element].parent else { return Rc::from([]) };
-        if let Some((known, keys)) = &*self.last_ancestors.borrow()
+        let pass = selector::pass_number();
+        if let Some((read_in, known, keys)) = &*self.last_ancestors.borrow()
+            && *read_in == pass
             && *known == parent
         {
             return keys.clone();
@@ -3110,7 +3257,7 @@ impl RuleIndex {
         keys.sort_unstable();
         keys.dedup();
         let keys: Rc<[u64]> = keys.into();
-        *self.last_ancestors.borrow_mut() = Some((parent, keys.clone()));
+        *self.last_ancestors.borrow_mut() = Some((pass, parent, keys.clone()));
         keys
     }
 
@@ -3580,6 +3727,96 @@ mod tests {
         assert_eq!(index.candidates(&dom, at("m")), [1]);
         // Any state: the same rules.
         assert_eq!(index.may_match(&entries, &dom, at("s")), [0, 2 + 2 * 7, 2 + 2 * 300]);
+    }
+
+    /// A cascade made again for style sheets that changed after its first rules (VS Code's `<style>` elements: one added
+    /// before the last sheets, one at the end, the same sheets parsed again, the last taken out) takes the indexes the
+    /// cascade before built for the rules alike, and finds what indexes built from nothing find: each element's
+    /// declarations and the rules it may match in any state, its state and conditional rules, what a class's change
+    /// reaches. (Its candidates may be more: a rule added is in its bucket's list, where a new index may find it by an
+    /// ancestor.)
+    #[test]
+    fn a_cascade_made_again_takes_the_indexes_of_the_rules_alike() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let mut first = String::from("span { color: red }\n.x .label { color: blue }\n@media (min-width: 100px) { .label { color: teal } }\n");
+        for i in 0..400 {
+            first += &format!(".row .u{i}:hover > span {{ color: green }}\n.list .u{i} .label {{ color: gray }}\n");
+        }
+        let last = ".x:hover .label { color: navy }\n#s { color: black }\n";
+        let more = ".row .u7:hover > span { color: olive }\n.u300 .label:focus { color: lime }\n@media (max-width: 2000px) { span.extra { color: pink } }\n";
+        let made = |sheets: &[&str]| {
+            let mut c = Cascade::new(media, None);
+            for (i, css) in sheets.iter().enumerate() {
+                c.add(css, Origin::Author, &format!("{i}.css"), None, None);
+            }
+            c
+        };
+        let dom = parse(
+            "<div class='list row'><div class='u7 u300'><span id=s class=extra>t</span><i id=l class=label>u</i></div><b class=x><i id=m class=label>v</i></b></div>",
+            false,
+        );
+        let elements: Vec<ElementId> = ["s", "l", "m"].iter().map(|id| dom.find_by_id(DOCUMENT, id).unwrap()).collect();
+        let names = |set: &HashSet<selector::Name>| {
+            let mut v: Vec<String> = set.iter().map(|n| n.to_string()).collect();
+            v.sort();
+            v
+        };
+        let found = |c: &mut Cascade| {
+            let mut out = Vec::new();
+            for &e in &elements {
+                let mut pseudo = Vec::new();
+                let declarations = c.cascade(&dom, e, None, &mut pseudo);
+                let index = c.index.clone().unwrap();
+                out.push(format!("{declarations:?} {pseudo:?} {:?}", index.may_match(&c.entries, &dom, e)));
+                out.push(format!("{:?} {:?}", c.state_rules_for(&dom, e), c.conditions_for(&dom, e)));
+            }
+            for class in ["u7", "x", "label", "extra"] {
+                let reach = c.invalidation(&[(2, class.to_string())]);
+                out.push(format!("{} {} {:?} {:?} {:?}", reach.all, reach.siblings, names(&reach.tags), names(&reach.ids), names(&reach.classes)));
+            }
+            out
+        };
+        for sheets in [vec![first.as_str(), more, last], vec![first.as_str(), last, more], vec![first.as_str(), last], vec![first.as_str()]] {
+            let mut before = made(&[first.as_str(), last]);
+            let _ = found(&mut before);
+            let mut kept = made(&sheets);
+            kept.take_indexes_from(&before);
+            assert!(
+                kept.index.is_some() && kept.stateful.is_some() && kept.conditional.is_some() && kept.invalidation_index.is_some(),
+                "{} sheets: the indexes taken",
+                sheets.len()
+            );
+            assert_eq!(found(&mut kept), found(&mut made(&sheets)), "{} sheets", sheets.len());
+        }
+        // Mostly new rules: built from nothing, when first needed.
+        let mut few = made(&[last]);
+        let _ = found(&mut few);
+        let mut many = made(&[last, first.as_str()]);
+        many.take_indexes_from(&few);
+        assert!(many.index.is_none());
+    }
+
+    /// An index's ancestor keys are read again in each pass: a parent whose class a script changed between two is found
+    /// by the rules of a crowded bucket naming its new class.
+    #[test]
+    fn an_index_reads_the_ancestors_again_in_each_pass() {
+        let mut css = String::new();
+        for i in 0..40 {
+            css += &format!(".open{i} .item {{ color: green }}\n");
+        }
+        let mut c = Cascade::new(Media { width: 800.0, height: 600.0, dark: false, scripting: true }, None);
+        c.add(&css, Origin::Author, "a.css", None, None);
+        let index = RuleIndex::new(&c.entries, (0..c.entries.len()).collect());
+        let window = selector::PageWindow::default();
+        let mut dom = parse("<div id=p class=open1><i id=a class=item>a</i><i id=b class=item>b</i></div>", false);
+        let (p, a, b) = (dom.find_by_id(DOCUMENT, "p").unwrap(), dom.find_by_id(DOCUMENT, "a").unwrap(), dom.find_by_id(DOCUMENT, "b").unwrap());
+        {
+            let _pass = selector::start_match_pass(&window, "test");
+            assert_eq!(index.candidates(&dom, a), [1]);
+        }
+        dom[p].set_attr("class", "open2".to_string());
+        let _pass = selector::start_match_pass(&window, "test");
+        assert_eq!(index.candidates(&dom, b), [2]);
     }
 
     /// A rule keeps its selectors' text, its style sheet's name shared: VS Code's workbench sheet, a long address, was

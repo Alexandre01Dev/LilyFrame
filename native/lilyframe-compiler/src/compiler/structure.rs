@@ -195,6 +195,8 @@ impl Compilation {
                 let mut cascade = Cascade::new(media, self.options.load_stylesheet.clone());
                 cascade.add_all(inputs, seed.as_deref());
                 self.seed_then = seed.as_ref().map(|s| s.borrow().snapshot());
+                // (The rule indexes of the rules alike from the start: those the page had.)
+                cascade.take_indexes_from(&self.cascade);
                 cascade
             }
         };

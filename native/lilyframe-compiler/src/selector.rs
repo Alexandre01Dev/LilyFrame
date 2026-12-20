@@ -739,6 +739,8 @@ thread_local! {
     /// Whether the compound being matched is its rule's subject (through the lists it is in).
     static IN_SUBJECT: Cell<bool> = const { Cell::new(true) };
     static PASS: Cell<PassState> = const { Cell::new(NO_PASS) };
+    /// How many passes started on this thread (`pass_number`).
+    static PASSES: Cell<u64> = const { Cell::new(0) };
     /// The pass's `Places`, by parent: the DOM does not change during a pass.
     static PLACES: RefCell<std::collections::HashMap<ElementId, std::rc::Rc<Places>>> = RefCell::new(std::collections::HashMap::new());
     /// The pass's ancestor filters, by parent: the filter of its children (`ancestors_of`).
@@ -757,6 +759,12 @@ pub struct MatchPass {
     outer_asked: std::collections::HashMap<ElementId, u8>,
     kind: &'static str,
     started: std::time::Instant,
+}
+
+/// The pass the thread is in, or was last in: a number each pass's start changes. What is read of the DOM may be kept
+/// for as long as it stays the same, the DOM changing between passes, not during one.
+pub fn pass_number() -> u64 {
+    PASSES.with(Cell::get)
 }
 
 /// A compilation's or a restyling pass's matching budget: `MAX_MATCH_STEPS`, or what is left of
@@ -783,6 +791,7 @@ pub fn start_match_pass(window: &PageWindow, kind: &'static str) -> MatchPass {
         (MAX_MATCH_STEPS.min(left), w.refused.is_some())
     };
     let pass = PassState { active: true, steps: 0, limit: if refused { 0 } else { limit }, exhausted: refused };
+    PASSES.with(|n| n.set(n.get() + 1));
     let outer = PASS.with(|p| p.replace(pass));
     IN_SUBJECT.with(|s| s.set(true));
     MatchPass {
