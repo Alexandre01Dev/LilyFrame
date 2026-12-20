@@ -104,6 +104,10 @@ pub trait JsWorld {
     fn runs_host_scripts(&self) -> bool {
         true
     }
+    /// True only if every geometry read goes through the host's layout operation.
+    fn can_defer_resize_layout(&self) -> bool {
+        false
+    }
     /// `lfjs_pending`: whether the world has news for a script of its own (a message of a worker's or of another
     /// world's through a port it shares with it, a worker's request): an iframe's world asks for a turn
     /// (`frames_wake_at`). A world that cannot say has none.
@@ -523,6 +527,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("[{},{},{},{}]", b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height))
         }
         "layout" => {
+            // A native resize handler can read a client size before making any
+            // changes, in which case there are no records to force a reflow.
+            view.ensure_viewport_layout();
             // The CSSOM View's boxes (ABI 26): [x, y, width, height, flags (1 scrolls, 2 fixed, 4 inline), margin, border,
             // padding (left, top, right, bottom each), client width and height, scroll width and height, scroll x and y,
             // the offset parent's id (-1 for none), offset x and y, then (ABI 46) the drawn box's x, y, width and height,
@@ -1976,8 +1983,11 @@ impl Scripts {
     pub fn viewport(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
         let ratio = view.device_pixel_ratio();
         self.viewport = (width, height, ratio);
-        // (Laid out for it first: what the resize event asks of the layout is the new size's.)
-        view.resize_viewport(width, height);
+        if world.can_defer_resize_layout() {
+            view.prepare_viewport(width, height);
+        } else {
+            view.resize_viewport(width, height);
+        }
         self.call(world, view, "__lily_viewport", &format!("[{width},{height},{ratio}]"));
         // An app's title bar area follows the window's width (geometrychange).
         if let Some(window) = window_state(view, width as f32) {

@@ -33,6 +33,8 @@ pub struct EngineHost<'a> {
     /// Grayscale glyphs (a filtered layer's text), by face, character and quarter-pixel offset.
     pub gray_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
     pub corrected: HashMap<i32, bool>,
+    // Per-channel LCD coverage cannot be represented by one surface alpha.
+    grayscale_surface: bool,
     pub textures: HashMap<String, u32>,
     pub images: ImageStore,
     pub texture_bytes: usize,
@@ -106,6 +108,7 @@ impl<'a> EngineHost<'a> {
             offset_glyphs: HashMap::new(),
             gray_glyphs: HashMap::new(),
             corrected: HashMap::new(),
+            grayscale_surface: crate::win_polish::glass_requested(),
             textures: HashMap::new(),
             images,
             texture_bytes: 0,
@@ -559,7 +562,7 @@ impl Host for EngineHost<'_> {
         // In grayscale inside a filtered layer, as Edge draws it (the C# host's CachedFont.PlaceGlyph(c, pen, grayscale));
         // a face not drawn corrected is grayscale already, and an engine without glyph variants gives the glyph itself.
         let font = self.font(font_file, size);
-        if !grayscale || font < 0 || !self.is_corrected(font) || self.e.optional.font_get_glyph_info_variant.is_none() {
+        if !(grayscale || self.grayscale_surface) || font < 0 || !self.is_corrected(font) || self.e.optional.font_get_glyph_info_variant.is_none() {
             return self.place_glyph_of(font, codepoint, pen_x);
         }
         let quarter_pens = self.scale == 1.0;

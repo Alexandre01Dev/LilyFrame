@@ -110,6 +110,8 @@ test("Windows vault, Modes editor and a running web app use a single preview pro
     try {
         await page.goto(cfg.LILY_RUN_ORIGINS + "/src/studio.html?lang=fr#/serveur");
         await page.locator("#onglet-modes").click();
+        // The tab can open before the launcher has answered its initial status request.
+        await page.locator("#runner-project").waitFor();
         const limit = page.locator("#mode-limit");
         if (await page.locator("#mode-reload").count()) await page.locator("#mode-reload").click();
         await limit.waitFor();

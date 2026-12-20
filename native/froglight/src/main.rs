@@ -1736,7 +1736,7 @@ fn froglight_main() {
     };
     // Frames handed to another process (`--frames-out`): the page's canvas transparent where it paints none, as a CEF
     // windowless browser's, which the app composites (OBS's browser source over its scene).
-    if args.frames_out.is_some() {
+    if args.frames_out.is_some() || win_polish::glass_requested() {
         lilyframe_host::live::set_window_canvas(0);
     }
     if let Some(plan) = args.batch.clone() {
@@ -3068,6 +3068,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         plans_at_start: (0, 0, 0.0),
     });
     // `--viewport`: the size the page is laid out at, in place of the window's.
+    let transparent = args.frames_out.is_some() || win_polish::glass_requested();
     let mut viewport: Option<(f32, f32)> = None;
     let mut tabs = args.tabs;
     let mut trimmed_at: Option<u64> = None;
@@ -3231,7 +3232,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 let t_begin = Instant::now();
                 // Magnified by a pinch: the list drawn that much larger (View::frame made it for that).
-                renderer.draw(e, &list, fw, fh, scale * view.pinch_scale().0, 0xFFFFFFFF);
+                renderer.draw(e, &list, fw, fh, scale * view.pinch_scale().0, if transparent { 0 } else { 0xFFFFFFFF });
                 let t_draw = Instant::now();
                 let live = LIVE_FRAMES.with(|n| {
                     n.set(n.get() + 1);
@@ -4724,7 +4725,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // (Frames handed to another process, `--frames-out`: on a transparent background, as a CEF windowless browser
         // paints a page without one, which the app composites: OBS's browser source over its scene.)
         #[cfg(not(target_os = "macos"))]
-        let (out_fbo, clear): (Option<u32>, u32) = (None, if args.frames_out.is_some() { 0 } else { 0xFFFF_FFFF });
+        let (out_fbo, clear): (Option<u32>, u32) = (None, if transparent { 0 } else { 0xFFFF_FFFF });
         unsafe {
             match out_fbo.or(target) {
                 Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),

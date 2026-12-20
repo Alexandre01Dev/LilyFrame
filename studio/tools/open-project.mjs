@@ -6,6 +6,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openSources, compile, fail, applyArtwork } from "./project-source.mjs";
 import { projectSpec } from "./project-spec.mjs";
+import { backendSources } from "./project-backend.mjs";
 
 const assets = fileURLToPath(new URL("../src/", import.meta.url));
 const mime = {".js":"text/javascript",".css":"text/css",".woff2":"font/woff2",".svg":"image/svg+xml",
@@ -41,8 +42,16 @@ const listen = handler => new Promise((ok,no) => {
     server.listen(0,"127.0.0.1",()=>ok({server,origin:"http://127.0.0.1:"+server.address().port}));
 });
 
-export async function launch({folder,studio,site,ribbit,frog,kassina}) {
+export async function launch({folder,studio,site,ribbit,frog,kassina,backend}) {
     const sources = openSources(folder);
+    let serverFiles;
+    if (backend) {
+        try {
+            serverFiles = backendSources(folder,backend);
+        } catch {
+            console.warn("Backend sources unavailable. Check design/backend.json and the project checkout. Opening the editor without the Server tab.");
+        }
+    }
     const specification = kassina && projectSpec(kassina);
     const token = randomBytes(32).toString("base64url");
     const entry = "/"+sources.project.entry;
@@ -55,6 +64,8 @@ export async function launch({folder,studio,site,ribbit,frog,kassina}) {
         const loader = original.match(/<!--lily-loading-->[\s\S]*?<!--\/lily-loading-->/)?.[0] || "";
         let body = document;
         if (loader && !document.includes("<!--lily-loading-->")) body = body.replace("<body>",()=>"<body>"+loader);
+        const client = original.match(/<!--lily-client-->[\s\S]*?<!--\/lily-client-->/)?.[0];
+        if (client && !document.includes("<!--lily-client-->")) body = body.replace("</body>",()=>client+"</body>");
         const scene = sources.design().fields.find(f=>f.property==="loading");
         return applyArtwork(body,scene);
     }
@@ -90,6 +101,7 @@ export async function launch({folder,studio,site,ribbit,frog,kassina}) {
                 fail(403,"Open the project from the launcher");
             }
             if (req.method === "GET") {
+                if (path==="/__project/backend" && serverFiles) return serverFiles(url.searchParams.get("id"));
                 if (path==="/__project/delivery") return exports.details();
                 if (path==="/__project/spec" && specification) return specification.start();
                 if (path==="/__project/files") return {name:sources.project.name,files:sources.files(),preview:preview.origin+entry};
@@ -116,12 +128,13 @@ export async function launch({folder,studio,site,ribbit,frog,kassina}) {
             }
             return null;
         }
-        if (path==="/src/studio.html") return page.replace("<html>",specification ?
-            '<html data-lily-project="true" data-project-spec>' : '<html data-lily-project="true">')
+        if (path==="/src/studio.html") return page.replace("<html>",'<html data-lily-project="true"'+
+            (specification ? " data-project-spec" : "")+(serverFiles ? " data-project-backend" : "")+">")
+            .replace("</head>",serverFiles ? '<link rel="stylesheet" href="project-backend.css"><script defer src="project-backend.js"></script></head>' : "</head>")
             .replace("</head>",'<link rel="stylesheet" href="project-design.css"><link rel="stylesheet" href="ribbit.css"></head>')
             .replace("<body>",'<body><script src="project-client.js"></script><script src="project-design.js"></script><script src="ribbit.js"></script>');
         if (path.startsWith("/__ribbit/")) return asset(ribbit,path.slice("/__ribbit".length));
-        if (/^\/src\/(project-design|project-client|ribbit)\.(js|css)$/.test(path)) return asset(assets,path.slice(4));
+        if (/^\/src\/(project-backend|project-design|project-client|ribbit)\.(js|css)$/.test(path)) return asset(assets,path.slice(4));
         if (!path.startsWith("/src/") && path!=="/froglet-page.js") return null;
         return asset(studio,path);
     });
@@ -129,11 +142,11 @@ export async function launch({folder,studio,site,ribbit,frog,kassina}) {
         close(){specification?.stop(); editor.server.close(); preview.server.close();}};
 }
 if (resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-    const [folder,studio,site,ribbit,frog] = process.argv.slice(2);
+    const [folder,studio,site,ribbit,frog,backend] = process.argv.slice(2);
     if (!frog) fail(400,"Usage: node open-project.mjs PROJECT STUDIO_SITE PROJECT_SITE RIBBIT_SITE FROG");
     const {LILY_PROJECT_SPEC_ROOT:root,LILY_PROJECT_KASSINA:core,LILY_PROJECT_KASSINA_SITE:kSite}=process.env;
     const kassina = root && core && kSite ? {root,core,site:kSite} : null;
-    const session = await launch({folder,studio,site,ribbit,frog,kassina});
+    const session = await launch({folder,studio,site,ribbit,frog,kassina,backend});
     process.once("SIGINT",session.close);
     process.once("SIGTERM",session.close);
     console.log(session.url);

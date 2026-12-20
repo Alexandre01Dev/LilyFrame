@@ -2367,7 +2367,24 @@ impl JsWorld for FrogletWorld {
         if self.records.len() > 1000 && std::env::var_os("LF_TRACE_LIVE").is_some() {
             eprintln!("trace: live: {} records, the inserted subtrees made in {:.2} ms", self.records.len(), writing.as_secs_f64() * 1000.0);
         }
+        // Consecutive style writes on one element each carry the entire
+        // declaration. Keep the last snapshot after reconciliation so indices
+        // and mutation accounting remain valid. A layout read drains the batch.
+        self.records.dedup_by(|later, earlier| {
+            if let (Record::Attr { i, n, v }, Record::Attr { i: j, n: m, v: prev }) = (later, earlier)
+                && i == j && n == "style" && m == "style"
+            {
+                *prev = v.take();
+                return true;
+            }
+            false
+        });
+        self.records_counted.set((0, 0));
         Some(std::mem::take(&mut self.records))
+    }
+
+    fn can_defer_resize_layout(&self) -> bool {
+        true
     }
 
     /// No bytecode: the logic is the library.

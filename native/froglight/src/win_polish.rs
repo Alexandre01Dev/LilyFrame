@@ -366,12 +366,24 @@ mod imp {
     }
 
     pub fn find_new_thread_window(before: &[usize]) -> Hwnd {
-        for h in thread_windows() {
-            if !before.contains(&h) {
-                return h as Hwnd;
-            }
+        // Graphics drivers can create additional top-level windows on the
+        // rendering thread. The engine marks only its composition target.
+        let mut first: Hwnd = std::ptr::null_mut();
+        for h in thread_windows().into_iter().filter(|h| !before.contains(h)) {
+            let hwnd = h as Hwnd;
+            if glass_surface(hwnd) { return hwnd; }
+            if first.is_null() { first = hwnd; }
         }
-        std::ptr::null_mut()
+        first
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetPropW(hwnd: Hwnd, name: *const u16) -> *mut c_void;
+    }
+
+    fn glass_surface(hwnd: Hwnd) -> bool {
+        !hwnd.is_null() && !unsafe { GetPropW(hwnd, "FrogGlass\0".encode_utf16().collect::<Vec<_>>().as_ptr()) }.is_null()
     }
 
     pub fn install_hook(hwnd: Hwnd) {
@@ -485,7 +497,7 @@ mod imp {
                     st.shadow_extended = true;
                     need
                 });
-                if need_shadow {
+                if need_shadow && !glass_surface(hwnd) {
                     let margins = Margins {
                         cx_left_width: 1,
                         cx_right_width: 1,
@@ -732,4 +744,9 @@ mod tests {
         assert_eq!(cursor_resource_id(CursorShape::Keyword(32)), Some(32643)); // nesw-resize
         assert_eq!(cursor_resource_id(CursorShape::Keyword(33)), Some(32642)); // nwse-resize
     }
+}
+
+/// Match the engine's opt-in composition swap chain.
+pub fn glass_requested() -> bool {
+    cfg!(windows) && std::env::var("FROG_D3D11_GLASS").as_deref() == Ok("1")
 }

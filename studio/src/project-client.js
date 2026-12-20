@@ -7,7 +7,7 @@
     const token = sessionStorage.getItem("lily-project");
     let info, pending;
     async function request(path, options = {}) {
-        if (!/^\/__project\/(design|source|files|spec|delivery)(\?|$)/.test(path)) throw Error("Unknown project operation");
+        if (!/^\/__project\/(design|source|files|spec|delivery|backend)(\?|$)/.test(path)) throw Error("Unknown project operation");
         const response = await fetch(path,{...options,redirect:"error",headers:{
             "Authorization":"Bearer "+token,"Content-Type":"application/json"
         }});
@@ -26,7 +26,17 @@
     }
     function syncDelivery() {
         const preview=document.querySelector("#project-preview");
-        if (!preview || document.querySelector("#project-delivery")) return;
+        if (!preview) return;
+        const existing=document.querySelector("#project-delivery");
+        if (existing) {
+            const title=label("Modules et export web","Modules and web export");
+            if (existing.title!==title) {
+                existing.title=title;
+                existing.setAttribute("aria-label",title);
+                existing.querySelector("span").textContent=label("Exporter","Export");
+            }
+            return;
+        }
         const button=element("button");
         button.type="button";
         button.id="project-delivery";
@@ -164,7 +174,7 @@
     }
     window.addEventListener("resize",place);
     document.addEventListener("animationend",place);
-    new MutationObserver(sync).observe(document.body,{subtree:true,childList:true});
+    new MutationObserver(sync).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["lang"]});
     window.lilyProject={request,code(file,line) {
         pending={file,line,column:1};
         document.querySelector("#rail-code")?.click();

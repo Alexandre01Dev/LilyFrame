@@ -779,6 +779,10 @@ impl Document {
         Ok(())
     }
 
+    pub(crate) fn has_viewport(&self, width: f64, height: f64) -> bool {
+        self.built && self.width == width && self.height == height
+    }
+
     fn build(&mut self, page: &Page, width: f64, height: f64) -> Result<(), CoreError> {
         let mut groups: HashMap<(String, u64), Vec<usize>> = HashMap::new();
         for n in 0..page.nodes.len() {
