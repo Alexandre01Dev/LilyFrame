@@ -620,6 +620,105 @@ fn a_style_sheet_restyles_what_its_rules_are_about() {
     });
 }
 
+/// The classes the canvas's tests give the html element and the body: two colours, a dark colour scheme, a colour with
+/// an image, an overflow.
+const CANVAS_CSS: &str = "<style>.dark { background: #1e1e1e } .light { background: #fafafa } .night { color-scheme: dark } .pic { background: #123 linear-gradient(#f00, #00f) } .scroll { overflow: scroll }</style>";
+
+/// A page whose html element (`#h`) and body (`#b`) have these classes, in a window as a host shows it.
+fn canvas_page(html_class: &str, body_class: &str) -> CompiledPage {
+    let text = format!("<!doctype html><html id=h class='{html_class}'><head>{CSS}{CANVAS_CSS}</head><body id=b class='{body_class}'><p>x</p></body></html>");
+    windowed(html::parse_with(&text, false, true))
+}
+
+/// A DOM compiled, its root put in a window's viewport (`site::viewport_root_in`: white under a page that paints no
+/// canvas).
+fn windowed(dom: Dom) -> CompiledPage {
+    let mut page = compile_dom(dom, options());
+    lilyframe_compiler::site::viewport_root_in(&mut page, 0xFFFF_FFFF, false).expect("compiled");
+    page
+}
+
+/// The canvas a page took (`CompiledViewport::canvas_rgba`), and the colour its viewport's node paints.
+fn canvas_of(page: &CompiledPage) -> (u32, u32) {
+    let top = page.tree[page.root.unwrap()].parent.expect("the viewport's node");
+    (page.viewport.as_ref().unwrap().canvas_rgba, page.tree[top].style.rgba)
+}
+
+/// A script changing the html element's or the body's background colour (VS Code's `initialShellColors`: a `<style>`
+/// giving the body one, made at its start and taken out once the workbench shows): the canvas taken again in place
+/// (which element paints it, its colour, the viewport's node), as the same DOM compiled again takes it. What it cannot
+/// take so compiles the page again: an image on either, an overflow, another body.
+#[test]
+fn a_colour_of_the_html_element_or_the_body_recolours_the_canvas_in_place() {
+    let cases = [
+        // The body's: none to a colour, another, none again.
+        ("", "", "b", Some("dark")),
+        ("", "dark", "b", Some("light")),
+        ("", "dark", "b", None),
+        // The root's.
+        ("", "", "h", Some("dark")),
+        ("dark", "", "h", Some("light")),
+        ("dark", "", "h", None),
+        // The root taking the canvas from the body, which paints its own box again (not built again), and giving it back.
+        ("", "light", "h", Some("dark")),
+        ("dark", "light", "h", None),
+        // The body's own box while the root paints the canvas.
+        ("dark", "", "b", Some("light")),
+        ("dark", "light", "b", None),
+        // The canvas left to the host under a dark scheme: Canvas's dark colour.
+        ("night", "dark", "b", None),
+    ];
+    for (html_class, body_class, element, class) in cases {
+        let what = format!("html {html_class:?}, body {body_class:?}: #{element} {class:?}");
+        let mut page = canvas_page(html_class, body_class);
+        let before = canvas_of(&page);
+        let changes = noted(&mut page.dom, element, "class", class);
+        let r = page.restructure(&changes).unwrap_or_else(|why| panic!("compiled again ({why}): {what}"));
+        let fresh = windowed(page.dom.clone());
+        let top = page.tree[page.root.unwrap()].parent.unwrap();
+        assert_eq!(
+            (records(&page), canvas_of(&page), r.patched.contains(&top)),
+            (records(&fresh), canvas_of(&fresh), before.1 != canvas_of(&fresh).1),
+            "{what}"
+        );
+    }
+    // VS Code's own: the sheet added, then taken out.
+    let mut page = canvas_page("", "");
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let style = element(&mut page.dom, "style", &[("class", "initialShellColors")], None);
+    page.dom[style].text = Some("body { background-color: #1f1f1f; color: #ccc; margin: 0 }".into());
+    for (step, canvas) in [("added", (0x1F1F_1FFF, 0x1F1F_1FFF)), ("taken out", (0, 0xFFFF_FFFF))] {
+        if step == "added" {
+            page.dom.add(head, style);
+        } else {
+            page.dom.detach(style);
+        }
+        page.restructure(&DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() })
+            .unwrap_or_else(|why| panic!("{step}: compiled again ({why})"));
+        let fresh = windowed(page.dom.clone());
+        assert_eq!((records(&page), canvas_of(&page), canvas_of(&page)), (records(&fresh), canvas_of(&fresh), canvas), "{step}");
+    }
+    // An image on either, before or after; an overflow.
+    for (body_class, element, class) in [("dark", "b", "pic"), ("dark", "h", "pic"), ("pic", "b", "dark"), ("dark", "b", "scroll"), ("dark", "h", "scroll")] {
+        let mut page = canvas_page("", body_class);
+        let changes = noted(&mut page.dom, element, "class", Some(class));
+        assert!(page.restructure(&changes).is_err(), "body {body_class:?}: #{element} .{class}");
+    }
+    // Another body: the one the viewport was made from replaced, and one put before it.
+    for before in [false, true] {
+        let mut page = canvas_page("", "dark");
+        let (html, body) = (id(&page.dom, "h"), id(&page.dom, "b"));
+        let other = element(&mut page.dom, "body", &[("class", "light")], Some("y"));
+        if before {
+            page.dom.insert_before(html, other, Some(body));
+        } else {
+            page.dom.detach(body);
+            page.dom.add(html, other);
+        }
+        assert!(page.restructure(&parents(&[html])).is_err(), "another body (before the first: {before})");
+    }
+}
+
 #[test]
 fn keyframes_added_alone_restyle_the_elements_animated_with_them() {
     // @keyframes alone in a new sheet (VS Code's menus add theirs so): the elements whose animation names them, through
