@@ -236,6 +236,12 @@ struct SheetState {
     keyframes: Option<Rc<Gathered<(String, Vec<(String, Vec<Declaration>)>)>>>,
     /// How many of the cascade's @font-face faces it had (they are only added to).
     font_faces: usize,
+    /// The @property registrations, @starting-style rules and @counter-style rules so far, shared with the state before
+    /// when the stylesheet added none (else a cascade made again from the seed lost them: its @property registrations
+    /// seemed changed, and every element of the page was restyled).
+    registered: Rc<HashMap<String, Rc<crate::registered::Registered>>>,
+    starting: Rc<Vec<(Complex, Rc<Vec<Declaration>>, i32)>>,
+    counter_styles: Rc<Vec<(String, Vec<Declaration>)>>,
     /// How many layers, warnings and unsupported features the states up to this one hold (`SEED_HELD_AT_MOST`).
     held: usize,
 }
@@ -1144,6 +1150,10 @@ impl Cascade {
             self.warnings = Gathered::all(&at.warnings);
             // The faces of the stylesheets it shares, as when they were added (else the fonts would seem to change).
             self.font_faces = seed.font_faces[..at.font_faces].to_vec();
+            // Their @property, @starting-style and @counter-style rules too.
+            self.registered = (*at.registered).clone();
+            self.starting = (*at.starting).clone();
+            self.counter_styles = (*at.counter_styles).clone();
             if common == inputs.len() && common == seed.inputs.len() {
                 (self.index, self.stateful, self.conditional) = (seed.index.clone(), seed.stateful.clone(), seed.conditional.clone());
             }
@@ -1170,6 +1180,20 @@ impl Cascade {
             unsupported = Gathered::after(&unsupported, new_unsupported);
             layers = Gathered::after(&layers, new_layers);
             keyframes = Gathered::after(&keyframes, self.keyframes_journal[keyframes_before..].to_vec());
+            let before = states.last();
+            let registered = match before {
+                Some(b) if *b.registered == self.registered => b.registered.clone(),
+                _ => Rc::new(self.registered.clone()),
+            };
+            // (@starting-style rules are only added to.)
+            let starting = match before {
+                Some(b) if b.starting.len() == self.starting.len() => b.starting.clone(),
+                _ => Rc::new(self.starting.clone()),
+            };
+            let counter_styles = match before {
+                Some(b) if *b.counter_styles == self.counter_styles => b.counter_styles.clone(),
+                _ => Rc::new(self.counter_styles.clone()),
+            };
             states.push(Rc::new(SheetState {
                 entries: self.entries.len(),
                 layers: layers.clone(),
@@ -1179,6 +1203,9 @@ impl Cascade {
                 warnings: warned.clone(),
                 keyframes: keyframes.clone(),
                 font_faces: self.font_faces.len(),
+                registered,
+                starting,
+                counter_styles,
                 held,
             }));
         }
@@ -3504,6 +3531,42 @@ mod tests {
         let mut same = Cascade::new(media, None);
         same.add_all(added, Some(&seed));
         assert_eq!(same.keyframes, whole.keyframes);
+    }
+
+    /// A cascade made again from its seed (a stylesheet a script added) has the @property registrations, the
+    /// @starting-style rules and the @counter-style rules of the stylesheets it shares: without them its registrations
+    /// seemed changed, and every element of the page was restyled (VS Code's workbench, twice a start).
+    #[test]
+    fn a_cascade_made_again_from_its_seed_keeps_the_property_starting_and_counter_style_rules() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None };
+        let inputs = vec![
+            sheet("a.css", "@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg } .a { color: red }"),
+            sheet(
+                "b.css",
+                "@starting-style { .b { opacity: 0 } } @counter-style thumbs { system: cyclic; symbols: '+'; suffix: ' ' } \
+                 @property --size { syntax: '<length>'; inherits: true; initial-value: 4px }",
+            ),
+        ];
+        let seed = RefCell::new(CascadeSeed::default());
+        let mut first = Cascade::new(media, None);
+        first.add_all(inputs.clone(), Some(&seed));
+        assert_eq!((first.registered.len(), first.starting.len(), first.counter_styles.len()), (2, 1, 1));
+        let mut added = inputs.clone();
+        added.push(sheet("c.css", ".nothing { color: red }"));
+        let mut again = Cascade::new(media, None);
+        again.add_all(added.clone(), Some(&seed));
+        let mut whole = Cascade::new(media, None);
+        whole.add_all(added.clone(), None);
+        assert_eq!(
+            (&again.registered, &again.starting, &again.counter_styles),
+            (&whole.registered, &whole.starting, &whole.counter_styles)
+        );
+        assert!(!again.changed_since(&first).all, "not every element restyled");
+        // The same stylesheets once more: all of them shared.
+        let mut same = Cascade::new(media, None);
+        same.add_all(added, Some(&seed));
+        assert_eq!((&same.registered, &same.starting, &same.counter_styles), (&whole.registered, &whole.starting, &whole.counter_styles));
     }
 
     #[test]
