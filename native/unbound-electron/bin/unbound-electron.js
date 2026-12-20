@@ -78,8 +78,10 @@ if (!restarted && process.platform !== 'win32' && typeof process.execve === 'fun
 // A JS bridge older than this unbound-electron is said now, rather than as an error deep in the app's first window.
 // Lacking a feature the windows need refuses it; lacking commits of this checkout (its build stamp) is a warning.
 if (process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
-  const { bridgeProblem, bridgeStampCheck } = require('../lib/bridge-check.cjs');
+  const { bridgeProblem, bridgeStampCheck, rememberIn, rememberedFile } = require('../lib/bridge-check.cjs');
   const bridge = require('../lib/froglight.cjs').bridgePath();
+  // (What the last launches found is taken from the user's cache folder: neither the bridge read again nor git asked.)
+  const keep = rememberIn(rememberedFile());
   const problem = bridgeProblem(bridge);
   if (problem) {
     process.stderr.write(`unbound-electron: ${problem}\n`);
@@ -89,6 +91,7 @@ if (process.env.UNBOUND_ELECTRON_BRIDGE_CHECK !== '0') {
   if (age && (age.level === 'warn' || process.env.UNBOUND_ELECTRON_QUIET !== '1')) {
     process.stderr.write(`unbound-electron: ${age.level === 'warn' ? 'warning' : 'note'}: ${age.text}\n`);
   }
+  keep();
 }
 
 // (Packaged: the app is not an argument. An app that takes its first argument for a file to open, as a built VS Code

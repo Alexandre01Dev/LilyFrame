@@ -221,8 +221,11 @@ function fakeCheckout(dir) {
   const repo = path.join(dir, 'checkout');
   fs.mkdirSync(path.join(repo, 'native', 'lilyframe-jsbridge', 'src'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'other'));
-  // (Nothing of the user's git configuration: no hooks, no signing, an identity of the tests'.)
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+  // (Nothing of the user's git configuration: no hooks, no signing, an identity of the tests'. An empty file of the
+  // tests' own, not the null device, which Git for Windows cannot open as a configuration.)
+  const empty = path.join(dir, 'empty.gitconfig');
+  fs.writeFileSync(empty, '');
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: '1' };
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[name];
   const g = (...args) => {
     const r = spawnSync('git', ['-C', repo, '-c', 'user.name=bridge-check test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env });
@@ -326,7 +329,7 @@ test('what is not known is a note: no stamp, an unknown one, a commit the checko
     const bridge = (name, stamp) => stampedBridge(path.join(dir, `${name}.dylib`), stamp);
     const note = (r, why) => {
       assert.equal(r?.level, 'note', JSON.stringify(r));
-      assert.match(r.text, new RegExp(`^whether the JS bridge ${escape(dir)}/\\S+ lacks commits of this checkout is not known: ${why}`));
+      assert.match(r.text, new RegExp(`^whether the JS bridge ${escape(dir + path.sep)}\\S+ lacks commits of this checkout is not known: ${why}`));
     };
     note(bridgeStampCheck(bridge('none', null), { repo }), 'it carries no build stamp \\(it was built before bridges had one\\)$');
     note(bridgeStampCheck(bridge('unknown', 'unknown'), { repo }), 'its build stamp is unknown \\(it was built without git\\)$');
@@ -362,6 +365,49 @@ test('the git call is made once per checkout and commit', { skip: (!hasGit || pr
     assert.match(first.text, /lacks 2 commits/);
     assert.equal(again.text, first.text.replace('a.dylib', 'b.dylib'));
     assert.equal(fs.readFileSync(calls, 'utf8'), 'call\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('what a launch found is kept for the next: the same bridge is not read again, nor git asked again until HEAD moves', { skip: !hasGit && 'no git' }, () => {
+  const dir = temp();
+  try {
+    // (A checkout of this test's own: it gets a commit.)
+    const { repo, commits } = fakeCheckout(dir);
+    const bridge = stampedBridge(path.join(dir, 'kept.dylib'), commits[6].hash);
+    const when = 1.7e9;
+    fs.utimesSync(bridge, when, when);
+    const file = path.join(dir, 'cache', 'bridge-check.json');
+    // (Each launch a process of its own, as unbound-electron's are.)
+    const script = [
+      `const c = require(${JSON.stringify(path.join(ROOT, 'lib', 'bridge-check.cjs'))});`,
+      'const [file, bridge, repo, git] = process.argv.slice(1);',
+      'const keep = c.rememberIn(file);',
+      'const facts = { lacks: c.bridgeLacks(bridge).length, check: c.bridgeStampCheck(bridge, { repo, git }) };',
+      'keep();',
+      'console.log(JSON.stringify(facts));',
+    ].join('\n');
+    const launch = (git) => {
+      const r = spawnSync(process.execPath, ['-e', script, file, bridge, repo, git], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout);
+    };
+    const first = launch('git');
+    assert.equal(first.lacks, 0);
+    assert.match(first.check.text, /lacks 2 commits/);
+    // The same file, size and time with none of the lines, and no git: the next launch says what the first one found.
+    fs.writeFileSync(bridge, Buffer.alloc(fs.statSync(bridge).size, 0xcf));
+    fs.utimesSync(bridge, when, when);
+    const nowhere = path.join(dir, 'no-such-git');
+    assert.deepEqual(launch(nowhere), first);
+    // HEAD moved: git is asked again (and is not there).
+    const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'moved'], {
+      encoding: 'utf8',
+      env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(dir, 'empty.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(launch(nowhere).check.text, /git is not found/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

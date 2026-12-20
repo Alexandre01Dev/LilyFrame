@@ -8,34 +8,44 @@
 # A package unpacked by frog keeps no file modes: run this script as `sh …/cli/unbound-electron`; it makes its own Node
 # executable when it needs to. UNBOUND_ELECTRON_TRACE_NODE=1 says which Node it chose, on stderr.
 
+# (Each command this script runs is a process, tens of milliseconds each where processes are dear, as Git Bash's are
+# on Windows: the shell cuts the folders itself, and the platform is asked only when the package's own Node is looked
+# for.)
+
 # The folder of this script, through any link to it (npm links bin scripts).
 self=$0
 while [ -L "$self" ]; do
   link=$(readlink "$self")
   case $link in
     /*) self=$link ;;
-    *) self=$(dirname -- "$self")/$link ;;
+    *) case $self in */*) self=${self%/*}/$link ;; *) self=$link ;; esac ;;
   esac
 done
-here=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd) || exit 1
+case $self in */*) dir=${self%/*} ;; *) dir=. ;; esac
+here=$(CDPATH= cd -- "${dir:-/}" && pwd) || exit 1
 
-# The platform as Frog packages name it (lib/froglight.cjs's platform()).
-case $(uname -s) in
-  Darwin) os=osx ;;
-  Linux) os=linux ;;
-  MINGW* | MSYS* | CYGWIN*) os=win ;;
-  *) os=$(uname -s | tr '[:upper:]' '[:lower:]') ;;
-esac
-case $(uname -m) in
-  arm64 | aarch64) arch=arm64 ;;
-  x86_64 | amd64) arch=x64 ;;
-  i386 | i686) arch=x86 ;;
-  *) arch=$(uname -m) ;;
-esac
-rid=$os-$arch
-exe=node
-[ "$os" = win ] && exe=node.exe
-bundled=$(dirname -- "$here")/native/$rid/$exe
+# The package's own Node, native/<platform>/node, the platform as Frog packages name it (lib/froglight.cjs's
+# platform()).
+bundled=
+locate_own() {
+  [ -n "$bundled" ] && return 0
+  case $(uname -s) in
+    Darwin) os=osx ;;
+    Linux) os=linux ;;
+    MINGW* | MSYS* | CYGWIN*) os=win ;;
+    *) os=$(uname -s | tr '[:upper:]' '[:lower:]') ;;
+  esac
+  case $(uname -m) in
+    arm64 | aarch64) arch=arm64 ;;
+    x86_64 | amd64) arch=x64 ;;
+    i386 | i686) arch=x86 ;;
+    *) arch=$(uname -m) ;;
+  esac
+  rid=$os-$arch
+  exe=node
+  [ "$os" = win ] && exe=node.exe
+  bundled=${here%/*}/native/$rid/$exe
+}
 
 # Whether the Node at "$1" is 22.15 or later (23.0 to 23.4 lack module.registerHooks).
 recent() {
@@ -49,6 +59,7 @@ recent() {
 }
 
 own() {
+  locate_own
   if [ ! -f "$bundled" ]; then
     return 1
   fi

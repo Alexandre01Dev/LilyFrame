@@ -154,6 +154,12 @@ Most of the bridge's commits are not something the windows need, and refusing a 
 on a branch that touched the bridge. So the stamp only warns, and refusing stays the features' job.
 `UNBOUND_ELECTRON_BRIDGE_CHECK=0` skips both checks.
 
+What a launch found is kept for the next ones in `unbound-electron/bridge-check.json`, in the user's cache folder
+(`%LOCALAPPDATA%` on Windows, `~/Library/Caches` on macOS, else `$XDG_CACHE_HOME` or `~/.cache`). Each bridge's
+features and stamp are kept by its file, size and modification time. Git's list of commits is kept by checkout, commit
+and HEAD, with HEAD read from the checkout's files. So a launch neither reads a bridge of tens of megabytes again nor
+starts git, which took about 150 ms of each start. A new build of the bridge or a new commit is checked again.
+
 ### Making and publishing it
 
 In a LilyFrame checkout, once FrogLight, the engine and the JS bridge (V8's) are built:

@@ -30,9 +30,11 @@
 # ~/.vscode-oss-shared, ~/.vscode-oss/argv.json, the policy file), are folders of UNBOUND_VSCODE_DATA too.
 set -euo pipefail
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+self="${BASH_SOURCE[0]}"
+[[ "$self" == */* ]] || self="./$self"
+here="$(cd "${self%/*}/.." && pwd)"
 vsc="${VSCOMPILED:-$HOME/RiderProjects/VsCompiled}"
-if [[ "$(uname)" == Darwin ]]; then cache="$HOME/Library/Caches"; else cache="${XDG_CACHE_HOME:-$HOME/.cache}"; fi
+if [[ "${OSTYPE:-}" == darwin* ]]; then cache="$HOME/Library/Caches"; else cache="${XDG_CACHE_HOME:-$HOME/.cache}"; fi
 command="${1:-}"
 [[ $# -gt 0 ]] && shift
 suffix=
@@ -86,14 +88,17 @@ build)
   ;;
 run)
   if [[ ! -f "$root/out/main.js" ]]; then echo "no desktop output in $root: run '$0 build${suffix:+ --min}' first" >&2; exit 2; fi
-  mkdir -p "$data/user-data" "$data/extensions"
+  [[ -d "$data/user-data" && -d "$data/extensions" ]] || mkdir -p "$data/user-data" "$data/extensions"
   # (Portable mode needs its folder to exist, and is ignored by a product.json with a "target": VsCompiled's has none.
   # --shared-data-dir says the shared one outright as well.)
   export VSCODE_CLI=1 VSCODE_SKIP_PRELAUNCH=1 VSCODE_PORTABLE="$data"
   # (A transpiled output runs in development mode only; a root built before unbound-build.txt was transpiled. A bundled
   # one runs as VS Code's builds run, packaged: its app root is not an argument, which a built VS Code would open as a
   # folder.)
-  if [[ "$(cat "$root/unbound-build.txt" 2>/dev/null || echo transpile)" == transpile ]]; then
+  # (Read by the shell: each command is a process, tens of milliseconds of the start where processes are dear.)
+  build=transpile
+  if [[ -f "$root/unbound-build.txt" ]]; then read -r build < "$root/unbound-build.txt" || true; fi
+  if [[ "$build" == transpile ]]; then
     export VSCODE_DEV=1 NODE_ENV=development
   else
     export UNBOUND_ELECTRON_PACKAGED=1

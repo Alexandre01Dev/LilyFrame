@@ -25,6 +25,7 @@
 // node's characters in place (afe43107), which came in that same merge, is stood for by its lines.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -72,6 +73,20 @@ const STAMP_ROOM = 64;
 const FOLDER = 'native/lilyframe-jsbridge';
 
 const scanned = new Map();
+// What earlier processes found, from the file rememberIn reads, and what this one found since (to be written there):
+// scans by their key, kept as the lines lacked and the stamp; git's lists of commits by checkout, git, commit and HEAD.
+const keptScans = new Map();
+const keptAnswers = new Map();
+/** How many of each the file keeps, the last found. */
+const REMEMBERED = 8;
+let fresh = false;
+// (Git's kept lists answer only once rememberIn read them: a process that keeps nothing asks each git it is given.)
+let remembering = false;
+const keep = (kept, key, value) => {
+  kept.delete(key);
+  kept.set(key, value);
+  fresh = true;
+};
 
 /**
  * What the file `bridge` lacks of `features` and the build stamp it carries (null when none), in one reading of it, a
@@ -82,6 +97,12 @@ function scan(bridge, features, chunk) {
   const stat = fs.statSync(bridge);
   const key = `${bridge}\0${stat.size}\0${stat.mtimeMs}\0${chunk}\0${features.map((f) => f.text).join('\0')}`;
   if (scanned.has(key)) return scanned.get(key);
+  const known = keptScans.get(key);
+  if (known) {
+    const facts = { lacks: features.filter((f) => known.lacks.includes(f.text)), stamp: known.stamp };
+    scanned.set(key, facts);
+    return facts;
+  }
   const needles = features.map((f) => Buffer.from(f.text, 'utf8'));
   const marker = Buffer.from(STAMP_MARKER, 'latin1');
   const overlap = Math.max(marker.length + STAMP_ROOM, ...needles.map((n) => n.length)) - 1;
@@ -115,6 +136,7 @@ function scan(bridge, features, chunk) {
   }
   const facts = { lacks: features.filter((_, i) => !found[i]), stamp: stamp ?? null };
   scanned.set(key, facts);
+  keep(keptScans, key, { lacks: facts.lacks.map((f) => f.text), stamp: facts.stamp });
   return facts;
 }
 
@@ -183,12 +205,52 @@ function bridgeProblem(bridge, { features = BRIDGE_FEATURES, instead = 'name ano
 const asked = new Map();
 
 /**
+ * The commit HEAD names in the checkout `repo`, read from the files git keeps it in (a worktree's .git file, HEAD, a
+ * loose ref, packed-refs), or null when it cannot be told so (another storage of refs, a damaged checkout).
+ */
+function headCommit(repo) {
+  try {
+    let gitDir = path.join(repo, '.git');
+    if (fs.statSync(gitDir).isFile()) {
+      const named = /^gitdir: (.+)$/m.exec(fs.readFileSync(gitDir, 'utf8'));
+      if (!named) return null;
+      gitDir = path.resolve(repo, named[1].trim());
+    }
+    const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+    if (!head.startsWith('ref: ')) return /^[0-9a-f]{40}$/.test(head) ? head : null;
+    const ref = head.slice(5);
+    const commonFile = path.join(gitDir, 'commondir');
+    const common = fs.existsSync(commonFile) ? path.resolve(gitDir, fs.readFileSync(commonFile, 'utf8').trim()) : gitDir;
+    for (const dir of new Set([gitDir, common])) {
+      const file = path.join(dir, ...ref.split('/'));
+      if (fs.existsSync(file)) {
+        const commit = fs.readFileSync(file, 'utf8').trim();
+        return /^[0-9a-f]{40}$/.test(commit) ? commit : null;
+      }
+    }
+    const line = fs.readFileSync(path.join(common, 'packed-refs'), 'utf8').split('\n').find((l) => l.trimEnd().endsWith(` ${ref}`));
+    return line && /^[0-9a-f]{40} /.test(line) ? line.slice(0, 40) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The commits of the checkout `repo` that touched FOLDER since `commit` (`{ subjects }`, each '<short hash> <subject>',
- * newest first), or why git could not say (`{ why }`). One `git log` per checkout, commit and git, remembered.
+ * newest first), or why git could not say (`{ why }`). One `git log` per checkout, commit, HEAD and git, remembered;
+ * a list of commits for a HEAD read from the checkout's files is kept for the next processes too (rememberIn), by
+ * checkout, commit and HEAD: the commits between two commits are the same whichever git says them.
  */
 function commitsSince(repo, commit, git) {
-  const key = `${repo}\0${git}\0${commit}`;
+  const head = headCommit(repo);
+  const key = `${repo}\0${git}\0${commit}\0${head ?? ''}`;
   if (asked.has(key)) return asked.get(key);
+  const keptKey = head && `${repo}\0${commit}\0${head}`;
+  const known = keptKey && remembering && keptAnswers.get(keptKey);
+  if (known) {
+    asked.set(key, known);
+    return known;
+  }
   // (The checkout named, not one a git hook running this would point at.)
   const env = { ...process.env };
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) delete env[name];
@@ -209,6 +271,7 @@ function commitsSince(repo, commit, git) {
     };
   } else answer = { subjects: r.stdout.split('\n').filter(Boolean) };
   asked.set(key, answer);
+  if (keptKey && answer.subjects) keep(keptAnswers, keptKey, answer);
   return answer;
 }
 
@@ -244,4 +307,45 @@ function bridgeStampCheck(bridge, { repo = path.resolve(__dirname, '..', '..', '
   };
 }
 
-module.exports = { BRIDGE_FEATURES, STAMP_MARKER, bridgeLacks, bridgeProblem, bridgeStamp, bridgeStampCheck, rebuildAdvice };
+/** Where unbound-electron keeps what its checks found for the next launches: a file in the user's cache folder. */
+function rememberedFile(env = process.env, system = process.platform, home = os.homedir()) {
+  const cache =
+    system === 'win32' ? env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')
+    : system === 'darwin' ? path.join(home, 'Library', 'Caches')
+    : env.XDG_CACHE_HOME || path.join(home, '.cache');
+  return path.join(cache, 'unbound-electron', 'bridge-check.json');
+}
+
+/**
+ * Takes what earlier processes found from the file `file`, and returns the function that writes there what this one
+ * found since, when it found anything: each bridge's lines and stamp by its file, size and modification time, git's
+ * lists of commits by checkout, commit and HEAD. A launch then neither reads a bridge of tens of megabytes again nor
+ * starts git (about 150 ms of each start). The file keeps the last REMEMBERED of each; one that cannot be read or
+ * written is no error, the checks are made again.
+ */
+function rememberIn(file) {
+  try {
+    const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const [key, facts] of kept.scans ?? []) {
+      if (Array.isArray(facts?.lacks) && (facts.stamp === null || typeof facts.stamp === 'string')) keptScans.set(key, facts);
+    }
+    for (const [key, answer] of kept.answers ?? []) if (Array.isArray(answer?.subjects)) keptAnswers.set(key, answer);
+  } catch {}
+  fresh = false;
+  remembering = true;
+  return () => {
+    if (!fresh) return;
+    const last = (kept) => [...kept].slice(-REMEMBERED);
+    const temp = `${file}.${process.pid}`;
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(temp, JSON.stringify({ scans: last(keptScans), answers: last(keptAnswers) }));
+      fs.renameSync(temp, file);
+      fresh = false;
+    } catch {
+      fs.rmSync(temp, { force: true });
+    }
+  };
+}
+
+module.exports = { BRIDGE_FEATURES, STAMP_MARKER, bridgeLacks, bridgeProblem, bridgeStamp, bridgeStampCheck, rebuildAdvice, rememberIn, rememberedFile };
