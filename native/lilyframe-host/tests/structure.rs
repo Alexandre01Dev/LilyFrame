@@ -82,6 +82,39 @@ fn scripts_insert_remove_and_restyle_nodes_compiled_in_place() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A list built again as it was (a framework's `replaceChildren` of the same items): the batch matched back to the page's
+/// own elements (`LiveSite::reconcile`) changes nothing, so the page is neither compiled again nor restructured, and is
+/// drawn as before.
+#[test]
+fn a_list_built_again_as_it_was_compiles_nothing() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-same-list-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    let before = draw(&mut opened.view);
+    let dom = opened.dom.take().unwrap();
+    let tree = json::parse(&dom.document).unwrap();
+    let (u, a, b, c) = (js_id(&tree, "u"), js_id(&tree, "a"), js_id(&tree, "b"), js_id(&tree, "c"));
+    let item = |i: i32, id: &str, text: &str| {
+        format!(r#"{{"o":"insert","p":{u},"b":null,"n":{{"i":{i},"t":"li","a":{{"id":"{id}"}},"c":[{{"i":{},"x":"{text}"}}]}}}}"#, i + 1)
+    };
+    let batch = format!(
+        r#"[{{"o":"remove","p":{u},"i":{a}}},{{"o":"remove","p":{u},"i":{b}}},{{"o":"remove","p":{u},"i":{c}}},{},{},{}]"#,
+        item(9101, "a", "alpha"),
+        item(9103, "b", "beta"),
+        item(9105, "c", "gamma")
+    );
+    let mut world = FakeWorld { batches: vec!["[]".into(), batch] };
+    let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    assert_eq!((scripts.compiles, scripts.structures_in_place), (0, 0), "nothing compiled");
+    assert_eq!(draw(&mut opened.view), before, "drawn as before");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A world whose first event's handler takes nodes out of the page (as VS Code removes what it faded out at its
 /// transitionend): the events it is given, in order.
 struct EventWorld {

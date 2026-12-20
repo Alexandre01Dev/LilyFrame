@@ -2322,8 +2322,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     // The page opened (its HTML read, its style sheets compiled, its first layout's document built) on a thread of its
     // own while this one starts the engine and makes the window: the two took turns before, and the engine's start
-    // (Direct3D, the driver's DLLs, the fonts) is mostly waiting. An Electron window's page waits for its main process's
-    // options, and FROGLIGHT_SERIAL_START=1 keeps the old order (to compare).
+    // (Direct3D, the driver's DLLs, the fonts) is mostly waiting. An Electron window's page too: its main process's
+    // options (the title bar the page draws) are read by now. FROGLIGHT_SERIAL_START=1 keeps the old order (to compare).
     let overlay = {
         let o = &e.optional;
         o.window_set_decorated.is_some()
@@ -2336,15 +2336,17 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
     };
     let early_page = match &args.site {
-        Some(site) if electron_start.is_none() && std::env::var_os("FROGLIGHT_SERIAL_START").is_none() => {
+        Some(site) if std::env::var_os("FROGLIGHT_SERIAL_START").is_none() => {
             let (site, page, (w, h), app) = (site.clone(), args.page.clone(), args.size.unwrap_or((1000, 1000)), args.app);
             let (color, symbol_color, page_options) = (args.overlay_color, args.overlay_symbol_color, options.clone());
+            let bar = electron_start.as_ref().and_then(|s| s.title_bar.clone());
+            let electron_name = electron_start.as_ref().and_then(|s| s.app_name.clone());
             let (app_name, app_id, icons) = (args.app_name.clone(), args.app_id.clone(), args.icons.clone());
             std::thread::Builder::new()
                 .name("page open".into())
                 .spawn(move || {
                     let clock = Instant::now();
-                    let opened = open_page(&site, &page, (w, h), app, overlay, (color, symbol_color), page_options, None);
+                    let opened = open_page(&site, &page, (w, h), app, overlay, (color, symbol_color), page_options, bar.as_ref());
                     let took = clock.elapsed();
                     // The app's identity and its icon's images read and decoded here too, off the main thread.
                     let identity = opened.as_ref().ok().map(|opened| {
@@ -2352,7 +2354,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                             app_name.as_deref(),
                             app_id.as_deref(),
                             &icons,
-                            None,
+                            electron_name.as_deref(),
                             opened.view.app_window.as_ref().map(|a| &a.manifest),
                         );
                         let mut skipped = Vec::new();
