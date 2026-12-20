@@ -2109,6 +2109,11 @@
   };
   hostFunctions.__lily_resolve = resolveModule;
   hostFunctions.__lily_module_source = moduleSources;
+  // Where the host reads a module's source (moduleSources's first `script.load`), for an engine that asks the host
+  // itself: the text then goes from the host's answer to the engine's without being a JS string in between
+  // (VsCompiled's 18.9 MB workbench: 60 ms, and 38 MB made and thrown away). null when only moduleSources can tell (a
+  // blob: or data: module); the engine calls moduleSources too when the host has nothing there.
+  hostFunctions.__lily_module_place = (url) => (/^(blob|data):/i.test(url) ? null : url.startsWith('/') ? url : sitePath(url));
   // A module's imports, from V8's loader as soon as it is compiled (its specifiers, its name): asked ahead.
   hostFunctions.__lily_module_ahead = (specifiers, base) => {
     if (!/^https?:/i.test(currentURL())) return;

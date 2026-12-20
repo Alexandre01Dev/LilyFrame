@@ -4534,6 +4534,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         times.view += ms_since(view_started, Instant::now());
         lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"view (style, layout, display list)", ms_since(view_started, Instant::now()));
+        // A frame that worked (its scripts and its view BUSY_FRAME_MS or more: an app starting, a page loading) puts the
+        // trim back: it waits for two seconds without one, not only without input or animation. Before, it came two
+        // seconds after the window's start whatever the scripts did, two full collections of the JS heap (118 ms) in
+        // the middle of VsCompiled's start. A frame of little work (a clock's, a caret's) does not put it back.
+        if ms_since(frame_started, Instant::now()) >= BUSY_FRAME_MS {
+            quiet_since = Instant::now();
+        }
         let nodes = view.page.nodes.len();
         if nodes != structure.0 {
             structure = (nodes, Instant::now());
@@ -5263,6 +5270,10 @@ fn step_wake_at(wait_until: Instant, started: Instant, steps_after_ms: f64) -> I
 fn steps_finished(steps_done: usize, steps: usize, now: Instant, wait_until: Instant) -> bool {
     steps_done >= steps && now >= wait_until
 }
+
+/// A frame's scripts and view at least this long (ms) are work that puts the trim back (two seconds without such a
+/// frame): a caret's or a clock's frame takes a millisecond or two.
+const BUSY_FRAME_MS: f64 = 10.0;
 
 fn ms_since(from: Instant, to: Instant) -> f64 {
     to.saturating_duration_since(from).as_secs_f64() * 1000.0

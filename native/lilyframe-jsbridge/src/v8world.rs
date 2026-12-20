@@ -108,9 +108,11 @@ enum UncachedCode {
     Script(v8::Global<v8::UnboundScript>),
 }
 
-/// How long after a compile its code cache is taken: a page's start runs (and V8 compiles) most of what it will need
-/// in its first seconds; the cache then has those functions too, not only the outer ones.
-const CODE_CACHE_AFTER: Duration = Duration::from_secs(8);
+/// How long after a compile its code cache is taken at the latest, at a host entry: a page's start runs (and V8
+/// compiles) most of what it will need in its first seconds; the cache then has those functions too, not only the
+/// outer ones. The host's first rest after the start takes them before (`lilyjs_trim`): taking one holds the thread
+/// (275 ms for VsCompiled's 18.9 MB workbench), which a page at rest does not feel, and a page still busy does.
+const CODE_CACHE_AFTER: Duration = Duration::from_secs(20);
 
 /// What callbacks find the world by.
 struct WorldSlot(*mut World);
@@ -1744,8 +1746,11 @@ fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
 fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>) -> Option<v8::Local<'s, v8::Module>> {
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, true);
+    let mut times = SourceTimes::start();
     let path = cache_file(scope, code, bytes, true, name);
+    times.lap(0);
     let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), true, id));
+    times.lap(1);
     let had = cached.as_ref().map(Vec::len);
     let (m, used) = match &cached {
         Some(data) => {
@@ -1758,6 +1763,10 @@ fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
             (v8::script_compiler::compile_module(scope, &mut source)?, false)
         }
     };
+    times.lap(2);
+    if path.is_some() {
+        times.report(name, ["named and digested", "read and checked", "compiled"]);
+    }
     after_compile(scope, path, had, used, UncachedCode::Module(v8::Global::new(scope, m)));
     let key = module_key(scope, name);
     let w = world(scope);
@@ -1766,9 +1775,10 @@ fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
     Some(m)
 }
 
-/// Writes the code caches of what was compiled from its source `CODE_CACHE_AFTER` ago (all of them with `all`, and
-/// then before returning: the world ends), each on a thread of its own otherwise (the page goes on).
-fn write_code_caches(scope: &v8::PinScope, all: bool) {
+/// Writes the code caches of what was compiled from its source `CODE_CACHE_AFTER` ago, or all of them with `all`. V8
+/// makes each on this thread; its file is written on a thread of its own (the page goes on), or before returning with
+/// `wait` (the world ends).
+fn write_code_caches(scope: &v8::PinScope, all: bool, wait: bool) {
     let w = world(scope);
     if w.uncached.is_empty() {
         return;
@@ -1777,18 +1787,22 @@ fn write_code_caches(scope: &v8::PinScope, all: bool) {
     let due: Vec<Uncached>;
     (due, w.uncached) = std::mem::take(&mut w.uncached).into_iter().partition(|u| all || now.duration_since(u.compiled) >= CODE_CACHE_AFTER);
     for u in due {
+        let started = Instant::now();
         let data = match &u.code {
             UncachedCode::Module(m) => v8::Local::new(scope, m).get_unbound_module_script(scope).create_code_cache(),
             UncachedCode::Script(s) => v8::Local::new(scope, s).create_code_cache(),
         };
         let Some(data) = data else { continue };
         let bytes = data.to_vec();
+        if crate::code_cache::tracing() {
+            eprintln!("lfjs code cache: taken in {:.1} ms, {:.1} s after its compile ({} KB)", started.elapsed().as_secs_f64() * 1000.0, now.duration_since(u.compiled).as_secs_f64(), bytes.len() / 1024);
+        }
         let module = matches!(u.code, UncachedCode::Module(_));
         let (path, id) = (u.path, u.id);
         let write = move || {
             crate::code_cache::store(&path, engine_tag(), module, &id, &bytes);
         };
-        if all {
+        if wait {
             write();
         } else {
             std::thread::spawn(write);
@@ -1826,40 +1840,104 @@ fn normalize(scope: &mut v8::PinScope, specifier: &str, base: &str) -> Option<St
     Some(out.join("/"))
 }
 
-/// A module by its name: the one made already, else its source (the DOM's __lily_module_source, else the host's
-/// "module.load") compiled. None with an exception pending.
+/// A module by its name: the one made already, else its source compiled: the host's answer where the DOM says where
+/// the host reads it (__lily_module_place, then `script.load`), else the DOM's __lily_module_source, else the host's
+/// "module.load". None with an exception pending.
+///
+/// (Asked of the host here, the text goes from its answer to V8's without being a JS string in between: one of two
+/// bytes a character for a source with a character above U+00FF, made and thrown away, VsCompiled's 18.9 MB
+/// workbench's 60 ms and 38 MB. __lily_module_source when the host has nothing there: it says what failed.)
 fn load_module<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::Local<'s, v8::Module>> {
     if let Some(m) = world(scope).modules.get(&module_key(scope, name)) {
         return Some(v8::Local::new(scope, m));
     }
-    let source: Option<String> = if let Some(give) = global_function(scope, "__lily_module_source") {
+    let mut times = SourceTimes::start();
+    let placed = module_place(scope, name).and_then(|place| host_text(scope, "script.load", place.as_bytes()));
+    let source: Option<String> = if placed.is_some() {
+        times.lap(0);
+        placed
+    } else if let Some(give) = global_function(scope, "__lily_module_source") {
         let arg = utf8(scope, name.as_bytes());
         let undefined = v8::undefined(scope);
         let s = give.call(scope, undefined.into(), &[arg.into()])?;
+        times.lap(0);
         s.is_string().then(|| s.to_rust_string_lossy(scope))
     } else {
-        let w = world(scope);
-        let saved = w.result.take();
-        w.in_host += 1;
-        let op = "module.load";
-        let status = match w.host {
-            // SAFETY: as in host_call.
-            Some(host) => unsafe { host(w.user, w as *mut World as *mut Lfjs, op.as_ptr().cast(), op.len(), name.as_ptr().cast(), name.len()) },
-            None => 1,
-        };
-        let w = world(scope);
-        w.in_host -= 1;
-        let result = std::mem::replace(&mut w.result, saved);
-        if status == 0 { result } else { None }
+        host_text(scope, "module.load", name.as_bytes())
     };
     let Some(source) = source else {
         throw_reference_error(scope, &format!("could not load the module '{name}'"));
         return None;
     };
+    times.lap(1);
     let (code, latin1) = source_text(scope, source.as_bytes());
+    times.lap(2);
+    if source.len() >= crate::code_cache::MIN_SOURCE {
+        times.report(name, ["fetched", "made UTF-8", "made V8's text"]);
+    }
     let m = compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())))?;
     ask_ahead(scope, m, name);
     Some(m)
+}
+
+/// Where the host reads a module's source, as the DOM tells it (__lily_module_place: `script.load`'s argument); None
+/// when the DOM cannot tell (a blob: or data: module), has no such entry (an older one) or throws.
+fn module_place(scope: &mut v8::PinScope, name: &str) -> Option<String> {
+    let place = global_function(scope, "__lily_module_place")?;
+    v8::tc_scope!(let tc, scope);
+    let arg = utf8(tc, name.as_bytes());
+    let undefined = v8::undefined(tc);
+    let p = place.call(tc, undefined.into(), &[arg.into()])?;
+    p.is_string().then(|| p.to_rust_string_lossy(tc))
+}
+
+/// A host operation asked from here, as a script's `__lily_host(op, arg)` asks it (host_call: the realm that asks
+/// named): its answer's text, or None when the host refused it or gave none.
+fn host_text(scope: &v8::PinScope, op: &str, arg: &[u8]) -> Option<String> {
+    let (id, kind, _) = current_realm(scope);
+    let w = world(scope);
+    let saved = w.result.take();
+    let saved_calling = w.calling;
+    w.calling = (id, kind);
+    w.in_host += 1;
+    let status = match w.host {
+        // SAFETY: as in host_call.
+        Some(host) => unsafe { host(w.user, w as *mut World as *mut Lfjs, op.as_ptr().cast(), op.len(), arg.as_ptr().cast(), arg.len()) },
+        None => 1,
+    };
+    let w = world(scope);
+    w.in_host -= 1;
+    w.calling = saved_calling;
+    let result = std::mem::replace(&mut w.result, saved);
+    if status == 0 { result } else { None }
+}
+
+/// What LFJS_TRACE_CODE_CACHE says of a big source's way to V8: each step's milliseconds (none taken without it).
+struct SourceTimes {
+    last: Option<Instant>,
+    ms: [f64; 3],
+}
+
+impl SourceTimes {
+    fn start() -> Self {
+        SourceTimes { last: crate::code_cache::tracing().then(Instant::now), ms: [0.0; 3] }
+    }
+
+    /// The time since the last lap, as step `i`'s.
+    fn lap(&mut self, i: usize) {
+        if let Some(last) = self.last {
+            let now = Instant::now();
+            self.ms[i] += now.duration_since(last).as_secs_f64() * 1000.0;
+            self.last = Some(now);
+        }
+    }
+
+    fn report(&self, name: &str, steps: [&str; 3]) {
+        if self.last.is_some() {
+            let parts: Vec<String> = steps.iter().zip(self.ms).map(|(s, ms)| format!("{s} in {ms:.1} ms")).collect();
+            eprintln!("lfjs code cache: {name}: {}", parts.join(", "));
+        }
+    }
 }
 
 /// A module's imports, given to the DOM's __lily_module_ahead (its specifiers and its name) as soon as it is compiled
@@ -2769,7 +2847,7 @@ pub unsafe fn lilyjs_free(js: *mut Lfjs) {
     // The code caches not written yet: now, before the world goes.
     if !unsafe { &*(js as *mut World) }.uncached.is_empty() {
         entry(js, |_, tc| {
-            write_code_caches(tc, true);
+            write_code_caches(tc, true, true);
             LFJS_OK
         });
     }
@@ -2813,6 +2891,14 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
     if w.dead || w.depth > 0 {
         return;
     }
+    // The code caches not taken yet: now, the page at rest, rather than at a host entry of a busy one.
+    if !w.uncached.is_empty() {
+        entry(js, |_, tc| {
+            write_code_caches(tc, true, false);
+            LFJS_OK
+        });
+    }
+    let w = unsafe { &mut *(js as *mut World) };
     {
         let isolate = isolate_of(w);
         let before = trace_heap().then(|| isolate.get_heap_statistics().total_physical_size());
@@ -2956,7 +3042,7 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
         let status = f(w, tc);
         // (The host's own entry, not one made from inside it: the code caches due written.)
         if world(tc).depth == 1 {
-            write_code_caches(tc, false);
+            write_code_caches(tc, false, false);
         }
         status
     };
