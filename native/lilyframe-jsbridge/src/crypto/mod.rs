@@ -43,19 +43,18 @@ mod json;
 mod cng;
 #[cfg(windows)]
 use cng as os;
-// macOS: Security.framework and CommonCrypto (apple.rs) have never run on a Mac, and the audit (2026-11-25) found that
-// two of this module's guarantees rest on behaviours nobody has seen there (SecKeyCreateWithData refusing a point off
-// the curve, CCCryptorGCMOneshotDecrypt checking the tag). Until its tests have run on a Mac, crypto.subtle goes to
-// none.rs there (a NotSupportedError) and only randomness is the system's (CCRandomGenerateBytes); `--cfg
-// lfcrypto_apple` turns apple.rs on, to run the tests (`cargo test --lib crypto::`) on a Mac.
-#[cfg(any(all(target_os = "macos", lfcrypto_apple), lfcrypto_apple_check))]
+// macOS: Security.framework and CommonCrypto (apple.rs). It was off until its tests had run on a Mac, the audit
+// (2026-11-25) having found that two of this module's guarantees rest on behaviours nobody had seen there: they ran on
+// macOS 27 on 2026-12-21, and both hold (SecKeyCreateWithData refuses a point off the curve, CCCryptorGCMOneshotDecrypt
+// checks the tag). A third did not: CommonCrypto accepts any PKCS#7 padding (`aes_cbc` checks it).
+#[cfg(any(target_os = "macos", lfcrypto_apple_check))]
 #[cfg_attr(lfcrypto_apple_check, allow(dead_code))]
 mod apple;
-#[cfg(all(target_os = "macos", lfcrypto_apple))]
+#[cfg(target_os = "macos")]
 use apple as os;
-#[cfg(not(any(windows, all(target_os = "macos", lfcrypto_apple))))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod none;
-#[cfg(not(any(windows, all(target_os = "macos", lfcrypto_apple))))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use none as os;
 
 pub use der::Rsa;
@@ -273,6 +272,27 @@ impl Curve {
             Curve::P256 => 32,
             Curve::P384 => 48,
             Curve::P521 => 66,
+        }
+    }
+    /// The order of its base point (SEC 2): a private scalar is less.
+    #[rustfmt::skip]
+    fn order(self) -> &'static [u8] {
+        match self {
+            Curve::P256 => &[
+                0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6,
+                0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+            ],
+            Curve::P384 => &[
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2,
+                0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
+            ],
+            Curve::P521 => &[
+                0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfa, 0x51, 0x86,
+                0x87, 0x83, 0xbf, 0x2f, 0x96, 0x6b, 0x7f, 0xcc, 0x01, 0x48, 0xf7, 0x09, 0xa5, 0xd0, 0x3b, 0xb5, 0xc9, 0xb8,
+                0x89, 0x9c, 0x47, 0xae, 0xbb, 0x6f, 0xb7, 0x1e, 0x91, 0x38, 0x64, 0x09,
+            ],
         }
     }
     pub fn bits(self) -> usize {
@@ -1412,9 +1432,18 @@ fn import_ec(key: &mut Key, p: &Value, format: &str, data: &[u8]) -> Result<()> 
 }
 
 /// A private key's X9.63 form from its scalar, its public point checked against the scalar (computed when absent).
+/// Whether `a` is less than `b`, big-endian numbers of one length: every byte is looked at (`a` is a secret).
+fn below(a: &[u8], b: &[u8]) -> bool {
+    let mut borrow = 0u16;
+    for (&x, &y) in a.iter().zip(b).rev() {
+        borrow = (u16::from(x).wrapping_sub(u16::from(y)).wrapping_sub(borrow) >> 8) & 1;
+    }
+    a.len() == b.len() && borrow == 1
+}
+
 fn ec_private(curve: Curve, d: &[u8], public: Option<&[u8]>) -> Result<Secret> {
     let size = curve.size();
-    if d.len() != size || d.iter().all(|&b| b == 0) {
+    if d.len() != size || d.iter().all(|&b| b == 0) || !below(d, curve.order()) {
         return Err(data_error("The private key is not a scalar of the curve."));
     }
     let computed = match os::ec_public_of(curve, d) {
@@ -2020,23 +2049,13 @@ pub extern "C" fn lfcrypto_done() {
     OUTPUTS.with(|o| o.borrow_mut().clear());
 }
 
-// The tests of crypto.subtle (on a Mac, with --cfg lfcrypto_apple: they are what must run there before it is turned on).
-#[cfg(all(test, any(not(target_os = "macos"), lfcrypto_apple)))]
+// The tests of crypto.subtle.
+#[cfg(test)]
 mod tests;
-#[cfg(all(test, any(not(target_os = "macos"), lfcrypto_apple)))]
+#[cfg(test)]
 mod security_tests;
-#[cfg(all(test, any(not(target_os = "macos"), lfcrypto_apple)))]
+#[cfg(test)]
 mod audit_tests;
-
-/// macOS (E1): crypto.subtle refused until apple.rs has run there; randomness the system's.
-#[cfg(all(test, target_os = "macos", not(lfcrypto_apple)))]
-mod macos_tests {
-    #[test]
-    fn on_macos_subtle_waits_for_its_backend_to_run() {
-        assert_eq!(super::call(1, &[b"digest", br#"{"hash":"SHA-256"}"#, b""]).err().map(|e| e.0), Some("NotSupportedError"));
-        assert_eq!(super::call(1, &[b"random", b"16"]).unwrap()[0].len(), 16);
-    }
-}
 
 /// With `--cfg lfcrypto_apple_check` on another system: the macOS backend's functions have the very types of the one
 /// in use (two different functions in one array must coerce to one fn pointer type), so `cargo check` there proves apple.rs fits what this module calls.

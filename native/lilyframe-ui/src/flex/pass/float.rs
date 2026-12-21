@@ -139,8 +139,8 @@ impl crate::inline::Shape for RecordingShape<'_> {
         answer
     }
 
-    fn clearance(&self, top: f64, clear: Clear) -> f64 {
-        let answer = crate::inline::Shape::clearance(&self.inner, top, clear);
+    fn clearance(&self, top: f64, clear: Clear, from: bool) -> f64 {
+        let answer = crate::inline::Shape::clearance(&self.inner, top, clear, from);
         let mut rooms = self.rooms.borrow_mut();
         if rooms.try_reserve(1).is_err() {
             self.failed.set(true);
@@ -182,7 +182,7 @@ impl crate::inline::Shape for ReplayShape<'_> {
         }
     }
 
-    fn clearance(&self, top: f64, _clear: Clear) -> f64 {
+    fn clearance(&self, top: f64, _clear: Clear, _from: bool) -> f64 {
         let index = self.next.get();
         match self.rooms.get(index) {
             Some(&[left, _, at]) if left.is_nan() => {
@@ -225,14 +225,14 @@ impl crate::inline::Shape for FloatShape<'_> {
         )
     }
 
-    fn clearance(&self, top: f64, clear: Clear) -> f64 {
+    fn clearance(&self, top: f64, clear: Clear, from: bool) -> f64 {
         let mut lefts = f64::NEG_INFINITY;
         let mut rights = f64::NEG_INFINITY;
         // The floats before the break: those after it start at its line's bottom or lower.
         for exclusion in self
             .exclusions
             .iter()
-            .filter(|exclusion| exclusion.top < self.top + top)
+            .filter(|exclusion| exclusion.top < self.top + top || from && exclusion.top <= self.top + top)
         {
             if exclusion.right_side {
                 rights = rights.max(exclusion.bottom);

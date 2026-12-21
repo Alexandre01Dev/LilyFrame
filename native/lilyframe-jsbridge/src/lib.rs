@@ -26,6 +26,8 @@ mod ports;
 pub mod stamp;
 mod trust;
 mod workers;
+/// WebGL's binding (the feature `webgl`): a world's contexts (native/lilyframe-webgl) and the bridges' one call to them.
+pub mod webgl;
 
 use std::ffi::{c_char, c_int, c_void};
 

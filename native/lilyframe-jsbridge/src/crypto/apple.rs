@@ -1,13 +1,14 @@
 //! macOS: the primitives from CommonCrypto (libSystem: digests, HMAC, PBKDF2, AES, the random generator) and
 //! Security.framework (SecKey: EC and RSA keys, ECDSA, ECDH, RSA signatures and RSA-OAEP), declared by hand. AES-GCM is
 //! CommonCrypto's `CCCryptorGCMOneshotEncrypt`/`Decrypt` (exported by libcommonCrypto since macOS 10.13, declared in
-//! its CommonCryptorSPI.h). Written against Apple's headers; NOT YET RUN ON A MAC (type-checked on Windows with
-//! `--cfg lfcrypto_apple_check`).
+//! its CommonCryptorSPI.h). Its tests ran on macOS 27 (Apple M1 Pro) on 2026-12-21, the comparison with Node 22 with
+//! them; type-checked on Windows with `--cfg lfcrypto_apple_check`.
 //!
-//! What macOS cannot do as Web Crypto asks, refused with a NotSupportedError: RSA-PSS with a salt other than the hash's
-//! length (Security's PSS salt is the digest's length), RSA-OAEP with a label, a public exponent other than 65537, an
-//! EC private key imported without its public point (Security does not compute it). HKDF is RFC 5869 over CCHmac
-//! (mod.rs), CommonCrypto having no public HKDF.
+//! What Security.framework does not do itself, padded here as RFC 8017 says over its raw RSA: RSA-PSS with a salt other
+//! than the hash's length (Security's PSS salt is the digest's length), RSA-OAEP with a label. What macOS cannot do as
+//! Web Crypto asks, refused with a NotSupportedError: a public exponent other than 65537, an EC private key imported
+//! without its public point (Security does not compute it). HKDF is RFC 5869 over CCHmac (mod.rs), CommonCrypto having
+//! no public HKDF.
 //!
 //! Wiping: the buffers handed to the system are ours (CFDataCreateWithBytesNoCopy over a `Secret`, wiped when dropped);
 //! what Security copies inside its key objects is corecrypto's, freed (and cleared) by it; a CFData it returns is copied
@@ -64,6 +65,8 @@ unsafe extern "C" {
     static kSecKeyAlgorithmRSASignatureDigestPSSSHA256: CFTypeRef;
     static kSecKeyAlgorithmRSASignatureDigestPSSSHA384: CFTypeRef;
     static kSecKeyAlgorithmRSASignatureDigestPSSSHA512: CFTypeRef;
+    static kSecKeyAlgorithmRSASignatureRaw: CFTypeRef;
+    static kSecKeyAlgorithmRSAEncryptionRaw: CFTypeRef;
     static kSecKeyAlgorithmRSAEncryptionOAEPSHA1: CFTypeRef;
     static kSecKeyAlgorithmRSAEncryptionOAEPSHA256: CFTypeRef;
     static kSecKeyAlgorithmRSAEncryptionOAEPSHA384: CFTypeRef;
@@ -316,10 +319,32 @@ pub fn aes_ecb_encrypt(key: &[u8], blocks: &[u8]) -> Result<Secret> {
 }
 
 pub fn aes_cbc(encrypt: bool, key: &[u8], iv: &[u8], input: &[u8]) -> Result<Secret> {
-    let capacity = if encrypt { input.len() / 16 * 16 + 16 } else { input.len() };
-    crypt(if encrypt { K_CC_ENCRYPT } else { K_CC_DECRYPT }, K_CC_OPTION_PKCS7_PADDING, key, Some(iv), input, capacity).map_err(|_| {
-        operation_error(if encrypt { "AES-CBC encryption failed." } else { "The data could not be decrypted (AES-CBC padding)." })
-    })
+    if encrypt {
+        return crypt(K_CC_ENCRYPT, K_CC_OPTION_PKCS7_PADDING, key, Some(iv), input, input.len() / 16 * 16 + 16)
+            .map_err(|_| operation_error("AES-CBC encryption failed."));
+    }
+    // The padding is checked here (every byte of the last block looked at, one error): CommonCrypto's PKCS#7 gives back
+    // the whole of the blocks, with no error, when their padding does not hold.
+    let failed = || operation_error("The data could not be decrypted (AES-CBC padding).");
+    if input.is_empty() || !input.len().is_multiple_of(16) {
+        return Err(failed());
+    }
+    let mut out = crypt(K_CC_DECRYPT, 0, key, Some(iv), input, input.len()).map_err(|_| failed())?;
+    if out.len() != input.len() {
+        return Err(failed());
+    }
+    let last = &out[input.len() - 16..];
+    let padding = last[15];
+    let mut wrong = u8::from(padding == 0) | u8::from(padding > 16);
+    for (i, &b) in last.iter().enumerate() {
+        let counted = u8::from(16 - i <= usize::from(padding)).wrapping_neg();
+        wrong |= counted & (b ^ padding);
+    }
+    if std::hint::black_box(wrong) != 0 {
+        return Err(failed());
+    }
+    out.truncate(input.len() - usize::from(padding));
+    Ok(out)
 }
 
 pub fn aes_gcm_encrypt(key: &[u8], iv: &[u8], aad: &[u8], input: &[u8], tag_length: usize) -> Result<Secret> {
@@ -498,26 +523,169 @@ fn rsa_signature_algorithm(hash: Hash, pss: bool) -> CFTypeRef {
     }
 }
 
-fn pss_salt_check(hash: Hash, salt: Option<u32>) -> Result<()> {
-    match salt {
-        Some(s) if s as usize != hash.len() => Err(not_supported("RSA-PSS on macOS takes a salt of the hash's length only (Security.framework's).")),
-        _ => Ok(()),
+/// MGF1 (RFC 8017, B.2.1) over `seed`, exclusive-ored into `into`.
+fn mgf1_xor(hash: Hash, seed: &[u8], into: &mut [u8]) -> Result<()> {
+    let mut block = Secret(Vec::with_capacity(seed.len() + 4));
+    block.0.extend_from_slice(seed);
+    block.0.extend_from_slice(&[0; 4]);
+    for (counter, part) in into.chunks_mut(hash.len()).enumerate() {
+        block.0[seed.len()..].copy_from_slice(&(counter as u32).to_be_bytes());
+        let mask = Secret(digest(hash, &block)?);
+        part.iter_mut().zip(mask.iter()).for_each(|(b, m)| *b ^= m);
     }
+    Ok(())
+}
+
+/// The hash EMSA-PSS ends its message with: of 8 zero bytes, the digest and the salt.
+fn pss_hash(hash: Hash, message: &[u8], salt: &[u8]) -> Result<Vec<u8>> {
+    let mut m = vec![0u8; 8];
+    m.extend_from_slice(message);
+    m.extend_from_slice(salt);
+    digest(hash, &m)
+}
+
+/// EMSA-PSS-ENCODE (RFC 8017, 9.1.1) of a digest with a salt of `salt` random bytes, for a modulus of `bits` bits, as a
+/// block of the modulus's bytes.
+fn pss_encode(hash: Hash, message: &[u8], salt: usize, bits: usize) -> Result<Vec<u8>> {
+    let (h, block) = (hash.len(), bits.div_ceil(8));
+    let length = (bits - 1).div_ceil(8);
+    if length < h + salt + 2 {
+        return Err(operation_error("The salt is too long for the key."));
+    }
+    let mut salted = vec![0u8; salt];
+    random(&mut salted)?;
+    let hashed = pss_hash(hash, message, &salted)?;
+    let mut out = vec![0u8; block];
+    let em = &mut out[block - length..];
+    let db = length - h - 1;
+    em[db - salt - 1] = 1;
+    em[db - salt..db].copy_from_slice(&salted);
+    mgf1_xor(hash, &hashed, &mut em[..db])?;
+    em[0] &= 0xff >> (8 * length - (bits - 1));
+    em[db..db + h].copy_from_slice(&hashed);
+    em[length - 1] = 0xbc;
+    Ok(out)
+}
+
+/// EMSA-PSS-VERIFY (RFC 8017, 9.1.2) of the block a signature gives with the public key (nothing here is a secret).
+fn pss_verify(hash: Hash, message: &[u8], salt: usize, bits: usize, block: &[u8]) -> Result<bool> {
+    let h = hash.len();
+    let length = (bits - 1).div_ceil(8);
+    if block.len() != bits.div_ceil(8) || length < h + salt + 2 {
+        return Ok(false);
+    }
+    let (before, em) = block.split_at(block.len() - length);
+    let unused = !(0xffu8 >> (8 * length - (bits - 1)));
+    if before.iter().any(|&b| b != 0) || em[length - 1] != 0xbc || em[0] & unused != 0 {
+        return Ok(false);
+    }
+    let mut db = em[..length - h - 1].to_vec();
+    let hashed = &em[length - h - 1..length - 1];
+    mgf1_xor(hash, hashed, &mut db)?;
+    db[0] &= !unused;
+    let start = db.len() - salt;
+    if db[..start - 1].iter().any(|&b| b != 0) || db[start - 1] != 1 {
+        return Ok(false);
+    }
+    Ok(constant_time_eq(&pss_hash(hash, message, &db[start..])?, hashed))
+}
+
+/// The key's number raised (its public operation, or its private one), with no padding: a block of the modulus's bytes.
+fn rsa_raw(key: &Key, private: bool, input: &[u8]) -> Option<Secret> {
+    let d = data(input);
+    let mut error: CFTypeRef = null();
+    let out = take(unsafe {
+        if private {
+            SecKeyCreateDecryptedData(key.0.0, kSecKeyAlgorithmRSAEncryptionRaw, d.0, &mut error)
+        } else {
+            SecKeyCreateEncryptedData(key.0.0, kSecKeyAlgorithmRSAEncryptionRaw, d.0, &mut error)
+        }
+    });
+    release_error(error);
+    out.filter(|o| o.len() == input.len())
 }
 
 pub fn rsa_sign(hash: Hash, pss_salt: Option<u32>, digest: &[u8], rsa: &Rsa) -> Result<Vec<u8>> {
-    pss_salt_check(hash, pss_salt)?;
-    sign_with(&rsa_key(rsa)?, rsa_signature_algorithm(hash, pss_salt.is_some()), digest)
+    let key = rsa_key(rsa)?;
+    match pss_salt {
+        Some(salt) if salt as usize != hash.len() => {
+            let block = pss_encode(hash, digest, salt as usize, rsa.modulus_bits())?;
+            sign_with(&key, unsafe { kSecKeyAlgorithmRSASignatureRaw }, &block)
+        }
+        _ => sign_with(&key, rsa_signature_algorithm(hash, pss_salt.is_some()), digest),
+    }
 }
 
 pub fn rsa_verify(hash: Hash, pss_salt: Option<u32>, digest: &[u8], rsa: &Rsa, signature: &[u8]) -> Result<bool> {
-    pss_salt_check(hash, pss_salt)?;
-    Ok(verify_with(&rsa_key(rsa)?, rsa_signature_algorithm(hash, pss_salt.is_some()), digest, signature))
+    let key = rsa_key(rsa)?;
+    match pss_salt {
+        Some(salt) if salt as usize != hash.len() => {
+            // (A signature is as long as the modulus, and less than it: s and s + n are not both one.)
+            let n = super::der::trim(&rsa.n);
+            if signature.len() != n.len() || signature >= &n[..] {
+                return Ok(false);
+            }
+            match rsa_raw(&key, false, signature) {
+                Some(block) => pss_verify(hash, digest, salt as usize, rsa.modulus_bits(), &block),
+                None => Ok(false),
+            }
+        }
+        _ => Ok(verify_with(&key, rsa_signature_algorithm(hash, pss_salt.is_some()), digest, signature)),
+    }
+}
+
+/// RSA-OAEP with a label (RFC 8017, 7.1): Security.framework takes none, so its padding is made here over the raw key.
+fn oaep_labelled(encrypt: bool, hash: Hash, label: &[u8], rsa: &Rsa, input: &[u8]) -> Result<Secret> {
+    let key = rsa_key(rsa)?;
+    let (h, k) = (hash.len(), rsa.modulus_bits().div_ceil(8));
+    let labelled = digest(hash, label)?;
+    if encrypt {
+        let failed = || operation_error("RSA-OAEP encryption failed.");
+        if k < 2 * h + 2 || input.len() > k - 2 * h - 2 {
+            return Err(failed());
+        }
+        let mut block = Secret::zeroed(k);
+        let (seed, db) = block.0[1..].split_at_mut(h);
+        random(seed)?;
+        db[..h].copy_from_slice(&labelled);
+        let at = db.len() - input.len();
+        db[at - 1] = 1;
+        db[at..].copy_from_slice(input);
+        mgf1_xor(hash, seed, db)?;
+        mgf1_xor(hash, db, seed)?;
+        return rsa_raw(&key, false, &block).ok_or_else(failed);
+    }
+    // One error whatever was wrong, and every byte looked at whatever the first ones say: which part of the padding does
+    // not hold is not to be told, by a message or by the time taken (Manger's attack).
+    let failed = || operation_error("The data could not be decrypted (RSA-OAEP).");
+    if k < 2 * h + 2 || input.len() != k {
+        return Err(failed());
+    }
+    let mut block = rsa_raw(&key, true, input).ok_or_else(failed)?;
+    let (first, rest) = block.0.split_at_mut(1);
+    let (seed, db) = rest.split_at_mut(h);
+    mgf1_xor(hash, db, seed)?;
+    mgf1_xor(hash, seed, db)?;
+    let mut wrong = first[0] | u8::from(!constant_time_eq(&db[..h], &labelled));
+    // `found` turns to all ones at the first byte that is not zero, which must be 1; `at` counts the bytes up to it.
+    let (mut found, mut at) = (0u8, 0usize);
+    for &b in &db[h..] {
+        let zero = ((u16::from(b).wrapping_sub(1)) >> 8) as u8;
+        let one = ((u16::from(b ^ 1).wrapping_sub(1)) >> 8) as u8;
+        wrong |= !found & !zero & !one;
+        at += usize::from(!found & 1);
+        found |= !zero;
+    }
+    wrong |= !found;
+    if std::hint::black_box(wrong) != 0 {
+        return Err(failed());
+    }
+    Ok(Secret(db[h + at..].to_vec()))
 }
 
 pub fn rsa_oaep(encrypt: bool, hash: Hash, label: &[u8], rsa: &Rsa, input: &[u8]) -> Result<Secret> {
     if !label.is_empty() {
-        return Err(not_supported("RSA-OAEP with a label is not supported on macOS (Security.framework takes none)."));
+        return oaep_labelled(encrypt, hash, label, rsa, input);
     }
     let key = rsa_key(rsa)?;
     let algorithm = unsafe {

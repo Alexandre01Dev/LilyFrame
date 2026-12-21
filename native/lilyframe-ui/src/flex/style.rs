@@ -926,8 +926,12 @@ pub struct Style {
     pub row_gap: Length,
     pub column_gap: Length,
     pub box_sizing: BoxSizing,
-    /// Preferred width / height ratio, in the sizing box selected by `box_sizing`.
+    /// Preferred width / height ratio, in the sizing box selected by `box_sizing` (`ratio_box`).
     pub aspect_ratio: Option<f64>,
+    /// The ratio is of the content box whatever `box_sizing`: a replaced element's natural ratio, and `auto` beside a
+    /// ratio (CSS Sizing 4 §5.1). An image 200 wide with 9 of padding, `border-box`, is as high as its picture is 182
+    /// wide, and its padding.
+    pub content_ratio: bool,
     pub position: Position,
     /// `float` and `clear`, which go with the position.
     pub float: Float,
@@ -1061,6 +1065,11 @@ impl VerticalAlign {
 
 impl Style {
     /// Whether a box has a size of its own (a width, a height or an aspect ratio): an inline leaf with one is laid out
+    /// The box `aspect_ratio` is of.
+    pub(crate) fn ratio_box(&self) -> BoxSizing {
+        if self.content_ratio { BoxSizing::ContentBox } else { self.box_sizing }
+    }
+
     /// as one unbreakable box, as a replaced element is.
     pub(crate) fn has_size(&self) -> bool {
         self.width != Length::Auto || self.height != Length::Auto || self.aspect_ratio.is_some()
@@ -1104,6 +1113,7 @@ impl Style {
         column_gap: Length::Auto,
         box_sizing: BoxSizing::ContentBox,
         aspect_ratio: None,
+        content_ratio: false,
         position: Position::Relative,
         float: Float::None,
         initial_letter: None,

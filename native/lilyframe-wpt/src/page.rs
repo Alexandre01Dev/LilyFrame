@@ -131,7 +131,7 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     lap("compiled by the host");
     let node_of: HashMap<i32, i32> = bundle.dom.as_ref().map(|d| d.map.iter().copied().collect()).unwrap_or_default();
     let mut opened = lilyframe_host::open_bundle(bundle, None)?;
-    opened.view.doc.layout(&opened.view.page, VIEWPORT, VIEWPORT).map_err(|e| format!("the core refused the page: {}", e.0))?;
+    opened.view.lay_out_as_shown(VIEWPORT, VIEWPORT).map_err(|e| format!("the core refused the page: {}", e.0))?;
     opened.view.doc.refresh_scene().map_err(|e| format!("the core gave no scene: {}", e.0))?;
 
     lap("laid out");

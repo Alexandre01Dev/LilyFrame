@@ -281,7 +281,8 @@
   const dirtyCanvases = new Set();
   const ctxSlots = (ctx) => {
     const s = contexts.get(ctx);
-    if (!s) throw new TypeError('Illegal invocation');
+    // (a WebGL context's slots, `gl`, are its canvas's only: none of the 2D context's methods takes one)
+    if (!s || s.gl) throw new TypeError('Illegal invocation');
     return s;
   };
   function canvasSize(element) {
@@ -297,6 +298,8 @@
     shadowColor: 'rgba(0, 0, 0, 0)', shadowOffsetX: 0, shadowOffsetY: 0, filter: 'none', letterSpacing: '0px', fontKerning: 'auto',
     m: [1, 0, 0, 1, 0, 0] });
   function bitmapOf(s) {
+    // A WebGL context's: its drawing buffer now (src/webgl.js), at the canvas's size.
+    if (s.gl) return s.gl.snapshot();
     const [w, h] = canvasSizeOf(s);
     if (s.w === w && s.h === h && s.made) return s.px;
     s.px = null;
@@ -318,6 +321,7 @@
   }
   // The bitmap reset (its size set again): cleared, the drawing state back to its defaults; a tainted one stays so.
   function resetContext(s) {
+    if (s.gl) { s.gl.resize(); return; }
     s.made = false;
     s.px = null;
     s.state = defaultState();
@@ -343,6 +347,13 @@
   // says so (the check of lily/wasm-canvas, N4): the canvas element keeps showing the frame before.
   const takeCanvases = () => {
     const out = [];
+    // WebGL's contexts drawn into give their pixels to their slots first (cleared after a frame, as a browser's are once
+    // composited, unless preserveDrawingBuffer): a frame ran since the last time when 07-window.js's lastFrame moved.
+    if (webglApi) {
+      const ended = lastFrame !== webglFrame;
+      webglFrame = lastFrame;
+      webglApi.flush(ended);
+    }
     for (const ctx of dirtyCanvases) {
       const s = contexts.get(ctx);
       if (!s || !s.px) continue;
@@ -375,6 +386,67 @@
     changed(record.context);
   }
   function changed(ctx) { dirtyCanvases.add(ctx); }
+
+  // ---- WebGL (src/webgl.js, compiled natively the first time a page asks for a context or reaches one of its
+  // interfaces: __dom.webglSetup; null when the bridge was built without it, or by a QuickJS that cannot read views).
+  // Its contexts' slots are a canvas's as a 2D context's are ({ element, gl, px, w, h, clean, alpha }), `gl` the
+  // context's own (snapshot, resize, version): the pixels the host shows and toDataURL, drawImage and texImage2D read. ----
+  let webglApi;
+  let webglFrame = 0;
+  const WEBGL_GLOBALS = ['WebGLRenderingContext', 'WebGL2RenderingContext', 'WebGLObject', 'WebGLBuffer', 'WebGLTexture',
+    'WebGLRenderbuffer', 'WebGLFramebuffer', 'WebGLProgram', 'WebGLShader', 'WebGLVertexArrayObject', 'WebGLSampler', 'WebGLQuery',
+    'WebGLTransformFeedback', 'WebGLSync', 'WebGLUniformLocation', 'WebGLActiveInfo', 'WebGLShaderPrecisionFormat', 'WebGLContextEvent'];
+  const webglLazy = new Map();
+  function webgl() {
+    if (webglApi !== undefined) return webglApi;
+    webglApi = null;
+    const setup = typeof N.webglSetup === 'function' && typeof N.webgl === 'function' ? N.webglSetup() : null;
+    if (typeof setup === 'function') {
+      try {
+        webglApi = setup({
+          native: N.webgl, fail, changed, imageSource, sizeOf: canvasSizeOf, queueTask, fireEvent, Event, eventInterface,
+          imageDataOf: (v) => { const d = imageDataSlots.get(v); return d ? { px: d.data, w: d.width, h: d.height } : null; },
+          isBitmap: (o) => bitmapSlots.has(o),
+        });
+      } catch (e) {
+        webglApi = null;
+        hostCall('console', '[' + hostStringify('warn') + ',' + hostStringify(`WebGL is not available: ${hostStringOf(e && e.message)}`) + ']');
+      }
+    }
+    // Its interfaces from now on (data properties, as Web IDL's), or none when there is no WebGL here.
+    for (const name of WEBGL_GLOBALS) {
+      const d = Object.getOwnPropertyDescriptor(G, name);
+      if (!d || d.get !== webglLazy.get(name)) continue;
+      if (webglApi) Object.defineProperty(G, name, { value: webglApi.globals[name], writable: true, configurable: true, enumerable: false });
+      else delete G[name];
+    }
+    return webglApi;
+  }
+  for (const name of WEBGL_GLOBALS) {
+    const get = () => { webgl(); return G[name]; };
+    webglLazy.set(name, get);
+    Object.defineProperty(G, name, {
+      get, set(value) { Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false }); },
+      configurable: true, enumerable: false,
+    });
+  }
+  // A canvas element's WebGL context of `version`: its own if it has one of it, null if it has another, else made (null
+  // when none can be: a webglcontextcreationerror at the canvas then, and the canvas may still take another kind).
+  function webglContext(element, version, options) {
+    const existing = elementContexts.get(element);
+    if (existing) {
+      const s = contexts.get(existing);
+      return s && s.gl && s.gl.version === version ? existing : null;
+    }
+    const api = webgl();
+    if (!api) return null;
+    const s = { element, offscreen: null, alpha: true, gl: null, px: null, w: 0, h: 0, made: true, clean: true };
+    const gl = api.create(s, element, version, options);
+    if (!gl) return null;
+    contexts.set(gl, s);
+    elementContexts.set(element, gl);
+    return gl;
+  }
 
   // Straight-alpha source-over of one pixel.
   function blend(px, i, r, g, b, a) {
@@ -1222,8 +1294,11 @@
       if (!isHtml(this[ID], 'canvas')) throw new TypeError('Illegal invocation');
       if (arguments.length < 1) throw new TypeError(`${what}: 1 argument required, but only 0 present.`);
       if (placeholders.has(this)) throw fail('InvalidStateError', `${what}: Cannot get context from a canvas that has transferred its control to offscreen.`);
-      if (String(type) !== '2d') return null;
+      type = String(type);
+      if (type === 'webgl' || type === 'experimental-webgl' || type === 'webgl2') return webglContext(this, type === 'webgl2' ? 2 : 1, options);
+      if (type !== '2d') return null;
       let ctx = elementContexts.get(this);
+      if (ctx && contexts.get(ctx).gl) return null;
       if (!ctx) elementContexts.set(this, (ctx = makeContext(CanvasRenderingContext2D.prototype, this, null, options)));
       return ctx;
     };

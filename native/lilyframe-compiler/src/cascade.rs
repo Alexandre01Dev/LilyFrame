@@ -1282,11 +1282,7 @@ fn precedence(a: &Found, b: &Found) -> Ordering {
 /// declarations, which come first (Kassina's `all: revert-layer` under `[data-kx]` in its `lf-page` layer: a div a
 /// block again, the browser's, not the layer's flex).
 fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
-    let wide = |f: &Found| {
-        let v = f.value.declaration.value.trim();
-        WIDE.iter().find(|w| v.eq_ignore_ascii_case(w)).copied()
-    };
-    if !found.iter().any(|f| matches!(wide(f), Some("revert" | "revert-layer")) || f.value.declaration.property.eq_ignore_ascii_case("all")) {
+    if !found.iter().any(resets) {
         return found.into_iter().map(|f| f.value).collect();
     }
     let n = found.len();
@@ -1335,6 +1331,34 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
         }
     }
     out
+}
+
+/// `resolved` for an element's pseudo-elements, each by its name: one's `all: revert` leaves the others' declarations
+/// (getbootstrap.com's advertisement resets its own, `#carbon-responsive :after { all: revert }`, the page's
+/// `.carbon-img:after` frame with them).
+fn resolved_by_name(mut found: Vec<(String, Found)>) -> Vec<(String, Cascaded)> {
+    if !found.iter().any(|(_, f)| resets(f)) {
+        return found.into_iter().map(|(name, f)| (name, f.value)).collect();
+    }
+    let mut out = Vec::with_capacity(found.len());
+    while let Some((name, _)) = found.first() {
+        let name = name.clone();
+        let (of, others): (Vec<_>, Vec<_>) = found.into_iter().partition(|(n, _)| *n == name);
+        found = others;
+        out.extend(resolved(of.into_iter().map(|(_, f)| f).collect()).into_iter().map(|value| (name.clone(), value)));
+    }
+    out
+}
+
+/// The CSS-wide keyword a declaration is.
+fn wide(f: &Found) -> Option<&'static str> {
+    let v = f.value.declaration.value.trim();
+    WIDE.iter().find(|w| v.eq_ignore_ascii_case(w)).copied()
+}
+
+/// Whether a declaration takes others' place (`resolved`): `revert`, `revert-layer`, the `all` shorthand.
+fn resets(f: &Found) -> bool {
+    matches!(wide(f), Some("revert" | "revert-layer")) || f.value.declaration.property.eq_ignore_ascii_case("all")
 }
 
 /// The CSS-wide keywords as `resolved` reads them.
@@ -2021,7 +2045,7 @@ impl Cascade {
             entry.push_found(candidate, order, edited.as_deref(), &mut found, &mut generated);
         }
         generated.sort_by(|a, b| precedence(&a.1, &b.1));
-        let pseudo: OfPseudo = generated.into_iter().map(|(n, f)| (n, f.value)).collect();
+        let pseudo: OfPseudo = resolved_by_name(generated).into();
         if !exhausted && !cur_state.any_state && edits.is_none() {
             found.sort_by(precedence);
             let sheet_found: Rc<[(u32, u32)]> = found.iter().map(|f| (f.entry, f.index as u32)).collect();
@@ -4684,6 +4708,20 @@ mod tests {
         assert!(!v.contains_key("margin") && !v.contains_key("margin-top"), "{v:?}");
         let v = last_values("@layer a { div { display: grid } } div { display: revert }", "<!doctype html><div>x</div>", None);
         assert_eq!(v.get("display").map(String::as_str), Some("block"), "{v:?}");
+    }
+
+    /// A reset of one pseudo-element's declarations (`.reset :after { all: revert }`) leaves the other's, and none of
+    /// the rules under it (Chromium 158: no `content`, so no box).
+    #[test]
+    fn a_reset_reaches_pseudo_elements_by_name() {
+        let css = ".k:after, .k:before { content: 'x'; color: red } .r .k:after { all: revert }";
+        let dom = parse("<!doctype html><div class=r><p class=k id=p>x</div>", false);
+        let mut c = Cascade::new(Media { width: 800.0, height: 600.0, dark: false, scripting: true }, None);
+        c.add(css, Origin::Author, "s", None, None);
+        let mut pseudo = Vec::new();
+        c.cascade(&dom, dom.find_by_id(DOCUMENT, "p").unwrap(), None, &mut pseudo);
+        let named = |name: &str| pseudo.iter().filter(|p| p.0 == name).map(|p| p.1.declaration.property.as_str()).collect::<Vec<_>>();
+        assert_eq!((named("before"), named("after")), (vec!["content", "color"], vec![]));
     }
 
     /// `all: initial` stands for each property the element declares and the inherited ones, in its place: what comes

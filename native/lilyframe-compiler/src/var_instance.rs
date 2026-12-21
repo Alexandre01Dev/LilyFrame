@@ -771,6 +771,36 @@ pub fn synthetic_face(family: &str, face: &str, bold: bool, italic: bool) -> Opt
     Some(name)
 }
 
+/// A site's `face`, one of the nine weights its family has of a variable font (`add_site_faces`), at another weight of
+/// that font: `font-weight: 450` in a file declared for 100 to 900, made when a text asks for it, its unicode-range
+/// subsets' too. None when it is at that weight already, or is not of a variable font. Before, a weight between two
+/// hundreds was drawn at one of them: nextjs.org's title, at 450, was in 500 and 1 % too wide.
+pub fn face_at_weight(family: &str, face: &str, weight: i32) -> Option<String> {
+    let origin = |file: &str| origins().lock().unwrap_or_else(|e| e.into_inner()).get(file).cloned();
+    let at = |o: &(String, f64)| (o.1 - f64::from(weight)).abs() < 0.5;
+    let register = |face: &str| -> Option<String> {
+        let now = origin(&crate::site::site_face_file(face)?)?;
+        if at(&now) {
+            return None;
+        }
+        let name = format!("{face} ={weight}");
+        // (By its file: another page's face may bear its name.)
+        let made = crate::site::site_face_file(&name).and_then(|file| origin(&file));
+        if !made.is_some_and(|made| made.0 == now.0 && at(&made)) {
+            crate::site::register_site_face(&name, &instance_file(&now.0, weight)?);
+            crate::site::register_site_family(&name, family);
+        }
+        derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+        Some(name)
+    };
+    let name = register(face)?;
+    if let Some(segments) = crate::site::face_segments(face) {
+        let made = segments.iter().map(|s| (register(&s.face).unwrap_or_else(|| s.face.clone()), s.ranges.clone())).collect();
+        crate::site::register_face_segments(&name, made);
+    }
+    Some(name)
+}
+
 /// A simple glyph written: its ends, which points are on the curve, its points as words, no instructions.
 fn write_simple(out: &mut Vec<u8>, ends: &[usize], on: &[bool], points: &[(i32, i32)]) {
     let (mut low, mut high) = (points.first().copied().unwrap_or_default(), points.first().copied().unwrap_or_default());

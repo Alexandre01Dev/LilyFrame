@@ -807,6 +807,18 @@ impl Compilation {
             };
             let at = list.iter().position(|&n| in_line_flow(&self.tree[n])).unwrap_or(list.len());
             let first = list.get(at).copied();
+            // An outside marker goes in the first line of a block that begins an inline box at the item's start, as
+            // in a block child's (Chromium 158 puts it in the block-in-inline's first line: WPT css-lists
+            // `outside-marker-with-block-in-nested-inline`, the marker beside "xx", not on a line of its own).
+            // A block without lines there (a picture) has no line to take it.
+            match first.filter(|_| !inside).and_then(|f| self.block_starting_inline(f)) {
+                Some(Ok(block)) => {
+                    owner = Some(block);
+                    continue;
+                }
+                Some(Err(())) => return false,
+                None => {}
+            }
             let in_line = first.is_none_or(|f| on_line(&self.tree[f]));
             let block = first.is_some_and(|f| plain_block(&self.tree[f]));
             if in_line || inside {
@@ -823,6 +835,26 @@ impl Compilation {
             }
             owner = first;
         }
+    }
+
+    /// The block that begins inline box `node` (through the inline boxes that begin it), nothing else on a line before
+    /// it: Ok when it is a block container of lines, Err for another block-level box.
+    fn block_starting_inline(&self, node: NodeId) -> Option<Result<NodeId, ()>> {
+        let mut at = node;
+        for _ in 0..64 {
+            if !plain_inline(&self.tree[at]) {
+                return None;
+            }
+            let first = self.tree[at].children.iter().copied().find(|&k| in_line_flow(&self.tree[k]))?;
+            if plain_block(&self.tree[first]) {
+                return Some(Ok(first));
+            }
+            if !on_line(&self.tree[first]) {
+                return Some(Err(()));
+            }
+            at = first;
+        }
+        None
     }
 
     /// What the first child built of `open` in its lines must be built for: this element's own marker or first letter, or

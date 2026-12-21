@@ -354,10 +354,14 @@ pub fn is_overflow(value: &str) -> bool {
     matches!(value, "visible" | "hidden" | "clip" | "scroll" | "auto" | "overlay")
 }
 
+/// `aspect-ratio`: width / height, 0 for `auto`; below zero with `auto` beside the ratio, which is then of the content
+/// box whatever `box-sizing`, and gives way to the natural one of a picture (CSS Sizing 4 §5.1).
 pub fn ratio(value: &str) -> Option<f64> {
     if value == "auto" {
         return Some(0.0);
     }
+    let auto = value.starts_with("auto ") || value.ends_with(" auto");
+    let sign = if auto { -1.0 } else { 1.0 };
     let v = if let Some(r) = value.strip_prefix("auto ") {
         r
     } else if let Some(r) = value.strip_suffix(" auto") {
@@ -367,13 +371,13 @@ pub fn ratio(value: &str) -> Option<f64> {
     };
     let parts: Vec<&str> = v.split('/').map(str::trim).collect();
     if parts.len() == 1 {
-        return number(parts[0]).filter(|&r| r >= 0.0);
+        return number(parts[0]).filter(|&r| r >= 0.0).map(|r| r * sign);
     }
     if parts.len() != 2 {
         return None;
     }
     let (a, b) = (number(parts[0])?, number(parts[1])?);
-    (b > 0.0 && a >= 0.0).then(|| a / b)
+    (b > 0.0 && a >= 0.0).then(|| a / b * sign)
 }
 
 pub fn gap(value: &str) -> Option<UiLength> {
@@ -1363,7 +1367,8 @@ fn font_pre_end(value: &str) -> usize {
         let rest = &value[i..];
         let word_len = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
         let word = &rest[..word_len];
-        let is_weight = word.len() == 3 && (b'1'..=b'9').contains(&word.as_bytes()[0]) && &word[1..] == "00";
+        // (Any whole number from 1 to 1000, CSS Fonts 4 §2.2: `font: 450 64px Geist`.)
+        let is_weight = !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) && word.parse().is_ok_and(|w: u32| (1..=1000).contains(&w));
         if (FONT_PRE.contains(&word) || is_weight) && word_len < rest.len() {
             let ws = ws_len(&rest[word_len..]);
             if ws > 0 {

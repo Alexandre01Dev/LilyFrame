@@ -95,7 +95,7 @@ a:any-link { color: light-dark(#0000ee, #9e9eff); text-decoration: underline; cu
 hr { color: gray; }
 mark { background-color: yellow; color: black; }
 input, textarea, select, button { margin: 0; font: 13.333px Arial; color: light-dark(#000000, #ffffff); letter-spacing: normal;
-  word-spacing: normal; line-height: normal; text-transform: none; text-indent: 0; text-shadow: none;
+  word-spacing: normal; line-height: normal; text-transform: none; text-indent: 0; text-shadow: none; text-rendering: auto;
   display: inline-block; text-align: start; appearance: auto; }
 input { padding: 1px 2px; background-color: light-dark(#ffffff, #3b3b3b); border: 2px solid light-dark(#767676, #858585); }
 textarea { padding: 2px; background-color: light-dark(#ffffff, #3b3b3b); border: 1px solid light-dark(#767676, #858585); font-family: Consolas, monospace; }

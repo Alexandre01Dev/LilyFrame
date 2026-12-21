@@ -391,6 +391,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             "/lib/counter.js" | "/C:/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
             "/lib/app.js" | "/C:/site/lib/app.js" | "lib/app.js" => Some(APP_MODULE.to_string()),
             "/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
+            // A classic script in a folder whose import() reads against its own address (`./counter.js`: /site/lib/).
+            "lib/importer.js" | "/site/lib/importer.js" => Some("globalThis.imported = import('./counter.js').then((m) => m.add());".to_string()),
             "/site/index.js" => Some(aot_import_source()),
             "../assets/entry.js" | "/site/assets/entry.js" => Some(ENTRY_MODULE.to_string()),
             _ => None,
@@ -3208,6 +3210,59 @@ fn a_module_in_a_folder_imports_from_its_folder() {
     assert!(w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg == "/site/lib/counter.js"), "{:?}", w.host.asked);
 }
 
+/// A classic script whose src is a relative path into a folder (`lib/importer.js`) reads its import()'s specifier
+/// (`./counter.js`) against its own address (`/site/lib/`), not the document's (`/site/`), as a browser does.
+#[test]
+fn a_classic_script_in_a_folder_imports_from_its_folder() {
+    let w = World::new();
+    const PAGE_WITH_A_SCRIPT: &str = r##"{"href":"file:///site/c.html","document":{"i":0,"t":"#document","c":[
+     {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+      {"i":3,"t":"script","a":{"src":"lib/importer.js"}}
+     ]}]}]}}"##;
+    w.call("__lily_load", PAGE_WITH_A_SCRIPT);
+    w.call("__lily_run", "");
+    assert_eq!(settle(&w, "return await globalThis.imported;"), "1", "{:?}", w.host.console);
+    assert!(w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg == "/site/lib/counter.js"), "{:?}", w.host.asked);
+}
+
+/// import() loads and runs its module in a later task of the page, never inside the call nor in the microtasks after
+/// it, as a browser's fetch ends in a task: dreamnetwork.cloud's planet.js put its canvas in the page before Next.js
+/// hydrated it, and React's client render took it away. A module already in the map waits for a task too and does not
+/// run again; a chain of imports runs in the one pump that queued it; a specifier that does not resolve rejects the
+/// promise, never throws. (Bellard's QuickJS has no hook for it: its import() runs in a job.)
+#[test]
+#[cfg(not(feature = "bellard"))]
+fn import_runs_its_module_in_a_later_task() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.order = [];
+         import('./lib/counter.js').then((m) => order.push('resolved ' + globalThis.counterRuns + ' ' + m.add()));
+         Promise.resolve().then(() => order.push('microtask ' + globalThis.counterRuns));
+         order.push('call ' + globalThis.counterRuns); ''",
+    );
+    assert_eq!(w.eval("order.join()"), "call undefined,microtask undefined", "{:?}", w.host.console);
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("order.join()"), "call undefined,microtask undefined,resolved 1 1", "{:?}", w.host.console);
+    // Already in the map: still a task later, and run once.
+    w.eval("order.length = 0; import('./lib/counter.js').then((m) => order.push('again ' + globalThis.counterRuns + ' ' + m.add())); ''");
+    assert_eq!(w.eval("order.join()"), "");
+    w.call("__lily_pump", "120");
+    assert_eq!(w.eval("order.join()"), "again 1 2");
+    // A chain of three: one pump.
+    w.eval(
+        "order.length = 0;
+         import('./lib/counter.js').then(() => import('./assets/entry.js')).then(() => import('./lib/counter.js'))
+           .then(() => order.push('chain ' + typeof globalThis.entryMeta)); ''",
+    );
+    w.call("__lily_pump", "140");
+    assert_eq!(w.eval("order.join()"), "chain string", "{:?}", w.host.console);
+    // Not resolved: rejected, not thrown.
+    assert_eq!(w.eval("let thrown = 'no'; try { globalThis.bad = import('bare-name'); } catch (e) { thrown = 'thrown'; } thrown"), "no");
+    assert_eq!(settle(&w, "try { await bad; return 'resolved'; } catch (e) { return e.name; }"), r#""TypeError""#);
+}
+
 const ENTRY_MODULE: &str = "globalThis.entryMeta = import.meta.url; globalThis.entryAsset = new URL('boosted-frames.webp', import.meta.url).href;";
 
 /// A page's own module script has its import.meta.url, as the modules it imports do: Vite's `new URL('a.webp',
@@ -3514,6 +3569,58 @@ fn a_worker_runs_on_a_thread_of_its_own_and_terminate_stops_it_even_in_an_endles
     assert_eq!(w.eval("1 + 1"), "2");
     w.eval("wk.terminate()");
     wait_for(5, "the spinning worker stopped", || live_workers(&w) == 0);
+}
+
+/// Time goes on while a worker's script runs, on performance.now() as on Date.now(): it stood still but for 5 µs a read,
+/// so that a proof of work told to stop after 20 ms (a captcha's, in its worker) went on for 4,000 of its slices. And a
+/// script that reads the clock without a pause does not put it ahead of the time.
+#[test]
+fn a_workers_clock_goes_on_while_its_script_runs() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        globalThis.wk = new Worker(URL.createObjectURL(new Blob([`
+          const busy = (ms) => { const d = Date.now(); while (Date.now() - d < ms); };
+          const probe = () => {
+            const a = performance.now(); busy(60); const still = performance.now() - a;
+            const b = performance.now(), d = Date.now(); while (Date.now() - d < 40) performance.now();
+            postMessage([still, performance.now() - b - (Date.now() - d)]);
+          };
+          probe(); setTimeout(probe, 5);
+        `])));
+        wk.onmessage = (e) => got.push(e.data);"#,
+    );
+    pump_until(&w, "got.length === 2");
+    for turn in ["got[0]", "got[1]"] {
+        assert_eq!(w.eval(&format!("{turn}[0] >= 55 && {turn}[0] < 2000")), "true", "{}", w.eval(&format!("String({turn})")));
+        assert_eq!(w.eval(&format!("Math.abs({turn}[1]) <= 3")), "true", "{}", w.eval(&format!("String({turn})")));
+    }
+    w.eval("wk.terminate()");
+}
+
+/// The same in an iframe's page shown on a screen, from its first script on.
+#[test]
+fn a_frames_clock_goes_on_from_its_first_script() {
+    let w = World::granted("");
+    w.call("__lily_load", r##"{"href":"http://site.test/index.html","frameScripts":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.call("__lily_run", "");
+    w.call("__lily_frame_step", "8.333");
+    w.call("__lily_pump", "100");
+    w.eval(
+        r#"globalThis.got = [];
+        const f = document.createElement('iframe');
+        f.srcdoc = '<script>const a = performance.now(), d = Date.now(); while (Date.now() - d < 60); parent.got.push(performance.now() - a);</' + 'script>';
+        document.body.append(f);"#,
+    );
+    for i in 0..40 {
+        w.call("__lily_pump", &format!("{}", 110 + i * 10));
+        if w.eval("got.length") == "1" {
+            break;
+        }
+    }
+    assert_eq!(w.eval("got[0] >= 55 && got[0] < 2000"), "true", "{}", w.eval("String(got)"));
 }
 
 /// C2-ter's probe (the audit of 2026-11-25: under quickjs-ng a worker run while the page called it reached the page's
@@ -5123,6 +5230,11 @@ mod top_layer;
 // Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
 #[path = "tests_media.rs"]
 mod media;
+
+// WebGL in a page (src/webgl.js, native/lilyframe-webgl): drawing, checks, memory, loss, two canvases, the page's end.
+#[cfg(feature = "webgl")]
+#[path = "tests_webgl.rs"]
+mod webgl_page;
 
 // What a realm reads of the stack while another realm calls it (C2-ter).
 #[path = "tests_frames.rs"]

@@ -3059,6 +3059,16 @@ impl View {
     /// with fallbacks, the first of the element's own rules and their flips that keeps it inside its containing
     /// block. The anchor a name points to is the last element in tree order by that name, outside the anchored
     /// one. Returns whether a style changed (the page is laid out again).
+    /// Lays the page out as a frame does, without drawing it: then again with the insets and sizes its anchored
+    /// elements read from their anchors (`resolve_anchors`). What a page's boxes are once it is shown.
+    pub fn lay_out_as_shown(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
+        self.doc.layout(&self.page, viewport_w, viewport_h)?;
+        if self.resolve_anchors(viewport_w, viewport_h) {
+            self.doc.layout(&self.page, viewport_w, viewport_h)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn resolve_anchors(&mut self, viewport_w: f64, viewport_h: f64) -> bool {
         use crate::style::{field, Length};
         // Found once, and again only when nodes moved or changed by more than colours: every frame comes through here, and
@@ -7480,5 +7490,25 @@ mod anchor_tests {
         // Below its anchor it would pass the bottom (290 + 30 > 300): flipped, its bottom at the anchor's top.
         let (ub, _) = view.doc.read_box(u).unwrap();
         assert_eq!((ub.x, ub.y + ub.height), (250.0, 280.0));
+    }
+
+    /// A page laid out as shown (`lay_out_as_shown`, what the WPT runner reads): its anchored box against its anchor
+    /// after the one call, as after a frame.
+    #[test]
+    fn a_page_laid_out_as_shown_has_its_anchored_boxes_in_place() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 }\
+            #b { position: absolute; left: 40px; top: 30px; width: 100px; height: 20px; anchor-name: --btn }\
+            #t { position: absolute; position-anchor: --btn; top: anchor(bottom); left: anchor(right); width: 10px; height: 10px }\
+            </style></head><body><div id=b></div><div id=t></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-shown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
+        let (tb, _) = view.doc.read_box(t).unwrap();
+        assert_eq!((tb.x, tb.y), (140.0, 50.0));
     }
 }

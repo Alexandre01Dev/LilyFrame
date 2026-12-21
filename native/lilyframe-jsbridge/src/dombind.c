@@ -103,6 +103,12 @@ uint32_t lfimage_decode(const uint8_t *source, size_t length, uint32_t base64, u
 uint32_t lfcanvas_fill(uint8_t *px, size_t px_len, uint32_t w, const double *path, size_t path_len, const double *spec, size_t spec_len);
 uint32_t lfcanvas_image(uint8_t *px, size_t px_len, uint32_t w, const uint8_t *src, size_t src_len, uint32_t sw, const double *spec, size_t spec_len);
 uint32_t lfcrypto_output_kind(size_t index);
+/* WebGL (src/webgl.rs over native/lilyframe-webgl): a call's arguments (tag 0 none, 1 the number num, 2 a view's
+ * bytes ptr/len of kind `kind`, 3 a string's UTF-8 ptr/len), its answer encoded (webgl.rs: encode) and valid until
+ * the world's next call; the Web IDL surface's script, NUL-terminated past its length (0 without the feature). */
+typedef struct { int32_t tag, kind; double num; uint8_t *ptr; size_t len; } lfwebgl_arg;
+const uint8_t *lfwebgl_call(DomWorld *w, const lfwebgl_arg *args, size_t n, size_t *length);
+const uint8_t *lfwebgl_source(size_t *length);
 
 #define W lilyjs_dom_of(ctx)
 #define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -1067,6 +1073,194 @@ FN(imageRoom)
     return JS_NewInt32(ctx, -1);
 }
 
+/*
+ * __dom.webgl(context, op, ...args): WebGL's one call (src/webgl.rs). A number or a boolean is a number, a string its
+ * UTF-8, a typed array its bytes where they are (by its internal slots, never its getters) and its kind, an
+ * ArrayBuffer its bytes, a DataView a view of no bytes (quickjs-ng tells no DataView's bytes: webgl.js passes the
+ * bytes of one as a Uint8Array where WebGL takes any view); anything else no value. Nothing of the page runs
+ * between taking the pointers and the call's return.
+ */
+static uint32_t webgl_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+static JSValue webgl_value(JSContext *ctx, const uint8_t **at, const uint8_t *end, int depth)
+{
+    const uint8_t *p = *at;
+    if (p >= end || depth > 8)
+        return JS_UNDEFINED;
+    uint8_t tag = *p++;
+    JSValue v = JS_UNDEFINED;
+    if (tag == 1) {
+        v = JS_NULL;
+    } else if (tag == 2 && p < end) {
+        v = JS_NewBool(ctx, *p++ != 0);
+    } else if (tag == 3 && end - p >= 8) {
+        uint64_t bits = (uint64_t)webgl_u32(p) | (uint64_t)webgl_u32(p + 4) << 32;
+        double d;
+        memcpy(&d, &bits, 8);
+        p += 8;
+        v = JS_NewFloat64(ctx, d);
+    } else if (tag == 4 && end - p >= 4) {
+        size_t n = webgl_u32(p);
+        p += 4;
+        if ((size_t)(end - p) < n)
+            n = (size_t)(end - p);
+        v = JS_NewStringLen(ctx, (const char *)p, n);
+        p += n;
+    } else if ((tag == 5 || tag == 6) && end - p >= 4) {
+        uint32_t n = webgl_u32(p);
+        p += 4;
+        v = JS_NewArray(ctx);
+        for (uint32_t i = 0; i < n && !JS_IsException(v); i++) {
+            JSValue item;
+            if (tag == 5) {
+                if (end - p < 8)
+                    break;
+                uint64_t bits = (uint64_t)webgl_u32(p) | (uint64_t)webgl_u32(p + 4) << 32;
+                double d;
+                memcpy(&d, &bits, 8);
+                p += 8;
+                item = JS_NewFloat64(ctx, d);
+            } else {
+                item = webgl_value(ctx, &p, end, depth + 1);
+            }
+            if (JS_IsException(item) || JS_DefinePropertyValueUint32(ctx, v, i, item, JS_PROP_C_W_E) < 0) {
+                JS_FreeValue(ctx, v);
+                v = JS_EXCEPTION;
+            }
+        }
+    }
+    *at = p;
+    return v;
+}
+FN(webgl)
+{
+    (void)this_val;
+    enum { ON_STACK = 24, MAX_ARGS = 4096 };
+    lfwebgl_arg stack_args[ON_STACK];
+    str stack_strings[ON_STACK];
+    int n = argc < MAX_ARGS ? argc : MAX_ARGS;
+    lfwebgl_arg *args = stack_args;
+    str *strings = stack_strings;
+    if (n > ON_STACK) {
+        args = js_malloc(ctx, (size_t)n * sizeof *args);
+        strings = js_malloc(ctx, (size_t)n * sizeof *strings);
+        if (args == NULL || strings == NULL) {
+            js_free(ctx, args);
+            js_free(ctx, strings);
+            return JS_EXCEPTION;
+        }
+    }
+    int i, failed = 0;
+    for (i = 0; i < n; i++) {
+        strings[i].p = NULL;
+        strings[i].own = NULL;
+        strings[i].n = 0;
+        args[i].tag = 0;
+        args[i].kind = 0;
+        args[i].num = 0;
+        args[i].ptr = NULL;
+        args[i].len = 0;
+    }
+    for (i = 0; i < n && !failed; i++) {
+        JSValueConst v = argv[i];
+        lfwebgl_arg *a = &args[i];
+        if (JS_IsNumber(v)) {
+            a->tag = 1;
+            JS_ToFloat64(ctx, &a->num, v);
+        } else if (JS_IsBool(v)) {
+            a->tag = 1;
+            a->num = JS_ToBool(ctx, v) ? 1 : 0;
+        } else if (JS_IsString(v)) {
+            if (sarg(ctx, argc, argv, i, &strings[i]) < 0) {
+                failed = 1;
+                break;
+            }
+            a->tag = 3;
+            a->ptr = (uint8_t *)strings[i].p;
+            a->len = strings[i].n;
+        } else if (JS_IsObject(v)) {
+#ifndef LILYJS_BELLARD
+            /* JSTypedArrayEnum (Uint8C, Int8, Uint8, Int16, Uint16, Int32, Uint32, BigInt64, BigUint64, Float16,
+             * Float32, Float64) as formats::view_fits's kinds */
+            static const int32_t kinds[] = { 2, 0, 1, 3, 4, 5, 6, 10, 11, 12, 7, 8 };
+            int type = JS_GetTypedArrayType(v);
+            if (type >= 0 && type < (int)(sizeof kinds / sizeof kinds[0])) {
+                size_t offset = 0, length = 0, per = 0, size = 0;
+                a->tag = 2;
+                a->kind = kinds[type];
+                JSValue buffer = JS_GetTypedArrayBuffer(ctx, v, &offset, &length, &per);
+                if (JS_IsException(buffer)) {
+                    JS_FreeValue(ctx, JS_GetException(ctx)); /* out of its buffer's bounds: no bytes */
+                    continue;
+                }
+                uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+                JS_FreeValue(ctx, buffer);
+                if (p == NULL) {
+                    JS_FreeValue(ctx, JS_GetException(ctx)); /* detached: no bytes */
+                    continue;
+                }
+                if (length > 0 && offset <= size && length <= size - offset) {
+                    a->ptr = p + offset;
+                    a->len = length;
+                }
+                continue;
+            }
+            if (JS_IsDataView(v)) {
+                a->tag = 2;
+                a->kind = 9;
+                continue;
+            }
+#endif
+            size_t size = 0;
+            uint8_t *p = JS_GetArrayBuffer(ctx, &size, v);
+            if (p == NULL) {
+                JS_FreeValue(ctx, JS_GetException(ctx)); /* not an ArrayBuffer (or detached): no value */
+                continue;
+            }
+            a->tag = 2;
+            a->kind = 1;
+            if (size > 0) {
+                a->ptr = p;
+                a->len = size;
+            }
+        }
+    }
+    JSValue result = JS_EXCEPTION;
+    if (!failed) {
+        size_t length = 0;
+        const uint8_t *out = lfwebgl_call(W, args, (size_t)n, &length);
+        const uint8_t *at = out;
+        result = webgl_value(ctx, &at, out + length, 0);
+    }
+    for (i = 0; i < n; i++)
+        sfree(ctx, &strings[i]);
+    if (args != stack_args) {
+        js_free(ctx, args);
+        js_free(ctx, strings);
+    }
+    return result;
+}
+
+/* __dom.webglSetup(): WebGL's Web IDL surface (src/webgl.js) evaluated in the calling realm, its setup function; null
+ * without the feature, and with Bellard's QuickJS, whose API tells no typed array's type (getContext then gives null). */
+FN(webglSetup)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+#ifdef LILYJS_BELLARD
+    return JS_NULL;
+#else
+    size_t n = 0;
+    const uint8_t *source = lfwebgl_source(&n);
+    if (n == 0)
+        return JS_NULL;
+    return JS_Eval(ctx, (const char *)source, n, "lilyframe:webgl.js", JS_EVAL_TYPE_GLOBAL);
+#endif
+}
+
 static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("query", 3, js_query),
     JS_CFUNC_DEF("matches", 2, js_matches),
@@ -1147,6 +1341,8 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("imageRoom", 0, js_imageRoom),
     JS_CFUNC_DEF("canvasFill", 4, js_canvasFill),
     JS_CFUNC_DEF("canvasImage", 5, js_canvasImage),
+    JS_CFUNC_DEF("webgl", 2, js_webgl),
+    JS_CFUNC_DEF("webglSetup", 0, js_webglSetup),
 };
 
 /* Puts __dom on the global object (the DOM's script takes it and deletes it). */

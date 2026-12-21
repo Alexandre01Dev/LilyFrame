@@ -810,6 +810,7 @@ impl StylePatch {
         }
         if has(fields::ASPECT_RATIO) {
             to.aspect_ratio = from.aspect_ratio;
+            to.content_ratio = from.content_ratio;
         }
         if has(fields::BASIS) {
             to.basis = from.basis;

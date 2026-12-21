@@ -376,8 +376,7 @@ pub fn multicol_of(c: &Computed) -> Option<UiMulticol> {
     (m != UiMulticol::default()).then_some(m)
 }
 
-/// An inline box made another kind of box after `finish` (a replaced element on a line, an inline box around a block, a
-/// field): the unicode-bidi it sent as one is cleared (the C# `InlineBoxOnly`).
+/// An inline box made another kind of box after `finish` (a replaced element on a line, a field): the unicode-bidi it sent as one is cleared (the C# `InlineBoxOnly`).
 pub fn inline_box_only(s: &mut UiStyle) {
     if s.display != UiDisplay::Inline {
         s.text_flags = UiTextFlags(s.text_flags.0 & !0b111_0000);

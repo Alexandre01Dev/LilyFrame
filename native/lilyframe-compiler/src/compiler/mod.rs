@@ -636,6 +636,7 @@ impl Compilation {
         }
         let mut linked_sheets = HashMap::new();
         let mut shadow_sheets = Vec::new();
+        files_ahead(&options, &dom, &linked_sheets, options.scripting);
         let (inputs, unsupported, trees) = sheet_inputs(&options, &dom, &mut linked_sheets, &mut shadow_sheets);
         cascade.add_all(inputs, options.cascade_seed.as_deref());
         cascade.trees = Rc::new(trees);
@@ -859,6 +860,38 @@ impl Compilation {
     }
 }
 
+/// The address of the style sheet a `<link>` names; None for another link (an alternate one is not the page's).
+fn sheet_link(e: &crate::html::Element) -> Option<&str> {
+    let rel = e.attr("rel").filter(|_| e.tag == "link")?;
+    let stylesheet = rel.split(' ').filter(|w| !w.is_empty()).any(|w| crate::selector::eq_ci(w, "stylesheet"));
+    e.attr("href").filter(|_| stylesheet && !rel.to_ascii_lowercase().contains("alternate"))
+}
+
+/// Asks at once, of an authority that fetches them (`site::resolve_ahead`), the style sheets the page links that are
+/// not read yet, then with `scripts` those its parser will run: `sheet_inputs` and the page's world take each answer in
+/// turn, as a browser's preload scanner sends for them all. Before, each sheet waited for the one before it: Discord's
+/// 275 took 28 s of a white window. Nothing for a site of this disk.
+pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<String, Rc<str>>, scripts: bool) {
+    let Some((root, directory)) = options.site.as_ref().filter(|_| crate::site::asks_ahead()) else { return };
+    let mut later: Vec<&str> = Vec::new();
+    for element in dom.descendants_and_self(DOCUMENT) {
+        let e = &dom[element];
+        if let Some(href) = sheet_link(e) {
+            if !linked.contains_key(href) {
+                crate::site::resolve_ahead(root, directory, href);
+            }
+        } else if scripts && e.tag == "script" && e.tree == 0 && e.attr("nomodule").is_none() {
+            let ty = e.attr("type").map_or(String::new(), |t| t.trim().lower_invariant());
+            if matches!(ty.as_str(), "" | "text/javascript" | "application/javascript" | "module") {
+                later.extend(e.attr("src"));
+            }
+        }
+    }
+    for src in later {
+        crate::site::resolve_ahead(root, directory, src);
+    }
+}
+
 /// The stylesheets a compilation adds, in order: the user agent's, the options', the page's (`<style>`, `<link
 /// rel=stylesheet>`) in document order; and the links it cannot load.
 /// `linked`: the linked sheets already read, by address (those read now are added; those the document links no more
@@ -910,13 +943,7 @@ pub(crate) fn sheet_inputs(
                 }
                 inputs.push(input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)));
             }
-        } else if e.tag == "link" {
-            let Some(rel) = e.attr("rel") else { continue };
-            let stylesheet = rel.split(' ').filter(|w| !w.is_empty()).any(|w| crate::selector::eq_ci(w, "stylesheet"));
-            if !stylesheet || rel.to_ascii_lowercase().contains("alternate") {
-                continue;
-            }
-            let Some(href) = e.attr("href").map(str::to_string) else { continue };
+        } else if let Some(href) = sheet_link(e).map(str::to_string) {
             let css = match linked.get(&href) {
                 Some(css) => Some(css.clone()),
                 None => options.load_stylesheet.as_ref().and_then(|load| load(&href)).map(|css| {

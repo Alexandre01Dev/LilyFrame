@@ -681,8 +681,9 @@ fn not_a_picture(url: &str) -> bool {
         .any(|e| path.ends_with(e))
 }
 
-/// The most requests for files sent ahead (`scheme_file_ahead`) whose answer was not taken yet, for a page.
-const AHEAD_MOST: usize = 512;
+/// The most requests for files sent ahead (`scheme_file_ahead`) whose answer was not taken yet, for a page. (Discord's
+/// page links 275 style sheets and 311 scripts.)
+const AHEAD_MOST: usize = 2048;
 
 /// Asks the main process now for the file an address of the app's own scheme is, its answer taken when the page asks
 /// for it (`scheme_file`, which waits then only for what has not come): what the page will ask for soon (a module's

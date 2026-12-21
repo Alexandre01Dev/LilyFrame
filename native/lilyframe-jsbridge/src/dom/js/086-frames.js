@@ -329,6 +329,11 @@
     // (the message written here, of primitives: no toJSON is asked of anything)
     entries.__lily_load('{"href":' + frameJson('' + url) + ',"html":' + frameJson('' + (html ?? '')) + ',"viewport":[' + frameJson(+viewport[0]) + ',' +
       frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"frameScripts":' + frameJson(!!frameScripts) + '}');
+    // (On a screen, its time goes on while its first scripts run too, before its first pump.)
+    if (frameStep) {
+      entries.__lily_frame_step('' + frameStep);
+      entries.__lily_clock('' + liveNow());
+    }
     entries.__lily_run();
     if (atOnce) {
       fireEvent(wrap(iframe), new Event('load'));

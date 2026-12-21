@@ -166,7 +166,7 @@ fn the_chosen_sources_width_and_height_size_the_img() {
     assert_eq!(size("own"), (Some(30.0), Some(20.0)));
     assert_eq!(size("past"), (Some(40.0), Some(20.0)));
     let fluid = &page.tree[node(&page, "fluid")];
-    assert_eq!((fluid.style.width.resolve(0.0), fluid.style.aspect_ratio), (Some(200.0), 4.0));
+    assert_eq!((fluid.style.width.resolve(0.0), fluid.style.aspect_ratio), (Some(200.0), -4.0));
 }
 
 /// An AVIF's size is read from its boxes, as the other formats' from their headers: the page is laid out with it.

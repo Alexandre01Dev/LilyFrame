@@ -86,6 +86,23 @@ fn a_weight_range_gives_a_face_for_each_weight_asked() {
         faces_with("@font-face { font-family: 'Any'; src: url(var.woff2) } @font-face { font-family: 'Any'; font-weight: 700; src: url(var.woff2) }"),
         ["any", "any bold"]
     );
+    // A weight between two hundreds is itself, by its longhand and in the shorthand (nextjs.org's title is at 450), and
+    // one past the range is at its end.
+    std::fs::write(
+        folder.join("between.html"),
+        "<!DOCTYPE html><html><head><style>@font-face { font-family: 'Mid'; font-weight: 300 650; src: url(var.woff2) }
+         p { font: 20px Mid; font-optical-sizing: none }</style></head><body><p id=\"a\">H</p><p id=\"b\" style=\"font-weight: 450\">H</p>\
+         <p id=\"c\" style=\"font: 450 20px Mid\">H</p><p id=\"d\" style=\"font-weight: 500\">H</p><p id=\"e\" style=\"font-weight: 900\">H</p></body></html>",
+    )
+    .unwrap();
+    let page = compile_site(&folder.to_string_lossy(), "between.html", desktop_options(800.0, 600.0)).unwrap();
+    let faces = ["a", "b", "c", "d", "e"].map(|id| {
+        let p = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect(id);
+        page.tree.nodes.iter().find(|n| n.parent == Some(p) && n.text.is_some()).and_then(|n| n.text_style.face.clone()).expect("its face")
+    });
+    assert_eq!(faces, ["mid", "mid medium =450", "mid medium =450", "mid medium", "mid semibold =650"]);
+    let widths = faces.map(|f| text_width(&f, 20.0, "Hamburgefonts").unwrap());
+    assert!(widths[0] < widths[1] && widths[1] < widths[3] && widths[3] < widths[4], "{widths:?}");
     unsafe { std::env::remove_var("LILYFRAME_CACHE") };
     let _ = std::fs::remove_dir_all(&folder);
 }

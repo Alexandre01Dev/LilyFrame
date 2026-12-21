@@ -64,7 +64,7 @@ fn svg(html: &str, id: &str) -> (CompiledPage, NodeId) {
 fn a_view_box_alone_stretches_with_its_ratio_and_no_natural_size() {
     let (page, s) = svg("<!DOCTYPE html><div style=\"width:600px\"><svg id=\"s\" viewBox=\"0 0 100 50\"></svg></div>", "s");
     assert_eq!(page.tree[s].style.width.unit, UiLength::Stretch.unit);
-    assert!((page.tree[s].style.aspect_ratio - 2.0).abs() < 1e-6);
+    assert!((page.tree[s].style.aspect_ratio + 2.0).abs() < 1e-6);
     assert_eq!(page.tree[s].natural.as_deref().copied(), Some((0.0, 0.0)));
 }
 

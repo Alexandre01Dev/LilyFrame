@@ -110,8 +110,9 @@ pub(crate) enum Item<'a> {
     /// A forced line break (`<br>`), with its own font's line box, which its line holds.
     Break { strut: Option<LineMetrics> },
     /// A block-level box inside an inline box (CSS 2.1 §9.2.1.1): a line of its own, as wide as the line, as tall as
-    /// its margin box (no strut).
-    Block { width: f64, height: f64 },
+    /// its margin box (no strut); its top and bottom margins, in that height, collapse with a block's on the line
+    /// before; its first and last baselines from its margin box's top (NaN without: it has no line box).
+    Block { width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2] },
     /// An inline box: its children are items in its place, after its start edge (its left margin, border and padding)
     /// and before its end edge (right); `strut` is its own font's line box, which the lines its edges are on hold, and
     /// `em` that font, which its children align to (its parent's without one).
@@ -1215,7 +1216,7 @@ enum Piece<'s> {
         place: Place,
     },
     /// A block inside an inline box: alone on its line.
-    Block { node: u32, width: f64, height: f64 },
+    Block { node: u32, width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2] },
     /// A forced break: a `<br>` (its node, its font's extent), or a text run's newline (no node, no extent).
     Break {
         node: Option<u32>,
@@ -1892,12 +1893,14 @@ impl<'s, S: Source> Cursor<'s, S> {
                         breaks: self.wraps_around(node),
                     });
                 }
-                Item::Block { width, height } => {
+                Item::Block { width, height, margins, baselines } => {
                     self.finish(node);
                     return Some(Piece::Block {
                         node,
                         width,
                         height,
+                        margins,
+                        baselines,
                     });
                 }
                 Item::Break { strut } => {
@@ -2003,6 +2006,17 @@ struct Line<'s, S: Source> {
     clear: Clear,
     /// Its subtrees aligned to its top or bottom that reach past their root's own box.
     aligned: Vec<Aligned>,
+    /// It is a block in an inline box (alone on it).
+    block: Option<BlockLine>,
+}
+
+/// A block in an inline box, on a line of its own: its top and bottom margins, its first and last baselines from its
+/// margin box's top (NaN without), the floats it clears.
+#[derive(Clone, Copy)]
+struct BlockLine {
+    margins: [f64; 2],
+    baselines: [f64; 2],
+    clear: Clear,
 }
 
 /// The vertical extent a line's pieces give it: above and below its baseline, and how far below its top (above its
@@ -2103,13 +2117,20 @@ struct Measure {
     snap: Snap,
 }
 
+/// Two adjoining margins collapsed (CSS 2.1 §8.3.1): the largest positive one and the most negative one, added.
+fn collapse(a: f64, b: f64) -> f64 {
+    a.max(b).max(0.0) + a.min(b).min(0.0)
+}
+
 /// The room floats leave for lines (CSS 2.1 §9.5), in the run's coordinates.
 pub(crate) trait Shape {
     /// The room of a line at `top` at least `height` tall: its left offset and width, and the next place below `top`
     /// where it changes (a float's bottom), `None` when no float is beside or below it.
     fn room(&self, top: f64, height: f64) -> (f64, f64, Option<f64>);
-    /// Where a line at `top` or lower goes below the floats `clear` names.
-    fn clearance(&self, top: f64, _clear: Clear) -> f64 {
+    /// Where a line at `top` or lower goes below the floats `clear` names: those that start above `top` (a float
+    /// after a forced break starts at its line's bottom), or at `top` too when `from` (a block in an inline box clears
+    /// the floats beside its line).
+    fn clearance(&self, top: f64, _clear: Clear, _from: bool) -> f64 {
         top
     }
 }
@@ -2355,6 +2376,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut inked = false;
         let mut forced = false;
         let mut clear = Clear::None;
+        let mut block_margins = None;
         let mut hanging = 0.0;
         // The text item open at `width` (its rounding is not in `width` yet).
         let mut snap = Snap::NONE;
@@ -2452,6 +2474,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                     node,
                     width: block,
                     height,
+                    margins,
+                    baselines,
                 }) => {
                     // A block in an inline box ends the line before it and takes one of its own, as tall as its
                     // margin box (CSS 2.1 §9.2.1.1, as Chromium's block-in-inline).
@@ -2465,6 +2489,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     width += block;
                     extent = Extent::of(None).with(height, 0.0, Place::LINE);
+                    block_margins = Some(BlockLine { margins, baselines, clear: self.source.clear(node) });
                     placed = true;
                     forced = true;
                     break;
@@ -2672,6 +2697,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             forced,
             clear,
             aligned,
+            block: block_margins,
         })
     }
 
@@ -2927,6 +2953,17 @@ impl<'s, S: Source> Breaker<'s, S> {
                 let (left, width, below) = shape.room(*top, band);
                 let (left, width) = (left + indent, width - indent);
                 let line = self.walk(from, None, forced_start, width, indent)?;
+                // A block in an inline box is laid out as a block child of the container: over the floats, as wide
+                // as the container (Chromium 158 lays it out as one, `inline/inline_layout_algorithm.cc`,
+                // `PlaceBlockInInline`; WPT CSS2 `block-in-inline-margins-004`: after a float, at the float's top).
+                if let Some(block) = line.block {
+                    // Below the floats it clears: its border box, under its top margin (CSS 2.1 §9.5.2).
+                    if block.clear != Clear::None {
+                        let [margin, _] = block.margins;
+                        *top = top.max(shape.clearance(*top + margin, block.clear, true) - margin);
+                    }
+                    return Some((line, 0.0, self.width));
+                }
                 let height = line.ascent + line.descent;
                 if height > band + FIT_EPSILON && tries < 3 {
                     let (taller_left, taller_width, _) = shape.room(*top, height);
@@ -3024,95 +3061,155 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
-    /// The run's lines broken `narrower` short of its width, without placing them: their count and the last one's
-    /// width (None past `limit` lines).
+    /// How much narrower than its width `text-wrap-style` breaks each of the run's lines from `from` (`indent` in) to a
+    /// forced break, `first` for the run's first ones (CSS Text 4 §6.2.1); empty where they fill the width as usual:
+    /// beside floats, in an unbounded width, and as Chromium 158 decides (800 random paragraphs, all but two broken at
+    /// the same words):
+    /// - balance: the breaks whose lines, the last one too, leave the least room (its squares' sum), for 2 to 6 lines,
+    ///   and only those before the first forced break (getbootstrap.com's lead paragraph);
+    /// - pretty: only when the last line is one unbreakable piece shorter than a third of the width; then, over the last
+    ///   four lines, the breaks that give it company and whose other lines leave the least room.
     #[inline(never)]
-    fn count_lines(&self, narrower: f64, limit: usize) -> Option<(usize, f64)> {
-        let mut top = 0.0;
-        let mut next = self.line_at(&Cursor::new(self.source, self.run, self.em), true, &mut top, self.indent, narrower);
-        let (mut count, mut last) = (0, 0.0);
-        while let Some((line, _, _)) = next {
+    fn narrowings(&self, from: &Cursor<'s, S>, first: bool, indent: f64) -> Vec<f64> {
+        const BALANCED: usize = 6;
+        const PRETTY: usize = 4;
+        const TIE: f64 = 1e-6;
+        let balance = self.wrap_style == text::WrapStyle::Balance;
+        if self.wrap_style == text::WrapStyle::Auto
+            || self.shape.is_some()
+            || !self.width.is_finite()
+            || self.width <= 0.0
+            || balance && !first
+        {
+            return Vec::new();
+        }
+        let line_at = |from: &Cursor<'s, S>, started: bool, indent: f64, narrower: f64| {
+            self.line_at(from, started, &mut 0.0, indent, narrower).map(|(line, _, room)| (line, room))
+        };
+        // The lines as they fill the width: the last ones kept, all of them counted.
+        let mut lines: Vec<(Line<'s, S>, f64)> = Vec::new();
+        let mut count = 0;
+        let mut next = line_at(from, true, indent, 0.0);
+        while let Some((line, room)) = next {
             count += 1;
-            if count > limit {
-                return None;
+            // (A block in an inline box, or a word cut where it overflows: left as they are.)
+            if balance && count > BALANCED || line.block.is_some() || line.end.cut.is_some() {
+                return Vec::new();
             }
-            last = line.width;
-            next = self.line_at(&line.end, line.forced, &mut top, 0.0, narrower);
+            if lines.len() == PRETTY && !balance {
+                lines.remove(0);
+            }
+            next = if line.forced { None } else { line_at(&line.end, false, 0.0, 0.0) };
+            lines.push((line, room));
         }
-        Some((count, last))
-    }
-
-    /// How much narrower than its width `text-wrap-style` breaks the run's lines (CSS Text 4 §6.2.1): balance, the
-    /// most that keeps their count (2 to 6 lines, as Chromium balances); pretty, the least that gives a last line
-    /// alone on it more company, within a fifth of the width. 0 beside floats, for a forced break or an unbounded
-    /// width.
-    #[inline(never)]
-    fn narrower(&self) -> f64 {
-        const STEPS: usize = 14;
-        if self.wrap_style == text::WrapStyle::Auto || self.shape.is_some() || !self.width.is_finite() || self.width <= 0.0 {
-            return 0.0;
+        // The next line shorter than one `width` wide in `room`.
+        let shorter = |width: f64, room: f64| room - width + 2.0 * text::UNIT;
+        // Whether a line has no break in it: no shorter one starts where it does.
+        let single = |line: &Line<'s, S>, room: f64| {
+            line_at(&line.start, false, 0.0, shorter(line.width, room)).is_none_or(|(less, _)| less.end.given >= line.end.given)
+        };
+        let Some((last, room)) = lines.last().filter(|_| count > 1) else { return Vec::new() };
+        if !balance && (last.width >= room / 3.0 || !single(last, *room)) {
+            return Vec::new();
         }
-        let Some((count, last)) = self.count_lines(0.0, 6) else { return 0.0 };
-        if count < 2 {
-            return 0.0;
+        let end = last.end.given;
+        // Every place a line may start, by how far in the run it is: the least cost of the lines before it, the line
+        // that led there. The lines go forward, so the nearest one left has its cost for good.
+        struct Start<C> {
+            cursor: C,
+            at: usize,
+            cost: f64,
+            before: usize,
+            narrower: f64,
+            done: bool,
         }
-        match self.wrap_style {
-            text::WrapStyle::Balance => {
-                // The widest narrowing that keeps the count; a narrowing past it gives more lines.
-                let (mut keeps, mut breaks) = (0.0, self.width);
-                for _ in 0..STEPS {
-                    let mid = (keeps + breaks) / 2.0;
-                    match self.count_lines(mid, count) {
-                        Some((n, _)) if n == count => keeps = mid,
-                        _ => breaks = mid,
+        let mut starts = vec![Start { cursor: lines[0].0.start.clone(), at: lines[0].0.start.given, cost: 0.0, before: usize::MAX, narrower: 0.0, done: false }];
+        // No dearer than the lines as they are.
+        let mut bound = if balance { lines.iter().map(|(line, room)| (room - line.width).max(0.0).powi(2)).sum::<f64>() + TIE } else { f64::INFINITY };
+        while let Some(index) = (0..starts.len()).filter(|&i| !starts[i].done && starts[i].at != end).min_by_key(|&i| starts[i].at) {
+            starts[index].done = true;
+            let (cursor, cost) = (starts[index].cursor.clone(), starts[index].cost);
+            let opening = index == 0 && count == lines.len();
+            let mut narrower = 0.0;
+            while let Some((line, room)) = line_at(&cursor, opening, if opening { indent } else { 0.0 }, narrower) {
+                let left = (room - line.width).max(0.0);
+                let whole = line.end.given == end;
+                if line.end.cut.is_some()
+                    || narrower > 0.0 && left < narrower - 1.5 * text::UNIT
+                    || (balance || !whole) && cost + left * left > bound
+                {
+                    break;
+                }
+                let total = if balance || !whole {
+                    cost + left * left
+                } else if single(&line, room) {
+                    f64::INFINITY
+                } else {
+                    cost
+                };
+                if total <= bound {
+                    match starts.iter().position(|start| start.at == line.end.given) {
+                        // (Of two as good, the one whose lines before are longer.)
+                        Some(known) if starts[known].cost < total - TIE => {}
+                        Some(known) => (starts[known].cost, starts[known].before, starts[known].narrower) = (total, index, narrower),
+                        None => starts.push(Start { at: line.end.given, cost: total, before: index, narrower, done: false, cursor: line.end.clone() }),
+                    }
+                    if whole {
+                        bound = total + TIE;
                     }
                 }
-                keeps
-            }
-            _ => {
-                // A last line shorter than a third of the width: the least narrowing that widens it, keeping the count.
-                if last >= self.width / 3.0 {
-                    return 0.0;
+                // (A line that overflows, one piece wider than the room, is as short as it gets: narrowing it again
+                // gives it back, for ever.)
+                let next = shorter(line.width, room);
+                if next <= narrower || next >= room {
+                    break;
                 }
-                let (mut short, mut long) = (0.0, self.width / 5.0);
-                match self.count_lines(long, count) {
-                    Some((n, l)) if n == count && l > last + FIT_EPSILON => {}
-                    _ => return 0.0,
-                }
-                for _ in 0..STEPS {
-                    let mid = (short + long) / 2.0;
-                    match self.count_lines(mid, count) {
-                        Some((n, l)) if n == count && l > last + FIT_EPSILON => long = mid,
-                        _ => short = mid,
-                    }
-                }
-                long
+                narrower = next;
             }
         }
+        let Some(mut at) = starts.iter().position(|start| start.at == end && start.cost.is_finite()) else { return Vec::new() };
+        let mut narrowings = Vec::new();
+        while at != 0 {
+            narrowings.push(starts[at].narrower);
+            at = starts[at].before;
+        }
+        narrowings.resize(narrowings.len() + count - lines.len(), 0.0);
+        narrowings.reverse();
+        narrowings
     }
 
     fn lay_out_into(&self, sink: &mut dyn Sink, limit: usize) -> Lines {
-        let narrower = self.narrower();
+        let start = Cursor::new(self.source, self.run, self.em);
+        let mut narrowings = self.narrowings(&start, true, self.indent).into_iter();
+        let mut narrower = narrowings.next().unwrap_or(0.0);
         let mut lines = Lines::default();
         let mut forced_start = true;
         let mut top = 0.0;
         // The first line starts `indent` in (`text-indent`); the others at the start.
-        let mut next = self.line_at(
-            &Cursor::new(self.source, self.run, self.em),
-            true,
-            &mut top,
-            self.indent,
-            narrower,
-        );
+        let mut next = self.line_at(&start, true, &mut top, self.indent, narrower);
         let mut indent = self.indent;
+        // The bottom margin of the block on the line before, which the next block's top margin collapses with.
+        let mut block_bottom: Option<f64> = None;
         while let Some((line, left, line_width)) = next {
             let height = line.ascent + line.descent;
+            // Blocks in inline boxes one after the other are block siblings: their margins collapse (CSS 2.1 §8.3.1;
+            // Chromium 158 carries the margin strut from one to the next, WPT CSS2
+            // `block-in-inlines-in-different-spans-margin-collapse`: 40 and 30 make a 40 px gap).
+            if let (Some(BlockLine { margins: [margin, _], clear: Clear::None, .. }), Some(before)) = (line.block, block_bottom) {
+                top -= before + margin - collapse(before, margin);
+            }
+            block_bottom = line.block.map(|block| block.margins[1]);
             let mut next_top = top + height;
             if line.clear != Clear::None
                 && let Some(shape) = self.shape
             {
-                next_top = shape.clearance(next_top, line.clear);
+                next_top = shape.clearance(next_top, line.clear, false);
             }
+            let broken_in = (line_width - narrower).max(0.0);
+            if line.forced {
+                narrowings = self.narrowings(&line.end, false, 0.0).into_iter();
+            }
+            narrower = narrowings.next().unwrap_or(0.0);
             next = self.line_at(&line.end, line.forced, &mut next_top, 0.0, narrower);
             let room = line_width - line.width;
             let last = next.is_none() || line.forced;
@@ -3138,7 +3235,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     &line.start,
                     Some((target, offset, share, line_box)),
                     forced_start,
-                    (line_width - narrower).max(0.0),
+                    broken_in,
                     indent,
                 );
             };
@@ -3162,8 +3259,19 @@ impl<'s, S: Source> Breaker<'s, S> {
             }
             forced_start = line.forced;
             sink.line(top, height, baseline);
-            lines.first_baseline.get_or_insert(baseline);
-            lines.last_baseline = Some(baseline);
+            // A block's line has the block's baselines, none when it has no line box (Chromium 158,
+            // `BlockLayoutAlgorithm::PropagateBaselineFromLineBox`, takes a block-in-inline's from the block; WPT CSS2
+            // `block-in-inline-baseline-001`: an inline-block ending in an empty block sits on its line of text).
+            let (first, last) = match line.block {
+                Some(BlockLine { baselines: [first, last], .. }) => (top + first, top + last),
+                None => (baseline, baseline),
+            };
+            if !first.is_nan() {
+                lines.first_baseline.get_or_insert(first);
+            }
+            if !last.is_nan() {
+                lines.last_baseline = Some(last);
+            }
             lines.height = top + height;
             // A clearing break that ends the run: its clearance is in the run's height (Edge 158).
             if line.clear != Clear::None && next.is_none() {
@@ -3238,6 +3346,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                 }
                 Some(Piece::Space { .. }) => spaced = true,
                 Some(Piece::Opportunity) => {}
+                // A block in an inline box is a line by itself, no narrower than its own min-content width (Hacker News'
+                // icon, `<a><img style="display: block">` in a cell 18 wide, lost its border).
+                Some(Piece::Block { width, .. }) => {
+                    widest = widest.max(width);
+                    (last, lead) = (None, 0.0);
+                }
                 Some(_) => (last, lead) = (None, 0.0),
             }
         }

@@ -208,6 +208,9 @@ struct Frame {
     outer: Map,
     /// It pushed a transformation (a rotated, skewed or flipped box): popped after what is inside it.
     pushed: bool,
+    /// It is, or is in, a box the host keeps on the screen as the page scrolls (fixed, sticky) or one drawn in a space of
+    /// its own: where the page's scroll puts it is not known here, so all of it is painted (`outside_window`).
+    held: bool,
 }
 
 /// How the display list moves points from where they are laid out to where they are drawn: the scroll offsets of the
@@ -296,6 +299,7 @@ const NO_FRAME: Frame = Frame {
     inner: Map::IDENTITY,
     outer: Map::IDENTITY,
     pushed: false,
+    held: false,
 };
 
 /// Counts what goes to the sink, moved by `shift` (the scroll offsets and transformations of the boxes it is inside).
@@ -593,7 +597,8 @@ impl UiDocument {
     /// Write the committed document's display list into `sink`, allocating nothing, and count it.
     /// Paints from now on only the in-flow boxes some of whose in-flow content is in the band from `top` to `bottom`
     /// of the page's space (a window's view of a long page, and a margin), or everything (None). What is positioned,
-    /// fixed, transformed or a stacking context is always painted; a box that clips its content vertically bounds
+    /// fixed, transformed or a stacking context is always painted, and so is all a fixed or sticky box holds (YouTube's
+    /// cookies, a fixed dialog, lost their text once the page was scrolled); a box that clips its content vertically bounds
     /// it. A page of 60,000 rows painted every one of them, its glyphs and their commands kept and walked at each frame.
     pub fn set_paint_window(&self, window: Option<(f64, f64)>) {
         self.paint_window.set(window.filter(|(top, bottom)| top <= bottom));
@@ -1683,6 +1688,8 @@ impl inline::Source for PaintSource<'_> {
             return Item::Block {
                 width: rect.width + margins.horizontal(),
                 height: rect.height + margins.vertical(),
+                margins: [margins.top, margins.bottom],
+                baselines: [f64::NAN; 2],
             };
         }
         if layout.display != Display::Block {
@@ -2619,7 +2626,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             Some(parent) => self.frames[parent].inner,
             None => Map::IDENTITY,
         };
-        self.paint_context(slot, depth, containing);
+        self.paint_context(slot, depth, containing, parent.is_some_and(|p| self.frames[p].held));
         if fixed {
             self.pending_floor = floor;
             self.hidden_at = hidden;
@@ -2706,9 +2713,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     }
 
     /// A stacking context's own box and its layers, `out` moved for it.
-    fn paint_context(&mut self, slot: u32, depth: usize, containing: Option<f64>) {
+    fn paint_context(&mut self, slot: u32, depth: usize, containing: Option<f64>, held: bool) {
         let (entered, shown) = (self.pending_len, !self.hidden());
-        let (frame, enter) = self.paint_box(slot, containing);
+        let (mut frame, enter) = self.paint_box(slot, containing);
+        frame.held = held || self.holds(slot, &frame);
         self.frames[depth] = frame;
         if enter && depth + 1 < DEPTH {
             let mark = self.pending_len;
@@ -2767,12 +2775,20 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
     }
 
+    /// Whether `slot`, painted as `frame`, holds what is in it where the page's scroll does not take it (`Frame::held`).
+    fn holds(&self, slot: u32, frame: &Frame) -> bool {
+        frame.pushed || matches!(self.document.styles[slot as usize].layout.position, Position::Fixed | Position::Sticky)
+    }
+
     /// Whether the in-flow box `current` (a child of the box at `depth`) and all its in-flow content are painted out of
     /// the band the document paints (`UiDocument::set_paint_window`), where the box at `depth` places them.
     // Kept out of `flow`, which recurses as deep as the tree: inlined, its frame grew every level's.
     #[inline(never)]
     fn outside_window(&self, current: u32, depth: usize) -> bool {
         let Some((top, bottom)) = self.document.paint_window.get() else { return false };
+        if self.frames[depth].held {
+            return false;
+        }
         let (from, to) = self.document.flow_extent(current);
         if !(from <= to) {
             return false;
@@ -2788,7 +2804,8 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     fn flow_box(&mut self, current: u32, depth: usize) {
         let containing = self.containing(current, Some(depth));
         self.out.shift = self.frames[depth].inner;
-        let (frame, enter) = self.document.paint_node(current, containing, &mut self.out);
+        let (mut frame, enter) = self.document.paint_node(current, containing, &mut self.out);
+        frame.held = self.frames[depth].held || frame.pushed;
         self.frames[depth + 1] = frame;
         let atomic = self.outlines && self.atomic(current);
         if enter && depth + 2 < DEPTH {
@@ -2840,7 +2857,8 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let (entered, shown) = (self.pending_len, !self.hidden());
         let containing = self.containing(current, Some(depth));
         self.out.shift = self.frames[depth].inner;
-        let (frame, enter) = self.paint_box(current, containing);
+        let (mut frame, enter) = self.paint_box(current, containing);
+        frame.held = self.frames[depth].held || self.holds(current, &frame);
         self.frames[depth + 1] = frame;
         let inside = enter && depth + 2 < DEPTH;
         if inside {
@@ -3216,6 +3234,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             outer,
             // A transformed box is a context, painted by `context`, never entered unpainted with a push of its own.
             pushed: false,
+            held: self.frames[depth].held,
         };
         if empty {
             self.hide(slot, outer);

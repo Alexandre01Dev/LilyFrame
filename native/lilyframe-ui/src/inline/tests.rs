@@ -1548,6 +1548,41 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
     assert_eq!(starts(WrapStyle::Balance, TextAlign::Start), (2, vec![0.0, 20.0, 40.0, 0.0, 20.0]));
     assert_eq!(starts(WrapStyle::Balance, TextAlign::Center).1[0], 12.0);
     assert_eq!(starts(WrapStyle::Pretty, TextAlign::Start), (2, vec![0.0, 20.0, 40.0, 0.0, 20.0]));
+    // Balance stops at the first forced break; pretty goes on after it. (Three words and two, or four and one.)
+    let mut tree = Tree::new();
+    let first = tree.add(0, Node::Text("ab ab ab ab ab", STYLE));
+    tree.add(0, Node::Break);
+    tree.add(0, Node::Text("ab ab ab ab ab", STYLE));
+    let broken = |wrap_style: WrapStyle, width: f64| {
+        let breaker = Breaker {
+            source: &tree,
+            run: Run { container: 0, first, end: None },
+            width,
+            shape: None,
+            strut: None,
+            align: TextAlign::Start,
+            align_last: Default::default(),
+            wrap_style,
+            em: Em::default(),
+            indent: 0.0,
+            rtl: false,
+        };
+        let mut collect = Collect::default();
+        breaker.lay_out(&mut collect);
+        let mut lines: Vec<usize> = Vec::new();
+        for word in &collect.words {
+            if word.2 == 0.0 {
+                lines.push(0);
+            }
+            *lines.last_mut().unwrap() += 1;
+        }
+        lines
+    };
+    assert_eq!(broken(WrapStyle::Auto, 80.0), [4, 1, 4, 1]);
+    assert_eq!(broken(WrapStyle::Balance, 80.0), [3, 2, 4, 1]);
+    assert_eq!(broken(WrapStyle::Pretty, 80.0), [3, 2, 3, 2]);
+    // A lone last word a third of the width long has company enough (16 of 40).
+    assert_eq!(broken(WrapStyle::Pretty, 40.0), [2, 2, 1, 2, 2, 1]);
     // One line: nothing to balance.
     let mut tree = Tree::new();
     let short = tree.add(0, Node::Text("ab ab", STYLE));
@@ -1698,4 +1733,33 @@ fn a_soft_hyphen_leaves_room_for_its_hyphen() {
     // Whole when it fits; else "ab-" and "cd".
     assert_eq!(width("ab\u{AD}cd", 32.0), (32.0, 1.0));
     assert_eq!(width("ab\u{AD}cd", 31.0).1, 2.0);
+}
+
+/// A word wider than the line, which no narrower width shortens, ends the search for narrower lines: balanced and
+/// pretty lines around it are laid out (WPT css-text `white-space/text-wrap-balance-line-clamp-003`, "unbreakable"
+/// in 9 characters, looped for ever).
+#[test]
+fn balanced_lines_around_a_word_wider_than_the_line_are_laid_out() {
+    use crate::text::WrapStyle;
+    for wrap_style in [WrapStyle::Balance, WrapStyle::Pretty] {
+        let mut tree = Tree::new();
+        let text = tree.add(0, Node::Text("ab ab ab abcdefghijkl ab", STYLE));
+        let breaker = Breaker {
+            source: &tree,
+            run: Run { container: 0, first: text, end: None },
+            width: 60.0,
+            shape: None,
+            strut: None,
+            align: TextAlign::Start,
+            align_last: Default::default(),
+            wrap_style,
+            em: Em::default(),
+            indent: 0.0,
+            rtl: false,
+        };
+        let mut collect = Collect::default();
+        let lines = breaker.lay_out(&mut collect);
+        let long = collect.words.iter().find(|w| w.1 == "abcdefghijkl").unwrap();
+        assert_eq!((lines.count, long.2), (3, 0.0));
+    }
 }

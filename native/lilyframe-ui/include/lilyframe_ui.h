@@ -932,7 +932,8 @@ typedef struct lf_ui_corners {
  * margin 0, inset AUTO, border 0.
  * Validity, checked on the final tree of the batch as L5 checks it (LF_UI_INVALID_NODE otherwise):
  * every double is finite; grow, shrink, border, padding, gaps and every size are nonnegative
- * (margins and insets may be negative); aspect_ratio is 0 (none) or positive; align_items is not
+ * (margins and insets may be negative); aspect_ratio is 0 (none), positive, or negative: the ratio
+ * without its sign, of the content box whatever box_sizing (a picture's natural one); align_items is not
  * AUTO; a MEASURED node has no children (L5: a measured node must be a leaf).
  * Content: NONE (content 0) or MEASURED with any 64-bit key naming the content for the host. The
  * document keeps the callback's answers for a leaf until its style or key changes: give changed

@@ -266,8 +266,8 @@ impl Context<'_> {
         owners[index].end = chars.len();
     }
 
-    /// Draws a `text` element whose paint is `paint`, in `local`.
-    pub(crate) fn text(&self, e: &Element, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, clip: Option<&Mask>) {
+    /// A `text` element's glyphs where they go, and the element each is of (`Placed::owner`); empty for an empty text.
+    fn placed<'e>(&self, e: &'e Element, paint: &Paint, viewport: V2) -> (Vec<Owner<'e>>, Vec<Placed>) {
         let preserve = e.attr("xml:space").map(str::trim) == Some("preserve");
         let mut chars: Vec<Char> = Vec::new();
         let mut owners: Vec<Owner> = Vec::new();
@@ -278,7 +278,7 @@ impl Context<'_> {
         }
         let n = chars.len();
         if n == 0 {
-            return;
+            return (owners, Vec::new());
         }
         for o in owners.iter_mut() {
             o.start = o.start.min(n);
@@ -377,6 +377,27 @@ impl Context<'_> {
             for g in &mut placed[start..end] {
                 g.x -= shift;
             }
+        }
+        (owners, placed)
+    }
+
+    /// The outlines of a `text` element's visible glyphs in `local`, for a clip path; none past what an instance may take.
+    pub(crate) fn text_outlines(&self, e: &Element, paint: &Paint, local: &M, viewport: V2) -> Vec<Vec<V2>> {
+        let (owners, placed) = self.placed(e, paint, viewport);
+        let mut contours = Vec::new();
+        if self.spend(placed.len().saturating_mul(crate::PIXELS_PER_INSTANCED)) {
+            for g in placed.iter().filter(|g| owners[g.owner].paint.visible) {
+                glyph_contours(g, local, &mut contours);
+            }
+        }
+        contours
+    }
+
+    /// Draws a `text` element whose paint is `paint`, in `local`.
+    pub(crate) fn text(&self, e: &Element, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, clip: Option<&Mask>) {
+        let (owners, placed) = self.placed(e, paint, viewport);
+        if placed.is_empty() {
+            return;
         }
         // The text's box (its glyphs' cells), for a gradient's objectBoundingBox.
         let mut bbox: Option<[f32; 4]> = None;

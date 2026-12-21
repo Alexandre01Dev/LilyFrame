@@ -246,6 +246,7 @@ impl Fingerprint {
             column_gap,
             box_sizing,
             aspect_ratio,
+            content_ratio,
             position,
             float,
             clear,
@@ -305,7 +306,7 @@ impl Fingerprint {
         }
         self.edges(margin);
         self.variant(box_sizing);
-        self.optional(aspect_ratio, |print, ratio| print.number(*ratio));
+        self.optional(aspect_ratio, |print, ratio| print.number(if *content_ratio { -*ratio } else { *ratio }));
         self.variant(position);
         self.variant(float);
         self.variant(clear);

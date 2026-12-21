@@ -22,18 +22,25 @@
   // an audit): the host's clock alone.
   const realNow = Date.now;
   let clockAt = 0;
+  // A worker's realm, on a thread of its own: always the real time (workers.rs's `now`), with no screen to say a step.
+  // Its performance.now() stood still while its script ran, 5 µs a read aside: a proof of work given 20 ms (a captcha's)
+  // went on for the 4,000 reads that make them, whatever each of its slices cost.
+  let clockLive = false;
   function setClock(now) {
     if (now > clock) clock = now;
     clockAt = realNow();
   }
   function liveNow() {
-    if (!frameStep || !clockAt) return clock;
+    if (!(frameStep || clockLive) || !clockAt) return clock;
     const since = realNow() - clockAt;
     return since > 0 ? clock + since : clock;
   }
   const pageNow = () => {
     const t = liveNow() + PAGE_TIME_OFFSET;
-    lastNow = t > lastNow ? t : Math.round((lastNow + 0.005) * 1e6) / 1e6;
+    if (t > lastNow) lastNow = t;
+    // (The real time comes in whole milliseconds: many reads in one of them stay in it, or a script that reads the clock
+    // without a pause would put it ahead of the time.)
+    else if (!(frameStep || clockLive) || lastNow < t + 0.99) lastNow = Math.round((lastNow + 0.005) * 1e6) / 1e6;
     return lastNow;
   };
   let viewport = [300, 150, 1];

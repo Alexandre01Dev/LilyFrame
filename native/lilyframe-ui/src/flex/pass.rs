@@ -694,6 +694,8 @@ pub(crate) struct Workspace {
     /// line, its top margin and all that collapses with it; a block's on its last line, its bottom margin and all that
     /// collapses with it.
     run_block_margins: [Option<(f64, MarginSet)>; 2],
+    /// The floats the block on that first line clears.
+    run_block_clear: crate::flex::Clear,
     /// `flex-wrap: balance`'s least costs and the breaks that give them, per line count and item (`collect_lines`).
     balance_costs: Vec<f64>,
     balance_breaks: Vec<u32>,
@@ -1112,6 +1114,25 @@ impl Workspace {
         let at = box_fragments.partition_point(|fragments| fragments.children < children);
         let fragments = box_fragments.get(at).filter(|fragments| fragments.children == children)?;
         fragment_runs.get(fragments.start as usize..(fragments.start as usize).saturating_add(fragments.count as usize))
+    }
+
+    /// What the painter reads by a placed record's children (its layout identity), for the copy of that record whose
+    /// children start at `to` (`Pass::resolve_below`): the rooms of its lines beside floats, and how the columns
+    /// broke it. `to` is past every identity given so far, so the lists sorted by it stay sorted.
+    fn share_painter_tables(&mut self, from: u32, to: u32) -> Result<(), PassError> {
+        fn share<T: Copy>(list: &mut Vec<T>, of: impl Fn(&T) -> bool, renamed: impl Fn(T) -> T) -> Result<(), PassError> {
+            for index in 0..list.len() {
+                if of(&list[index]) {
+                    push(list, renamed(list[index]))?;
+                }
+            }
+            Ok(())
+        }
+        share(&mut self.float_lines, |of| of.children == from, |of| float::FloatLines { children: to, ..of })?;
+        share(&mut self.column_lines, |of| of.children == from, |of| multicol::ColumnLines { children: to, ..of })?;
+        share(&mut self.column_runs, |of| of.children == from, |of| multicol::ColumnRun { children: to, ..of })?;
+        share(&mut self.column_rows, |of| of.children == from, |of| multicol::ColumnRows { children: to, ..of })?;
+        share(&mut self.box_fragments, |of| of.children == from, |of| multicol::BoxFragments { children: to, ..of })
     }
 
     /// How many runs of fragments the era keeps (test instrumentation).
@@ -2577,7 +2598,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         extra_height,
                         ratio,
                         true,
-                        style.box_sizing,
+                        style.ratio_box(),
                     ));
                     ratio_height = style.min_height.is_auto() && !scroll_container(&style);
                 }
@@ -2588,7 +2609,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         extra_width,
                         ratio,
                         false,
-                        style.box_sizing,
+                        style.ratio_box(),
                     );
                     if self.measuring != node && !self.is_measured(node) {
                         ratio_width =
@@ -3398,7 +3419,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 extra_height,
                 ratio,
                 true,
-                style.box_sizing,
+                style.ratio_box(),
             );
             measured_height = clamp_dimension(from, style, false, cb_height, extra_height);
         }
@@ -3692,7 +3713,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let height = clamp_dimension(height, &style, false, cb_height, extra_height);
                 let height =
                     self.replaced_keyword_height(node, &style, None, height, cb_width, (extra, extra_height))?;
-                let width = transfer(height, extra_height, extra, ratio, false, style.box_sizing);
+                let width = transfer(height, extra_height, extra, ratio, false, style.ratio_box());
                 return Ok(Some(width.max(extra)));
             }
         }
@@ -3798,7 +3819,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         };
         let width = clamp_dimension(width, style, true, cb_width, extra_width);
-        let content = transfer(width, extra_width, extra_height, ratio, true, style.box_sizing);
+        let content = transfer(width, extra_width, extra_height, ratio, true, style.ratio_box());
         let mut value = height;
         if content_keyword(style.max_height) {
             value = value.min(content);
@@ -4074,7 +4095,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     )?),
                     other => other,
                 };
-                other.map(|other| transfer(other, other_extra, extra, ratio, !row, style.box_sizing))
+                other.map(|other| transfer(other, other_extra, extra, ratio, !row, style.ratio_box()))
             }
             _ => None,
         };
@@ -4704,7 +4725,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             let cross_extra = extra_of(&style, !row, inner_width);
             let cross = clamp_dimension(cross, &style, !row, cross_reference, cross_extra);
-            let main = transfer(cross, cross_extra, extra, ratio, !row, style.box_sizing);
+            let main = transfer(cross, cross_extra, extra, ratio, !row, style.ratio_box());
             contribution = clamp_dimension(main, &style, row, reference, extra) + margins;
         }
         let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
@@ -5052,7 +5073,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let other_extra = extra_of(&style, !row, cb_width);
                 let other_reference = if row { cb_height } else { cb_width };
                 let cross = clamp_dimension(cross, &style, !row, other_reference, other_extra);
-                Some(transfer(cross, other_extra, extra, ratio, !row, style.box_sizing))
+                Some(transfer(cross, other_extra, extra, ratio, !row, style.ratio_box()))
             }
             _ => None,
         };
@@ -5181,7 +5202,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     extra,
                     ratio,
                     !row,
-                    style.box_sizing,
+                    style.ratio_box(),
                 ),
             );
         }
@@ -5190,7 +5211,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // minimum and maximum cross sizes converted through the ratio.
             let convert = |cross: Length| {
                 dimension(cross, other_reference, other_extra, &style)
-                    .map(|cross| transfer(cross, other_extra, extra, ratio, !row, style.box_sizing))
+                    .map(|cross| transfer(cross, other_extra, extra, ratio, !row, style.ratio_box()))
             };
             if let Some(upper) = convert(if row {
                 style.max_height
@@ -5437,7 +5458,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     let cross_extra = extra_of(&child_style, false, inner_width);
                     let cross =
                         clamp_dimension(cross, &child_style, false, percent_height, cross_extra);
-                    Some(transfer(cross, cross_extra, child_extra, ratio, false, child_style.box_sizing))
+                    Some(transfer(cross, cross_extra, child_extra, ratio, false, child_style.ratio_box()))
                 }
                 _ => basis,
             };
@@ -7081,6 +7102,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     (content_left, run_top),
                     true,
                 )?;
+                // A block on its first line: its top margin collapses as a block child's would, before the run's floats
+                // are placed from its top (Edge 158, WPT CSS2 `float-after-block-with-collapsed-margin-inside-inline`).
+                if let Some(top) = self.run_collapsed_top(
+                    committed,
+                    active,
+                    collapsing_first && own_top,
+                    collapsing_first && style.margin_trim & margin_trim::BLOCK_START != 0,
+                ) && (top - run_top).abs() > 1e-9
+                {
+                    self.ws.float_anchors.truncate(anchors);
+                    self.ws.run_statics.truncate(statics_mark);
+                    run_top = top;
+                    lines = self.lay_out_run(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        result_base,
+                        (Some(inner_width), inner_height),
+                        (content_left, run_top),
+                        true,
+                    )?;
+                }
                 let nested = self.ws.nested_floats.len();
                 if self.ws.float_anchors.len() > anchors {
                     let count = self.ws.float_anchors.len() - anchors;
@@ -7151,27 +7194,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         true,
                     )?;
                     self.ws.float_anchors.truncate(anchors);
-                    // With floats, a block at the run's ends keeps its margins in the run.
-                    self.ws.run_block_margins = [None, None];
-                } else if let Some(top) = self.run_collapsed_top(
-                    committed,
-                    active,
-                    collapsing_first && own_top,
-                    collapsing_first && style.margin_trim & margin_trim::BLOCK_START != 0,
-                ) && (top - run_top).abs() > 1e-9
-                {
-                    // A block on its first line: its top margin collapses as a block child's would.
-                    self.ws.run_statics.truncate(statics_mark);
-                    run_top = top;
-                    lines = self.lay_out_run(
-                        node,
-                        depth,
-                        (child_base, index, end),
-                        result_base,
-                        (Some(inner_width), inner_height),
-                        (content_left, run_top),
-                        true,
-                    )?;
+                    // With floats, a block at the run's end keeps its bottom margin in the run.
+                    self.ws.run_block_margins[1] = None;
                 }
                 self.ws.nested_floats.truncate(nested);
                 for entry in &mut self.ws.run_statics[statics_mark..] {
@@ -8482,6 +8506,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // The copy is the record as it was, in its parent's frame.
         let copy = self.with_children(self.ws.records[record as usize], base, count)?;
+        let children = self.ws.records[copy as usize].children;
+        self.ws.share_painter_tables(parent.children, children)?;
         self.ws.results.truncate(base);
         Ok(copy)
     }
@@ -9653,7 +9679,7 @@ fn transferred_limits(
 ) -> Limits {
     let convert = |length: Length| {
         dimension(length, other_reference, other_extra, style)
-            .map(|other| transfer(other, other_extra, extra, ratio, !row, style.box_sizing))
+            .map(|other| transfer(other, other_extra, extra, ratio, !row, style.ratio_box()))
     };
     let (minimum, maximum) = if row {
         (style.min_height, style.max_height)

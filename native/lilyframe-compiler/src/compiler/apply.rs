@@ -194,7 +194,8 @@ impl Compilation {
         if is_root_element {
             self.root_dark = self.used_dark(c);
         }
-        for first in ["math-style", "math-shift", "math-depth", "font-family", "font-size"] {
+        // (`color` with them: what the others say of currentcolor is the element's own, wherever its rule stands.)
+        for first in ["color", "math-style", "math-shift", "math-depth", "font-family", "font-size"] {
             for d in list.iter().filter(|d| d.property == first) {
                 self.apply(c, parent, d, sink, not_drawn, is_root_element);
             }
@@ -208,7 +209,7 @@ impl Compilation {
             !d.property.starts_with("--")
                 && !matches!(
                     d.property.as_str(),
-                    "font-family" | "font-size" | "line-height" | "content" | "writing-mode" | "math-style" | "math-shift" | "math-depth"
+                    "color" | "font-family" | "font-size" | "line-height" | "content" | "writing-mode" | "math-style" | "math-shift" | "math-depth"
                 )
         }) {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
@@ -421,6 +422,10 @@ impl Compilation {
             && let Some(dark) = dark_system_colors(&value)
         {
             value = dark;
+        }
+        // currentcolor inside a colour function: the element's colour, its parent's in `color` itself.
+        if let Some(filled) = with_current_color(&value, if property == "color" { parent.color } else { c.color }) {
+            value = filled;
         }
         let cased = value.clone();
         value = lower_invariant(&value);
@@ -2243,6 +2248,69 @@ impl Compilation {
         }
         if !computed.is_empty() {
             c.custom = self.custom_layer(&c.custom, computed);
+        }
+    }
+}
+
+/// `value` with the currentcolor inside its colour functions (`color-mix(in oklab, currentcolor 20%, transparent)`,
+/// Tailwind 4's `border-current/20`; the relative syntax's origin) written as `color`, 0xRRGGBBAA; None when it has none.
+/// One outside them (a border's, a gradient's stop) stays the keyword, which follows the element's colour by itself.
+fn with_current_color(value: &str, color: u32) -> Option<String> {
+    const WORD: &str = "currentcolor";
+    let lower = value.to_ascii_lowercase();
+    if !lower.contains(WORD) || !lower.contains('(') {
+        return None;
+    }
+    let name = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    // Of each parenthesis open, whether it is a colour function's or inside one.
+    let (mut open, mut out, mut kept, mut word) = (Vec::new(), String::new(), 0, 0);
+    let bytes = lower.as_bytes();
+    let mut quote = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if let Some(q) = quote {
+            if b == q && bytes[i - 1] != b'\\' {
+                quote = None;
+            }
+        } else if matches!(b, b'"' | b'\'') {
+            quote = Some(b);
+        } else if b == b'(' {
+            let colors = matches!(&lower[word..i], "color-mix" | "color" | "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch");
+            open.push(colors || open.last() == Some(&true));
+        } else if b == b')' {
+            open.pop();
+        } else if !name(b) || i > 0 && name(bytes[i - 1]) {
+            if !name(b) {
+                word = i + 1;
+            }
+            continue;
+        } else if open.last() == Some(&true) && lower[i..].starts_with(WORD) && !bytes.get(i + WORD.len()).is_some_and(|&b| name(b)) {
+            out.push_str(&value[kept..i]);
+            out.push_str(&format!("#{color:08x}"));
+            kept = i + WORD.len();
+        }
+        word = if name(b) { i } else { i + 1 };
+    }
+    (kept > 0).then(|| out + &value[kept..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_current_color;
+
+    #[test]
+    fn currentcolor_in_a_colour_function_is_the_elements_colour() {
+        let of = |v: &str| with_current_color(v, 0x0087FEFF);
+        assert_eq!(of("color-mix(in oklch, currentColor 30%, transparent)").as_deref(), Some("color-mix(in oklch, #0087feff 30%, transparent)"));
+        assert_eq!(
+            of("1px solid rgb(from currentcolor r g b / .3), currentcolor").as_deref(),
+            Some("1px solid rgb(from #0087feff r g b / .3), currentcolor")
+        );
+        assert_eq!(
+            of("linear-gradient(currentcolor, color-mix(in srgb,red,currentcolor))").as_deref(),
+            Some("linear-gradient(currentcolor, color-mix(in srgb,red,#0087feff))")
+        );
+        for unchanged in ["currentcolor", "linear-gradient(currentcolor, red)", "url(currentcolor)", "color-mix(in srgb, red, blue)", "drop-shadow(0 0 1px currentcolor)", "rgb(my-currentcolor)"] {
+            assert_eq!(of(unchanged), None, "{unchanged}");
         }
     }
 }

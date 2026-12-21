@@ -195,6 +195,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "graphic_angle"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "gzip-header"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -333,7 +340,15 @@ dependencies = [
  "cc",
  "libc",
  "lilyframe_cronet",
+ "lilyframe_webgl",
  "v8",
+]
+
+[[package]]
+name = "lilyframe_webgl"
+version = "0.1.0"
+dependencies = [
+ "graphic_angle",
 ]
 
 [[package]]

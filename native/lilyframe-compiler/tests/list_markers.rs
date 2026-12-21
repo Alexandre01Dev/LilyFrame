@@ -106,6 +106,24 @@ fn the_marker_goes_in_the_first_line_even_in_a_block_and_not_over_a_flex_box() {
     assert!(!p.elements.iter().any(|e| e.node != f && e.not_drawn.iter().any(|r| r.starts_with("list-item markers"))));
 }
 
+/// An outside marker goes in the first line of a block that begins an inline box at the item's start, as in a block
+/// child's (Chromium 158 lays the block-in-inline out as a block: WPT css-lists `outside-marker-with-block-in-nested-inline`,
+/// the marker beside the block's text, not on an empty line before it); a picture there has no line for it, as when it is
+/// the item's first child.
+#[test]
+fn the_marker_goes_in_a_block_that_begins_an_inline_box() {
+    let p = page(
+        r#"<ul><li id="a"><span><span><div id="d">text</div></span></span></li>
+        <li id="b"><a><img id="i" style="display: block" width="32" height="32"></a>text</li></ul>"#,
+    );
+    let found = markers(&p, node(&p, "a"));
+    assert_eq!(found.len(), 1);
+    assert_eq!(p.tree[found[0]].parent, Some(node(&p, "d")));
+    let b = node(&p, "b");
+    assert!(markers(&p, b).is_empty());
+    assert!(not_drawn_markers(&p, b));
+}
+
 #[test]
 fn a_marker_takes_its_items_colour_or_its_marker_rule() {
     let p = page(

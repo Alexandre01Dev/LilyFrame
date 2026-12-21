@@ -3851,7 +3851,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let from = extra_of(style, false, None);
             let to = extra_of(style, true, None);
             let outer = (height - margins.vertical()).max(0.0);
-            let width = transfer(outer, from, to, ratio, false, style.box_sizing);
+            let width = transfer(outer, from, to, ratio, false, style.ratio_box());
             let value = clamp_dimension(width, style, true, None, to) + margins.horizontal();
             return Ok(value);
         }
@@ -4969,7 +4969,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     from,
                 );
                 let maximum = dimension(style.max_width, Some(width), to, &style).unwrap_or(f64::INFINITY);
-                let minimum = transfer(stretched, from, to, ratio, false, style.box_sizing)
+                let minimum = transfer(stretched, from, to, ratio, false, style.ratio_box())
                     .min(maximum)
                     .min((bound - margins.horizontal()).max(0.0));
                 Some(laid.max(minimum))

@@ -811,7 +811,7 @@ fn well_formed_values_l5_refuses_are_invalid_styles_that_name_the_node() {
             ..base
         },
         RawStyle {
-            aspect_ratio: -2.0,
+            aspect_ratio: -0.0,
             ..base
         },
         RawStyle {

@@ -1139,7 +1139,13 @@
     let baseURL = null;
     const baseOf = () => {
       if (baseURL === null) {
-        try { baseURL = base.startsWith('/') ? new URL(base, currentURL()).href : new URL(base).href; } catch { baseURL = documentBaseURL(mainDocument); }
+        try { baseURL = base.startsWith('/') ? new URL(base, currentURL()).href : new URL(base).href; } catch {
+          // A classic script named by its src as written into a folder (`assets/js/planet.js`): its import() reads
+          // against the script's own address, as the document's base URL reads that src (a module is named by its
+          // address already). Any other name (`timer`, an inline script's): the document's base URL.
+          baseURL = documentBaseURL(mainDocument);
+          if (/\//.test(base)) try { baseURL = new URL(base.trim(), baseURL).href; } catch { /* the document's */ }
+        }
       }
       return baseURL;
     };
@@ -2425,6 +2431,9 @@
     scriptsAhead(names);
   };
   hostFunctions.__lily_module_url = moduleURL;
+  // A task of this realm for the engine (import()'s module loaded and run in one, never inside the call: v8world.rs's
+  // dynamic_import, lilyjs.c's dynamic_import): it runs in the pump that queued it, after the tasks before it.
+  hostFunctions.__lily_later = (task) => { queueTask(task); };
   // An exception thrown by one of this realm's microtasks while another realm's checkpoint ran it (the engine keeps one
   // queue of jobs for all the realms of a world): reported here, to this realm's error event, never to the realm that
   // ran the checkpoint (lilyjs.c, microtasks_call).

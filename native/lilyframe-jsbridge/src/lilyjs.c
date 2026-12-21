@@ -1349,6 +1349,79 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
     return m;
 }
 
+#ifndef LILYJS_BELLARD
+/* import()'s module, loaded, linked and run in the task the hook below queued (data: the token, the base, the specifier,
+   the attributes); the promise settled from there (JS_FinishDynamicImport, a job). */
+static JSValue import_task(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
+                           JSValueConst *data)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    (void)magic;
+    const char *base = JS_ToCString(ctx, data[1]);
+    const char *specifier = base ? JS_ToCString(ctx, data[2]) : NULL;
+    JSValue promise = specifier ? JS_LoadModule(ctx, base, specifier, data[3]) : JS_EXCEPTION;
+    JSValue exception = JS_IsException(promise) ? JS_GetException(ctx) : JS_UNDEFINED;
+    JS_FinishDynamicImport(ctx, JS_DupValue(ctx, data[0]), promise, exception);
+    if (specifier)
+        JS_FreeCString(ctx, specifier);
+    if (base)
+        JS_FreeCString(ctx, base);
+    return JS_UNDEFINED;
+}
+
+/* import(specifier) (quickjs-ng's hook, called from the job import() queued): the module asked of the host ahead
+   (`__lily_module_ahead`: no round trip later), then loaded, linked and run in a later task of the realm
+   (`__lily_later`), as a browser's fetch ends in one, never in the job: dreamnetwork.cloud's planet.js put its canvas in
+   the page before Next.js hydrated it, then React's client render took it away (v8world.rs's dynamic_import does the
+   same). A world without `__lily_later` (no DOM): at once, as QuickJS does by itself. A specifier that does not resolve
+   rejects the promise from the task (JS_LoadModule). (Bellard's QuickJS has no such hook: its import() runs in the job.) */
+static void dynamic_import(JSContext *ctx, const char *basename, const char *filename, JSValue token,
+                           JSValueConst attributes, void *opaque)
+{
+    (void)opaque;
+    JSValue later = global_function(ctx, "__lily_later");
+    JSValue data[4] = { token, JS_NewString(ctx, basename ? basename : ""), JS_NewString(ctx, filename),
+                        JS_DupValue(ctx, attributes) };
+    int queued = 0;
+    if (!JS_IsUndefined(later) && !JS_IsException(data[1]) && !JS_IsException(data[2])) {
+        JSValue ahead = global_function(ctx, "__lily_module_ahead");
+        if (!JS_IsUndefined(ahead)) {
+            JSValue list = JS_NewArray(ctx);
+            if (!JS_IsException(list) && JS_SetPropertyUint32(ctx, list, 0, JS_DupValue(ctx, data[2])) == 0) {
+                JSValueConst given[2] = { list, data[1] };
+                JSValue r = JS_Call(ctx, ahead, JS_UNDEFINED, 2, given);
+                if (JS_IsException(r))
+                    JS_FreeValue(ctx, JS_GetException(ctx));
+                JS_FreeValue(ctx, r);
+            }
+            JS_FreeValue(ctx, list);
+            JS_FreeValue(ctx, ahead);
+        }
+        JSValue task = JS_NewCFunctionData(ctx, import_task, 0, 0, 4, (JSValueConst *)data);
+        if (!JS_IsException(task)) {
+            JSValue r = JS_Call(ctx, later, JS_UNDEFINED, 1, (JSValueConst *)&task);
+            queued = !JS_IsException(r);
+            if (!queued)
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            JS_FreeValue(ctx, r);
+            JS_FreeValue(ctx, task);
+        } else {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+    }
+    JS_FreeValue(ctx, later);
+    if (!queued) {
+        JSValue promise = JS_LoadModule(ctx, basename ? basename : "", filename, attributes);
+        JSValue exception = JS_IsException(promise) ? JS_GetException(ctx) : JS_UNDEFINED;
+        JS_FinishDynamicImport(ctx, JS_DupValue(ctx, token), promise, exception);
+    }
+    for (int i = 0; i < 4; i++)
+        JS_FreeValue(ctx, data[i]);
+}
+#endif
+
 /* __lily_eval(code, filename, module): runs a page's script in the global scope (its top-level declarations shared
    with the other scripts, as in a browser); its exception propagates. */
 static JSValue eval_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -1764,6 +1837,9 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
         JS_SetMaxStackSize(js->rt, stack_size);
     JS_SetInterruptHandler(js->rt, interrupt_handler, js);
     JS_SetModuleLoaderFunc(js->rt, module_normalize, module_loader, js);
+#ifndef LILYJS_BELLARD
+    JS_SetDynamicImportFunc(js->rt, dynamic_import, js);
+#endif
     js->ctx = JS_NewContext(js->rt);
     if (js->ctx == NULL) {
         JS_FreeRuntime(js->rt);

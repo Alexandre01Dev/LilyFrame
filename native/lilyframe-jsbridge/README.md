@@ -431,10 +431,8 @@ at once per world), polled from the event loop.
 | wrapKey, unwrapKey | over AES-GCM, AES-CBC, AES-CTR, RSA-OAEP | raw, jwk, spki, pkcs8 |
 
 Not implemented (a NotSupportedError says so): AES-KW, Ed25519, X25519 and the drafts' algorithms; AES-GCM with an iv
-of other than 96 bits (CNG's GCM takes 96); IndexedDB does not keep CryptoKeys. macOS: `crypto.subtle` is refused
-(NotSupportedError) until `src/crypto/apple.rs` (CommonCrypto, Security.framework) has run its tests on a Mac:
-`RUSTFLAGS="--cfg lfcrypto_apple" cargo test --lib crypto::` there; randomness is the system's on macOS already. With
-it on, RSA-PSS takes a salt of the hash's length only and RSA-OAEP no label (Security.framework's limits). The
+of other than 96 bits (CNG's GCM takes 96); IndexedDB does not keep CryptoKeys. macOS (`src/crypto/apple.rs`:
+CommonCrypto, Security.framework) refuses besides an elliptic curve private key given without its public point. The
 promises settle in a task of the bridge's event loop.
 
 Secure context: `crypto.subtle`, `crypto.randomUUID`, `SubtleCrypto` and `CryptoKey` exist only in one, decided as a

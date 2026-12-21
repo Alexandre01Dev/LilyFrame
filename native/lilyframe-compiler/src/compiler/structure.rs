@@ -183,6 +183,7 @@ impl Compilation {
     /// sheets changed.
     fn reload_sheets(&mut self) -> (Invalidation, Vec<ElementId>) {
         let t0 = std::time::Instant::now();
+        super::files_ahead(&self.options, &self.dom, &self.linked_sheets, false);
         let (inputs, unsupported, trees) = super::sheet_inputs(&self.options, &self.dom, &mut self.linked_sheets, &mut self.shadow_sheets);
         let t1 = std::time::Instant::now();
         let seed = self.options.cascade_seed.clone();

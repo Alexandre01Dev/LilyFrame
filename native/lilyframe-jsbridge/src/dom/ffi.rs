@@ -17,6 +17,8 @@ pub struct DomWorld {
     keep: Vec<u32>,
     /// The world's IndexedDB side (src/idb): its storage capability, its origin; its connections close with it.
     pub idb: crate::idb::IdbWorld,
+    /// The world's WebGL contexts (src/webgl.rs), made on the first call and freed with it.
+    pub webgl: crate::webgl::Slot,
 }
 
 impl DomWorld {
@@ -42,6 +44,7 @@ pub extern "C" fn lfdom_new() -> *mut DomWorld {
         next_stream: 1,
         keep: Vec::new(),
         idb: Default::default(),
+        webgl: Default::default(),
     }))
 }
 

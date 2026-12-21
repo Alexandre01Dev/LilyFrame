@@ -1076,6 +1076,7 @@ pub fn overflow_area(svg: &str, viewport_width: f64, viewport_height: f64) -> Op
         instanced: std::cell::Cell::new(0),
         painted: std::cell::Cell::new(0),
         pictures: Default::default(),
+        resource_paints: Default::default(),
         root: &root,
         size: (0, 0),
         drawing: 0,
@@ -1176,6 +1177,7 @@ fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option
         instanced: std::cell::Cell::new(0),
         painted: std::cell::Cell::new(0),
         pictures: Default::default(),
+        resource_paints: Default::default(),
         root,
         size: (width as usize, height as usize),
         drawing: drawing.serial,
@@ -1202,6 +1204,8 @@ struct Context<'a> {
     drawing: u64,
     /// The `image`s' pixels made for this drawing, by their href and size (`picture_pixels`).
     pictures: std::cell::RefCell<HashMap<(String, usize, usize), Option<PicturePixels>>>,
+    /// What each mask, pattern and clip path inherits, by its place, once one is drawn (`inherited_by`).
+    resource_paints: std::cell::OnceCell<HashMap<*const Element, Paint>>,
     /// How deep in patterns and masks drawing is (a pattern drawing itself stops).
     nesting: std::cell::Cell<u32>,
     /// How deep in groups drawing is (`MAX_DRAWN_DEPTH`).
@@ -1754,8 +1758,29 @@ impl Context<'_> {
         })
     }
 
+    /// What a mask, a pattern or a clip path inherits: its own ancestors' paint, not that of the element it is on (CSS
+    /// Masking 1 §7.1, SVG 2 §13.2; stripe.com's sign-in button, its words cut out by a mask, inherits the page's font
+    /// and was in Times). Its ancestors' opacity is not its own.
+    fn inherited_by(&self, resource: &Element) -> Paint {
+        let paints = self.resource_paints.get_or_init(|| {
+            let mut paints = HashMap::new();
+            let mut walk = vec![(self.root, Paint::initial())];
+            while let Some((e, around)) = walk.pop() {
+                let own = Paint { opacity: 1.0, ..around.with(&properties(e, self.rules)) };
+                for child in e.children.iter().filter(|c| !c.children.is_empty()) {
+                    if matches!(child.name.as_str(), "mask" | "pattern" | "clipPath") {
+                        paints.insert(child as *const Element, own.clone());
+                    }
+                    walk.push((child, own.clone()));
+                }
+            }
+            paints
+        });
+        paints.get(&(resource as *const Element)).cloned().unwrap_or_else(Paint::initial)
+    }
+
     /// The mask of `clip-path: url(#id)` (CSS Masking 1 §6) on `e`, drawn in `local`: the union of the clipPath's children's
-    /// geometry (shapes, and uses of shapes; neither fill nor stroke, `clip-rule` for the winding), each within its own
+    /// geometry (shapes, texts, and uses of them; neither fill nor stroke, `clip-rule` for the winding), each within its own
     /// clip-path; in `e`'s user space, or in its bounding box for clipPathUnits="objectBoundingBox"; the clipPath's
     /// `transform` around that; intersected with the clipPath's own clip-path. None when `value` names no clipPath.
     fn clip_mask(&self, value: &str, e: &Element, local: &M, viewport: V2, raster: &mut Raster, depth: u32) -> Option<Mask> {
@@ -1765,7 +1790,7 @@ impl Context<'_> {
             return None;
         }
         let cp = properties(clip, self.rules);
-        let rule = Paint::initial().with(&cp);
+        let rule = self.inherited_by(clip).with(&cp);
         let mut space = match clip.attr("transform") {
             Some(text) => parse_transform(text).then(local),
             None => *local,
@@ -1839,9 +1864,14 @@ impl Context<'_> {
             if !own.visible {
                 continue;
             }
-            let Some(shape) = shape(target, viewport, at.stretch()).filter(|_| target.name != "line") else { continue };
-            let contours: Vec<Vec<V2>> =
-                shape.iter().map(|(points, _)| points.iter().map(|&p| at.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
+            let contours: Vec<Vec<V2>> = if target.name == "text" {
+                // (Its glyphs wound as they are drawn, whatever `clip-rule` says.)
+                own.clip_even_odd = false;
+                self.text_outlines(target, &own, &at, viewport)
+            } else {
+                let Some(shape) = shape(target, viewport, at.stretch()).filter(|_| target.name != "line") else { continue };
+                shape.iter().map(|(points, _)| points.iter().map(|&p| at.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect()
+            };
             if contours.is_empty() {
                 continue;
             }
@@ -3684,6 +3714,25 @@ mod tests {
         assert_eq!(pixel(&rgba, 10, 6, 1), [255, 0, 0, 255]);
         assert_eq!(pixel(&rgba, 10, 6, 7)[3], 0);
         assert_eq!(pixel(&rgba, 10, 1, 1)[3], 0);
+    }
+
+    /// A mask's, a pattern's and a clip path's content inherit from where they stand, not from what they are on, nor the
+    /// initial values (Chromium 158): `fill: white` around the mask shows its rect; their ancestors' opacity stays out.
+    #[test]
+    fn resources_inherit_from_their_own_ancestors() {
+        let at = |svg: &str| pixel(&render(svg, 10, 10).unwrap(), 10, 5, 5);
+        let rect = "<rect width='10' height='10'/>";
+        let mask = |around: &str| at(&format!("<svg width='10' height='10'><g {around}><mask id='m'>{rect}</mask></g><rect width='10' height='10' fill='#f00' mask='url(#m)'/></svg>"));
+        assert_eq!(mask("fill='#fff' opacity='.1'"), [255, 0, 0, 255]);
+        assert_eq!(mask("")[3], 0);
+        let pattern = format!("<svg width='10' height='10' fill='#0f0'><pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse'>{rect}</pattern><rect width='10' height='10' fill='url(#p)'/></svg>");
+        assert_eq!(at(&pattern), [0, 255, 0, 255]);
+        // A text cuts its words out (its font and size inherited): some of the red is left, not all of it.
+        let clip = "<svg width='100' height='40' font-size='30' font-family='Arial'><clipPath id='c'><text x='0' y='30'>HH</text></clipPath><rect width='100' height='40' fill='#f00' clip-path='url(#c)'/></svg>";
+        let ink = render(clip, 100, 40).unwrap().chunks(4).filter(|p| p[3] > 128).count();
+        if ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"].iter().any(|f| std::path::Path::new(f).exists()) {
+            assert!((200..800).contains(&ink), "{ink}");
+        }
     }
 
     #[test]

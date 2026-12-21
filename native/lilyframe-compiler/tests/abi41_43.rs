@@ -232,11 +232,12 @@ fn an_inline_boxs_unicode_bidi_goes_on_its_box_from_the_html_sheet_and_css() {
 }
 
 #[test]
-fn an_inline_box_made_a_block_sends_no_unicode_bidi() {
-    // A block inside an inline box makes it a block here (reported): no bidi bits on it.
+fn an_inline_box_around_a_block_keeps_its_unicode_bidi() {
+    // A block inside an inline box splits it (block-in-inline, laid out by the core): the box stays inline, its bidi
+    // bits on it as on any inline box.
     let p = page("", "<span dir=rtl id=s>a<div>b</div></span>");
-    assert_eq!(node(&p, "s").style.display, UiDisplay::Block);
-    assert_eq!(node(&p, "s").style.text_flags, UiTextFlags::None);
+    assert_eq!(node(&p, "s").style.display, UiDisplay::Inline);
+    assert_eq!(node(&p, "s").style.text_flags, UiTextFlags::UnicodeBidiIsolate);
 }
 
 #[test]

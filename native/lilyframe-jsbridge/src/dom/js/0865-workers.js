@@ -9,7 +9,7 @@
   // natively the host's files, programs, clipboard and opener (trust.rs). ----
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
   /* global allowConstruct:writable, sendNative:writable, closeNative:writable, portPoll:writable */
-  /* global portsPending:writable, workersDue:writable, clock:writable, unhandledError:writable */
+  /* global portsPending:writable, workersDue:writable, clock:writable, clockLive:writable, unhandledError:writable */
 
   // ---- Serialization (HTML's structured serialization, to a string): a JSON head of tagged nodes, then the bytes of the
   // ArrayBuffers, Blobs, ImageData and ImageBitmaps one after the other as binary strings. ----
@@ -666,7 +666,8 @@
       __lily_worker_start(now) {
         const o = workerOptions;
         hostFunctions.__lily_load(JSON.stringify({ href: o.href, name: o.name, viewport: o.viewport || [0, 0, 1], secureContext: o.secure === true }));
-        if (+now > clock) clock = +now;
+        clockLive = true;
+        setClock(+now);
         hostCall('lily.port.adopt', o.port);
         const scope = G;
         nativePorts.set(o.port, scope);

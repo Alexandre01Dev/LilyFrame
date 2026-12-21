@@ -934,7 +934,8 @@ impl Document {
             // A replaced element: a leaf the core measures by its natural size, its ratio the style's, and sizes as CSS
             // sizes replaced boxes (document ABI 35); it has no text fields (white space, alignment and line height are
             // its lines', and it has none; nor text flags, document ABI 41: the core refuses them on a measured leaf).
-            let ratio = style.f64_at(64);
+            // (Below zero, the ratio of its content box, which is what is measured.)
+            let ratio = style.f64_at(64).abs();
             let key = self.natural_key(width, height, ratio);
             style.set_u32(440, CONTENT_REPLACED);
             style.set_u32(448, key as u32);

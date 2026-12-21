@@ -233,13 +233,13 @@ impl Compilation {
                 // §10.3.2's suggestion), its height by the ratio, and its min- and max-content contributions are nothing
                 // (0 by 0 in an inline-block, a float or a table cell; flex items share the line). The C# host's d3979b61.
                 if s.aspect_ratio == 0.0 {
-                    s.aspect_ratio = ratio;
+                    s.aspect_ratio = -ratio;
                 }
                 s.width = UiLength::Stretch;
                 self.natural = Some((0.0, 0.0));
             } else if ratio > 0.0 {
                 if s.aspect_ratio == 0.0 {
-                    s.aspect_ratio = ratio;
+                    s.aspect_ratio = -ratio;
                 }
                 let across = width.unwrap_or_else(|| height.map_or(300.0, |h| h * ratio));
                 self.natural = Some((across, height.unwrap_or(across / ratio)));
@@ -715,7 +715,7 @@ impl Compilation {
             }
             parse_double(&v[..end])
         };
-        let ratio = style.aspect_ratio > 0.0 || ratio_of("width").is_some() && ratio_of("height").is_some();
+        let ratio = style.aspect_ratio != 0.0 || ratio_of("width").is_some() && ratio_of("height").is_some();
         let standards = self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom));
         let replaced = if standards {
             (width && height || ratio && (width || height)) && e.attr("alt").is_none_or(str::is_empty)
@@ -1334,7 +1334,15 @@ impl Compilation {
             }
         }
         let family = self.family_of(c);
-        let (face, weight, slanted) = self.matched_face(&family, c.font_weight, italic);
+        let (mut face, mut weight, slanted) = self.matched_face(&family, c.font_weight, italic);
+        // (A variable font declared for a range of weights has them all, not only the hundreds matched above: the weight
+        // asked, within the range.)
+        if c.font_weight != weight
+            && let Some((low, high)) = self.weight_range(&family, slanted, c.font_weight, weight)
+            && let Some(exact) = crate::var_instance::face_at_weight(&family, &face, c.font_weight.clamp(low, high))
+        {
+            (face, weight) = (exact, c.font_weight.clamp(low, high));
+        }
         // One variable file holds every weight of macOS's system font: the face named is its regular one. (A family with
         // faces of its own for its weights has them matched above.)
         let alone = !self.options.font_faces.as_ref().is_some_and(|faces| {
@@ -1351,6 +1359,15 @@ impl Compilation {
         }
         memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, style, face.clone()));
         face
+    }
+
+    /// The range of weights an @font-face rule of `family` declares that holds the weight asked, else the one matched. A rule
+    /// that declares none is a normal one beside others that do (`add_site_faces`).
+    fn weight_range(&self, family: &str, italic: bool, asked: i32, matched: i32) -> Option<(i32, i32)> {
+        let own = || self.cascade.font_faces.iter().rev().filter(|r| r.family == family && r.italic == italic).map(|r| r.weight);
+        let declared = own().any(|w| w != crate::cascade::ANY_WEIGHT);
+        let holding = |weight: i32| own().find(|w| w.0 < w.1 && (w.0..=w.1).contains(&weight) && !(declared && *w == crate::cascade::ANY_WEIGHT));
+        holding(asked).or_else(|| holding(matched))
     }
 
     /// The face of `family` for `weight` (`matched_face`).
@@ -2088,12 +2105,12 @@ fn logical_border(d: &Declaration) -> Option<Vec<Declaration>> {
 
 impl Compilation {
     /// A replaced box of natural size `width` by `height` (the C# `Natural`): the core measures it by that size where
-    /// the page leaves a side auto, and its natural ratio is its ratio unless the page gives one; with a zero side, no
-    /// ratio.
+    /// the page leaves a side auto, and its natural ratio is its ratio unless the page gives one (below zero: of its
+    /// content box, whatever its box-sizing); with a zero side, no ratio.
     fn natural(&mut self, s: &mut UiStyle, width: f64, height: f64) {
         self.natural = Some((width, height));
-        if width > 0.0 && height > 0.0 && s.aspect_ratio == 0.0 {
-            s.aspect_ratio = width / height;
+        if width > 0.0 && height > 0.0 && s.aspect_ratio <= 0.0 {
+            s.aspect_ratio = -(width / height);
         }
     }
 }

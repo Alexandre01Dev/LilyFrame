@@ -1,0 +1,13 @@
+[package]
+name = "graphic_angle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "ANGLE (OpenGL ES 3 over Metal, Direct3D or Vulkan) loaded at run time: the library found in a fixed list of places, its EGL display, contexts, entry points and, on macOS, IOSurface-backed surfaces. Nothing else: it knows nothing of what its contexts draw."
+
+[lib]
+crate-type = ["rlib"]
+
+# The library is taken with dlopen on Unix (libc, as lilyframe-jsbridge already has it); LoadLibraryExW on Windows.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

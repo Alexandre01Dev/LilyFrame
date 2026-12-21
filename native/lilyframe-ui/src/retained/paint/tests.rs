@@ -10207,6 +10207,132 @@ fn a_block_start_margin_trim_trims_a_block_in_an_inline_box() {
     assert_eq!(rects[3], (0.0, 0.0, 1000.0, 50.0));
 }
 
+/// Blocks in inline boxes are laid out as block children (Chromium's block-in-inline), each on a line of its own:
+/// - on lines in a row their margins collapse (CSS 2.1 §8.3.1; Edge 158, WPT CSS2
+///   `block-in-inlines-in-different-spans-margin-collapse`): a 20 bottom margin, then a 30 top one, 30 between them;
+/// - such a line is the whole line beside floats (WPT CSS2 `block-in-inline-margins-004`);
+/// - one that clears a float goes below it, its top margin then not its container's (WPT CSS2
+///   `clearance-covers-the-margin-of-a-collapsed-through-block-in-inline`);
+/// - a float in the inline box after it goes below its line (Edge 158, probed: `<span><div style="height: 10px">
+///   </div><div style="float: left">` puts the float 10 down).
+#[test]
+fn blocks_in_inline_boxes_collapse_their_margins_and_meet_floats_as_blocks() {
+    use crate::flex::{Clear, Float, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = float_block(None, None, [0.0; 4]);
+    container.layout.display = Display::FlowRoot;
+    container.strut = Some(Strut { font, style: SET });
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    span.layout.position = Position::Static;
+    span.strut = Some(Strut { font, style: SET });
+    let float = |width: f64, height: f64| {
+        let mut float = float_block(Some(width), Some(height), [0.0; 4]);
+        float.layout.float = Float::Left;
+        float
+    };
+    let mut cleared = float_block(None, Some(10.0), [20.0, 0.0, 0.0, 0.0]);
+    cleared.layout.clear = Clear::Both;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            // 1: two spans, a block in each.
+            insert(Some(0), container),
+            insert(Some(1), span),
+            insert(Some(2), float_block(None, Some(10.0), [0.0, 0.0, 20.0, 0.0])),
+            insert(Some(1), span),
+            insert(Some(4), float_block(None, Some(10.0), [30.0, 0.0, 0.0, 0.0])),
+            // 6: a float, then a span around a block.
+            insert(Some(0), container),
+            insert(Some(6), float(100.0, 50.0)),
+            insert(Some(6), span),
+            insert(Some(8), float_block(None, Some(10.0), [0.0; 4])),
+            // 10: a float, then a span around a block that clears it.
+            insert(Some(0), container),
+            insert(Some(10), float(100.0, 50.0)),
+            insert(Some(10), span),
+            insert(Some(12), cleared),
+            // 14: a span around a block, then a float.
+            insert(Some(0), container),
+            insert(Some(14), span),
+            insert(Some(15), float_block(None, Some(10.0), [0.0; 4])),
+            insert(Some(15), float(30.0, 30.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 1000.0, 50.0));
+    assert_eq!(rects[5], (0.0, 40.0, 1000.0, 10.0));
+    assert_eq!(rects[6], (0.0, 50.0, 1000.0, 50.0));
+    assert_eq!(rects[9], (0.0, 50.0, 1000.0, 10.0));
+    assert_eq!(rects[10], (0.0, 100.0, 1000.0, 60.0));
+    assert_eq!(rects[13], (0.0, 150.0, 1000.0, 10.0));
+    assert_eq!(rects[14].1, 160.0);
+    assert_eq!(rects[17], (0.0, 170.0, 30.0, 30.0));
+}
+
+/// An inline box's vertical margins move nothing (CSS 2.1 §10.6.1), the block in it included: Pico's `nav
+/// details.dropdown { display: inline; margin: -1rem 0 }` around its block <summary> (Edge 158: the summary at the
+/// top of its container, which is as tall as it).
+#[test]
+fn an_inline_box_s_vertical_margins_do_not_move_the_block_in_it() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = float_block(None, None, [0.0; 4]);
+    container.strut = Some(Strut { font, style: SET });
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    span.layout.position = Position::Static;
+    span.layout.margin.top = Length::Points(-16.0);
+    span.layout.margin.bottom = Length::Points(-16.0);
+    span.strut = Some(Strut { font, style: SET });
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), span),
+            insert(Some(2), float_block(None, Some(10.0), [0.0; 4])),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 1000.0, 10.0));
+    assert_eq!(rects[3], (0.0, 0.0, 1000.0, 10.0));
+}
+
+/// A block in an inline box gives its line its own baselines, none when it has no line box (Chromium 158,
+/// `BlockLayoutAlgorithm::PropagateBaselineFromLineBox`; WPT CSS2 `block-in-inline-baseline-001`): an inline-block of
+/// two lines of text and, after them, an empty block in an inline box sits on its text's last line, as without it.
+#[test]
+fn a_block_in_an_inline_box_without_lines_gives_no_baseline() {
+    let plain = |_: u32, _: &mut String| Style::default();
+    let (ab, boxed) = beside_ab(plain, |operations, at, font, text| {
+        operations.push(insert(Some(at), block_text(font, text, "cd ef")));
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.shrink = 1.0;
+        span.layout.position = crate::flex::Position::Static;
+        operations.push(insert(Some(at), span));
+        let span_at = operations.len() - 1;
+        operations.push(insert(Some(span_at), float_block(None, Some(10.0), [0.0; 4])));
+    });
+    assert_eq!(ab, (0.0, 19.0, 16.0, 16.0));
+    assert_eq!(boxed, (16.0, 0.0, 20.0, 46.0));
+}
+
 /// A block scroll container's baseline does not leave its border box (Chromium clamps it; Edge 158, WPT css-flexbox
 /// `alignment/flex-align-baseline-overflow-001`): an `overflow: hidden` item 40 tall whose text is 100 px down aligns on
 /// its bottom border edge, the other item's first baseline (13) at 40; 100 px up, on its top one.
@@ -20275,6 +20401,40 @@ fn a_paint_window_paints_the_rows_in_its_band() {
     assert_eq!(band, vec![ids[3], ids[101], ids[25], ids[26], ids[27], ids[102]]);
     document.set_paint_window(None);
     assert_eq!(fills(&document), all);
+}
+
+/// What a fixed or a sticky box holds is painted whatever the paint window: the host keeps it on the screen, where the
+/// page's own rows are not (YouTube's cookies dialog and its bar lost what they held once the page was scrolled).
+#[test]
+fn a_paint_window_leaves_what_a_fixed_or_sticky_box_holds() {
+    use crate::flex::Position;
+    let mut document = UiDocument::new().unwrap();
+    let placed = |position: Position, width: f64, height: f64, rgba: u32| {
+        let mut style: Style = sized(width, height);
+        style.layout.position = position;
+        style.layout.direction = FlexDirection::Column;
+        style.rgba = rgba;
+        style
+    };
+    let mut operations = vec![insert(None, placed(Position::Static, 100.0, 2000.0, 0))];
+    operations.push(insert(Some(0), placed(Position::Static, 100.0, 20.0, 0xff00_00ff))); // 1: a row of the page's top
+    for position in [Position::Fixed, Position::Sticky, Position::Relative] {
+        let at = operations.len();
+        operations.push(insert(Some(0), placed(position, 80.0, 60.0, 0x0000_ffff)));
+        operations.push(insert(Some(at), placed(Position::Static, 40.0, 30.0, 0x00ff_00ff)));
+        operations.push(insert(Some(at + 1), placed(Position::Static, 20.0, 10.0, 0xffff_00ff)));
+    }
+    let ids = apply(&mut document, &operations, "");
+    document.set_paint_window(Some((1500.0, 1900.0)));
+    let mut painted: Vec<NodeId> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|c| if let PaintCommand::Fill { node, .. } = c { Some(*node) } else { None })
+        .collect();
+    painted.sort_by_key(|id| ids.iter().position(|i| i == id));
+    // (The relative box itself is, as before; not what it holds, scrolled away with the page.)
+    assert_eq!(painted, [&ids[2..8], &ids[8..9]].concat());
 }
 
 /// A multicolumn flex item in a column, as in the HTML/CSS gallery. Its four

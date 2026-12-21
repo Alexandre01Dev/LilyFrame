@@ -90,7 +90,9 @@ pub(super) struct InlineEntry {
     margins: Edges,
     width: f64,
     height: f64,
+    /// A block's: its first baseline from its margin box's top, and its last (`last_baseline`), NaN without.
     baseline: f64,
+    last_baseline: f64,
     /// An inline box's borders and padding (its margins are `margins`), its own font's line box, content area,
     /// size and x-height (an atomic inline's line box too, for a percentage `vertical-align`).
     inset: Edges,
@@ -271,6 +273,8 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
             InlineKind::Block => Item::Block {
                 width: entry.width,
                 height: entry.height,
+                margins: [entry.margins.top, entry.margins.bottom],
+                baselines: [entry.baseline, entry.last_baseline],
             },
             InlineKind::Other => Item::Skip,
         }
@@ -759,6 +763,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 width: 0.0,
                 height: 0.0,
                 baseline: 0.0,
+                last_baseline: f64::NAN,
                 inset: Edges::default(),
                 strut: None,
                 area: (0.0, 0.0),
@@ -986,7 +991,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     } else {
                         laid.width + margins.horizontal()
                     };
-                    (width, height, if block { height } else { baseline }, record)
+                    if block {
+                        let from_top = |baseline: Option<f64>| baseline.map_or(f64::NAN, |baseline| margins.top + baseline);
+                        self.ws.inline_entries[index].last_baseline = from_top(self.ws.last_baseline(&laid));
+                        (width, height, from_top(laid.first_baseline()), record)
+                    } else {
+                        (width, height, baseline, record)
+                    }
                 }
             };
             let entry = &mut self.ws.inline_entries[index];
@@ -1288,6 +1299,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         // What the runs laid out inside its atomic inlines left is not this run's.
         self.ws.run_block_margins = [None, None];
+        let anchors_at_entry = self.ws.float_anchors.len();
         if run.first == NONE {
             self.end_run(start);
             return Ok(inline::Lines::default());
@@ -1474,128 +1486,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             Length::Points(_) => inner_height,
             _ => None,
         };
-        // Records, relative to the parent's box, from the last entry up; an inline box's after its children's.
-        for index in (start..len).rev() {
-            let entry = self.ws.inline_entries[index];
-            let rect = self.ws.inline_rects[index];
-            let (origin_x, origin_y) = if entry.parent == NONE {
-                (0.0, 0.0)
-            } else {
-                let parent = self.ws.inline_rects[entry.parent as usize];
-                (parent.x, parent.y)
-            };
-            let (x, y) = (rect.x - origin_x, rect.y - origin_y);
-            let record = match entry.kind {
-                InlineKind::Atomic | InlineKind::Block => {
-                    self.place(entry.record, x, y, entry.margins, inner_width, inner_height)?
-                }
-                // A float inside an inline box that the container has placed: there, relative to that box.
-                InlineKind::Other
-                    if entry.parent != NONE
-                        && let Some(&(_, placed)) = self
-                            .ws
-                            .nested_floats
-                            .iter()
-                            .rev()
-                            .find(|&&(node, _)| node == entry.node) =>
-                {
-                    let laid = self.ws.records[placed as usize];
-                    self.push_record(BoxRecord {
-                        x: laid.x - origin_x,
-                        y: laid.y - origin_y,
-                        ..laid
-                    })?
-                }
-                // An absolute box inside an inline box: laid out in its containing block, not where the line is.
-                InlineKind::Other
-                    if entry.parent != NONE
-                        && self.own_style(entry.node).position.out_of_flow()
-                        && self.own_style(entry.node).display != Display::None
-                        && self.inline_containing_block(index).is_none_or(|at| self.inline_box_bounds(at).is_some()) =>
-                {
-                    self.absolute_in_inline_box(index, depth, (left, top), (x, y), rect)?
-                }
-                InlineKind::Other => {
-                    // What is on a line spans no columns (`Pass::span_width`: a block in an inline box is not the columns' to
-                    // split, the short check of the nested spanners, R3).
-                    let outer_span = self.span_width.take();
-                    let record = self.compute(
-                        entry.node,
-                        depth + 1,
-                        inner_width,
-                        inner_height,
-                        None,
-                        None,
-                        None,
-                        None,
-                        false,
-                        false,
-                    )?;
-                    self.span_width = outer_span;
-                    self.place(record, x, y, Edges::default(), inner_width, inner_height)?
-                }
-                InlineKind::Box => {
-                    // Its children's records, in order, are those of its direct child entries.
-                    let base = self.ws.results.len();
-                    let mut child = index + 1;
-                    while child < entry.end as usize {
-                        push(&mut self.ws.results, self.ws.inline_entries[child].record)?;
-                        child = self.ws.inline_entries[child].end as usize;
-                    }
-                    let count = self.ws.results.len() - base;
-                    self.note_computed(entry.node);
-                    let (dx, dy) = self
-                        .style(entry.node)
-                        .relative_offset(inner_width, offset_height);
-                    let record = self.with_children(
-                        BoxRecord {
-                            node: entry.node,
-                            children: 0,
-                            child_count: 0,
-                            x: x + dx,
-                            y: y + dy,
-                            width: rect.width,
-                            height: rect.height,
-                            padding: Edges::default(),
-                            margins: Edges::default(),
-                            baseline: rect.baseline,
-                            last: NONE,
-                            collapse: NONE,
-                            flags: 0,
-                            columns: 0,
-                        },
-                        base,
-                        count,
-                    )?;
-                    self.ws.results.truncate(base);
-                    record
-                }
-                InlineKind::Text => {
-                    self.note_computed(entry.node);
-                    self.push_record(BoxRecord {
-                        node: entry.node,
-                        children: 0,
-                        child_count: 0,
-                        x,
-                        y,
-                        width: rect.width,
-                        height: rect.height,
-                        padding: Edges::default(),
-                        margins: Edges::default(),
-                        baseline: if rect.baseline.is_nan() {
-                            f64::NAN
-                        } else {
-                            rect.baseline
-                        },
-                        last: NONE,
-                        collapse: NONE,
-                        flags: 0,
-                        columns: 0,
-                    })?
-                }
-            };
-            self.ws.inline_entries[index].record = record;
-        }
+        // Records, relative to the parent's box, from the last entry up; an inline box's after its children's. A float
+        // or an absolute box among them is laid out here, its own lines in place of the run's: these are kept aside
+        // for the floats' anchors below and the columns (`keep_lines`).
+        let run_lines = std::mem::take(&mut self.ws.run_lines);
+        let run_baselines = std::mem::take(&mut self.ws.run_baselines);
+        let records = self.run_records((start, len), (inner_width, inner_height), offset_height, depth, (left, top));
+        self.ws.run_lines = run_lines;
+        self.ws.run_baselines = run_baselines;
+        records?;
         // The container's inline-level children take their records; each float among them is anchored where the
         // content before it ends: that line's top and bottom and how far its content reaches (none before any).
         let (base, first, end) = children;
@@ -1763,7 +1662,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             entry = stop;
         }
-        self.note_block_margins(start, lines.count);
+        let floats = self.ws.float_anchors.len() > anchors_at_entry;
+        self.note_block_margins(start, lines.count, floats);
         self.end_run(start);
         Ok(lines)
     }
@@ -1891,6 +1791,141 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Some((start, end))
     }
 
+    /// The records of the run's entries `start..len` laid out from `(left, top)`, relative to their parents' boxes,
+    /// from the last entry up: an inline box's after its children's (`lay_out_run`).
+    #[inline(never)]
+    fn run_records(
+        &mut self,
+        (start, len): (usize, usize),
+        (inner_width, inner_height): (Option<f64>, Option<f64>),
+        offset_height: Option<f64>,
+        depth: usize,
+        (left, top): (f64, f64),
+    ) -> Result<(), PassError> {
+        for index in (start..len).rev() {
+            let entry = self.ws.inline_entries[index];
+            let rect = self.ws.inline_rects[index];
+            let (origin_x, origin_y) = if entry.parent == NONE {
+                (0.0, 0.0)
+            } else {
+                let parent = self.ws.inline_rects[entry.parent as usize];
+                (parent.x, parent.y)
+            };
+            let (x, y) = (rect.x - origin_x, rect.y - origin_y);
+            let record = match entry.kind {
+                InlineKind::Atomic | InlineKind::Block => {
+                    self.place(entry.record, x, y, entry.margins, inner_width, inner_height)?
+                }
+                // A float inside an inline box that the container has placed: there, relative to that box.
+                InlineKind::Other
+                    if entry.parent != NONE
+                        && let Some(&(_, placed)) = self
+                            .ws
+                            .nested_floats
+                            .iter()
+                            .rev()
+                            .find(|&&(node, _)| node == entry.node) =>
+                {
+                    let laid = self.ws.records[placed as usize];
+                    self.push_record(BoxRecord {
+                        x: laid.x - origin_x,
+                        y: laid.y - origin_y,
+                        ..laid
+                    })?
+                }
+                // An absolute box inside an inline box: laid out in its containing block, not where the line is.
+                InlineKind::Other
+                    if entry.parent != NONE
+                        && self.own_style(entry.node).position.out_of_flow()
+                        && self.own_style(entry.node).display != Display::None
+                        && self.inline_containing_block(index).is_none_or(|at| self.inline_box_bounds(at).is_some()) =>
+                {
+                    self.absolute_in_inline_box(index, depth, (left, top), (x, y), rect)?
+                }
+                InlineKind::Other => {
+                    // What is on a line spans no columns (`Pass::span_width`: a block in an inline box is not the columns' to
+                    // split, the short check of the nested spanners, R3).
+                    let outer_span = self.span_width.take();
+                    let record = self.compute(
+                        entry.node,
+                        depth + 1,
+                        inner_width,
+                        inner_height,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                        false,
+                    )?;
+                    self.span_width = outer_span;
+                    self.place(record, x, y, Edges::default(), inner_width, inner_height)?
+                }
+                InlineKind::Box => {
+                    // Its children's records, in order, are those of its direct child entries.
+                    let base = self.ws.results.len();
+                    let mut child = index + 1;
+                    while child < entry.end as usize {
+                        push(&mut self.ws.results, self.ws.inline_entries[child].record)?;
+                        child = self.ws.inline_entries[child].end as usize;
+                    }
+                    let count = self.ws.results.len() - base;
+                    self.note_computed(entry.node);
+                    let (dx, dy) = self
+                        .style(entry.node)
+                        .relative_offset(inner_width, offset_height);
+                    let record = self.with_children(
+                        BoxRecord {
+                            node: entry.node,
+                            children: 0,
+                            child_count: 0,
+                            x: x + dx,
+                            y: y + dy,
+                            width: rect.width,
+                            height: rect.height,
+                            padding: Edges::default(),
+                            margins: Edges::default(),
+                            baseline: rect.baseline,
+                            last: NONE,
+                            collapse: NONE,
+                            flags: 0,
+                            columns: 0,
+                        },
+                        base,
+                        count,
+                    )?;
+                    self.ws.results.truncate(base);
+                    record
+                }
+                InlineKind::Text => {
+                    self.note_computed(entry.node);
+                    self.push_record(BoxRecord {
+                        node: entry.node,
+                        children: 0,
+                        child_count: 0,
+                        x,
+                        y,
+                        width: rect.width,
+                        height: rect.height,
+                        padding: Edges::default(),
+                        margins: Edges::default(),
+                        baseline: if rect.baseline.is_nan() {
+                            f64::NAN
+                        } else {
+                            rect.baseline
+                        },
+                        last: NONE,
+                        collapse: NONE,
+                        flags: 0,
+                        columns: 0,
+                    })?
+                }
+            };
+            self.ws.inline_entries[index].record = record;
+        }
+        Ok(())
+    }
+
     /// A block's margins in an inline box with what collapses through its top and bottom from its children (Edge 158:
     /// a 15 px top margin of its first child goes above it, `<div><span><div><div style="margin-top: 15px">`); when its
     /// top and bottom adjoin, all of them above it.
@@ -1910,9 +1945,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// its top; a block on its last line, its bottom margin and what collapses through its bottom. Its container
     /// collapses them as a block child's (Edge 158, probed: in `<div><span><div style="margin: 10px">` the block is
     /// at the top of the div, its margin above the div).
+    /// A block that clears floats of the run (`floats`) is below them, its margins its own.
     #[inline(never)]
-    fn note_block_margins(&mut self, start: usize, count: usize) {
+    fn note_block_margins(&mut self, start: usize, count: usize, floats: bool) {
         self.ws.run_block_margins = [None, None];
+        self.ws.run_block_clear = crate::flex::Clear::None;
         let Some(last) = count.checked_sub(1) else {
             return;
         };
@@ -1927,9 +1964,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             // Its margins already hold what collapses through it (`collapsed_margins`).
-            if extent.line == 0 {
+            let clear = self.own_style(entry.node).clear;
+            if extent.line == 0 && !(floats && clear != crate::flex::Clear::None) {
                 self.ws.run_block_margins[0] =
                     Some((entry.margins.top, MarginSet::of(entry.margins.top)));
+                self.ws.run_block_clear = clear;
             }
             if extent.line as usize == last {
                 self.ws.run_block_margins[1] =
@@ -1944,7 +1983,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// `None` when its first line is not a block.
     #[inline(never)]
     pub(super) fn run_collapsed_top(
-        &self,
+        &mut self,
         committed: f64,
         active: MarginSet,
         into_first: bool,
@@ -1953,6 +1992,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (margin, top) = self.ws.run_block_margins[0]?;
         let top = if trim { MarginSet::ZERO } else { top };
         let border_top = committed + if into_first { 0.0 } else { active.join(top).resolve() };
+        // Clearance puts it below the floats it clears, its margins its own (CSS 2.1 §8.3.1, §9.5.2).
+        if self
+            .clearance_line(self.ws.run_block_clear)
+            .is_some_and(|line| line - self.floats.y > border_top + 1e-9)
+        {
+            self.ws.run_block_margins[0] = None;
+            return None;
+        }
         Some(border_top - margin)
     }
 

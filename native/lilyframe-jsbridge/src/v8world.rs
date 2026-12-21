@@ -2104,7 +2104,12 @@ extern "C" fn import_meta(context: v8::Local<v8::Context>, module: v8::Local<v8:
     meta.create_data_property(scope, key.into(), url);
 }
 
-/// import(specifier) from a script or a module: the module loaded, linked and run; a promise of its namespace.
+/// import(specifier) from a script or a module: a promise of the module's namespace. The specifier is resolved now (an
+/// error rejects the promise, never throws) and the module asked of the host ahead (`__lily_module_ahead`: no round trip
+/// later); it is loaded, linked and run in a later task of the realm (`__lily_later`), as a browser's fetch ends in one,
+/// never inside the call: dreamnetwork.cloud's planet.js put its canvas in the page before Next.js hydrated it, then
+/// React's client render took it away. A module already in the map waits for that task too. The tasks a pump queues run
+/// in that pump: a chain of imports costs no frame each. (A world without `__lily_later`, no DOM: at once, as before.)
 fn dynamic_import<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     _options: v8::Local<'s, v8::Data>,
@@ -2115,10 +2120,58 @@ fn dynamic_import<'s>(
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     let base = if resource.is_string() { resource.to_rust_string_lossy(scope) } else { String::new() };
+    let Some(later) = global_function(scope, "__lily_later") else {
+        let specifier = specifier.to_rust_string_lossy(scope);
+        import_now(scope, resolver, &specifier, &base);
+        return Some(promise);
+    };
+    let queued = {
+        v8::tc_scope!(let tc, scope);
+        let base_value = utf8(tc, base.as_bytes());
+        if let Some(ahead) = global_function(tc, "__lily_module_ahead") {
+            let list = v8::Array::new_with_elements(tc, &[specifier.into()]);
+            let undefined = v8::undefined(tc);
+            let _ = ahead.call(tc, undefined.into(), &[list.into(), base_value.into()]);
+            tc.reset();
+        }
+        let data = v8::Array::new_with_elements(tc, &[resolver.into(), specifier.into(), base_value.into()]);
+        let mut queued = false;
+        if let Some(task) = v8::Function::builder(import_task).data(data.into()).build(tc) {
+            let undefined = v8::undefined(tc);
+            queued = later.call(tc, undefined.into(), &[task.into()]).is_some();
+        }
+        tc.reset();
+        queued
+    };
+    if !queued {
+        let specifier = specifier.to_rust_string_lossy(scope);
+        import_now(scope, resolver, &specifier, &base);
+    }
+    Some(promise)
+}
+
+/// The task import() queued (its data: [resolver, specifier, base]): the module resolved, loaded, linked and run now.
+fn import_task(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue<v8::Value>) {
+    let Ok(data) = v8::Local::<v8::Array>::try_from(args.data()) else { return };
+    let (Some(r), Some(specifier), Some(base)) = (data.get_index(scope, 0), data.get_index(scope, 1), data.get_index(scope, 2)) else {
+        return;
+    };
+    if !r.is_object() || !specifier.is_string() || !base.is_string() {
+        return;
+    }
+    // SAFETY: dynamic_import put a PromiseResolver there, in the function's data, which no script can reach or change.
+    let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(r) };
     let specifier = specifier.to_rust_string_lossy(scope);
+    let base = base.to_rust_string_lossy(scope);
+    import_now(scope, resolver, &specifier, &base);
+}
+
+/// import()'s module resolved (its error rejects the promise), loaded, linked and run; the promise settled with its
+/// namespace, or rejected with what failed.
+fn import_now<'s>(scope: &mut v8::PinScope<'s, '_>, resolver: v8::Local<'s, v8::PromiseResolver>, specifier: &str, base: &str) {
     v8::tc_scope!(let tc, scope);
     let loaded = (|| {
-        let name = normalize(tc, &specifier, &base)?;
+        let name = normalize(tc, specifier, base)?;
         let m = load_module(tc, &name)?;
         m.instantiate_module(tc, resolve_module)?;
         let done = m.evaluate(tc)?;
@@ -2134,10 +2187,12 @@ fn dynamic_import<'s>(
                 }
                 Ok(p) if p.state() == v8::PromiseState::Pending => {
                     // top-level await: settled when the module's evaluation is
-                    let then = then_namespace(tc)?;
-                    let undefined = v8::undefined(tc);
-                    let chained = then.call(tc, undefined.into(), &[p.into(), namespace])?;
-                    resolver.resolve(tc, chained);
+                    if let Some(then) = then_namespace(tc) {
+                        let undefined = v8::undefined(tc);
+                        if let Some(chained) = then.call(tc, undefined.into(), &[p.into(), namespace]) {
+                            resolver.resolve(tc, chained);
+                        }
+                    }
                 }
                 _ => {
                     resolver.resolve(tc, namespace);
@@ -2150,7 +2205,6 @@ fn dynamic_import<'s>(
             resolver.reject(tc, e);
         }
     }
-    Some(promise)
 }
 
 /// `(p, ns) => p.then(() => ns)`, made once per context.
@@ -2805,10 +2859,143 @@ fn install_dom(scope: &mut v8::PinScope) {
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
         "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
         "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room,
-        "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call);
+        "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call, "webgl" => webgl_call, "webglSetup" => webgl_setup);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());
+}
+
+/// __dom.webgl(context, op, ...args), as dombind.c's: WebGL's one call (src/webgl.rs, native/lilyframe-webgl). A
+/// number or a boolean is a number, a string its text, a typed array or a DataView its bytes where they are (by its
+/// internal slots, never its getters) and its kind, an ArrayBuffer its bytes; anything else no value. Nothing of the
+/// page runs during the call, so the bytes stay where they are until it returns.
+fn webgl_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    #[cfg(feature = "webgl")]
+    {
+        let w = dom_of(scope);
+        // SAFETY: the world's live DOM (the call's realm's); nothing else reaches it during the call.
+        let mut list = std::mem::take(&mut crate::webgl::world(unsafe { &mut *w }).args);
+        for i in 0..args.length() {
+            list.push(webgl_arg(scope, args.get(i)));
+        }
+        // SAFETY: as above.
+        let world = crate::webgl::world(unsafe { &mut *w });
+        let r = world.pages.call(&list);
+        list.clear();
+        world.args = list;
+        let v = webgl_value(scope, &r);
+        rv.set(v);
+    }
+    #[cfg(not(feature = "webgl"))]
+    {
+        let _ = (scope, args);
+        rv.set_null();
+    }
+}
+
+#[cfg(feature = "webgl")]
+fn webgl_arg(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> lilyframe_webgl::Arg {
+    use lilyframe_webgl::Arg;
+    let empty = |kind| Arg::Bytes { ptr: std::ptr::NonNull::<u8>::dangling().as_ptr(), len: 0, kind };
+    if v.is_number() {
+        return Arg::Num(v.number_value(scope).unwrap_or(f64::NAN));
+    }
+    if v.is_boolean() {
+        return Arg::Num(if v.is_true() { 1.0 } else { 0.0 });
+    }
+    if v.is_string() {
+        return Arg::Str(v.to_rust_string_lossy(scope));
+    }
+    if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) {
+        // (formats::view_fits's kinds)
+        let kind = if v.is_int8_array() {
+            0
+        } else if v.is_uint8_array() {
+            1
+        } else if v.is_uint8_clamped_array() {
+            2
+        } else if v.is_int16_array() {
+            3
+        } else if v.is_uint16_array() {
+            4
+        } else if v.is_int32_array() {
+            5
+        } else if v.is_uint32_array() {
+            6
+        } else if v.is_float32_array() {
+            7
+        } else if v.is_float64_array() {
+            8
+        } else if v.is_data_view() {
+            9
+        } else if v.is_big_int64_array() {
+            10
+        } else if v.is_big_uint64_array() {
+            11
+        } else if v.is_float16_array() {
+            12
+        } else {
+            255
+        };
+        let (offset, length) = (view.byte_offset(), view.byte_length());
+        let Some(buffer) = view.buffer(scope) else { return empty(kind) };
+        let size = buffer.byte_length();
+        return match buffer.data() {
+            Some(p) if length > 0 && offset <= size && length <= size - offset => Arg::Bytes { ptr: (p.as_ptr() as *mut u8).wrapping_add(offset), len: length, kind },
+            _ => empty(kind),
+        };
+    }
+    if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(v) {
+        return match buffer.data() {
+            Some(p) if buffer.byte_length() > 0 => Arg::Bytes { ptr: p.as_ptr() as *mut u8, len: buffer.byte_length(), kind: 1 },
+            _ => empty(1),
+        };
+    }
+    if let Ok(buffer) = v8::Local::<v8::SharedArrayBuffer>::try_from(v) {
+        // (its backing store held by the buffer, an argument: alive during the call)
+        let store = buffer.get_backing_store();
+        return match store.data() {
+            Some(p) if store.byte_length() > 0 => Arg::Bytes { ptr: p.as_ptr() as *mut u8, len: store.byte_length(), kind: 1 },
+            _ => empty(1),
+        };
+    }
+    Arg::None
+}
+
+#[cfg(feature = "webgl")]
+fn webgl_value<'s>(scope: &mut v8::PinScope<'s, '_>, r: &lilyframe_webgl::Ret) -> v8::Local<'s, v8::Value> {
+    use lilyframe_webgl::Ret;
+    match r {
+        Ret::Undefined => v8::undefined(scope).into(),
+        Ret::Null => v8::null(scope).into(),
+        Ret::Bool(b) => v8::Boolean::new(scope, *b).into(),
+        Ret::Num(x) => v8::Number::new(scope, *x).into(),
+        Ret::Str(s) => utf8(scope, s.as_bytes()).into(),
+        Ret::Nums(v) => {
+            let items: Vec<v8::Local<v8::Value>> = v.iter().map(|x| v8::Number::new(scope, *x).into()).collect();
+            v8::Array::new_with_elements(scope, &items).into()
+        }
+        Ret::List(v) => {
+            let items: Vec<v8::Local<v8::Value>> = v.iter().map(|x| webgl_value(scope, x)).collect();
+            v8::Array::new_with_elements(scope, &items).into()
+        }
+    }
+}
+
+/// __dom.webglSetup(), as dombind.c's: WebGL's Web IDL surface (src/webgl.js) compiled in the calling realm, its
+/// setup function; null without the feature (getContext('webgl') then gives null).
+fn webgl_setup(scope: &mut v8::PinScope, _args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let source = crate::webgl::source();
+    if source.is_empty() {
+        rv.set_null();
+        return;
+    }
+    let code = utf8(scope, source.as_bytes());
+    let origin = origin(scope, "lilyframe:webgl.js", false);
+    let Some(script) = v8::Script::compile(scope, code, Some(&origin)) else { return };
+    if let Some(f) = script.run(scope) {
+        rv.set(f);
+    }
 }
 
 // ---- The C ABI's functions (lilyjs.h), as lib.rs calls them. ----

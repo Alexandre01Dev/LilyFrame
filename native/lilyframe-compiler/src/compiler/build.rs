@@ -256,6 +256,9 @@ impl Compilation {
         } else {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
         };
+        if style.width.unit == UiLength::Auto.unit && style.aspect_ratio == 0.0 && is_button(&self.dom, element) && shrinks_in_flow(&c, parent, &style) {
+            style.width = UiLength::FitContent;
+        }
         let mut animations = match &before_finish {
             Some(before) => self.animations_of(element, before, parent, is_root, &tag, animated_opacity, &mut paint),
             None => None,
@@ -906,7 +909,7 @@ impl Compilation {
     /// The element's own work once its children are built (see `build`).
     #[inline(never)]
     fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
-        let Open { element, c, children_ids: _, mut children, inside, hidden, runs: _, flows: _, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, mut own, mut throwaway_own } = *open;
+        let Open { element, c, children_ids: _, mut children, inside, hidden: _, runs: _, flows: _, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, mut own, throwaway_own: _ } = *open;
         if list_item && !c.list_inside || self.has_first_letter(element) {
             self.line_starts.insert(element);
         } else {
@@ -918,10 +921,6 @@ impl Compilation {
                 self.late_after_counters(element, late, &mut own);
             }
             children.push(a);
-        }
-        if self.tree[node].style.display == UiDisplay::Inline && children.iter().any(|&ch| is_block_level(&self.tree, ch)) {
-            let reasons = if hidden { &mut throwaway_own } else { &mut own };
-            self.block_in_inline(node, inside, reasons);
         }
         if in_table {
             table_white_space(&self.tree, &mut children, preserves_breaks(&c.white_space));
@@ -972,22 +971,6 @@ impl Compilation {
             self.add_generated_text(late_node, &text, &late_style, own);
         }
         self.unsupported.extend(own.iter().cloned());
-    }
-
-    /// CSS splits an inline box around a block in it (block-in-inline); here the element is a block, which `reasons`
-    /// (the element's, or the throwaway ones of a hidden element) note when it is rendered.
-    fn block_in_inline(&mut self, node: NodeId, inside: bool, reasons: &mut HashSet<String>) {
-        if !inside {
-            reasons.insert("a block inside an inline box (laid out as a block)".to_string());
-        }
-        self.tree[node].style.display = UiDisplay::Block;
-        // It is an inline box still: its vertical margins do not apply (CSS 2.1 §8.3), and the block in it is laid
-        // out by the inline's containing block, not moved by them. (Pico's `nav details.dropdown { display: inline;
-        // margin: -1rem 0 }` around its block <summary>: the button was drawn 1rem too high, the header 2rem short.)
-        self.tree[node].style.margin.top = UiLength::default();
-        self.tree[node].style.margin.bottom = UiLength::default();
-        super::finish::inline_box_only(&mut self.tree[node].style);
-        self.unsupported.extend(reasons.iter().cloned());
     }
 
     /// HTML rendering, the fieldset and legend elements. The legend reserves
@@ -1070,13 +1053,15 @@ impl Compilation {
         true
     }
 
-    /// A <button>'s content in one anonymous block, centred in it from top to bottom.
+    /// A <button>'s content in one anonymous block, centred in it from top to bottom (from its top when it is taller).
     fn button_content(&mut self, node: NodeId, c: &Computed, children: &[NodeId]) {
         let on_line = self.tree[node].style.display == UiDisplay::InlineBlock;
         let s = &mut self.tree[node].style;
         s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
         s.direction = UiFlexDirection::Column;
-        s.justify_content = UiJustifyContent::Center;
+        // Safely: a content taller than the button starts at its top and overflows below it only (Blink centres it by
+        // auto margins). YouTube's player: icons of 40 px on a line of 64, in buttons of 40.
+        s.justify_content = UiJustifyContent(UiJustifyContent::Center.0 | UiAlign::Safe.0);
         s.align_items = UiAlign::Stretch;
         let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: text_align_of(c), shrink: 0.0, ..anonymous_style() });
         content.style.contain |= UiContain::Anonymous;
@@ -2505,6 +2490,16 @@ fn file_input_labels(multiple: bool) -> (&'static str, &'static str) {
         "es" => (if multiple { "Elegir archivos" } else { "Elegir archivo" }, "No se eligió ningún archivo"),
         _ => (if multiple { "Choose Files" } else { "Choose File" }, "No file chosen"),
     }
+}
+
+/// Whether a button that is a block, a flex or a grid container in its parent's flow is as wide as its content (HTML,
+/// rendering, the button layout: an auto width is `fit-content`): `<button class="flex items-center">` in a plain div.
+/// An item of a flexbox or a grid, and one between its two insets, takes the size they give it.
+fn shrinks_in_flow(c: &Computed, parent: &Computed, style: &UiStyle) -> bool {
+    matches!(style.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Flex | UiDisplay::Grid)
+        && !matches!(c.parent_display.as_deref().unwrap_or(&parent.display), "flex" | "inline-flex" | "grid" | "inline-grid")
+        && !matches!(c.position.as_str(), "absolute" | "fixed")
+        && c.style.float == UiFloat::None
 }
 
 pub fn is_button(dom: &crate::html::Dom, element: ElementId) -> bool {

@@ -571,7 +571,8 @@ pub struct RawStyle {
     pub rgba: u32,
     pub grow: f64,
     pub shrink: f64,
-    /// Width / height; the all-zero bit pattern means none.
+    /// Width / height; the all-zero bit pattern means none. Below zero, the ratio without its sign, of the content box
+    /// whatever `box_sizing` (a picture's natural ratio).
     pub aspect_ratio: f64,
     pub basis: RawLength,
     pub width: RawLength,
@@ -2176,7 +2177,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::ASPECT_RATIO,
-        layout.aspect_ratio = (raw.aspect_ratio.to_bits() != 0).then_some(raw.aspect_ratio),
+        {
+            layout.aspect_ratio = (raw.aspect_ratio.to_bits() != 0).then_some(raw.aspect_ratio.abs());
+            layout.content_ratio = raw.aspect_ratio < 0.0;
+        },
         raw.aspect_ratio.to_bits() == 0
     );
     field!(
@@ -3226,7 +3230,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         rgba: style.rgba,
         grow: layout.grow,
         shrink: layout.shrink,
-        aspect_ratio: layout.aspect_ratio.unwrap_or(0.0),
+        aspect_ratio: layout.aspect_ratio.map_or(0.0, |ratio| if layout.content_ratio { -ratio } else { ratio }),
         basis: length(layout.basis),
         width: length(layout.width),
         height: length(layout.height),

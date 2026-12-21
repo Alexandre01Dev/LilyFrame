@@ -286,7 +286,7 @@ impl Context<'_> {
             return None;
         }
         let mut tile = self.canvas(tile_w, tile_h);
-        let paint = Paint::initial().with(&properties(owner, self.rules));
+        let paint = self.inherited_by(owner).with(&properties(owner, self.rules));
         self.nesting.set(self.nesting.get() + 1);
         self.within_instance(|| {
             for child in &owner.children {
@@ -332,7 +332,7 @@ impl Context<'_> {
             return Some(Mask::empty());
         }
         let mut layer = self.canvas(width, height);
-        let paint = Paint::initial().with(&properties(m, self.rules));
+        let paint = self.inherited_by(m).with(&properties(m, self.rules));
         self.nesting.set(self.nesting.get() + 1);
         self.within_instance(|| {
             for child in &m.children {

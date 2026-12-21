@@ -1,7 +1,9 @@
 //! Three faults seen against Edge 158 on the corpus (pico-html, bs5-list-groups), each with the page that showed it:
 //! - a closed `<details>` showed all its content (Pico's dropdown list, a block inside its inline `<details>`);
 //! - an inline box around a block kept its vertical margins once laid out as a block (Pico's `nav details.dropdown {
-//!   display: inline; margin: -1rem 0 }` around its block `<summary>`: the "Theme" button 17 px too high);
+//!   display: inline; margin: -1rem 0 }` around its block `<summary>`: the "Theme" button 17 px too high); it is an
+//!   inline box now, split by the block, whose vertical margins move nothing (lilyframe-ui's
+//!   `an_inline_box_s_vertical_margins_do_not_move_the_block_in_it`);
 //! - a checkbox or a radio button with `appearance: none` was drawn as the system's control (Pico's `role=switch`, a pill
 //!   with a round thumb in `::before`; Bootstrap's `.form-check-input`, a light rounded square).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
@@ -81,17 +83,19 @@ fn a_closed_details_shows_its_first_summary_only() {
 }
 
 #[test]
-fn an_inline_box_around_a_block_keeps_no_vertical_margin() {
+fn an_inline_box_around_a_block_stays_an_inline_box() {
     let p = page(
         "#wrap { display: inline; margin: -16px 7px } #plain { display: inline; margin: -16px 7px } #block { display: block; margin: -16px 7px }",
         "<div><span id=wrap><div id=inner>a block in an inline box</div></span></div>\
          <div><span id=plain>inline content only</span></div><div id=block>a block</div>",
     );
-    // Laid out as a block (the approximation): the margins an inline box never has are gone, its horizontal ones kept.
+    // An inline box split by the block (CSS 2.1 §9.2.1.1, laid out by the core): its margins as the page gives them,
+    // the vertical ones moving nothing there.
     let wrap = &node(&p, "wrap").style;
-    assert_eq!(wrap.display, UiDisplay::Block);
-    assert_eq!((wrap.margin.top, wrap.margin.bottom), (UiLength::default(), UiLength::default()));
+    assert_eq!(wrap.display, UiDisplay::Inline);
+    assert_eq!((wrap.margin.top.value, wrap.margin.bottom.value), (-16.0, -16.0));
     assert_eq!((wrap.margin.left.value, wrap.margin.right.value), (7.0, 7.0));
+    assert!(!p.unsupported.iter().any(|u| u.contains("block inside an inline box")), "{:?}", p.unsupported);
     // An inline box left inline, and a block, are as before.
     assert_eq!(node(&p, "plain").style.display, UiDisplay::Inline);
     let block = &node(&p, "block").style;
@@ -102,7 +106,8 @@ fn an_inline_box_around_a_block_keeps_no_vertical_margin() {
         "<nav><ul><li id=li><details id=d><summary id=s>Theme</summary><ul id=list><li>Auto</li></ul></details></li></ul></nav>",
     );
     let d = &node(&pico, "d").style;
-    assert_eq!((d.margin.top, d.margin.bottom), (UiLength::default(), UiLength::default()), "{:?}", d.display);
+    assert_eq!(d.display, UiDisplay::Inline);
+    assert_eq!(node(&pico, "s").style.display, UiDisplay::Block);
 }
 
 #[test]

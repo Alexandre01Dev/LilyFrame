@@ -113,6 +113,11 @@ fn ec_private_scalars_out_of_range_are_refused() {
     };
     for (label, d, accepted) in [("0", vec![0u8; 32], false), ("n", n.clone(), false), ("n+1", add1(&n), false), ("ff..ff", vec![0xff; 32], false), ("1", one, true), ("n-1", n_minus_1, true)] {
         let r = ec_import(o, "pkcs8", "ECDSA", r#"["sign"]"#, &pkcs8(&d));
+        if accepted && cfg!(target_os = "macos") {
+            // (Security.framework does not compute the public point this one lacks: refused, not as out of range.)
+            assert_eq!(r.err(), Some("NotSupportedError"), "d = {label}");
+            continue;
+        }
         assert_eq!(r.is_ok(), accepted, "d = {label}: {r:?}");
         if !accepted {
             assert_eq!(r.err(), Some("DataError"), "d = {label}");
