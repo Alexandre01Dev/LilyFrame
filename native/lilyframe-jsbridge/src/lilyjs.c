@@ -1158,6 +1158,28 @@ static JSValue global_function(JSContext *ctx, const char *name)
     return f;
 }
 
+/* The engine's word of a promise rejected with no handler, or handled after that: told to the DOM of the promise's own
+   realm (its __lily_rejection entry, 05-events.js), which makes the page's unhandledrejection and rejectionhandled. */
+static void rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst reason,
+#ifdef LILYJS_BELLARD
+                              JS_BOOL
+#else
+                              bool
+#endif
+                              handled, void *opaque)
+{
+    (void)opaque;
+    JSValue tell = global_function(ctx, "__lily_rejection");
+    if (JS_IsUndefined(tell))
+        return;
+    JSValueConst given[3] = { promise, reason, handled ? JS_TRUE : JS_FALSE };
+    JSValue r = JS_Call(ctx, tell, JS_UNDEFINED, 3, given);
+    if (JS_IsException(r))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, tell);
+}
+
 static char *module_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
 {
     lilyjs *js = (lilyjs *)opaque;
@@ -1754,6 +1776,7 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
     JS_AddIntrinsicDOMException(js->ctx);
 #endif
     js->entries = JS_UNDEFINED;
+    JS_SetHostPromiseRejectionTracker(js->rt, rejection_tracker, js);
     install_globals(js, js->ctx, LILYJS_REALM_MAIN);
     return js;
 }
@@ -1823,7 +1846,10 @@ static int finish(lilyjs *js, JSValue value, int module)
         JSContext *ctx;
         while (JS_ExecutePendingJob(js->rt, &ctx) > 0) { }
         if (JS_PromiseState(js->ctx, value) == JS_PROMISE_REJECTED) {
-            JS_Throw(js->ctx, JS_PromiseResult(js->ctx, value));
+            JSValue reason = JS_PromiseResult(js->ctx, value);
+            /* (Given to the host as the error: not a rejection left unhandled too.) */
+            rejection_tracker(js->ctx, value, reason, 1, js);
+            JS_Throw(js->ctx, reason);
             JS_FreeValue(js->ctx, value);
             take_exception(js);
             status = js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
@@ -1902,6 +1928,15 @@ LILYJS_API void lilyjs_result(lilyjs *js, const char *text, size_t length)
         return;
     JS_FreeValue(js->ctx, js->result);
     js->result = JS_NewStringLen(js->ctx, text ? text : "", text ? length : 0);
+}
+
+LILYJS_API void lilyjs_result_buffer(lilyjs *js, const uint8_t *bytes, size_t length)
+{
+    if (js->in_host == 0)
+        return;
+    JS_FreeValue(js->ctx, js->result);
+    /* (Out of memory: the exception stands, and is what __lily_host gives.) */
+    js->result = JS_NewArrayBufferCopy(js->ctx, bytes, length);
 }
 
 LILYJS_API size_t lilyjs_memory_used(lilyjs *js)

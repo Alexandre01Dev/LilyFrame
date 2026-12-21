@@ -9,25 +9,144 @@
 //!   width, height: -10 %, -10 %, 120 %, 120 % of the box by default, maskUnits), each pixel's luminance times its
 //!   alpha (sRGB values, Skia's luma coefficients) or its alpha alone (`mask-type: alpha`) masking the element.
 
+use std::sync::{Arc, OnceLock};
+
 use super::*;
 use crate::gradient::D6;
 
 /// A pattern's tile drawn, and where it lies on the canvas.
 pub(crate) struct PatternShader {
-    tile: Vec<u8>,
+    tile: std::sync::Arc<[u8]>,
     width: usize,
     height: usize,
     /// From the canvas's pixels to the tile's pixels (repeating).
     inverse: D6,
     /// A picture's edges held (an `image`), not wrapped around (a pattern's tile).
     clamp: bool,
+    /// Its colours on the canvas, once it was drawn at the same place before (`keep`).
+    kept: Option<Arc<Shown>>,
 }
+
+/// A picture as it shows on a canvas: the colour (straight RGBA) at the centre of each pixel of a box, a row made when
+/// first asked for.
+struct Shown {
+    left: usize,
+    top: usize,
+    columns: usize,
+    rows: Box<[OnceLock<Box<[[u8; 4]]>>]>,
+}
+
+/// A row of a `Shown`.
+#[derive(Clone, Copy)]
+pub(crate) struct ShownRow<'a> {
+    left: usize,
+    colours: &'a [[u8; 4]],
+}
+
+impl<'a> ShownRow<'a> {
+    /// The colours of `n` pixels from column `first`; None past the box.
+    #[inline]
+    pub fn columns(&self, first: usize, n: usize) -> Option<&'a [[u8; 4]]> {
+        let at = first.checked_sub(self.left)?;
+        self.colours.get(at..at + n)
+    }
+}
+
+/// Where a picture was drawn: from the canvas to its pixels, and the box of the canvas's pixels it reaches.
+type Place = ([u64; 6], [usize; 4]);
 
 impl PatternShader {
     /// A picture of `width`×`height` pixels (straight RGBA) as a shader: `inverse` takes the canvas's pixels to its own.
     /// (Its edge pixels held past it: the shape it fills is the picture's own area, or less.)
-    pub fn picture(tile: Vec<u8>, width: usize, height: usize, inverse: D6) -> Option<PatternShader> {
-        (width > 0 && height > 0 && tile.len() >= width * height * 4).then_some(PatternShader { tile, width, height, inverse, clamp: true })
+    pub fn picture(tile: std::sync::Arc<[u8]>, width: usize, height: usize, inverse: D6) -> Option<PatternShader> {
+        (width > 0 && height > 0 && tile.len() >= width * height * 4).then_some(PatternShader { tile, width, height, inverse, clamp: true, kept: None })
+    }
+
+    /// An `image`'s picture filling `area` (its corners, in pixels) in the drawing numbered `drawing`: when an earlier one
+    /// drew it at the same place, its colours there are kept, not mixed from its texels again. (A gauge's gradient: the
+    /// path it is cut to changes at each frame, its place does not. One drawn once keeps nothing.)
+    pub fn keep(&mut self, area: &[V2], width: usize, height: usize, drawing: u64) {
+        const KEPT: usize = 4;
+        const MOST_PIXELS: usize = 2048 * 2048;
+        type Entry = (std::sync::Weak<[u8]>, Place, u64, Option<Arc<Shown>>);
+        static SHOWN: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
+        let i = &self.inverse;
+        // (Turned, or leaning: every pixel is as good as another's, and it seldom stands still.)
+        if i.b != 0.0 || i.c != 0.0 || !area.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+            return;
+        }
+        let of = |value: fn(&V2) -> f32, most: usize| {
+            let (low, high) = area.iter().map(value).fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)));
+            ((low.floor().max(0.0) as usize).min(most), (high.ceil().max(0.0) as usize + 1).min(most))
+        };
+        let ((left, right), (top, bottom)) = (of(|p| p.x, width), of(|p| p.y, height));
+        let (columns, rows) = (right.saturating_sub(left), bottom.saturating_sub(top));
+        if columns == 0 || rows == 0 || columns * rows > MOST_PIXELS {
+            return;
+        }
+        let place: Place = ([i.a, i.b, i.c, i.d, i.e, i.f].map(f64::to_bits), [left, top, right, bottom]);
+        let mut all = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|e| e.0.strong_count() > 0);
+        match all.iter_mut().find(|e| std::ptr::addr_eq(e.0.as_ptr(), Arc::as_ptr(&self.tile)) && e.1 == place) {
+            Some(entry) => {
+                if entry.3.is_none() && entry.2 != drawing {
+                    entry.3 = Some(Arc::new(Shown { left, top, columns, rows: (0..rows).map(|_| OnceLock::new()).collect() }));
+                }
+                self.kept = entry.3.clone();
+            }
+            None => {
+                if all.len() >= KEPT {
+                    all.remove(0);
+                }
+                all.push((Arc::downgrade(&self.tile), place, drawing, None));
+            }
+        }
+    }
+
+    /// Its colours in the canvas's row `y`, when they are kept.
+    pub fn row(&self, y: usize) -> Option<ShownRow<'_>> {
+        let kept = self.kept.as_ref()?;
+        let row = kept.rows.get(y.checked_sub(kept.top)?)?;
+        let colours = row.get_or_init(|| {
+            (kept.left..kept.left + kept.columns)
+                .map(|x| {
+                    self.opaque_at(x, y).unwrap_or_else(|| {
+                        let [r, g, b, a] = self.at(x, y);
+                        [r, g, b, a * 255.0].map(|v| round_even(v) as u8)
+                    })
+                })
+                .collect()
+        });
+        Some(ShownRow { left: kept.left, colours })
+    }
+
+    /// The colour at the centre of pixel (x, y) where the four texels it is mixed from are opaque (`at`, in bytes); None
+    /// elsewhere.
+    #[inline]
+    pub fn opaque_at(&self, x: usize, y: usize) -> Option<[u8; 4]> {
+        let (u, v) = self.inverse.apply(x as f64 + 0.5, y as f64 + 0.5);
+        let (u, v) = (u - 0.5, v - 0.5);
+        let (u0, v0) = (u.floor(), v.floor());
+        let (fu, fv) = ((u - u0) as f32, (v - v0) as f32);
+        let (w, h) = (self.width as i64, self.height as i64);
+        let (i, j) = (u0 as i64, v0 as i64);
+        // (Past an edge, where a texel is held or wrapped around: `at`.)
+        if i < 0 || j < 0 || i + 1 >= w || j + 1 >= h {
+            return None;
+        }
+        let texels = self.tile.as_chunks::<4>().0;
+        let at = j as usize * self.width + i as usize;
+        let (top, bottom) = (texels.get(at..at + 2)?, texels.get(at + self.width..at + self.width + 2)?);
+        if top[0][3] & top[1][3] & bottom[0][3] & bottom[1][3] != 255 {
+            return None;
+        }
+        let mut colour = [255; 4];
+        for (k, c) in colour.iter_mut().enumerate().take(3) {
+            let above = top[0][k] as f32 * (1.0 - fu) + top[1][k] as f32 * fu;
+            let below = bottom[0][k] as f32 * (1.0 - fu) + bottom[1][k] as f32 * fu;
+            *c = (above * (1.0 - fv) + below * fv).round_ties_even() as u8;
+        }
+        Some(colour)
     }
 
     /// The colour at the centre of pixel (x, y): straight r, g, b in 0..255, alpha in 0..1.
@@ -178,7 +297,7 @@ impl Context<'_> {
         // The canvas's pixels to the tile's: back through the canvas map, then from the tile's corner.
         let to_tile_pixels = D6 { a: kx, b: 0.0, c: 0.0, d: ky, e: -x * kx, f: -y * ky };
         let inverse = total.inverse()?.then(&to_tile_pixels);
-        Some(PatternShader { tile: tile.rgba, width: tile_w, height: tile_h, inverse, clamp: false })
+        Some(PatternShader { tile: tile.rgba.into(), width: tile_w, height: tile_h, inverse, clamp: false, kept: None })
     }
 
     /// The mask `mask: url(#id)` makes on `e` drawn in `local`, the canvas being `width`×`height`; None when it names
@@ -229,7 +348,7 @@ impl Context<'_> {
         let mut raster = Raster::new(width, height);
         raster.msaa = self.msaa;
         let pixels = &layer.rgba;
-        raster.rows(&region, false, |row, left, coverage| {
+        raster.rows(&region, false, 0..usize::MAX, |row, left, coverage| {
             for (x, &covered) in (left..).zip(coverage.iter()) {
                 let c = covered.min(1.0);
                 if c <= 0.0 {

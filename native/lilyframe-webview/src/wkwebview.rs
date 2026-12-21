@@ -19,36 +19,46 @@ use std::ptr::null_mut;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-type P = *mut c_void;
+pub(crate) type P = *mut c_void;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct CGPoint {
-    x: f64,
-    y: f64,
+pub(crate) struct CGPoint {
+    pub x: f64,
+    pub y: f64,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct CGSize {
-    width: f64,
-    height: f64,
+pub(crate) struct CGSize {
+    pub width: f64,
+    pub height: f64,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct CGRect {
-    origin: CGPoint,
-    size: CGSize,
+pub(crate) struct CGRect {
+    pub origin: CGPoint,
+    pub size: CGSize,
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
+pub(crate) fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } }
 }
 
+/// `objc_msgSend` as a function of the given type: `send!(m, Type, receiver, "selector:", arguments...)`.
+macro_rules! send {
+    ($m:expr, fn($($t:ty),*) -> $r:ty, $receiver:expr, $selector:expr $(, $arg:expr)*) => {{
+        let f: unsafe extern "C" fn(P, P $(, $t)*) -> $r = unsafe { std::mem::transmute($m.msg_send) };
+        unsafe { f($receiver, sel($m, $selector) $(, $arg)*) }
+    }};
+}
+
 /// The runtime's and the frameworks' functions, loaded at the first view.
-struct Mac {
-    msg_send: P,
+pub(crate) struct Mac {
+    pub(crate) msg_send: P,
+    /// (x86_64 only: null elsewhere.)
+    msg_send_stret: P,
     get_class: unsafe extern "C" fn(*const c_char) -> P,
     register_name: unsafe extern "C" fn(*const c_char) -> P,
     allocate_class_pair: unsafe extern "C" fn(P, *const c_char, usize) -> P,
@@ -58,7 +68,9 @@ struct Mac {
     instance_variable: unsafe extern "C" fn(P, *const c_char) -> P,
     set_ivar: unsafe extern "C" fn(P, P, P),
     get_ivar: unsafe extern "C" fn(P, P) -> P,
-    global_block: P,
+    pool_push: unsafe extern "C" fn() -> P,
+    pool_pop: unsafe extern "C" fn(P),
+    malloc_block: P,
     main_queue: P,
     dispatch_async_f: unsafe extern "C" fn(P, P, unsafe extern "C" fn(P)),
     dispatch_after_f: unsafe extern "C" fn(u64, P, P, unsafe extern "C" fn(P)),
@@ -78,7 +90,54 @@ struct Mac {
 unsafe impl Send for Mac {}
 unsafe impl Sync for Mac {}
 
-fn mac() -> Result<&'static Mac, String> {
+impl Mac {
+    /// A class of objects WebKit calls, made at run time: its methods (selector, function, type), and a pointer of ours in
+    /// each object (`set_lily`, `lily`).
+    pub(crate) fn new_delegate_class(&self, name: &CStr, methods: &[(&CStr, P, &CStr)]) -> P {
+        // SAFETY: a new class of its own name, its functions of the types given.
+        unsafe {
+            let class = (self.allocate_class_pair)((self.get_class)(c"NSObject".as_ptr()), name.as_ptr(), 0);
+            (self.add_ivar)(class, c"lily".as_ptr(), 8, 3, c"^v".as_ptr());
+            for (selector, function, kind) in methods {
+                (self.add_method)(class, (self.register_name)(selector.as_ptr()), *function, kind.as_ptr());
+            }
+            (self.register_class_pair)(class);
+            class
+        }
+    }
+
+    pub(crate) fn set_lily(&self, object: P, class: P, value: P) {
+        // SAFETY: an object of a class of `new_delegate_class`.
+        unsafe { (self.set_ivar)(object, (self.instance_variable)(class, c"lily".as_ptr()), value) };
+    }
+
+    pub(crate) fn lily(&self, object: P, class: P) -> P {
+        // SAFETY: as `set_lily`.
+        unsafe { (self.get_ivar)(object, (self.instance_variable)(class, c"lily".as_ptr())) }
+    }
+}
+
+/// What the frameworks hand out until "later" is let go when this ends: a host whose loop drains no pool would otherwise
+/// keep a closed view's store, and with it WebKit's network process.
+pub(crate) struct Pool(Option<(&'static Mac, P)>);
+
+impl Pool {
+    pub(crate) fn new() -> Pool {
+        // SAFETY: popped on the same thread, in order (a value of a scope).
+        Pool(mac().ok().map(|m| (m, unsafe { (m.pool_push)() })))
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        if let Some((m, pool)) = self.0 {
+            // SAFETY: as pushed.
+            unsafe { (m.pool_pop)(pool) };
+        }
+    }
+}
+
+pub(crate) fn mac() -> Result<&'static Mac, String> {
     static MAC: OnceLock<Result<Mac, String>> = OnceLock::new();
     MAC.get_or_init(|| unsafe {
         use crate::dl::{open, symbol};
@@ -95,6 +154,7 @@ fn mac() -> Result<&'static Mac, String> {
         }
         let mut mac = Mac {
             msg_send: symbol(objc, "objc_msgSend")?,
+            msg_send_stret: symbol(objc, "objc_msgSend_stret").unwrap_or(null_mut()),
             get_class: f!(objc, "objc_getClass"),
             register_name: f!(objc, "sel_registerName"),
             allocate_class_pair: f!(objc, "objc_allocateClassPair"),
@@ -104,7 +164,9 @@ fn mac() -> Result<&'static Mac, String> {
             instance_variable: f!(objc, "class_getInstanceVariable"),
             set_ivar: f!(objc, "object_setIvar"),
             get_ivar: f!(objc, "object_getIvar"),
-            global_block: symbol(system, "_NSConcreteGlobalBlock")?,
+            pool_push: f!(objc, "objc_autoreleasePoolPush"),
+            pool_pop: f!(objc, "objc_autoreleasePoolPop"),
+            malloc_block: symbol(system, "_NSConcreteMallocBlock")?,
             main_queue: symbol(system, "_dispatch_main_q")?,
             dispatch_async_f: f!(system, "dispatch_async_f"),
             dispatch_after_f: f!(system, "dispatch_after_f"),
@@ -122,12 +184,13 @@ fn mac() -> Result<&'static Mac, String> {
         };
         // The delegate: navigation finished (address, title, history) and the page's messages, one class for every view,
         // its instance pointing at its view's side through an ivar.
-        let class = (mac.allocate_class_pair)((mac.get_class)(c"NSObject".as_ptr()), c"LilyFrameWebViewDelegate".as_ptr(), 0);
-        (mac.add_ivar)(class, c"lily".as_ptr(), 8, 3, c"^v".as_ptr());
-        (mac.add_method)(class, (mac.register_name)(c"webView:didFinishNavigation:".as_ptr()), did_finish as P, c"v@:@@".as_ptr());
-        (mac.add_method)(class, (mac.register_name)(c"webView:didFailNavigation:withError:".as_ptr()), did_fail as P, c"v@:@@@".as_ptr());
-        (mac.add_method)(class, (mac.register_name)(c"userContentController:didReceiveScriptMessage:".as_ptr()), did_receive as P, c"v@:@@".as_ptr());
-        (mac.register_class_pair)(class);
+        let class = mac.new_delegate_class(c"LilyFrameWebViewDelegate", &[
+            (c"webView:didFinishNavigation:", did_finish as P, c"v@:@@"),
+            (c"webView:didFailNavigation:withError:", did_fail as P, c"v@:@@@"),
+            // (A site that does not answer fails before its page starts.)
+            (c"webView:didFailProvisionalNavigation:withError:", did_fail as P, c"v@:@@@"),
+            (c"userContentController:didReceiveScriptMessage:", did_receive as P, c"v@:@@"),
+        ]);
         mac.delegate_class = class;
         Ok(mac)
     })
@@ -146,24 +209,41 @@ unsafe fn class(m: &Mac, name: &CStr) -> P {
     unsafe { (m.get_class)(name.as_ptr()) }
 }
 
-unsafe fn sel(m: &Mac, name: &CStr) -> P {
+pub(crate) unsafe fn class_named(m: &Mac, name: &CStr) -> P {
+    unsafe { class(m, name) }
+}
+
+impl Mac {
+    /// Calls `f` with `context` on the main thread, in so many milliseconds.
+    pub(crate) unsafe fn later(&self, milliseconds: i64, context: P, f: unsafe extern "C" fn(P)) {
+        unsafe { (self.dispatch_after_f)((self.dispatch_time)(0, milliseconds * 1_000_000), self.main_queue, context, f) };
+    }
+}
+
+/// Whether an object has a method (WebKit's process ids are not among the documented ones).
+pub(crate) unsafe fn responds(m: &Mac, object: P, selector: &CStr) -> bool {
+    !object.is_null() && send!(m, fn(P) -> i8, object, c"respondsToSelector:", unsafe { sel(m, selector) }) != 0
+}
+
+/// A method answering a rectangle (x86_64 returns one through memory: objc_msgSend_stret).
+pub(crate) unsafe fn rect_of(m: &Mac, object: P, selector: &CStr) -> CGRect {
+    let send = if cfg!(target_arch = "x86_64") { m.msg_send_stret } else { m.msg_send };
+    unsafe {
+        let f: unsafe extern "C" fn(P, P) -> CGRect = std::mem::transmute(send);
+        f(object, sel(m, selector))
+    }
+}
+
+pub(crate) unsafe fn sel(m: &Mac, name: &CStr) -> P {
     unsafe { (m.register_name)(name.as_ptr()) }
 }
 
-/// `objc_msgSend` as a function of the given type: `send!(m, Type, receiver, "selector:", arguments...)`.
-macro_rules! send {
-    ($m:expr, fn($($t:ty),*) -> $r:ty, $receiver:expr, $selector:expr $(, $arg:expr)*) => {{
-        let f: unsafe extern "C" fn(P, P $(, $t)*) -> $r = unsafe { std::mem::transmute($m.msg_send) };
-        unsafe { f($receiver, sel($m, $selector) $(, $arg)*) }
-    }};
-}
-
-unsafe fn ns_string(m: &Mac, text: &str) -> P {
+pub(crate) unsafe fn ns_string(m: &Mac, text: &str) -> P {
     let c = CString::new(text.replace('\0', " ")).unwrap();
     send!(m, fn(*const c_char) -> P, unsafe { class(m, c"NSString") }, c"stringWithUTF8String:", c.as_ptr())
 }
 
-unsafe fn string_of(m: &Mac, ns: P) -> String {
+pub(crate) unsafe fn string_of(m: &Mac, ns: P) -> String {
     if ns.is_null() {
         return String::new();
     }
@@ -176,7 +256,7 @@ unsafe fn file_url(m: &Mac, path: &str, folder: bool) -> P {
     send!(m, fn(P, i8) -> P, unsafe { class(m, c"NSURL") }, c"fileURLWithPath:isDirectory:", path, folder as i8)
 }
 
-// ---- Blocks (Apple's block ABI): a literal marked global, so copies are the literal itself; freed by its invoke. ----
+// ---- Blocks (Apple's block ABI): made on the heap as a copied one, so that WebKit's copies and releases count. ----
 
 #[repr(C)]
 struct BlockDescriptor {
@@ -187,18 +267,27 @@ struct BlockDescriptor {
 static DESCRIPTOR: BlockDescriptor = BlockDescriptor { reserved: 0, size: std::mem::size_of::<Block>() };
 
 #[repr(C)]
-struct Block {
+pub(crate) struct Block {
     isa: P,
     flags: i32,
     reserved: i32,
-    invoke: P,
+    pub(crate) invoke: P,
     descriptor: *const BlockDescriptor,
     /// Ours, after the block's own fields.
-    context: P,
+    pub(crate) context: P,
 }
 
-unsafe fn block(m: &Mac, invoke: P, context: P) -> *mut Block {
-    Box::into_raw(Box::new(Block { isa: m.global_block, flags: 1 << 28, reserved: 0, invoke, descriptor: &DESCRIPTOR, context }))
+/// A block of ours, held once: who made it gives it to a method, then sends it `release` (what it was given to holds it
+/// as long as it needs, past its call). Its invoke takes `context` back, once.
+pub(crate) unsafe fn block(m: &Mac, invoke: P, context: P) -> *mut Block {
+    unsafe extern "C" {
+        fn malloc(size: usize) -> *mut c_void;
+    }
+    // (BLOCK_NEEDS_FREE, and one reference, counted by twos: the runtime frees it with `free`.)
+    let made = unsafe { malloc(std::mem::size_of::<Block>()) } as *mut Block;
+    assert!(!made.is_null(), "out of memory");
+    unsafe { made.write(Block { isa: m.malloc_block, flags: 1 << 24 | 2, reserved: 0, invoke, descriptor: &DESCRIPTOR, context }) };
+    made
 }
 
 // ---- The main thread. ----
@@ -349,8 +438,7 @@ unsafe extern "C" fn did_receive(this: P, _cmd: P, _controller: P, message: P) {
 
 unsafe fn schedule(m: &Mac, side: *mut Side, milliseconds: u64) {
     unsafe {
-        let when = (m.dispatch_time)(0, (milliseconds * 1_000_000) as i64);
-        (m.dispatch_after_f)(when, m.main_queue, side as P, snapshot);
+        m.later(milliseconds as i64, side as P, snapshot);
     }
 }
 
@@ -376,13 +464,13 @@ unsafe extern "C" fn snapshot(context: P) {
     unsafe {
         let done = block(m, snapshot_done as P, side as P);
         send!(m, fn(P, P) -> P, s.view, c"takeSnapshotWithConfiguration:completionHandler:", null_mut(), done as P);
+        send!(m, fn() -> (), done as P, c"release");
         schedule(m, side, 33);
     }
 }
 
 unsafe extern "C" fn snapshot_done(block: *mut Block, image: P, _error: P) {
-    let block = unsafe { Box::from_raw(block) };
-    let s = unsafe { &mut *(block.context as *mut Side) };
+    let s = unsafe { &mut *((*block).context as *mut Side) };
     s.snapshotting = false;
     let Ok(m) = mac() else { return };
     if s.closed || image.is_null() {
@@ -426,8 +514,7 @@ struct Script {
 }
 
 unsafe extern "C" fn script_done(block: *mut Block, result: P, error: P) {
-    let block = unsafe { Box::from_raw(block) };
-    let script = unsafe { Box::from_raw(block.context as *mut Script) };
+    let script = unsafe { Box::from_raw((*block).context as *mut Script) };
     let s = unsafe { &mut *script.side };
     let Ok(m) = mac() else { return };
     if s.closed {
@@ -610,6 +697,7 @@ impl Backend for WKWebView {
             let context = Box::into_raw(Box::new(Script { side: s as *mut Side, id })) as P;
             let done = block(m, script_done as P, context);
             send!(m, fn(P, P) -> P, s.view, c"evaluateJavaScript:completionHandler:", ns_string(m, &wrapped), done as P);
+            send!(m, fn() -> (), done as P, c"release");
         });
     }
 

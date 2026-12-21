@@ -32,13 +32,24 @@ use std::time::{Duration, Instant};
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::grants::Grants;
 use lilyframe_host::inspect::device::Device;
-use lilyframe_host::inspect::{HostInfo, Inspector, Target};
+use lilyframe_host::inspect::{Inspector, Target};
 use lilyframe_host::inspect_agent::{AgentClient, AgentEvent, AgentServer};
 use lilyframe_host::live::LiveSite;
 use lilyframe_host::scripts::{JsWorld, Scripts};
 use lilyframe_host::view::{CursorShape, Host, View, ViewOptions};
 use lilyframe_host::view_pages::{PageWorlds, Placement, ViewPages};
+use lilyframe_host::json::{self, Json};
 use lilyframe_host::{Pointer, PointerKind, keys};
+
+mod pages;
+pub use lilyframe_host::inspect::HostInfo;
+pub use lilyframe_host::inspect::panels::{PANELS, PANELS_FILE};
+use pages::Pages;
+
+/// The UI's files and the plugins', written to `folder`.
+pub fn write_ui(folder: &std::path::Path) -> std::io::Result<()> {
+    lilyframe_host::inspect::write_ui(folder, &lilyframe_host::inspect::plugin_dirs())
+}
 
 /// The UI's page among the panel's pages.
 const PAGE: u64 = 1;
@@ -60,6 +71,9 @@ const CURSOR_ROW_RESIZE: u8 = 21;
 const PUMPS: usize = 8;
 /// How often the agent endpoint is looked at while it is open (it has no thread to wake the loop).
 const POLL_EVERY: Duration = Duration::from_millis(25);
+/// ... and for a while after a request: a UI that starts asks again as soon as it is answered.
+const POLL_SOON: Duration = Duration::from_millis(4);
+const POLL_BUSY: Duration = Duration::from_millis(300);
 /// How long the inspector's window may take to connect before it is given up (docked again).
 const WINDOW_START: Duration = Duration::from_secs(20);
 /// Device mode: the bar's page among its pages, its height, the room kept around the device on the stage, the room
@@ -158,7 +172,41 @@ pub struct Inspected<'a> {
     pub info: HostInfo,
 }
 
+/// What opens the inspector in a window: its application chooses (docs/inspector.md, "An optional module").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Access {
+    /// Nothing: there is no inspector, its keys are the page's.
+    Off,
+    /// Its program alone (Electron's `openDevTools`, a menu's `toggleDevTools`): its keys are the page's while it is
+    /// closed, and F12 always.
+    Program,
+    /// Its keys too (F12, Cmd+Alt+I, Cmd+Shift+C, Cmd+Shift+M).
+    Keys,
+}
+
+impl Access {
+    /// As a program or a manifest writes it: `false`, `true`, or `"program"`.
+    pub fn read(v: &Json) -> Option<Access> {
+        match (v.boolean(), v.str()) {
+            (Some(false), _) | (_, Some("off")) => Some(Access::Off),
+            (Some(true), _) | (_, Some("keys")) => Some(Access::Keys),
+            (_, Some("program")) => Some(Access::Program),
+            _ => None,
+        }
+    }
+}
+
 pub struct Panel {
+    /// What opens it.
+    access: Access,
+    /// The window's other pages (its views', a browser's tabs), when its program gives them.
+    tabs: Pages,
+    /// This process's page is shown by another's panel (`serve`): the endpoint is that panel's alone.
+    served: bool,
+    /// What the program was last told of the panel (`take_news`): open, its side, its size, its page; and what the UI
+    /// asked of it since.
+    told: (bool, &'static str, i32, u64),
+    news: Vec<String>,
     /// Whether it is shown (asked: the UI is opened at the next frame).
     open: bool,
     pages: Option<ViewPages>,
@@ -220,6 +268,10 @@ pub struct Panel {
     page_held: bool,
     off_page: bool,
     page_pushed: bool,
+    /// The UI is opened again on another page while the keys were the page's: it does not take them.
+    keep_keys: bool,
+    /// The last request over the endpoint: another is likely, and it is looked at more often for a while.
+    busy: Option<Instant>,
 }
 
 /// Answers one connection's request (or batch) on the endpoint. When an agent's request changed the selection, the UI is
@@ -235,6 +287,33 @@ fn answer_agent(inspector: &mut Inspector, server: &mut AgentServer, agents: &[(
     {
         inspector.selected_by(name);
     }
+}
+
+/// The UI's requests, when its window's program gave it several pages: the panel's own are answered here, those of the
+/// page shown here too, or sent to its process. Answers what the UI is to be told now, and whether it just started.
+fn ask(inspector: &mut Inspector, tabs: &mut Pages, news: &mut Vec<String>, asked: &str, target: &mut Target) -> (Vec<String>, bool) {
+    if !tabs.listed() {
+        return (inspector.handle_batch(asked, target), false);
+    }
+    let (mut out, mut away, mut hello) = (Vec::new(), Vec::new(), false);
+    for a in pages::split(asked) {
+        hello |= a.hello;
+        if let Some(page) = a.select {
+            news.push(format!("{{\"ev\":\"inspector-select\",\"id\":{page}}}"));
+            out.push(format!("{{\"id\":{},\"result\":{{\"ok\":true}}}}", a.id));
+        } else if a.own || !tabs.away() {
+            out.extend(inspector.handle_batch(&format!("[{}]", a.text), target));
+        } else {
+            away.push(a.text);
+        }
+    }
+    if hello {
+        tabs.greet();
+    }
+    if !away.is_empty() {
+        tabs.send(&format!("[{}]", away.join(",")));
+    }
+    (out, hello)
 }
 
 /// The inspector in a window of its own: the process showing it, and its connection once its UI connected.
@@ -267,6 +346,11 @@ impl Panel {
             _ => Dock::Right,
         };
         Panel {
+            access: Access::Keys,
+            tabs: Pages::default(),
+            served: false,
+            told: (false, "", 0, 0),
+            news: Vec::new(),
             open,
             pages: None,
             inspector: {
@@ -308,6 +392,8 @@ impl Panel {
             page_held: false,
             off_page: false,
             page_pushed: false,
+            keep_keys: false,
+            busy: None,
         }
     }
 
@@ -350,13 +436,25 @@ impl Panel {
         self.open
     }
 
+    /// Whether this frame is the inspector's too (`frame`): it is open, or agents are answered. A closed one costs a
+    /// frame nothing.
+    pub fn attends(&mut self) -> bool {
+        let attends = self.open || self.agents;
+        if !attends {
+            self.settle = self.settle.saturating_sub(1);
+        }
+        attends
+    }
+
     /// Shows or hides it. Hidden, its UI's page is dropped; what was changed stays, and shows again with it.
     pub fn set_open(&mut self, open: bool) {
-        if self.open == open {
+        if self.open == open || open && self.access == Access::Off {
             return;
         }
         self.open = open;
         if !open {
+            self.tabs.close();
+            self.served = false;
             self.inspector.set_pick(false);
             self.inspector.highlight = None;
             self.inspector.paint_highlight = None;
@@ -398,6 +496,10 @@ impl Panel {
     pub fn split(&mut self, bounds: Rect, zoom: f32) -> Rect {
         self.window = bounds;
         self.zoom = if zoom > 0.0 { zoom } else { 1.0 };
+        // (Another page shown, in the part of the window its program keeps for its pages: docked within it, the
+        // window's own page, a browser's bar, left whole.)
+        let own = bounds;
+        let bounds = self.tabs.within(bounds, self.zoom);
         let area = if !self.open || self.window_ui.is_some() {
             self.place = Rect::new(0.0, 0.0, 0.0, 0.0);
             bounds
@@ -418,6 +520,7 @@ impl Panel {
         self.stage = (self.open && self.inspector.device.on).then(|| stage_in(area, &self.inspector.device));
         match self.stage {
             Some(_) => Rect::new(0.0, 0.0, self.inspector.device.width, self.inspector.device.height),
+            None if self.tabs.has_area() => own,
             None => area,
         }
     }
@@ -523,9 +626,163 @@ impl Panel {
         }
         let p = self.place;
         match self.dock {
-            Dock::Right => (x - p.x).abs() <= EDGE && y >= p.y && y < p.y + p.h,
-            Dock::Bottom => (y - p.y).abs() <= EDGE && x >= p.x && x < p.x + p.w,
+            Dock::Right => x >= p.x && x < p.x + EDGE && y >= p.y && y < p.y + p.h,
+            Dock::Bottom => y >= p.y && y < p.y + EDGE && x >= p.x && x < p.x + p.w,
         }
+    }
+
+    /// Whether a press at `at` (window coordinates) is the inspector's and not the page's: on its panel, its edge or its
+    /// device bar, off the device, or anywhere in pick mode. Asked before the window's own use of a press (the page's
+    /// title bar drags the window): the title bar's places are the page's, which the panel or the device mode changed.
+    pub fn takes(&self, at: (f32, f32)) -> bool {
+        if !self.open {
+            return false;
+        }
+        let (x, y) = self.list_point(at);
+        self.inspector.pick || self.resizing.is_some() || self.covers(x, y) || self.off_device(x, y)
+    }
+
+    /// The window kept a press the panel heard (a view's title bar drags the window): its release will not come.
+    pub fn let_go(&mut self) {
+        for pages in [self.pages.as_mut(), self.bar.as_mut()].into_iter().flatten() {
+            pages.let_go();
+        }
+        (self.page_held, self.swallow_release) = (false, false);
+    }
+
+    /// The part of the window (its points) the panel leaves to the page and to the window's views, None for all of it.
+    pub fn room(&self) -> Option<Rect> {
+        if !self.open || self.place.is_empty() {
+            return None;
+        }
+        let (w, p, z) = (self.window, self.place, self.zoom);
+        Some(match self.dock {
+            Dock::Right => Rect::new(w.x * z, w.y * z, (p.x - w.x) * z, w.h * z),
+            Dock::Bottom => Rect::new(w.x * z, w.y * z, w.w * z, (p.y - w.y) * z),
+        })
+    }
+
+    // The program's commands (an Electron window's), and what it is told.
+
+    /// What opens the inspector from here on (`inspectorAccess`, the window's `webPreferences.devTools`): one no longer
+    /// allowed closes.
+    pub fn set_access(&mut self, access: Access) {
+        self.access = access;
+        if access == Access::Off {
+            self.set_open(false);
+        }
+    }
+
+    /// One of the program's commands for the inspector (`names`), as its JSON text; what it is to be answered, if
+    /// anything (an event).
+    ///
+    /// - `openDevTools`, `closeDevTools`, `toggleDevTools`.
+    /// - `inspectorAccess {access}`: what opens it (`Access::read`).
+    /// - `inspectorPages {pages: [{id, title, url}], current}`: the pages the panel offers, and the one it shows.
+    /// - `inspectorConnect {id, url}`: where page `id`'s process answers.
+    /// - `inspectorServe {on}`: this process's page is to be shown by another's panel: the endpoint it opened for it
+    ///   (`{"ev":"inspector-endpoint","url":…}`, its token in it).
+    pub fn command(&mut self, text: &str) -> Option<String> {
+        let cmd = json::parse(text)?;
+        match cmd.get("op").and_then(Json::str)? {
+            "openDevTools" => {
+                // (Where its program docks it: `mode`, taken at its first frame as the UI's own button is.)
+                if let Some(side) = cmd.get("side").and_then(Json::str).filter(|s| !self.open && self.access != Access::Off && ["right", "bottom", "window"].contains(s)) {
+                    self.inspector.dock_request = Some(side.to_string());
+                }
+                self.set_open(true);
+            }
+            "closeDevTools" => self.set_open(false),
+            "toggleDevTools" => self.set_open(!self.open),
+            "inspectorAccess" => {
+                if let Some(access) = cmd.get("access").and_then(Access::read) {
+                    self.set_access(access);
+                }
+            }
+            "inspectorPages" => {
+                let was_away = self.tabs.away();
+                self.tabs.set(&cmd);
+                if self.tabs.away() && !was_away {
+                    // (The window's own page is let go as it is when the inspector closes: device mode stays remembered.)
+                    let i = &mut self.inspector;
+                    i.set_pick(false);
+                    (i.highlight, i.paint_highlight, i.device.on, i.device_menu) = (None, None, false, false);
+                    i.take_events();
+                    (self.bar, self.stage, self.sizing, self.over_handle) = (None, None, None, None);
+                }
+                self.settle = 3;
+            }
+            "inspectorConnect" => {
+                if let (Some(id), Some(url), true) = (cmd.get("id").and_then(Json::num), cmd.get("url").and_then(Json::str), self.open) {
+                    self.tabs.connect(id.max(0.0) as u64, url);
+                }
+            }
+            "inspectorServe" => {
+                if cmd.get("on").and_then(Json::boolean) == Some(false) {
+                    if self.served {
+                        self.set_open(false);
+                    }
+                    return None;
+                }
+                match self.serve() {
+                    Ok(url) => return Some(format!("{{\"ev\":\"inspector-endpoint\",\"url\":{}}}", json::quote(&url))),
+                    Err(e) => eprintln!("inspector: this page cannot be inspected from its window: {e}"),
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Whether a window's command is the inspector's (`command`).
+    pub fn names(op: &str) -> bool {
+        matches!(op, "openDevTools" | "closeDevTools" | "toggleDevTools" | "inspectorAccess" | "inspectorPages" | "inspectorConnect" | "inspectorServe")
+    }
+
+    /// Opens an endpoint for one panel, another process's, to show this process's page (a new one each time: the panel
+    /// before is let go). The overlay, pick mode and device mode are then drawn and heard here, and no panel is. The
+    /// address (its token in it) is for that panel alone: it goes to the program, which started both, over its link.
+    fn serve(&mut self) -> Result<String, String> {
+        if self.access == Access::Off {
+            return Err("its application has none".to_string());
+        }
+        self.set_open(false);
+        if self.server.is_none() {
+            self.server = Some(AgentServer::bind(0).map_err(|e| format!("no endpoint: {e}"))?);
+        }
+        let url = format!("{}&name=window", self.server.as_ref().unwrap().url());
+        self.folder = self.folder.take().or_else(crate::snapshot::inspector_folder);
+        self.load_prefs();
+        self.set_open(true);
+        self.served = true;
+        self.inspector.device_from_prefs();
+        self.window_ui = Some(WindowUi { child: None, conn: None, since: Instant::now(), greet: false, gone: false, failed: false });
+        // (The panel is about to connect, and to ask everything it shows.)
+        self.busy = Some(Instant::now());
+        Ok(url)
+    }
+
+    /// What the program is to be told since the last call: the panel opened, closed, docked elsewhere or resized
+    /// (`inspector {open, side, size, page}`, its size in the window's points), a page chosen in its list
+    /// (`inspector-select {id}`).
+    pub fn take_news(&mut self) -> Vec<String> {
+        if !self.served {
+            let side = if self.window_ui.is_some() { "window" } else { self.dock.name() };
+            let size = match self.dock {
+                _ if !self.open || self.window_ui.is_some() => 0.0,
+                Dock::Right => self.place.w * self.zoom,
+                Dock::Bottom => self.place.h * self.zoom,
+            };
+            let now = (self.open, side, size.round() as i32, self.tabs.current());
+            // (Closed, and said so: nothing more to say. Opened, and not placed yet: at the next frame.)
+            let placed = !self.open || self.window_ui.is_some() || !self.place.is_empty();
+            if now != self.told && placed && (self.open || self.told.0) {
+                self.told = now;
+                let (open, side, size, page) = now;
+                self.news.push(format!("{{\"ev\":\"inspector\",\"open\":{open},\"side\":\"{side}\",\"size\":{size},\"page\":{page}}}"));
+            }
+        }
+        std::mem::take(&mut self.news)
     }
 
     /// Whether a page without scripts is inspected through the site the panel opened: the host compiles it again here
@@ -555,19 +812,31 @@ impl Panel {
         let press = action == keys::PRESS;
         let toggle = key == KEY_F12 && mods == 0
             || key == KEY_I && command && (mods & keys::MOD_ALT != 0 || mods & keys::MOD_SHIFT != 0 && cfg!(not(target_os = "macos")));
-        if toggle {
+        // (An application that did not ask for the keys keeps them: F12 is its own, as any other.)
+        let ours = self.access == Access::Keys;
+        if toggle && ours {
             if press {
                 self.set_open(!self.open);
             }
             return Some(true);
         }
+        if !ours && !self.open || self.served {
+            return None;
+        }
+        // (Another process's page shown: it is asked over the link, as its UI's own buttons do.)
+        let away = self.tabs.away();
         if key == keys::C && command && mods & keys::MOD_SHIFT != 0 {
             if press {
                 if !self.open {
                     self.set_open(true);
                 }
-                let on = !self.inspector.pick;
-                self.inspector.set_pick(on);
+                if away {
+                    let on = !self.tabs.picking;
+                    self.tabs.send(&format!("[{{\"id\":0,\"op\":\"overlay.pick\",\"on\":{on}}}]"));
+                } else {
+                    let on = !self.inspector.pick;
+                    self.inspector.set_pick(on);
+                }
                 self.settle = 3;
             }
             return Some(true);
@@ -578,13 +847,21 @@ impl Panel {
                 if !self.open {
                     self.set_open(true);
                 }
-                self.inspector.change_device(|d| d.on = !d.on);
+                if away {
+                    let on = !self.tabs.device;
+                    self.tabs.send(&format!("[{{\"id\":0,\"op\":\"device.set\",\"on\":{on}}}]"));
+                } else {
+                    self.inspector.change_device(|d| d.on = !d.on);
+                }
                 self.settle = 3;
             }
             return Some(true);
         }
-        if key == keys::ESCAPE && self.inspector.pick {
+        if key == keys::ESCAPE && (self.inspector.pick || away && self.tabs.picking) {
             if press {
+                if away {
+                    self.tabs.send("[{\"id\":0,\"op\":\"overlay.pick\",\"on\":false}]");
+                }
                 self.inspector.set_pick(false);
                 self.settle = 3;
             }
@@ -757,9 +1034,18 @@ impl Panel {
     /// A scripted click (a step) at `at`: moved there, pressed and released. True when the panel took the press (its UI
     /// under it, its edge, pick mode).
     pub fn scripted_click(&mut self, host: &mut dyn Host, view: &View, at: (f32, f32)) -> bool {
+        self.scripted_press(host, view, at, 0)
+    }
+
+    /// ... with the right button.
+    pub fn scripted_right_click(&mut self, host: &mut dyn Host, view: &View, at: (f32, f32)) -> bool {
+        self.scripted_press(host, view, at, 1)
+    }
+
+    fn scripted_press(&mut self, host: &mut dyn Host, view: &View, at: (f32, f32), button: u32) -> bool {
         let mut taken = false;
         for kind in [PointerKind::Move, PointerKind::Down, PointerKind::Up] {
-            let r = self.pointer(host, view, Pointer { kind, x: at.0, y: at.1, button: 0, notches: 0.0, shift: false }, 0);
+            let r = self.pointer(host, view, Pointer { kind, x: at.0, y: at.1, button, notches: 0.0, shift: false }, 0);
             if kind == PointerKind::Down {
                 taken = r.taken;
             }
@@ -874,6 +1160,8 @@ impl Panel {
             ("settle", self.settle > 0),
             ("starting", self.open && self.pages.is_none() && self.window_ui.is_none() && !self.said_no_bridge),
             ("recompile", self.inspector.recompile),
+            ("page", self.open && (self.pages.is_some() || self.window_ui.as_ref().is_some_and(|w| w.conn.is_some())) && self.tabs.pending()),
+            ("news", !self.news.is_empty()),
             ("overlay", self.open && self.inspector.overlay_moving()),
             ("pages", self.pages.as_ref().is_some_and(|p| p.wants_frame(now))),
             ("bar", self.bar.as_ref().is_some_and(|b| b.wants_frame(now))),
@@ -890,7 +1178,8 @@ impl Panel {
 
     /// When the UI wants its next frame (its timers), for the loop's sleep.
     pub fn wake_at(&self) -> Option<Instant> {
-        let poll = self.server.as_ref().map(|_| Instant::now() + POLL_EVERY);
+        let every = if self.busy.is_some_and(|t| t.elapsed() < POLL_BUSY) { POLL_SOON } else { POLL_EVERY };
+        let poll = self.server.as_ref().map(|_| Instant::now() + every);
         [self.pages.as_ref().and_then(|p| p.wake_at()), self.bar.as_ref().and_then(|b| b.wake_at()), poll].into_iter().flatten().min()
     }
 
@@ -902,6 +1191,7 @@ impl Panel {
         for event in server.poll() {
             match event {
                 AgentEvent::Connected { id, name } => {
+                    self.busy = Some(Instant::now());
                     if let Some(w) = self.window_ui.as_mut()
                         && w.conn.is_none()
                         && name == "window"
@@ -919,6 +1209,7 @@ impl Panel {
                 }
                 AgentEvent::Request { id, text } => {
                     self.asked.push((id, text));
+                    self.busy = Some(Instant::now());
                     wanted = true;
                 }
                 AgentEvent::Left { id, name } => {
@@ -1006,8 +1297,24 @@ impl Panel {
             return;
         }
         let Inspected { view, mut scripts, site, mut info } = page;
+        // Another page shown (or its process, after it navigated): the UI starts again on it.
+        if self.tabs.take_restart() {
+            match self.window_ui.as_ref().map(|w| w.conn) {
+                Some(Some(id)) => {
+                    if let Some(server) = self.server.as_mut() {
+                        server.send(id, RESTART);
+                    }
+                    self.tabs.ui_opened();
+                }
+                Some(None) => self.tabs.ui_opened(),
+                None => self.keep_keys = self.pages.take().is_some_and(|p| p.focused().is_none()),
+            }
+        }
         if self.pages.is_none() && self.window_ui.is_none() && !self.start(host, view, scripts.is_some(), site) {
             return;
+        }
+        if self.served && self.window_ui.as_ref().is_some_and(|w| w.greet) {
+            self.open_site(view, scripts.is_some(), site);
         }
         info.fps = self.frames.len() as f64;
         self.poll_endpoint();
@@ -1033,7 +1340,16 @@ impl Panel {
                 pages.before_frame(host);
                 for _ in 0..PUMPS {
                     let Some(asked) = pages.call_function(PAGE, "__lilyInspectorOutbox", "") else { break };
-                    let mut out = if asked.is_empty() { Vec::new() } else { self.inspector.handle_batch(&asked, &mut target) };
+                    let mut out = match asked.is_empty() {
+                        true => Vec::new(),
+                        false => ask(&mut self.inspector, &mut self.tabs, &mut self.news, &asked, &mut target).0,
+                    };
+                    // (What the page's own process said, when it is another's.)
+                    for text in self.tabs.heard() {
+                        pages.call_function(PAGE, "__lilyInspectorReceive", &text);
+                        self.settle = 3;
+                    }
+                    out.extend(self.tabs.take_news());
                     let news = self.inspector.take_events();
                     out.extend(news.iter().cloned());
                     events.extend(news);
@@ -1071,12 +1387,30 @@ impl Panel {
             if let Some(server) = self.server.as_mut() {
                 if let Some(w) = self.window_ui.as_mut()
                     && std::mem::take(&mut w.greet)
+                    && !self.served
                 {
                     self.inspector.docked("window");
                 }
+                let window = self.window_ui.as_ref().and_then(|w| w.conn);
                 for (id, text) in std::mem::take(&mut self.asked) {
-                    answer_agent(&mut self.inspector, server, &self.agent_conns, id, &text, &mut target);
+                    if window == Some(id) && self.tabs.listed() {
+                        let (out, hello) = ask(&mut self.inspector, &mut self.tabs, &mut self.news, &text, &mut target);
+                        if !out.is_empty() {
+                            server.send(id, &format!("[{}]", out.join(",")));
+                        }
+                        if hello {
+                            self.inspector.docked("window");
+                        }
+                    } else {
+                        answer_agent(&mut self.inspector, server, &self.agent_conns, id, &text, &mut target);
+                    }
                     self.settle = 3;
+                }
+                if let Some(id) = window {
+                    for text in self.tabs.heard().into_iter().chain(self.tabs.take_news().map(|n| format!("[{n}]"))) {
+                        server.send(id, &text);
+                        self.settle = 3;
+                    }
                 }
                 let news = self.inspector.take_events();
                 if !news.is_empty()
@@ -1098,11 +1432,20 @@ impl Panel {
                 bar.call_function(BAR_PAGE, "__lilyInspectorReceive", &format!("[{joined}]"));
             }
         }
-        if let Some(prefs) = self.inspector.take_prefs() {
+        // (Device mode as another process's page has it, remembered with the panel's settings: that process saves none.)
+        if let Some(Json::Object(mut device)) = self.tabs.take_device() {
+            device.remove("event");
+            self.inspector.remember("device", Json::Object(device));
+        }
+        if let Some(prefs) = self.inspector.take_prefs()
+            && !self.served
+        {
             self.save_prefs(&prefs);
         }
         // What the UI asked of the host itself: another side, a window of its own, to close.
-        if let Some(side) = self.inspector.dock_request.take() {
+        if let Some(side) = self.inspector.dock_request.take()
+            && !self.served
+        {
             if side == "window" {
                 if self.window_ui.is_none()
                     && let Err(e) = self.detach()
@@ -1127,6 +1470,10 @@ impl Panel {
             return;
         }
         if self.window_ui.as_ref().is_some_and(|w| w.failed) {
+            if self.served {
+                self.set_open(false);
+                return;
+            }
             eprintln!("inspector: its window did not open: docked again");
             self.window_failed = true;
             self.attach(self.dock);
@@ -1251,7 +1598,7 @@ impl Panel {
                 return false;
             }
         };
-        if let Err(e) = lilyframe_host::inspect::write_ui(&folder, &lilyframe_host::inspect::plugin_dirs()) {
+        if let Err(e) = write_ui(&folder) {
             self.said_no_bridge = true;
             eprintln!("inspector: its UI could not be written to {}: {e}", folder.display());
             return false;
@@ -1261,10 +1608,11 @@ impl Panel {
             self.load_prefs();
         }
         // Device mode as it was left (it ended with the inspector).
-        if !self.inspector.device.on {
+        if !self.inspector.device.on && !self.tabs.away() {
             self.inspector.device_from_prefs();
         }
         self.open_site(view, has_scripts, site);
+        self.tabs.ui_opened();
         // Left in a window of its own last time: opened there again (unless that failed this run).
         let left_there = std::env::var_os("LILY_INSPECT_DOCK").is_none() && self.inspector.pref("dock").and_then(|d| d.str()) == Some("window");
         if !self.window_failed && (self.start_detached || left_there) {
@@ -1284,7 +1632,9 @@ impl Panel {
             eprintln!("inspector: its UI could not be opened: {e}");
             return false;
         }
-        pages.focus(Some(PAGE));
+        if !std::mem::take(&mut self.keep_keys) {
+            pages.focus(Some(PAGE));
+        }
         self.pages = Some(pages);
         self.inspector.docked(self.dock.name());
         true
@@ -1351,9 +1701,23 @@ pub struct RemoteUi {
     client: AgentClient,
     heard: Arc<Mutex<VecDeque<String>>>,
     closed: Arc<AtomicBool>,
+    restart: bool,
 }
 
+/// Told to the inspector's window when another page is shown: its UI starts again, over the same link.
+const RESTART: &str = "[{\"event\":\"restart\"}]";
+
 impl RemoteUi {
+    /// Requests sent (a JSON array's text); false when the link is closed.
+    pub fn send(&self, text: &str) -> bool {
+        self.client.send(text).is_ok()
+    }
+
+    /// What came since the last call, in order.
+    pub fn take(&self) -> Vec<String> {
+        self.heard.lock().unwrap_or_else(|p| p.into_inner()).drain(..).collect()
+    }
+
     pub fn connect(url: &str) -> std::io::Result<RemoteUi> {
         let heard = Arc::new(Mutex::new(VecDeque::new()));
         let closed = Arc::new(AtomicBool::new(false));
@@ -1365,7 +1729,7 @@ impl RemoteUi {
             }
             crate::js::wake();
         })?;
-        Ok(RemoteUi { client, heard, closed })
+        Ok(RemoteUi { client, heard, closed, restart: false })
     }
 
     /// Something came (or the link closed): a frame is wanted.
@@ -1378,16 +1742,27 @@ impl RemoteUi {
         self.closed.load(Ordering::SeqCst)
     }
 
+    /// Another page is shown: the UI's page is to be opened again in this window. What came since waits for it.
+    pub fn take_restart(&mut self) -> bool {
+        std::mem::take(&mut self.restart)
+    }
+
     /// The UI's turn, before its page's frame: what it asks sent, what came handed to it. `call` runs one of its page's
     /// functions (None: its scripts have not started, and what came waits). True when anything went either way.
     pub fn pump(&mut self, call: &mut dyn FnMut(&str, &str) -> Option<String>) -> bool {
         let mut exchanged = false;
         for _ in 0..PUMPS {
             let Some(asked) = call("__lilyInspectorOutbox", "") else { break };
-            if !asked.is_empty() && self.client.send(&asked).is_err() {
+            if !asked.is_empty() && !self.send(&asked) {
                 self.closed.store(true, Ordering::SeqCst);
             }
-            let heard: Vec<String> = self.heard.lock().unwrap_or_else(|p| p.into_inner()).drain(..).collect();
+            let mut heard = self.take();
+            if let Some(at) = heard.iter().position(|text| text == RESTART) {
+                let mut queue = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+                heard.drain(at + 1..).rev().for_each(|text| queue.push_front(text));
+                self.restart = true;
+                return true;
+            }
             for text in &heard {
                 call("__lilyInspectorReceive", text);
             }
@@ -1666,6 +2041,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         };
         assert!(asked.contains("hello"));
+        // Another page shown: the UI's page is opened again, and what comes after is the new one's.
+        server.send(conn, RESTART);
+        server.send(conn, r#"[{"event":"pages","pages":[],"current":7}]"#);
+        let mut heard = Vec::new();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !remote.take_restart() {
+            assert!(Instant::now() < until, "told to start again");
+            remote.pump(&mut |name, arg| Some(if name == "__lilyInspectorReceive" { heard.push(arg.to_owned()) }).map(|()| String::new()));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(heard.is_empty(), "nothing of it for the page that goes: {heard:?}");
+        assert!(!remote.closed(), "over the same link");
+        while heard.is_empty() {
+            assert!(Instant::now() < until, "the new page hears it");
+            remote.pump(&mut |name, arg| Some(if name == "__lilyInspectorReceive" { heard.push(arg.to_owned()) }).map(|()| String::new()));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(heard[0].contains("pages"));
         // The endpoint lets it go: it says so, and the window ends.
         server.close(conn);
         let until = Instant::now() + Duration::from_secs(5);
@@ -1719,6 +2112,114 @@ mod tests {
         assert!(p.is_open() && p.inspector.pick);
     }
 
+    /// An application's window has the inspector it asked for: none, one its program opens, or one with its keys. What
+    /// it did not ask for is the page's: F12 and the others are keys as any.
+    #[test]
+    fn an_application_chooses_what_opens_it() {
+        let host: &mut dyn Host = &mut host::FakeHost;
+        let read = |text: &str| Access::read(&json::parse(text).unwrap());
+        assert_eq!((read("false"), read("\"off\""), read("\"program\""), read("true"), read("\"keys\"")), (Some(Access::Off), Some(Access::Off), Some(Access::Program), Some(Access::Keys), Some(Access::Keys)));
+        assert_eq!(read("7"), None);
+        let all = [(KEY_F12, 0), (KEY_I, keys::MOD_SUPER | keys::MOD_ALT), (keys::C, keys::MOD_SUPER | keys::MOD_SHIFT), (KEY_M, keys::MOD_SUPER | keys::MOD_SHIFT)];
+        for access in [Access::Off, Access::Program] {
+            let mut p = panel(false);
+            p.set_access(access);
+            for (key, mods) in all {
+                assert_eq!(p.key(host, key, keys::PRESS, mods, None), None, "{access:?}: the page's");
+                assert!(!p.is_open());
+            }
+            p.command(r#"{"op":"openDevTools"}"#);
+            assert_eq!(p.is_open(), access == Access::Program, "{access:?}: opened by its program");
+            assert_eq!(p.key(host, KEY_F12, keys::PRESS, 0, None), None, "{access:?}: open, F12 is still the page's");
+        }
+        // Taken back while it is open: it closes, and nothing opens it again.
+        let mut p = panel(true);
+        p.command(r#"{"op":"inspectorAccess","access":false}"#);
+        assert!(!p.is_open());
+        p.command(r#"{"op":"toggleDevTools"}"#);
+        assert!(!p.is_open());
+        assert!(p.command(r#"{"op":"inspectorServe"}"#).is_none(), "nor is its page served");
+        assert!(p.server.is_none());
+    }
+
+    /// The panel in a window whose program keeps a bar over its pages: docked under the bar, whose page keeps its size;
+    /// the program is told its side and size, and the pages' room.
+    #[test]
+    fn the_panel_docks_within_the_part_its_program_keeps_for_its_pages() {
+        let mut p = panel(true);
+        let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        p.command(r#"{"op":"inspectorPages","pages":[{"id":7,"title":"A","url":"http://a/"}],"current":7,"insets":{"top":80,"right":100}}"#);
+        assert_eq!(p.split(window, 1.0), window, "the bar's page is left whole");
+        assert_eq!(p.place, Rect::new(640.0, 80.0, 460.0, 720.0));
+        assert_eq!(p.room(), Some(Rect::new(0.0, 0.0, 640.0, 800.0)), "what the views keep out of is the panel's side");
+        assert!(!p.takes((700.0, 40.0)) && p.takes((700.0, 90.0)) && !p.takes((1150.0, 90.0)));
+        assert_eq!(p.take_news(), [r#"{"ev":"inspector","open":true,"side":"right","size":460,"page":7}"#]);
+        assert!(p.take_news().is_empty(), "said once");
+        p.set_open(false);
+        assert_eq!(p.split(window, 1.0), window);
+        assert_eq!(p.room(), None);
+        assert_eq!(p.take_news(), [r#"{"ev":"inspector","open":false,"side":"right","size":0,"page":7}"#]);
+    }
+
+    /// A page in a process of its own (a browser's tab) shown by its window's panel: its process opens an endpoint for
+    /// that panel when the program asks it to, the panel's UI is answered by it, and the panel gone, it stops.
+    #[test]
+    fn a_page_of_another_process_answers_the_window_s_panel() {
+        let folder = page_dir("served");
+        let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+        let info = || HostInfo { host: "FrogLight".into(), title: "Served".into(), url: folder.clone(), frame_ms: 0.0, fps: 0.0, memory_mb: 0.0 };
+        let list = DrawList::new();
+        // Its process: no panel of its own, no key.
+        let mut served = panel(false);
+        served.set_access(Access::Program);
+        served.folder = Some(PathBuf::from(&folder));
+        served.prefs_loaded = true;
+        let said = served.command(r#"{"op":"inspectorServe"}"#).expect("its endpoint");
+        let said = json::parse(&said).unwrap();
+        assert_eq!(said.get("ev").and_then(Json::str), Some("inspector-endpoint"));
+        let url = said.get("url").and_then(Json::str).unwrap().to_owned();
+        assert!(served.is_open() && served.take_news().is_empty(), "the program is told of the window's panel, not of this");
+        assert_eq!(served.split(Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).w, 400.0, "the page keeps its window");
+        // The window's.
+        let mut p = panel(true);
+        let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        p.command(r#"{"op":"inspectorPages","pages":[{"id":3,"title":"One","url":"http://one/"},{"id":7,"title":"Two","url":"http://two/"}],"current":7}"#);
+        p.split(window, 1.0);
+        p.command(&format!(r#"{{"op":"inspectorConnect","id":7,"url":{}}}"#, json::quote(&url)));
+        p.tabs.ui_opened();
+        let mut other = lilyframe_host::open_site(&folder, "index.html", 1200.0, 800.0, Some(ViewOptions::default())).unwrap();
+        let mut asks = |p: &mut Panel, text: &str| {
+            let mut target = Target { view: &mut other.view, scripts: None, live: None, list: None, info: info() };
+            ask(&mut p.inspector, &mut p.tabs, &mut p.news, text, &mut target)
+        };
+        let (own, _) = asks(&mut p, r#"[{"id":1,"op":"prefs.get"},{"id":2,"op":"hello"}]"#);
+        let answered: Vec<f64> = own.iter().filter_map(|a| json::parse(a)?.get("id")?.num()).collect();
+        assert!(!answered.contains(&2.0), "asked of the page's process: {own:?}");
+        let until = Instant::now() + Duration::from_secs(10);
+        let answer = loop {
+            assert!(Instant::now() < until, "answered by the page's process");
+            served.poll_endpoint();
+            for (id, text) in std::mem::take(&mut served.asked) {
+                let mut target = Target { view: &mut opened.view, scripts: None, live: None, list: Some(&list), info: info() };
+                answer_agent(&mut served.inspector, served.server.as_mut().unwrap(), &[], id, &text, &mut target);
+            }
+            p.tabs.pending();
+            if let Some(text) = p.tabs.heard().into_iter().find(|t| t.contains("\"id\":2")) {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(answer.contains("Served"), "{answer}");
+        // Another page chosen in the list: the program's to switch, nothing of it goes to the page.
+        let (chosen, _) = asks(&mut p, r#"[{"id":4,"op":"page.select","page":3}]"#);
+        assert!(chosen[0].contains("\"id\":4"), "{chosen:?}");
+        assert!(p.take_news().iter().any(|n| n == r#"{"ev":"inspector-select","id":3}"#));
+        // The window's panel closed: the page's process stops serving, by itself.
+        p.set_open(false);
+        poll_until(&mut served, "its panel seen gone", |s| s.window_ui.as_ref().is_none_or(|w| w.gone));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn the_edge_is_dragged_and_pick_mode_keeps_its_release() {
         let mut p = panel(true);
@@ -1732,12 +2233,17 @@ mod tests {
         let at = |kind, x, y| Pointer { kind, x, y, button: 0, notches: 0.0, shift: false };
         assert!(p.pointer(host, view, at(PointerKind::Move, 741.0, 300.0), 0).taken == false);
         assert!(matches!(p.cursor(), Some(CursorShape::Keyword(CURSOR_COL_RESIZE))));
+        // The band is the panel's own: the page's last points (its scroll bar, a menu at its right) stay the page's.
+        assert!(!p.pointer(host, view, at(PointerKind::Down, 738.0, 300.0), 0).taken, "a press beside the panel is the page's");
+        assert!(!p.pointer(host, view, at(PointerKind::Up, 738.0, 300.0), 0).taken);
+        assert!(!p.takes((738.0, 300.0)) && p.takes((741.0, 300.0)));
         assert!(p.pointer(host, view, at(PointerKind::Down, 741.0, 300.0), 0).taken);
         assert!(p.pointer(host, view, at(PointerKind::Move, 641.0, 300.0), 0).taken);
         assert!(p.pointer(host, view, at(PointerKind::Up, 641.0, 300.0), 0).taken);
         assert_eq!(p.split(window, 1.0).w, 640.0, "100 points wider");
         // Pick mode: a press on the page selects, and neither it nor its release is the page's.
         p.inspector.set_pick(true);
+        assert!(p.takes((50.0, 30.0)), "nor a title bar's to drag the window by");
         assert!(p.pointer(host, view, at(PointerKind::Move, 50.0, 30.0), 0).taken);
         assert!(p.pointer(host, view, at(PointerKind::Down, 50.0, 30.0), 0).taken);
         assert!(!p.inspector.pick, "a press ends pick mode");

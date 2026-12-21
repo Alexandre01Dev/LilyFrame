@@ -6,6 +6,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('scalpel', {
   input: (pane, input) => ipcRenderer.send('input', { pane, input }),
   ready: () => ipcRenderer.send('ready'),
+  webAvailable: process.platform === 'darwin',
+  buildWeb: (settings) => ipcRenderer.send('build-web', settings),
+  stopWeb: () => ipcRenderer.send('stop-web'),
+  onWebStatus: (fn) => ipcRenderer.on('web-status', (_event, result) => fn(result)),
   onView: (fn) => ipcRenderer.on('view', (_event, { pane, view }) => fn(pane, view)),
   onTiles: (fn) => ipcRenderer.on('tiles', (_event, t) => fn(t)),
   report: (what) => ipcRenderer.send('report', what),

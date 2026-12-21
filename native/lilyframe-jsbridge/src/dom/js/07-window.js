@@ -16,8 +16,23 @@
   // The page's clock as script reads it: the host's, but at least 5 µs later at each read (a busy wait on it ends,
   // two events made one after the other have different timestamps), deterministic still and never going back.
   let lastNow = 0;
+  // On a screen (frameStep said), time goes on while a script runs, as in a browser: the host's clock when it was last
+  // given, and the time since. A script that works in slices by performance.now() (React's scheduler yields after 5 ms)
+  // never saw its slice end before, and did all of its work before the next frame. Unsaid (a capture's virtual clock,
+  // an audit): the host's clock alone.
+  const realNow = Date.now;
+  let clockAt = 0;
+  function setClock(now) {
+    if (now > clock) clock = now;
+    clockAt = realNow();
+  }
+  function liveNow() {
+    if (!frameStep || !clockAt) return clock;
+    const since = realNow() - clockAt;
+    return since > 0 ? clock + since : clock;
+  }
   const pageNow = () => {
-    const t = clock + PAGE_TIME_OFFSET;
+    const t = liveNow() + PAGE_TIME_OFFSET;
     lastNow = t > lastNow ? t : Math.round((lastNow + 0.005) * 1e6) / 1e6;
     return lastNow;
   };
@@ -26,6 +41,18 @@
   let nextTimer = 1;
   const tasks = [];
   let frameDue = null;
+  // The time between two frames of the screen the page is shown on, once the host has said it (__lily_frame_step): the
+  // frames are then on its beats, counted from the last one, so that one that came late does not put off those after it.
+  // Unsaid (a capture's virtual clock, an audit): a frame comes 16 ms after it is asked for.
+  let frameStep = 0;
+  let lastFrame = 0;
+  function nextFrame() {
+    if (!frameStep) return clock + 16;
+    return lastFrame + (Math.floor((clock - lastFrame) / frameStep) + 1) * frameStep;
+  }
+  function setFrameStep(ms) {
+    if (ms >= 1 && ms <= 100) frameStep = ms;
+  }
   const frameCallbacks = new Map();
   let nextFrameCallback = 1;
   let renderingWanted = false;
@@ -58,7 +85,7 @@
     }
     const ms = timerDelay(delay);
     const id = nextTimer++;
-    timers.set(id, { handler, args, due: clock + ms, interval: repeat ? Math.max(ms, 1) : 0, nesting: 0 });
+    timers.set(id, { handler, args, due: liveNow() + ms, interval: repeat ? Math.max(ms, 1) : 0, nesting: 0 });
     return id;
   }
   // A timer's delay as HTML takes it (setTimeout's and setInterval's `long timeout`): WebIDL's long, so NaN and the
@@ -80,13 +107,13 @@
     const id = --nextInternalTimer;
     ms = +ms;
     ms = ms > 0 ? Math.min(ms, MAX_INTERNAL_DELAY) : 0;
-    timers.set(id, { handler, args: [], due: clock + ms, interval: 0, nesting: 0 });
+    timers.set(id, { handler, args: [], due: liveNow() + ms, interval: 0, nesting: 0 });
     return id;
   }
   const clearTimer = (id) => { id = Number(id); if (id > 0) timers.delete(id); };
   function queueRenderingStep() {
     renderingWanted = true;
-    if (frameDue === null) frameDue = clock + 16;
+    if (frameDue === null) frameDue = nextFrame();
   }
   // The scroll events of the next frame (HTML's "run the scroll steps"): each target whose scroll position changed
   // (the user's scrolling the host reports, or a script's), once however many times it moved; the document's event
@@ -146,7 +173,7 @@
   let workersDue = (_now) => Infinity;
   let sendNative = null, closeNative = null;
   function nextDue() {
-    let due = tasks.length || portsPending() ? clock : Infinity;
+    let due = tasks.length || portsPending() || rejectionsPending() ? clock : Infinity;
     childRealms.each((r) => {
       let d = Infinity;
       // (A string only: nothing of another realm is handed to this one's globals.)
@@ -160,7 +187,7 @@
     // The network under way (076-net.js): the host comes back soon to bring its events in.
     if (netActive() && clock + NET_POLL_MS < due) due = clock + NET_POLL_MS;
     // Requests answered later (hostFetchLater): an answer wakes the host itself; this is only in case a wake is lost.
-    if (laterFetches.size && clock + LATER_POLL_MS < due) due = clock + LATER_POLL_MS;
+    if ((laterFetches.size || comingScripts.length) && clock + LATER_POLL_MS < due) due = clock + LATER_POLL_MS;
     if (due === Infinity) return '';
     // Never further than the longest delay (a realm's answer included): a time the host can make a wake of.
     return String(due > clock + MAX_INTERNAL_DELAY ? clock + MAX_INTERNAL_DELAY : due);
@@ -181,9 +208,10 @@
   // turn (pumpSlice), at least one of them.
   function pump(now) {
     pumpTurns++;
-    if (now > clock) clock = now;
+    setClock(now);
     netPoll();
     laterFetchPoll();
+    if (comingScripts.length) comingScriptsPoll();
     portPoll();
     const last = nextTimer;
     const started = Date.now();
@@ -196,11 +224,28 @@
       stats[what]++;
       if (ms > stats.longest) { stats.longest = ms; stats.what = what; }
     };
-    let ran = 0, yielded = false;
+    let ran = 0, yielded = false, turn = false, framed = false;
     for (;;) {
       if (++ran > 100000) break;
-      if (pumpSlice > 0 && ran > 1 && Date.now() - started >= pumpSlice) { yielded = true; break; }
-      if (tasks.length) {
+      const spent = pumpSlice > 0 && ran > 1 ? Date.now() - started : 0;
+      // The host's turn. The frame that is due is not left behind the tasks that remain: a download or messages without
+      // end would stop the page's animations.
+      if (spent > 0 && spent >= pumpSlice) {
+        yielded = true;
+        if (!framed && frameDue !== null && frameDue <= clock) {
+          if (stats) stats.frames++;
+          runFrame();
+        }
+        break;
+      }
+      // (Nor its timers: past half the host's turn, one task, then one timer or frame.)
+      turn = !turn && spent > pumpSlice / 2;
+      // The promises the last task left rejected with nothing to handle them.
+      if (rejectionsPending()) {
+        run('tasks', tellRejections);
+        continue;
+      }
+      if (tasks.length && !turn) {
         const fn = tasks.shift();
         run(fn.lilyMessage ? 'messages' : 'tasks', fn);
         continue;
@@ -209,12 +254,17 @@
       for (const [k, t] of timers) if (k < last && t.due <= clock && t.due < due) { id = k; due = t.due; }
       if (frameDue !== null && frameDue <= clock && frameDue <= due) {
         if (stats) stats.frames++;
+        framed = true;
         runFrame();
         continue;
       }
+      if (!id && tasks.length) continue;
       if (!id) {
         childRealms.each((r) => {
-          try { r.__lily_pump(hostStringOf(clock)); } catch (e) { hostCall('console', ['error', 'A realm\'s pump failed: ' + foreignText(e)]); }
+          try {
+            if (frameStep && r.__lily_frame_step) r.__lily_frame_step(hostStringOf(frameStep));
+            r.__lily_pump(hostStringOf(clock));
+          } catch (e) { hostCall('console', ['error', 'A realm\'s pump failed: ' + foreignText(e)]); }
         });
         // What they sent this realm meanwhile.
         portPoll();
@@ -240,6 +290,7 @@
   // A frame: the animation frame callbacks (all of those requested before it, with its time), then the observers.
   function runFrame() {
     const time = frameDue;
+    lastFrame = time;
     frameDue = null;
     runScrollSteps();
     // HTML's "update animations and send events" (0867-animations.js).
@@ -258,7 +309,7 @@
     if (typeof callback !== 'function') throw new TypeError("Failed to execute 'requestAnimationFrame': parameter 1 is not of type 'FrameRequestCallback'.");
     const id = nextFrameCallback++;
     frameCallbacks.set(id, callback);
-    if (frameDue === null) frameDue = clock + 16;
+    if (frameDue === null) frameDue = nextFrame();
     return id;
   }
   function cancelAnimationFrame(id) {
@@ -1097,35 +1148,81 @@
   // ---- Blob, File, FileReader, FormData. ----
 
   const blobData = new WeakMap();
+  // What a blob holds: the pieces it was made of, in order, which nobody writes any more. A large part is a piece of its
+  // own, kept once however many times it was given (a page that measures its upload makes bodies of tens of megabytes of
+  // one part, several at once), the small ones between two are joined; `bytes`, all of them as one array, is made for
+  // whoever asks and kept instead of them.
+  const BLOB_PIECE = 65536;
+  function joinPieces(pieces, length) {
+    const out = new Uint8Array(length);
+    let at = 0;
+    for (const p of pieces) { out.set(p, at); at += p.length; }
+    return out;
+  }
+  class BlobRecord {
+    constructor(pieces, length, type) { this.pieces = pieces; this.length = length; this.type = type; }
+    get bytes() {
+      if (this.pieces.length !== 1) this.pieces = [joinPieces(this.pieces, this.length)];
+      return this.pieces[0];
+    }
+    // A copy of its own for whoever may write it.
+    copy() { return joinPieces(this.pieces, this.length); }
+    // From `start` to `end`, its bytes the same memory.
+    cut(start, end) {
+      const out = [];
+      let at = 0;
+      for (const p of this.pieces) {
+        if (at < end && at + p.length > start) out.push(p.subarray(Math.max(start - at, 0), Math.min(end - at, p.length)));
+        at += p.length;
+      }
+      return out;
+    }
+  }
   class Blob {
     constructor(parts = [], options = {}) {
-      const chunks = [];
+      // (The parts read where they are first, then copied once each: turning one to text may run the page's code. A
+      // blob's pieces and a text's bytes are nobody else's: `from` null, taken as they are.)
+      const chunks = [], from = [];
+      let size = 0;
+      const take = (chunk, source) => { chunks.push(chunk); from.push(source); size += chunk.length; };
       for (const p of parts) {
-        if (p instanceof Blob) chunks.push(blobData.get(p).bytes);
-        else if (p instanceof ArrayBuffer) chunks.push(new Uint8Array(p.slice(0)));
-        else if (ArrayBuffer.isView(p)) chunks.push(new Uint8Array(p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength)));
-        else chunks.push(new TextEncoderImpl().encode(String(p)));
+        if (p instanceof Blob) for (const piece of blobData.get(p).pieces) take(piece, null);
+        else if (p instanceof ArrayBuffer) take(new Uint8Array(p), p);
+        else if (ArrayBuffer.isView(p)) take(new Uint8Array(p.buffer, p.byteOffset, p.byteLength), p);
+        else take(new TextEncoderImpl().encode(String(p)), null);
       }
-      const size = chunks.reduce((n, c) => n + c.length, 0);
-      const bytes = new Uint8Array(size);
-      let at = 0;
-      for (const c of chunks) { bytes.set(c, at); at += c.length; }
+      const pieces = [], copies = new Map();
+      let small = [], length = 0;
+      const join = () => { if (length) pieces.push(joinPieces(small, length)); small = []; length = 0; };
+      for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i];
+        if (chunk.length < BLOB_PIECE) { small.push(chunk); length += chunk.length; continue; }
+        join();
+        let kept = from[i] === null ? chunk : copies.get(from[i]);
+        if (!kept) copies.set(from[i], kept = joinPieces([chunk], chunk.length));
+        pieces.push(kept);
+      }
+      join();
       const type = options.type === undefined ? '' : String(options.type);
-      blobData.set(this, { bytes, type: /[^ -~]/.test(type) ? '' : type.toLowerCase() });
+      blobData.set(this, new BlobRecord(pieces, size, /[^ -~]/.test(type) ? '' : type.toLowerCase()));
     }
-    get size() { return blobData.get(this).bytes.length; }
+    get size() { return blobData.get(this).length; }
     get type() { return blobData.get(this).type; }
     slice(start = 0, end, type = '') {
-      const bytes = blobData.get(this).bytes;
-      const len = bytes.length;
+      const record = blobData.get(this);
+      const len = record.length;
       const s = start < 0 ? Math.max(len + start, 0) : Math.min(start, len);
       const e = end === undefined ? len : end < 0 ? Math.max(len + end, 0) : Math.min(end, len);
-      return new Blob([bytes.slice(s, Math.max(s, e))], { type });
+      const part = new Blob([], { type });
+      const cut = blobData.get(part);
+      cut.length = Math.max(e - s, 0);
+      cut.pieces = record.cut(s, s + cut.length);
+      return part;
     }
     text() { return Promise.resolve(new TextDecoderImpl().decode(blobData.get(this).bytes)); }
-    arrayBuffer() { return Promise.resolve(blobData.get(this).bytes.slice().buffer); }
-    bytes() { return Promise.resolve(blobData.get(this).bytes.slice()); }
-    stream() { throw new TypeError('Streams are not available.'); }
+    arrayBuffer() { return Promise.resolve(blobData.get(this).copy().buffer); }
+    bytes() { return Promise.resolve(blobData.get(this).copy()); }
+    stream() { return bytesReadable(blobData.get(this).copy()); }
   }
   class File extends Blob {
     constructor(parts, name, options = {}) {
@@ -1145,7 +1242,7 @@
       queueTask(() => {
         const bytes = blobData.get(blob).bytes;
         this.result = how === 'text' ? new TextDecoderImpl().decode(bytes) : how === 'buffer' ? bytes.slice().buffer
-          : how === 'url' ? `data:${blob.type || 'application/octet-stream'};base64,` + btoaImpl(String.fromCharCode(...bytes)) : String.fromCharCode(...bytes);
+          : how === 'url' ? `data:${blob.type || 'application/octet-stream'};base64,` + encodeImageBase64(bytes) : bytesToBinary(bytes);
         this.readyState = 2;
         fireEvent(this, new ProgressEvent('load', { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
         fireEvent(this, new ProgressEvent('loadend', { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
@@ -1313,18 +1410,28 @@
     }
     if (typeof body === 'string') return { bytes: new TextEncoderImpl().encode(body), type: 'text/plain;charset=UTF-8' };
     if (body instanceof URLSearchParams) return { bytes: new TextEncoderImpl().encode(body.toString()), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
-    if (body instanceof Blob) return { bytes: blobData.get(body).bytes, type: body.type || null };
+    if (body instanceof Blob) { const record = blobData.get(body); return { get bytes() { return record.bytes; }, record, type: body.type || null }; }
     if (body instanceof ArrayBuffer) return { bytes: new Uint8Array(body.slice(0)), type: null };
     if (ArrayBuffer.isView(body)) return { bytes: new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)), type: null };
     if (body instanceof FormData) {
       const boundary = '----LilyFrameFormBoundary' + systemUUID();
-      let text = '';
+      // (HTML's multipart/form-data encoding algorithm: a file's bytes as they are, a name's quotes and line ends
+      // escaped, a value's line ends CRLF. Its files went through text before: a picture sent was another one.)
+      const encoder = new TextEncoderImpl(), parts = [];
+      const escaped = (s) => String(s).replace(/\r\n?|\n/g, '%0D%0A').replace(/"/g, '%22');
       for (const [k, v] of body) {
-        text += `--${boundary}\r\nContent-Disposition: form-data; name="${k}"`;
-        text += typeof v === 'string' ? `\r\n\r\n${v}\r\n` : `; filename="${v.name}"\r\nContent-Type: ${v.type || 'application/octet-stream'}\r\n\r\n${new TextDecoderImpl().decode(blobData.get(v).bytes)}\r\n`;
+        const head = `--${boundary}\r\nContent-Disposition: form-data; name="${escaped(k)}"`;
+        if (typeof v === 'string') parts.push(encoder.encode(`${head}\r\n\r\n${v.replace(/\r\n?|\n/g, '\r\n')}\r\n`));
+        else {
+          parts.push(encoder.encode(`${head}; filename="${escaped(v.name)}"\r\nContent-Type: ${v.type || 'application/octet-stream'}\r\n\r\n`));
+          parts.push(blobData.get(v).bytes, encoder.encode('\r\n'));
+        }
       }
-      text += `--${boundary}--\r\n`;
-      return { bytes: new TextEncoderImpl().encode(text), type: 'multipart/form-data; boundary=' + boundary };
+      parts.push(encoder.encode(`--${boundary}--\r\n`));
+      const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let at = 0;
+      for (const p of parts) { bytes.set(p, at); at += p.length; }
+      return { bytes, type: 'multipart/form-data; boundary=' + boundary };
     }
     return { bytes: new TextEncoderImpl().encode(String(body)), type: 'text/plain;charset=UTF-8' };
   }
@@ -1483,10 +1590,21 @@
   function hostRequest(url, method, headers, bytes, extra) {
     const h = {};
     for (const [k, v] of headers) h[k] = v;
-    const request = { url, method, headers: h, body: bytes === null ? null : new TextDecoderImpl().decode(bytes) };
+    const request = { url, method, headers: h, body: null };
+    // A body of ASCII goes as text, any other as base64 (`body64`), byte for byte: decoded as UTF-8, a binary one
+    // (reCAPTCHA's protocol buffers, a picture's upload) reached the server with U+FFFD for what is no UTF-8.
+    if (bytes !== null) {
+      if (isAscii(bytes)) request.body = new TextDecoderImpl().decode(bytes);
+      else request.body64 = base64Of(bytes);
+    }
     if (extra) Object.assign(request, extra);
     return request;
   }
+  function isAscii(bytes) {
+    for (let i = 0; i < bytes.length; i++) if (bytes[i] > 127) return false;
+    return true;
+  }
+  const base64Of = (bytes) => nativeBase64 ? nativeBase64(bytes) : btoaImpl(bytesToBinary(bytes));
   function hostAnswer(r) {
     if (!r) return null;
     const body = r.body64 !== undefined ? Uint8Array.from(atobImpl(r.body64), (c) => c.charCodeAt(0)) : new TextEncoderImpl().encode(r.body ?? '');
@@ -1501,6 +1619,8 @@
   // a host without the operation.
   const laterFetches = new Map(); // ticket -> (answer) => void
   const LATER_POLL_MS = 100;
+  // The inserted scripts whose files are on their way (09-host.js, runInsertedScript).
+  let comingScripts = [], comingScriptsPoll = () => {};
   function hostRequestLater(request, done) {
     if (request.url.startsWith('blob:') || request.url.startsWith('data:')) return 0;
     const r = hostJson('fetch.later', request);
@@ -1540,7 +1660,7 @@
       const bytesReady = requestBody.stream !== undefined ? readAllBytes(requestBody.stream) : Promise.resolve(requestBody.bytes);
       bytesReady.then((bytes) => {
         // Another origin over the network, when the host granted it (076-net.js).
-        if (!done && netRoute(s.url)) {
+        if (!done && netRoute(s.url, s)) {
           done = true;
           netFetch(s, bytes).then(resolve, reject);
           return;
@@ -1573,6 +1693,57 @@
       };
     });
   }
+  // An XMLHttpRequest's bytes so far: the host's answer whole, or what the network brought (076-net.js's chunks), joined
+  // here and kept joined.
+  function xhrBytes(s) {
+    const parts = s.parts;
+    if (!parts) return s.response;
+    if (parts.length !== 1) {
+      let length = 0;
+      for (const c of parts) length += c.length;
+      const out = new Uint8Array(length);
+      let at = 0;
+      // (Each let go once copied: a large answer is not held twice until the last.)
+      for (let i = 0; i < parts.length; i++) { out.set(parts[i], at); at += parts[i].length; parts[i] = null; }
+      parts.length = 0;
+      parts.push(out);
+    }
+    return parts[0];
+  }
+  // Their text, kept while no more came (a page reads responseText several times over).
+  function xhrText(s) {
+    const bytes = xhrBytes(s);
+    if (!bytes) return '';
+    if (s.textOf !== bytes) { s.text = new TextDecoderImpl().decode(bytes); s.textOf = bytes; }
+    return s.text;
+  }
+  // navigator.sendBeacon (Beacon §3.1): a POST with the page's credentials whose answer nobody reads, sent before the
+  // call returns (a page being left may say one), true when it was. False beyond the 64 KiB its page may have under way
+  // (Fetch §4.5's limit of keepalive requests, Chromium's too), and when the host gives the page no network.
+  const BEACON_LIMIT = 65536;
+  const SAFE_BEACON = /^(?:application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(?:;|$)/i;
+  let beaconBytes = 0;
+  function sendBeacon(url, data = null) {
+    const refuse = (why) => new TypeError(`Failed to execute 'sendBeacon' on 'Navigator': ${why}`);
+    if (!arguments.length) throw refuse('1 argument required, but only 0 present.');
+    let target;
+    try { target = new URL(String(url), documentBaseURL(N.main())).href; } catch { throw refuse('The URL argument is ill-formed or unsupported.'); }
+    if (!/^https?:/i.test(target)) throw refuse('Beacons are only supported over HTTP(S).');
+    if (readableRecordOf(data)) throw refuse('sendBeacon cannot have a ReadableStream body.');
+    const { bytes, type } = extractBody(data);
+    const size = bytes === null ? 0 : bytes.length;
+    if (beaconBytes + size > BEACON_LIMIT) return false;
+    // (Another origin is asked first (a preflight) only for a body no form could send.)
+    const request = new Request(target, { method: 'POST', credentials: 'include', mode: type && !SAFE_BEACON.test(type) ? 'cors' : 'no-cors' });
+    const s = requestState.get(request);
+    if (type) s.headers.set('content-type', type);
+    beaconBytes += size;
+    const done = () => { beaconBytes -= size; };
+    if (netRoute(target, s)) { netFetch(s, bytes).then((r) => { done(); if (r.body) r.body.cancel(); }).catch(done); return true; }
+    if (hostFetchLater(target, 'POST', s.headers, bytes, { credentials: s.credentials, mode: s.mode }, done)) return true;
+    done();
+    return false;
+  }
   class XMLHttpRequestEventTarget extends EventTarget {}
   class XMLHttpRequest extends XMLHttpRequestEventTarget {
     constructor() {
@@ -1589,26 +1760,37 @@
     get responseURL() { return this._state.readyState === 4 ? this._state.url : ''; }
     get responseText() {
       if (this.responseType !== '' && this.responseType !== 'text') throw fail('InvalidStateError', 'responseText is for text responses.');
-      return this._state.response ? new TextDecoderImpl().decode(this._state.response) : '';
+      return xhrText(this._state);
     }
     get responseXML() { return null; }
     get response() {
-      const bytes = this._state.response;
-      if (this._state.readyState !== 4 || !bytes) return this.responseType === '' || this.responseType === 'text' ? '' : null;
-      switch (this.responseType) {
-        case 'json': try { return JSON.parse(new TextDecoderImpl().decode(bytes)); } catch { return null; }
-        case 'arraybuffer': return bytes.slice().buffer;
-        case 'blob': return new Blob([bytes], { type: this.getResponseHeader('content-type') || '' });
-        case 'document': return null;
+      const s = this._state, type = this.responseType;
+      if (type === '' || type === 'text') return s.readyState >= 3 ? xhrText(s) : '';
+      const bytes = s.readyState === 4 ? xhrBytes(s) : null;
+      if (!bytes) return null;
+      // One object, the same at each read.
+      if (s.givenOf === bytes && s.givenType === type) return s.given;
+      let given = null;
+      switch (type) {
+        case 'json': try { given = JSON.parse(new TextDecoderImpl().decode(bytes)); } catch { /* null */ } break;
+        // (What the network brought, given as it is: nothing else has that memory. A blob: address's bytes are its blob's.)
+        case 'arraybuffer': given = s.parts && bytes.length === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer; break;
+        case 'blob': {
+          given = new Blob([], { type: this.getResponseHeader('content-type') || '' });
+          const record = blobData.get(given);
+          if (bytes.length) { record.pieces = [bytes]; record.length = bytes.length; }
+          break;
+        }
       }
-      return new TextDecoderImpl().decode(bytes);
+      Object.assign(s, { given, givenOf: bytes, givenType: type });
+      return given;
     }
     open(method, url, async = true) {
       // A request under way over the network ends (076-net.js).
       if (this._state.netId) { netAbort(this._state.netId); this._state.netId = 0; }
       if (this._state.netTimer) { timers.delete(this._state.netTimer); this._state.netTimer = 0; }
       laterXhrStop(this._state);
-      Object.assign(this._state, { method: String(method).toUpperCase(), url: new URL(String(url), documentBaseURL(N.main())).href, async: !!async, readyState: 1, headers: new Headers(), response: null, status: 0, sent: false, aborted: false });
+      Object.assign(this._state, { method: String(method).toUpperCase(), url: new URL(String(url), documentBaseURL(N.main())).href, async: !!async, readyState: 1, headers: new Headers(), response: null, parts: null, text: '', textOf: null, given: null, givenOf: null, status: 0, sent: false, aborted: false });
       fireEvent(this, new Event('readystatechange'));
     }
     setRequestHeader(name, value) {
@@ -1633,11 +1815,11 @@
       const b = s.method === 'GET' || s.method === 'HEAD' ? { bytes: null } : extractBody(body);
       if (b.type && !s.headers.has('content-type')) s.headers.set('content-type', b.type);
       // Another origin over the network, when the host granted it (076-net.js).
-      if (netRoute(s.url)) {
-        netXhrSend(this, s, b.bytes);
+      const extra = { credentials: this.withCredentials ? 'include' : 'same-origin', mode: 'cors' };
+      if (netRoute(s.url, extra) && (s.async || !networkPage)) {
+        netXhrSend(this, s, b.record || b.bytes);
         return;
       }
-      const extra = { credentials: this.withCredentials ? 'include' : 'same-origin', mode: 'cors' };
       const fault = (type) => {
         s.readyState = 4;
         fireEvent(this, new Event('readystatechange'));
@@ -1690,6 +1872,9 @@
       laterXhrStop(s);
       if (s.netId) { netAbort(s.netId); s.netId = 0; }
       if (s.netTimer) { timers.delete(s.netTimer); s.netTimer = 0; }
+      // (Its response is a network error from here on, XHR §3.5.5: what came is let go. A page that measures its download
+      // aborts requests that brought tens of megabytes each, and keeps them.)
+      Object.assign(s, { response: null, parts: null, text: '', textOf: null, given: null, givenOf: null, status: 0, statusText: '', responseHeaders: {} });
       if (s.readyState === 1 && s.sent || s.readyState === 2 || s.readyState === 3) {
         s.readyState = 4;
         fireEvent(this, new Event('readystatechange'));
@@ -2128,7 +2313,8 @@
     throw new DOMException(`Failed to ${verb} the '${property}' property ${verb === 'read' ? 'from' : 'on'} '${owner}': ${why}`, 'SecurityError');
   }
 
-  // ---- Storage (localStorage kept by the host when it can, sessionStorage for the page's life). ----
+  // ---- Storage (kept by the host when it can, as an Electron app's main process keeps both: `storage.load` when the page
+  // first reads or writes one, then each change of its, `storage.set`; else for the page's life). ----
 
   const storageData = new WeakMap();
   class Storage {
@@ -2138,16 +2324,18 @@
     getItem(key) { const m = storageMap(this); key = String(key); return m.has(key) ? m.get(key) : null; }
     setItem(key, value) { storageSet(this, String(key), String(value)); }
     removeItem(key) { storageSet(this, String(key), null); }
-    clear() { const s = storageData.get(this); if (!storageMap(this).size) return; s.map.clear(); saveStorage(s); fireStorage(this, null, null, null); }
+    clear() { const s = storageData.get(this); if (!storageMap(this).size) return; s.map.clear(); s.size = 0; keepChange(s, null, null); }
   }
+  // What an origin may keep in one, in UTF-16 units (Chromium's 10 MiB).
+  const STORAGE_QUOTA = 5 * 1024 * 1024;
+  const hostStorages = Object.create(null); // kind -> its state
   function storageMap(storage) {
     const s = storageData.get(storage);
     if (!s.loaded) {
       s.loaded = true;
-      if (s.kind === 'local') {
-        const data = hostJson('storage.load', 'local');
-        if (data && typeof data === 'object') for (const [k, v] of Object.entries(data)) s.map.set(k, String(v));
-      }
+      const data = hostJson('storage.load', `${s.kind}\n${currentURL()}`);
+      s.kept = Array.isArray(data);
+      if (s.kept) for (const [k, v] of data) { s.map.set(k, v); s.size += k.length + v.length; }
     }
     return s.map;
   }
@@ -2155,18 +2343,36 @@
     const s = storageData.get(storage);
     const m = storageMap(storage);
     const old = m.has(key) ? m.get(key) : null;
-    if (value === null) { if (!m.has(key)) return; m.delete(key); }
-    else { if (old === value) return; m.set(key, value); }
-    saveStorage(s);
-    fireStorage(storage, key, old, value);
+    if (old === value) return;
+    const size = s.size - (old === null ? 0 : key.length + old.length) + (value === null ? 0 : key.length + value.length);
+    if (value !== null && size > STORAGE_QUOTA && size > s.size) {
+      throw new DOMException(`Failed to execute 'setItem' on 'Storage': Setting the value of '${key}' exceeded the quota.`, 'QuotaExceededError');
+    }
+    if (value === null) m.delete(key); else m.set(key, value);
+    s.size = size;
+    keepChange(s, key, value);
   }
-  function saveStorage(s) { if (s.kind === 'local') hostCall('storage.save', JSON.stringify(Object.fromEntries(s.map))); }
-  function fireStorage(_storage, _key, _oldValue, _newValue) {
-    // (A stub, called where the standard fires the storage event: none is fired yet.)
+  function keepChange(s, key, value) {
+    if (s.kept) hostCall('storage.set', JSON.stringify({ kind: s.kind, url: currentURL(), key, value }));
+  }
+  // Another page of this origin changed its storage (HTML's broadcast: the one that did hears nothing).
+  function storageChanged(change) {
+    const { kind, key, old, value, url } = change;
+    const s = hostStorages[kind];
+    if (opaqueOrigin || !s) return;
+    if (s.loaded) {
+      const had = key === null ? undefined : s.map.get(key);
+      if (key === null) { s.map.clear(); s.size = 0; }
+      else {
+        if (had !== undefined) { s.map.delete(key); s.size -= key.length + had.length; }
+        if (value !== null) { s.map.set(key, value); s.size += key.length + value.length; }
+      }
+    }
+    fireEvent(G, new StorageEvent('storage', { key, oldValue: old, newValue: value, url, storageArea: s.storage }));
   }
   function makeStorage(kind) {
     const target = Object.create(Storage.prototype);
-    storageData.set(target, { kind, map: new Map(), loaded: false });
+    storageData.set(target, hostStorages[kind] = { kind, map: new Map(), size: 0, loaded: false, kept: false, storage: null });
     const proxy = new Proxy(target, {
       get(t, key, receiver) {
         if (typeof key === 'string' && !(key in t)) { const m = storageMap(t); return m.has(key) ? m.get(key) : undefined; }
@@ -2185,7 +2391,7 @@
       },
     });
     storageData.set(proxy, storageData.get(target));
-    return proxy;
+    return hostStorages[kind].storage = proxy;
   }
 
   // Cookies, for the page's life (the host may give them at load).
@@ -2312,6 +2518,7 @@
   function noteActivation() {
     activationAt = clock;
     hasBeenActive = true;
+    noteCloseActivation();
   }
   function transientActivation() {
     return clock - activationAt <= ACTIVATION_SPAN_MS;
@@ -2328,10 +2535,38 @@
   function clipboardWriteAllowed() {
     return userClipboardKey === 'copy' || (hasCapability('clipboard-write') && transientActivation());
   }
-  const userActivation = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'UserActivation', configurable: true } }), {
-    isActive: { get: () => transientActivation(), enumerable: true },
-    hasBeenActive: { get: () => hasBeenActive, enumerable: true },
-  }));
+  // The page's one object of the interface `name`: `members` are its prototype's (a method, or an attribute read of a
+  // getter or a value), as WebIDL writes them, and the object an ordinary one with none of its own: a page may add to it
+  // (OneTrust's cookie dialog keeps `navigator.sayswho`) or replace a method (a library's stand-in for the clipboard's).
+  function platformObject(name, members, Parent) {
+    const C = Parent
+      ? { [name]: class extends Parent { constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); } } }[name]
+      : { [name]: class { constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); } } }[name];
+    allowConstruct++;
+    let object;
+    try { object = new C(); } finally { allowConstruct--; }
+    const its = Object.getOwnPropertyDescriptors(members);
+    for (const key of Reflect.ownKeys(its)) {
+      const { value, get, set } = its[key];
+      if (typeof value === 'function') {
+        Object.defineProperty(C.prototype, key, { value, writable: true, enumerable: typeof key === 'string', configurable: true });
+        continue;
+      }
+      const read = get || (() => value);
+      Object.defineProperty(C.prototype, key, {
+        ...Object.getOwnPropertyDescriptor({ get [key]() { if (this !== object) throw new TypeError('Illegal invocation'); return read.call(object); } }, key),
+        ...(set ? { set(v) { if (this !== object) throw new TypeError('Illegal invocation'); set.call(object, v); } } : {}),
+        enumerable: true, configurable: true,
+      });
+    }
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    Object.defineProperty(G, name, { value: C, writable: true, enumerable: false, configurable: true });
+    return object;
+  }
+  const userActivation = platformObject('UserActivation', {
+    get isActive() { return transientActivation(); },
+    get hasBeenActive() { return hasBeenActive; },
+  });
   // The main document's title, said to the host when it changes (the window's title): at the load, and when a script
   // sets document.title.
   let reportedTitle = null;
@@ -2343,6 +2578,28 @@
     if (t === reportedTitle) return;
     reportedTitle = t;
     hostCall('title', windowTitle(t));
+  }
+  // The top document's icons, said to the host when they change (Electron's `page-favicon-updated`): the addresses of its
+  // `<link rel=icon>`s in the document's order, or its site's /favicon.ico when it names none (HTML's "icon" link type).
+  let reportedIcons = null;
+  function reportIcons() {
+    if (realmMain) return;
+    const doc = N.main();
+    const icons = [];
+    for (const e of N.elements(doc, 1, 'link')) {
+      if (icons.length === 16) break;
+      const href = N.getAttr(e, 'href');
+      if (!isHtml(e, 'link') || !href || !(N.getAttr(e, 'rel') || '').toLowerCase().split(/[\t\n\f\r ]+/).includes('icon')) continue;
+      try {
+        const url = new URL(href.trim(), documentBaseURL(doc)).href;
+        if (/^(https?|data):/.test(url) && url.length <= 262144 && !icons.includes(url)) icons.push(url);
+      } catch { /* no address */ }
+    }
+    if (!icons.length && /^https?:/i.test(currentURL())) icons.push(new URL('/favicon.ico', currentURL()).href);
+    const said = JSON.stringify(icons);
+    if (said === (reportedIcons || '[]')) return;
+    reportedIcons = said;
+    hostCall('icons', said);
   }
   // The title as a window's title bar may show it (both hosts set it as given; lilyframe-host's app_window::window_title
   // is the same): control characters as spaces, the bidirectional controls taken out (an override cannot show
@@ -2394,7 +2651,8 @@
   // parentheses) reduced, 99 levels deep at most as the compiler's (Blink's kMaxExpressionDepth); a percentage, or a bare
   // number but 0, is none. null for none. matchMedia read no calc() (the audit's counter-check of 2026-11-25).
   function mediaLength(text, w, h) {
-    const units = { px: 1, em: 16, rem: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pt: 96 / 72, pc: 16, vw: w / 100, vh: h / 100 };
+    const units = { px: 1, em: 16, rem: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pt: 96 / 72, pc: 16, vw: w / 100, vh: h / 100, q: 96 / 101.6, vmin: Math.min(w, h) / 100, vmax: Math.max(w, h) / 100 };
+    for (const u of ['s', 'l', 'd']) { units[u + 'vw'] = units.vw; units[u + 'vh'] = units.vh; }
     const s = String(text).trim().toLowerCase();
     if (s === '0') return 0;
     let i = 0;
@@ -2547,10 +2805,11 @@
   }
   const MediaQueryListEvent = G.MediaQueryListEvent;
   function getComputedStyle(element, pseudo) {
-    void pseudo;
     const id = idOf(element);
     if (id === undefined || N.kind(id) !== 1) throw new TypeError("Failed to execute 'getComputedStyle': parameter 1 is not of type 'Element'.");
-    return computedStyle(id);
+    // (A second argument that does not start with a colon is ignored: the element's own, CSSOM §7.2.)
+    pseudo = pseudo === undefined || pseudo === null ? '' : String(pseudo).trim();
+    return computedStyle(id, pseudo[0] === ':' ? pseudo.replace(/^::?/, '').toLowerCase() || ':' : '');
   }
   class Selection {
     constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); this._ranges = []; }
@@ -2778,19 +3037,23 @@
   class CSSStyleSheet extends StyleSheet {
     constructor(options = {}) {
       const self = Object.create(new.target.prototype);
-      sheetState.set(self, { element: 0, rules: [], media: options.media ? String(options.media) : '', disabled: !!options.disabled, constructed: true });
+      sheetState.set(self, { element: 0, rules: [], made: [], media: options.media ? String(options.media) : '', disabled: !!options.disabled, constructed: true });
       return self;
     }
-    get cssRules() { return ruleList(sheetRules(this), this); }
+    get cssRules() { sheetRules(this); return sheetState.get(this).list ??= sheetRuleList(this); }
     get rules() { return this.cssRules; }
     get ownerNode() { return wrap(sheetState.get(this).element || 0); }
     get ownerRule() { return null; }
-    get href() { return null; }
-    get title() { return null; }
+    get href() {
+      const e = sheetState.get(this).element, href = e && isHtml(e, 'link') ? N.getAttr(e, 'href') : null;
+      if (href === null) return null;
+      try { return new URL(href, documentBaseURL(mainDocument)).href; } catch { return null; }
+    }
+    get title() { const e = sheetState.get(this).element; return (e && N.getAttr(e, 'title')) || null; }
     get type() { return 'text/css'; }
-    get media() { const m = sheetState.get(this).media; return { mediaText: m, length: m ? 1 : 0, item: (i) => (i === 0 && m ? m : null), toString: () => m }; }
+    get media() { const s = sheetState.get(this), m = s.element ? N.getAttr(s.element, 'media') || '' : s.media; return { mediaText: m, length: m ? 1 : 0, item: (i) => (i === 0 && m ? m : null), toString: () => m }; }
     get disabled() { return sheetState.get(this).disabled; }
-    set disabled(v) { sheetState.get(this).disabled = !!v; }
+    set disabled(v) { const s = sheetState.get(this); s.disabled = !!v; tellSheet(s); }
     get parentStyleSheet() { return null; }
     insertRule(rule, index = 0) {
       const rules = sheetRules(this);
@@ -2798,14 +3061,20 @@
       if (index > rules.length) throw fail('IndexSizeError', 'The index is out of range.');
       const parsed = splitRules(String(rule));
       if (parsed.length !== 1) throw fail('SyntaxError', `'${rule}' is not a valid rule.`);
+      const s = sheetState.get(this);
+      const last = index === rules.length;
+      s.made.length = rules.length;
+      s.made.splice(index, 0, undefined);
       rules.splice(index, 0, parsed[0]);
-      writeSheet(this, rules);
+      // (A rule at the end, as libraries insert theirs, one at each step of an animation: the text before it is as it was.)
+      writeSheet(this, rules, s.element && last && s.joined && s.text ? `${s.text}\n${parsed[0]}` : undefined);
       return index;
     }
     deleteRule(index) {
       const rules = sheetRules(this);
       index = Number(index) >>> 0;
       if (index >= rules.length) throw fail('IndexSizeError', 'The index is out of range.');
+      sheetState.get(this).made.splice(index, 1);
       rules.splice(index, 1);
       writeSheet(this, rules);
     }
@@ -2815,25 +3084,49 @@
     replaceSync(text) {
       const s = sheetState.get(this);
       if (!s.constructed) throw fail('NotAllowedError', 'Only constructed style sheets can be replaced.');
+      s.made = [];
       writeSheet(this, splitRules(String(text)).filter((r) => !/^@import/i.test(r)));
     }
   }
+  // The texts of a sheet's rules: a style element's as last read, while its text is the same (a library's `<style>` of a
+  // thousand rules was split again at each `insertRule` and each `cssRules.length`).
   function sheetRules(sheet) {
     const s = sheetState.get(sheet);
-    if (s.element) return splitRules(N.string(s.element, 4));
+    if (s.element) {
+      const text = N.string(s.element, 4);
+      if (text !== s.text) { s.text = text; s.rules = splitRules(text); s.made = []; s.joined = false; }
+    }
     return s.rules;
   }
-  function writeSheet(sheet, rules) {
+  function writeSheet(sheet, rules, text = undefined) {
     const s = sheetState.get(sheet);
-    if (s.element) wrap(s.element).textContent = rules.join('\n');
-    else s.rules = rules;
+    s.rules = rules;
+    if (s.element) { s.text = text ?? rules.join('\n'); s.joined = true; wrap(s.element).textContent = s.text; }
+    else tellSheet(s);
+  }
+  // A sheet's `cssRules`: one list, live (CSSOM §6.2), each rule made when first asked for. (Asking for it reads the
+  // element's text; the list itself does not, at each step of a script's loop over a thousand rules.)
+  function sheetRuleList(sheet) {
+    const s = sheetState.get(sheet);
+    const place = (k) => (typeof k === 'string' && /^(?:0|[1-9]\d*)$/.test(k) && Number(k) < s.rules.length ? Number(k) : -1);
+    const ruleAt = (i) => (s.made[i] ??= makeRule(s.rules[i], sheet));
+    return new Proxy(Object.create(CSSRuleList.prototype), {
+      get(t, k, list) { const i = place(k); return k === 'length' ? s.rules.length : i < 0 ? Reflect.get(t, k, list) : ruleAt(i); },
+      has: (t, k) => k === 'length' || place(k) >= 0 || Reflect.has(t, k),
+      ownKeys: (t) => [...Object.keys(s.rules), ...Reflect.ownKeys(t)],
+      getOwnPropertyDescriptor(t, k) {
+        const i = place(k);
+        return i < 0 ? Reflect.getOwnPropertyDescriptor(t, k) : { value: ruleAt(i), writable: false, enumerable: true, configurable: true };
+      },
+      set: () => true,
+    });
   }
   const elementSheets = new WeakMap(); // style or link element's wrapper -> its sheet (holding the wrapper: `pins`)
   sheetOf = (id) => {
     if (!isConnected(id)) return null;
     return perNode(elementSheets, id, () => {
       const sheet = Object.create(CSSStyleSheet.prototype);
-      sheetState.set(sheet, { element: id, rules: [], media: N.getAttr(id, 'media') || '', disabled: false, constructed: false });
+      sheetState.set(sheet, { element: id, rules: [], made: [], text: '', joined: true, media: N.getAttr(id, 'media') || '', disabled: false, constructed: false });
       return sheet;
     });
   };
@@ -2843,9 +3136,41 @@
       get(t, k) { if (typeof k === 'string' && /^\d+$/.test(k)) return sheets()[+k]; return t[k]; },
     });
   }
-  // Lit and others adopt constructed sheets when they can; the host sees style elements only, so they use those.
-  delete Document.prototype.adoptedStyleSheets;
-  delete ShadowRoot.prototype.adoptedStyleSheets;
+  // Adopted style sheets (CSSOM §6.2.4): the host is told each tree's list by the sheets' numbers, and the text of each
+  // sheet once, then as it changes.
+  let sheetCount = 0;
+  function tellSheet(s) {
+    if (!s.number) return;
+    const text = s.disabled ? '' : s.rules.join('\n');
+    N.sheetText(s.number, text && s.media ? `@media ${s.media} {${text}}` : text);
+  }
+  function sheetNumber(sheet) {
+    const s = sheetState.get(sheet);
+    if (!s.number) { s.number = ++sheetCount; tellSheet(s); }
+    return s.number;
+  }
+  function adoptable(sheet) {
+    const s = sheetState.get(sheet);
+    if (!s) throw new TypeError("Failed to convert value to 'CSSStyleSheet'.");
+    if (!s.constructed) throw fail('NotAllowedError', "Can't adopt non-constructed stylesheets.");
+    return sheet;
+  }
+  const isPlace = (k) => typeof k === 'string' && /^(0|[1-9]\d*)$/.test(k);
+  function adoptedList(root, sheets) {
+    const tell = () => N.adoptSheets(root, ...sheets.filter((s) => sheetState.has(s)).map(sheetNumber));
+    const list = new Proxy(sheets, {
+      set(t, k, v) { t[k] = isPlace(k) ? adoptable(v) : v; tell(); return true; },
+      defineProperty(t, k, d) { if (isPlace(k) && 'value' in d) adoptable(d.value); const done = Reflect.defineProperty(t, k, d); tell(); return done; },
+      deleteProperty(t, k) { const done = delete t[k]; tell(); return done; },
+    });
+    tell();
+    return list;
+  }
+  adoptedSheetsOf = (root, tree) => (tree.adopted ??= adoptedList(root, []));
+  adoptSheets = (root, tree, list) => {
+    const sheets = Array.from(list, adoptable);
+    tree.adopted = adoptedList(root, sheets);
+  };
 
   // ---- console (the host's), and the rest of the window. ----
   //
@@ -2919,9 +3244,9 @@
     groupEnd: () => { if (groupDepth > 0) groupDepth--; },
     count: (label = 'default') => { const n = (counts.get(label) || 0) + 1; counts.set(label, n); consoleObject.info(`${label}: ${n}`); },
     countReset: (label = 'default') => counts.delete(label),
-    time: (label = 'default') => timersByLabel.set(label, clock),
-    timeLog: (label = 'default', ...args) => consoleObject.info(`${label}: ${clock - (timersByLabel.get(label) ?? clock)} ms`, ...args),
-    timeEnd: (label = 'default') => { consoleObject.info(`${label}: ${clock - (timersByLabel.get(label) ?? clock)} ms`); timersByLabel.delete(label); },
+    time: (label = 'default') => timersByLabel.set(label, liveNow()),
+    timeLog: (label = 'default', ...args) => consoleObject.info(`${label}: ${liveNow() - (timersByLabel.get(label) ?? liveNow())} ms`, ...args),
+    timeEnd: (label = 'default') => { consoleObject.info(`${label}: ${liveNow() - (timersByLabel.get(label) ?? liveNow())} ms`); timersByLabel.delete(label); },
     clear: () => {},
     profile: () => {}, profileEnd: () => {}, timeStamp: () => {},
   });
@@ -2972,19 +3297,19 @@
       time(...args) {
         const label = labelOf(args);
         if (apply(mapHas, timersByLabel, [label])) say('warn', "Timer '" + label + "' already exists");
-        else apply(mapSet, timersByLabel, [label, clock]);
+        else apply(mapSet, timersByLabel, [label, liveNow()]);
       },
       timeLog(...args) {
         const label = labelOf(args);
         if (!apply(mapHas, timersByLabel, [label])) { say('warn', "Timer '" + label + "' does not exist"); return; }
-        let text = label + ': ' + (clock - apply(mapGet, timersByLabel, [label])) + ' ms';
+        let text = label + ': ' + (liveNow() - apply(mapGet, timersByLabel, [label])) + ' ms';
         for (let i = 1; i < args.length; i++) text += ' ' + consoleText(args[i]);
         say('log', text);
       },
       timeEnd(...args) {
         const label = labelOf(args);
         if (!apply(mapHas, timersByLabel, [label])) { say('warn', "Timer '" + label + "' does not exist"); return; }
-        const elapsed = clock - apply(mapGet, timersByLabel, [label]);
+        const elapsed = liveNow() - apply(mapGet, timersByLabel, [label]);
         apply(mapDelete, timersByLabel, [label]);
         say('debug', label + ': ' + elapsed + ' ms');
       },
@@ -2993,29 +3318,57 @@
   }
 
   const performanceEntries = [];
-  const performanceObject = Object.create(EventTarget.prototype, {
+  // When the document was read, its scripts told of it and it loaded (epoch milliseconds; 0: not yet).
+  const pageTiming = { domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0 };
+  function timePage(...moments) {
+    const now = Math.round(timeOrigin + liveNow());
+    for (const moment of moments) pageTiming[moment] = now;
+  }
+  // The navigation that brought the page (performance.getEntriesByType('navigation')[0], which pages read without
+  // asking whether it is there). What the host alone knows (the network's moments) is the navigation's start.
+  function navigationEntry() {
+    const since = (moment) => pageTiming[moment] ? pageTiming[moment] - timeOrigin : 0;
+    const entry = {
+      name: currentURL(), entryType: 'navigation', startTime: 0, duration: since('loadEventEnd'), initiatorType: 'navigation', nextHopProtocol: '',
+      workerStart: 0, redirectStart: 0, redirectEnd: 0, fetchStart: 0, domainLookupStart: 0, domainLookupEnd: 0, connectStart: 0, secureConnectionStart: 0,
+      connectEnd: 0, requestStart: 0, responseStart: 0, responseEnd: 0, transferSize: 0, encodedBodySize: 0, decodedBodySize: 0, serverTiming: [],
+      unloadEventStart: 0, unloadEventEnd: 0,
+    };
+    for (const moment of Object.keys(pageTiming)) entry[moment] = since(moment);
+    return Object.assign(entry, { type: 'navigate', redirectCount: 0, activationStart: 0, toJSON() { const { toJSON, ...kept } = this; return kept; } });
+  }
+  const performanceTiming = platformObject('PerformanceTiming', Object.assign(
+    Object.defineProperties({}, Object.fromEntries(['navigationStart', 'redirectStart', 'redirectEnd', 'unloadEventStart', 'unloadEventEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd',
+      'connectStart', 'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart', 'responseEnd', 'domLoading', ...Object.keys(pageTiming)].map((moment) => [moment, {
+      get: () => moment in pageTiming ? pageTiming[moment] : /^(redirect|unload|secure)/.test(moment) ? 0 : timeOrigin, enumerable: true, configurable: true,
+    }]))),
+    { toJSON() { const out = {}; for (const k in performanceTiming) if (typeof performanceTiming[k] === 'number') out[k] = performanceTiming[k]; return out; } },
+  ));
+  const performanceNavigation = platformObject('PerformanceNavigation', { type: 0, redirectCount: 0, toJSON: () => ({ type: 0, redirectCount: 0 }) });
+  const performanceObject = platformObject('Performance', {
     // The page's time starts a millisecond after its origin (a browser's first script never sees 0).
-    now: { value: () => pageNow(), enumerable: true },
-    timeOrigin: { get: () => timeOrigin, enumerable: true },
-    mark: { value: (name, options = {}) => { const e = { name: String(name), entryType: 'mark', startTime: options.startTime ?? clock, duration: 0, detail: options.detail ?? null }; performanceEntries.push(e); return e; }, enumerable: true },
-    measure: { value: (name, start, end) => {
+    now: () => pageNow(),
+    get timeOrigin() { return timeOrigin; },
+    mark: (name, options = {}) => { const e = { name: String(name), entryType: 'mark', startTime: options.startTime ?? liveNow(), duration: 0, detail: options.detail ?? null }; performanceEntries.push(e); return e; },
+    measure: (name, start, end) => {
       const at = (x, d) => (typeof x === 'string' ? performanceEntries.find((e) => e.name === x)?.startTime ?? d : typeof x === 'number' ? x : d);
       const s = typeof start === 'object' && start ? at(start.start, 0) : at(start, 0);
       const f = typeof start === 'object' && start ? at(start.end, clock) : at(end, clock);
       const e = { name: String(name), entryType: 'measure', startTime: s, duration: f - s, detail: null };
       performanceEntries.push(e);
       return e;
-    }, enumerable: true },
-    getEntries: { value: () => performanceEntries.slice(), enumerable: true },
-    getEntriesByName: { value: (n, t) => performanceEntries.filter((e) => e.name === n && (!t || e.entryType === t)), enumerable: true },
-    getEntriesByType: { value: (t) => performanceEntries.filter((e) => e.entryType === t), enumerable: true },
-    clearMarks: { value: (n) => { for (let i = performanceEntries.length - 1; i >= 0; i--) if (performanceEntries[i].entryType === 'mark' && (n === undefined || performanceEntries[i].name === n)) performanceEntries.splice(i, 1); }, enumerable: true },
-    clearMeasures: { value: (n) => { for (let i = performanceEntries.length - 1; i >= 0; i--) if (performanceEntries[i].entryType === 'measure' && (n === undefined || performanceEntries[i].name === n)) performanceEntries.splice(i, 1); }, enumerable: true },
-    toJSON: { value: () => ({ timeOrigin }), enumerable: true },
-    timing: { get: () => ({ navigationStart: timeOrigin }), enumerable: true },
-    navigation: { get: () => ({ type: 0, redirectCount: 0 }), enumerable: true },
-    memory: { get: () => ({ usedJSHeapSize: 0, totalJSHeapSize: 0, jsHeapSizeLimit: 0 }) },
-  });
+    },
+    getEntries: () => [navigationEntry(), ...performanceEntries],
+    getEntriesByName: (n, t) => [navigationEntry(), ...performanceEntries].filter((e) => e.name === n && (!t || e.entryType === t)),
+    getEntriesByType: (t) => t === 'navigation' ? [navigationEntry()] : performanceEntries.filter((e) => e.entryType === t),
+    clearMarks: (n) => { for (let i = performanceEntries.length - 1; i >= 0; i--) if (performanceEntries[i].entryType === 'mark' && (n === undefined || performanceEntries[i].name === n)) performanceEntries.splice(i, 1); },
+    clearMeasures: (n) => { for (let i = performanceEntries.length - 1; i >= 0; i--) if (performanceEntries[i].entryType === 'measure' && (n === undefined || performanceEntries[i].name === n)) performanceEntries.splice(i, 1); },
+    toJSON: () => ({ timeOrigin, timing: performanceTiming.toJSON(), navigation: performanceNavigation.toJSON() }),
+    clearResourceTimings() {}, setResourceTimingBufferSize() {},
+    get timing() { return performanceTiming; },
+    get navigation() { return performanceNavigation; },
+    get memory() { return { usedJSHeapSize: 0, totalJSHeapSize: 0, jsHeapSizeLimit: 0 }; },
+  }, EventTarget);
 
   // ---- What Chromium's renderer always has and pages use without asking whether it is there (an Electron app's React
   // renderer calls navigator.mediaSession.setActionHandler at its start: Lunar Client's music player): the Media Session
@@ -3126,7 +3479,14 @@
   // system's), and the languages as Chromium's Accept-Language lists them (fr-FR, fr). Without one: en-US, Chromium's.
   let pageLanguages = Object.freeze(['en-US', 'en']);
   const languagesOf = (tag) => { const base = tag.split('-')[0]; return Object.freeze(base === tag ? [tag] : [tag, base]); };
-  const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
+  // A list of the browser's that is empty here (no plugin, no type of one), read by index and by name.
+  const noneOf = (name, members) => platformObject(name, { length: 0, item: () => null, namedItem: () => null, *[Symbol.iterator]() {}, ...members });
+  let positionWatches = 0;
+  function denyPosition(failed) {
+    if (typeof failed !== 'function') return;
+    queueTask(() => failed({ code: 1, message: 'User denied Geolocation', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 }));
+  }
+  const navigatorObject = platformObject('Navigator', {
     get userAgent() { return pageUserAgent || defaultUserAgent; },
     // Everything in the user agent past its first "/", as Blink's NavigatorID::appVersion (navigator_id.cc).
     get appVersion() { const agent = pageUserAgent || defaultUserAgent; return agent.slice(agent.indexOf('/') + 1); },
@@ -3134,7 +3494,7 @@
     vendor: '', vendorSub: '', platform: lilyMacintosh ? 'MacIntel' : 'Win32', get language() { return pageLanguages[0]; }, get languages() { return pageLanguages; }, onLine: true,
     cookieEnabled: true, hardwareConcurrency: 4, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false,
     deviceMemory: 8,
-    clipboard: Object.freeze({
+    clipboard: platformObject('Clipboard', {
       writeText: (t) => {
         if (!clipboardWriteAllowed()) return Promise.reject(clipboardDenied('clipboard-write', 'Writing the clipboard'));
         try { hostCall('clipboard.write', typeof t === 'string' ? t : hostText(t)); } catch (e) { return Promise.reject(e); }
@@ -3145,10 +3505,10 @@
         try { return Promise.resolve(hostCall('clipboard.read') ?? ''); } catch (e) { return Promise.reject(e); }
       },
       write: clipboardWrite, read: clipboardRead,
-    }),
-    permissions: Object.freeze({ query: (d) => Promise.resolve({ name: d && d.name, state: 'prompt', onchange: null, addEventListener() {}, removeEventListener() {} }) }),
-    storage: Object.freeze({ estimate: () => idbEstimate(), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }),
-    sendBeacon: () => false,
+    }, EventTarget),
+    permissions: platformObject('Permissions', { query: (d) => Promise.resolve({ name: d && d.name, state: 'prompt', onchange: null, addEventListener() {}, removeEventListener() {} }) }),
+    storage: platformObject('StorageManager', { estimate: () => idbEstimate(), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }),
+    sendBeacon,
     javaEnabled: () => false,
     vibrate: () => false,
     registerProtocolHandler() {},
@@ -3158,20 +3518,44 @@
     mediaDevices,
     // (No gamepad is connected: four empty slots, as Chromium's.)
     getGamepads: () => [null, null, null, null],
-  })));
-  const screenObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Screen', configurable: true } }), {
+    plugins: noneOf('PluginArray', { refresh() {} }),
+    mimeTypes: noneOf('MimeTypeArray', {}),
+    // Where the user is: never said (the permission is denied, as one they refused).
+    geolocation: platformObject('Geolocation', {
+      getCurrentPosition(found, failed) { denyPosition(failed); },
+      watchPosition(found, failed) { denyPosition(failed); return ++positionWatches; },
+      clearWatch() {},
+    }),
+  });
+  const screenObject = platformObject('Screen', {
     // The host's screen (pages tell a full screen window by innerHeight === screen.height: VS Code does), in the page's
     // CSS pixels as its viewport is; else the viewport's size.
-    width: { get: () => screenInfo ? screenInfo[0] : viewport[0], enumerable: true },
-    height: { get: () => screenInfo ? screenInfo[1] : viewport[1], enumerable: true },
-    availWidth: { get: () => screenInfo ? screenInfo[4] : viewport[0], enumerable: true },
-    availHeight: { get: () => screenInfo ? screenInfo[5] : viewport[1], enumerable: true },
-    availLeft: { get: () => screenInfo ? screenInfo[2] : 0, enumerable: true },
-    availTop: { get: () => screenInfo ? screenInfo[3] : 0, enumerable: true },
-    colorDepth: { value: 24, enumerable: true }, pixelDepth: { value: 24, enumerable: true },
-    orientation: { value: Object.freeze({ type: 'landscape-primary', angle: 0, addEventListener() {}, removeEventListener() {}, lock: () => Promise.reject(new TypeError('No lock.')), unlock() {} }), enumerable: true },
-    isExtended: { value: false, enumerable: true },
-  }));
+    get width() { return screenInfo ? screenInfo[0] : viewport[0]; },
+    get height() { return screenInfo ? screenInfo[1] : viewport[1]; },
+    get availWidth() { return screenInfo ? screenInfo[4] : viewport[0]; },
+    get availHeight() { return screenInfo ? screenInfo[5] : viewport[1]; },
+    get availLeft() { return screenInfo ? screenInfo[2] : 0; },
+    get availTop() { return screenInfo ? screenInfo[3] : 0; },
+    colorDepth: 24, pixelDepth: 24,
+    orientation: platformObject('ScreenOrientation', {
+      type: 'landscape-primary', angle: 0, lock: () => Promise.reject(new DOMException('screen.orientation.lock() is not available on this device.', 'NotSupportedError')), unlock() {},
+      get onchange() { return handlerOf(this, 'change'); }, set onchange(v) { setHandler(this, 'change', v); },
+    }, EventTarget),
+    isExtended: false,
+    get onchange() { return handlerOf(this, 'change'); }, set onchange(v) { setHandler(this, 'change', v); },
+  }, EventTarget);
+
+  // What the window shows of the page: all of it, as the user cannot pinch it larger (09-host.js tells its resizes).
+  // (The element whose client box is the window's without its scrollbars, CSSOM View's: the body in quirks mode.)
+  const shownBox = () => documentObject.compatMode === 'BackCompat' ? documentObject.body : documentObject.documentElement;
+  const visualViewportObject = platformObject('VisualViewport', {
+    offsetLeft: 0, offsetTop: 0, scale: 1,
+    get pageLeft() { return windowScroll.x; }, get pageTop() { return windowScroll.y; },
+    get width() { return shownBox()?.clientWidth || viewport[0]; },
+    get height() { return shownBox()?.clientHeight || viewport[1]; },
+    get onresize() { return handlerOf(this, 'resize'); }, set onresize(v) { setHandler(this, 'resize', v); },
+    get onscroll() { return handlerOf(this, 'scroll'); }, set onscroll(v) { setHandler(this, 'scroll', v); },
+  }, EventTarget);
 
   function Image(width, height) {
     if (!new.target) throw new TypeError("Constructor Image requires 'new'");

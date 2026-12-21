@@ -174,3 +174,42 @@ fn messages_waiting_for_an_iframe_or_from_it_follow_it_when_the_page_changes() {
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A widget made of two iframes (a captcha's box and its pictures): each finds the other as `parent.frames[name]`, from
+/// its first script, and hands it an end of a channel; the page around hears nothing of it. The first is of the page's
+/// origin, the second of an opaque one, so that each `event.source`, target origin and document is as HTML has it.
+const SIBLINGS: &str = r#"<!doctype html><html><head><title>start</title></head><body>
+<iframe name="a-1" srcdoc="<script>
+const t = (g) => { try { return String(g()); } catch (e) { return e.name; } };
+const other = parent.frames['c-1'], c = new MessageChannel();
+const seen = [parent.length, parent.frames['a-1'] === window, parent[1] === other, 'c-1' in parent, String(parent.frames.nobody), t(() => other.document)];
+c.port1.onmessage = (e) => parent.postMessage(seen.join(' ') + ' / ' + e.data, '*');
+other.postMessage('by origin', location.origin);
+const send = () => other.postMessage({ port: c.port2 }, '*', [c.port2]);
+addEventListener('message', (e) => { if (e.data === 'up') { seen.push(e.origin, e.source === other); send(); } });
+</script>" style="width:200px;height:50px"></iframe>
+<iframe name="c-1" sandbox="allow-scripts" srcdoc="<script>
+const t = (g) => { try { return String(g()); } catch (e) { return e.name; } };
+const other = parent.frames['a-1'];
+addEventListener('message', (e) => e.data.port ? e.data.port.postMessage([parent.length, t(() => other.document), e.source === other, e.origin !== 'null'].join(' ')) : e.source.postMessage('heard ' + e.data, '*'));
+other.postMessage('up', '*');
+</script>" style="width:200px;height:50px"></iframe>
+<script>
+const heard = [];
+addEventListener('message', (e) => { heard.push(e.data); document.title = heard.join(','); });
+</script></body></html>"#;
+
+#[test]
+fn two_iframes_of_a_page_find_each_other_by_name_and_pass_a_port() {
+    let (Some(bridge), true) = (bridge(), fonts()) else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    let dir = site("frame-siblings", &[("index.html", SIBLINGS)]);
+    let host = LfhHost::new();
+    let view = open(&dir, "index.html", Some(&bridge), "");
+    let want = "2 true true true undefined SecurityError null true / 2 SecurityError true false";
+    assert_eq!(until_title(view, &host, want, 600), want);
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}

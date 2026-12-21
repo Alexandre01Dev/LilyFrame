@@ -72,6 +72,11 @@ pub enum Event {
     /// The suspension asked for: done or refused.
     Suspended(bool),
     History { back: bool, forward: bool },
+    /// (A view placed in a window:) a navigation starts, to this address; its page is there.
+    Started(String),
+    Committed(String),
+    /// (A view placed in a window:) the user followed a link to this address: the host goes there, or not.
+    Link(String),
 }
 
 /// The view's state shared by the host's thread and the backend's.
@@ -153,6 +158,18 @@ pub trait Backend: Send {
     fn post_message(&mut self, json: &str);
     fn suspend(&mut self);
     fn resume(&mut self);
+    /// Where a view of a window is in it (`View::placed`), from its content's top left corner in points.
+    fn place(&mut self, _x: f64, _y: f64, _width: f64, _height: f64, _visible: bool) {}
+    /// The colours its page is asked for: 0 the system's, 1 light, 2 dark.
+    fn appearance(&mut self, _appearance: u32) {}
+    /// An address shown before, or not.
+    fn revisit(&mut self, url: &str) {
+        self.load(Source { url: Some(url.to_string()), ..Source::default() });
+    }
+    /// The processes that serve it, as (kind, id): 1 its page's, 2 the graphics', 3 the network's.
+    fn processes(&mut self) -> Vec<(u32, i32)> {
+        Vec::new()
+    }
 }
 
 /// A view: its backend (none when the platform has no web view; the error says why) and what it shares with it.
@@ -168,6 +185,18 @@ impl View {
     pub fn new(data_folder: Option<String>) -> View {
         let shared = Shared::new();
         let backend = create(&shared, data_folder);
+        View { shared, backend, event_text: vec![0], error_text: vec![0] }
+    }
+
+    /// A view shown by the system in a window of the host's (an NSWindow; macOS only so far), not off screen.
+    /// `languages`: an Accept-Language value, or nothing for the system's.
+    pub fn placed(window: *mut std::ffi::c_void, languages: &str) -> View {
+        let shared = Shared::new();
+        #[cfg(target_os = "macos")]
+        let backend: Result<Box<dyn Backend>, String> = crate::wkplaced::Placed::start(shared.clone(), window, languages).map(|b| Box::new(b) as _);
+        #[cfg(not(target_os = "macos"))]
+        let backend: Result<Box<dyn Backend>, String> = Err(format!("no web view in a window on this platform yet ({window:p}, {languages})"));
+        let backend = backend.map_err(|why| shared.fail(why)).ok();
         View { shared, backend, event_text: vec![0], error_text: vec![0] }
     }
 

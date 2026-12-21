@@ -33,7 +33,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { CookieStore } = require('./cookies.cjs');
-const network = require('./network.cjs');
+const { CompileCache } = require('./compile-cache.cjs');
+const { DomStorage } = require('./dom-storage.cjs');
 
 const lazy = {
   get app() {
@@ -398,14 +399,15 @@ class WebRequest {
 
 const sessions = new Map();
 
-/** Where a persistent session keeps its cookies (null for an in-memory one): its folder of the app's user data. */
-function cookieFile(partition) {
+/** Where a persistent session keeps `name` (its cookies, its pages' localStorage; null for an in-memory one): in its
+ *  folder of the app's user data. */
+function sessionFile(partition, name) {
   const p = String(partition);
-  if (p.startsWith('path:')) return path.join(p.slice(5), 'unbound-cookies.json');
+  if (p.startsWith('path:')) return path.join(p.slice(5), name);
   if (p !== '' && !p.startsWith('persist:')) return null;
   const userData = lazy.app.getPath('userData');
   if (!userData) return null;
-  return p === '' ? path.join(userData, 'unbound-cookies.json') : path.join(userData, 'Partitions', encodeURIComponent(p.slice(8)), 'unbound-cookies.json');
+  return p === '' ? path.join(userData, name) : path.join(userData, 'Partitions', encodeURIComponent(p.slice(8)), name);
 }
 
 class Session extends EventEmitter {
@@ -419,7 +421,11 @@ class Session extends EventEmitter {
     this._spellcheck = false;
     // (Its cookies: what the servers its windows' pages are loaded from set, what their pages' document.cookie reads and
     // writes, kept in its folder of the app's user data when it is persistent: lib/electron/cookies.cjs.)
-    this.cookies = new CookieStore(() => cookieFile(partition));
+    this.cookies = new CookieStore(() => sessionFile(partition, 'unbound-cookies.json'));
+    // (Its pages' localStorage: lib/electron/dom-storage.cjs.)
+    this._localStorage = new DomStorage(() => sessionFile(partition, 'unbound-local-storage'));
+    // (What its pages' compilations leave for their next load, when it is asked for: lib/electron/compile-cache.cjs.)
+    this._compiled = new CompileCache(() => sessionFile(partition, 'compiled'));
     this.serviceWorkers = Object.assign(new EventEmitter(), { getAllRunning: () => ({}), getFromVersionID: () => null });
     this.extensions = Object.assign(new EventEmitter(), { getAllExtensions: () => [], loadExtension: () => Promise.reject(new Error('unbound-electron: no extensions')), removeExtension() {}, getExtension: () => null });
     this.netLog = { startLogging: () => Promise.resolve(), stopLogging: () => Promise.resolve(), currentlyLogging: false };
@@ -495,11 +501,28 @@ class Session extends EventEmitter {
   clearCache() {
     return Promise.resolve();
   }
-  clearStorageData() {
+  /** (Of what it may clear, the pages' localStorage: of `options.origin` only when it is given, unless `options.storages`
+   *  leaves it out.) */
+  clearStorageData(options) {
+    const { origin, storages } = options || {};
+    if (!Array.isArray(storages) || !storages.length || storages.includes('localstorage')) {
+      let of;
+      try {
+        of = origin === undefined ? undefined : new URL(String(origin)).origin;
+      } catch {}
+      this._localStorage.clear(of === undefined || of === 'null' ? origin : of);
+    }
     return Promise.resolve();
   }
   clearCodeCaches() {
     return Promise.resolve();
+  }
+  /** unbound-electron's own (compile-cache.cjs): `{ folder, maxBytes }`, or null for none. */
+  setCompileCache(options) {
+    this._compiled.set(options);
+  }
+  clearCompileCache() {
+    return this._compiled.clear();
   }
   clearHostResolverCache() {
     return Promise.resolve();
@@ -507,7 +530,9 @@ class Session extends EventEmitter {
   clearAuthCache() {
     return Promise.resolve();
   }
-  flushStorageData() {}
+  flushStorageData() {
+    this._localStorage.flush();
+  }
   getCacheSize() {
     return Promise.resolve(0);
   }
@@ -663,6 +688,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
   // (http and https: the requester's session's own interception, else the network; an app's scheme: any session's.)
   const handlers = init.bypassCustomProtocolHandlers ? [] : isWeb ? (ses.protocol._handlers.has(scheme) ? [ses.protocol] : []) : protocolsFor(scheme);
   if (!handlers.length && !isWeb) return null;
+  // Creating sessions, installing handlers and opening local files don't need
+  // Node's HTTP agents. Load them only when we have a request to handle.
+  const network = require('./network.cjs');
   const upper = String(method || 'GET').toUpperCase();
   const resourceType = (context && context.resourceType) || 'other';
   const fromPage = !!(context && context.fromPage);
@@ -750,7 +778,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
     resourceType,
     // (The frame it is for: an iframe's own WebFrameMain when one asks, its page's main frame otherwise.)
     ...(wc ? { webContentsId: wc.id, webContents: wc, frame: (context && context.frame) || wc.mainFrame } : {}),
-    ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.from(String(body)) }] } : {}),
+    ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.isBuffer(body) ? body : Buffer.from(String(body)) }] } : {}),
   };
   const fail = () => {
     web._notify('errorOccurred', { ...details, fromCache: false, error: 'net::ERR_BLOCKED_BY_CLIENT' });
@@ -916,6 +944,7 @@ async function resolveToFile(url, context = null) {
  * `initiator` is the address of the document that started the navigation (none for the app's own loadURL).
  */
 async function loadPage(url, context = {}, options = {}) {
+  const network = require('./network.cjs');
   let answer;
   try {
     answer = await respond(url, {
@@ -968,5 +997,7 @@ module.exports = {
   resolveToFile,
   loadPage,
   spool,
-  originOf: network.originOf,
+  originOf(url) {
+    return require('./network.cjs').originOf(url);
+  },
 };

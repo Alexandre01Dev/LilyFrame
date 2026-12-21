@@ -115,11 +115,14 @@ pub(crate) mod os {
 
 /// Exports an engine may lack.
 pub struct Optional {
+    pub window_set_transparency_hint: Option<unsafe extern "C" fn(i32)>,
+    pub glfw_get_window_attrib: Option<unsafe extern "C" fn(*mut GlfwWindow, i32) -> i32>,
     pub engine_request_backend: Option<unsafe extern "C" fn(i32)>,
     pub engine_set_ui_memory_profile: Option<unsafe extern "C" fn(i32)>,
     /// The graphics backend made ahead on a thread of the engine's, the first window taking it (FrogEngine-CPP
     /// lf-engine-parallel on): 1 when started.
     pub engine_prepare_context: Option<unsafe extern "C" fn() -> i32>,
+    engine_cancel_prepared_context: Option<unsafe extern "C" fn()>,
     pub engine_backend_kind: Option<unsafe extern "C" fn() -> i32>,
     pub engine_trim_working_set: Option<unsafe extern "C" fn()>,
     /// The GPU memory the driver and the backend keep for the process handed back (FrogEngine-CPP engine.h,
@@ -232,6 +235,9 @@ pub type GlyphInfoVariantFn = unsafe extern "C" fn(
 
 /// font_get_glyph_info_variant's flag: the glyph in grayscale.
 pub const FONT_GLYPH_GRAYSCALE: i32 = 1;
+/// Its other flag: the glyph without the system's font smoothing (macOS), as Chromium draws `-webkit-font-smoothing:
+/// antialiased`. An engine without it refuses it (-1).
+pub const FONT_GLYPH_UNSMOOTHED: i32 = 2;
 
 macro_rules! engine {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
@@ -256,6 +262,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
                         engine_prepare_context: find(b"engine_prepare_context\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
+                        engine_cancel_prepared_context: find(b"engine_cancel_prepared_context\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
                         engine_backend_kind: find(b"engine_backend_kind\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         engine_trim_working_set: find(b"engine_trim_working_set\0")
@@ -299,6 +307,10 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(p)),
                         engine_ui_shader_rounded_clip: find(b"engine_ui_shader_rounded_clip\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
+                        window_set_transparency_hint: find(b"window_set_transparency_hint\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
+                        glfw_get_window_attrib: find(b"glfwGetWindowAttrib\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut GlfwWindow, i32) -> i32>(p)),
                         window_set_decorated: find(b"window_set_decorated\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
                         window_is_maximized: find(b"window_is_maximized\0")
@@ -349,6 +361,11 @@ macro_rules! engine {
                         find(b"font_cluster_advance\0")
                             .map(|p| std::mem::transmute::<*mut c_void, lilyframe_host::clusters::AdvanceFn>(p)),
                     );
+                    // Its ligatures and an icon font's words (`font_shape_sequence`), the same way.
+                    lilyframe_host::clusters::install_sequence(
+                        find(b"font_shape_sequence\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, lilyframe_host::clusters::ShapeFn>(p)),
+                    );
                     // The black box (FrogEngine-CPP engine_trace.cpp, feat/boite-noire on): all its exports, or none.
                     {
                         use lilyframe_host::blackbox as bb;
@@ -393,6 +410,28 @@ macro_rules! engine {
             }
         }
     };
+}
+
+/// Own only a preparation started by this launch. If opening the app fails,
+/// wait for that worker and release the unused device before returning.
+pub struct PreparedContext(Option<unsafe extern "C" fn()>);
+
+impl Optional {
+    pub fn prepare_context(&self) -> PreparedContext {
+        // SAFETY: the engine stays loaded for the process. The host set the
+        // renderer and memory profile before asking for the first device.
+        let started = self.engine_prepare_context.is_some_and(|prepare| unsafe { prepare() == 1 });
+        PreparedContext(if started { self.engine_cancel_prepared_context } else { None })
+    }
+}
+
+impl Drop for PreparedContext {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.0 {
+            // SAFETY: the engine makes this a no-op once a window took the device.
+            unsafe { cancel() };
+        }
+    }
 }
 
 engine! {
@@ -512,7 +551,10 @@ pub fn exports(path: &std::path::Path, name: &str) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::File::open(path) else { return false };
     let mut magic = [0u8; 2];
-    if file.read_exact(&mut magic).is_ok() && &magic == b"MZ" {
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    if &magic == b"MZ" {
         // A DLL: its headers and its export directory read, not the whole image (Engine.dll is 16 MB, read at every
         // start for this one name).
         let mut read = |at: usize, len: usize| -> Option<Vec<u8>> {
@@ -523,13 +565,30 @@ pub fn exports(path: &std::path::Path, name: &str) -> bool {
         };
         return pe_exports(&mut read).is_some_and(|names| names.iter().any(|n| n == name.as_bytes()));
     }
-    drop(file);
-    let Ok(bytes) = std::fs::read(path) else { return false };
-    // The name as a NUL-terminated string in the file, and the same with the leading underscore a Mach-O's string
-    // table gives a C symbol (`_font_fallback_runs`): without it no engine of a Mac was ever current, and FrogLight
-    // refused every one of them.
-    let has = |wanted: Vec<u8>| bytes.windows(wanted.len()).any(|w| w == wanted.as_slice());
-    has([&[0u8][..], name.as_bytes(), &[0u8]].concat()) || has([&[0u8][..], b"_", name.as_bytes(), &[0u8]].concat())
+    // Scan ELF and Mach-O once for the same NUL-terminated name, checking its prefix
+    // (NUL or NUL + underscore) only on a match. Keep just enough for a split name.
+    let mut file = magic.as_slice().chain(file);
+    let mut symbol = name.as_bytes().to_vec();
+    symbol.push(0);
+    let overlap = symbol.len() + 1;
+    let mut buf = vec![0; 128 * 1024 + overlap];
+    let mut kept = 0;
+    loop {
+        let n = match file.read(&mut buf[kept..]) {
+            Ok(0) => return false,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        };
+        let end = kept + n;
+        if buf[..end].windows(symbol.len()).enumerate().any(|(i, s)| {
+            s[0] == symbol[0] && s == symbol.as_slice() && (buf[..i].ends_with(b"\0") || buf[..i].ends_with(b"\0_"))
+        }) {
+            return true;
+        }
+        kept = end.min(overlap);
+        buf.copy_within(end - kept..end, 0);
+    }
 }
 
 /// The names a PE image (a DLL) exports, read through `read(at, len)` (at most `len` bytes of the file from `at`, fewer
@@ -690,6 +749,13 @@ mod find_tests {
             // A name that only starts the same, or is not a string of its own, is not this export.
             assert!(!exports(&file, "font_fallback_run"));
             assert!(!exports(&file, "fallback_runs"));
+            // Only the trailing NUL lands in the next block. Neither prefix may be lost.
+            let mut large = vec![b'x'; 128 * 1024 + usize::from(!name.starts_with('_'))];
+            large.push(0);
+            large.extend_from_slice(name.as_bytes());
+            large.push(0);
+            std::fs::write(&file, large).unwrap();
+            assert!(exports(&file, CURRENT_EXPORT), "split {name} not read");
         }
         std::fs::write(&file, b"\x7fELF padding\0xfont_fallback_runs\0").unwrap();
         assert!(!exports(&file, CURRENT_EXPORT));

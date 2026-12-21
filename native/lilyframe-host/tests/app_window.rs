@@ -1,6 +1,7 @@
 //! A site shown as an installed app (`open_app`): its manifest's Window Controls Overlay gives the page the title bar
 //! area beside the window's buttons (`env(titlebar-area-*)`), the buttons drawn over the page, and the window's title
 //! bar regions (the page's `app-region` boxes, then the buttons) for the engine to hit-test.
+use lilyframe_host::app_window::Controls;
 use lilyframe_host::draw::{DrawList, Rect};
 
 use lilyframe_host::view::{View, ViewOptions};
@@ -20,6 +21,12 @@ const PAGE: &str = r##"<!doctype html><html><head><link rel="manifest" href="app
 <div id="bar" style="position: fixed; top: 0; left: env(titlebar-area-x, 0); width: env(titlebar-area-width, 100%); height: env(titlebar-area-height, 35px); app-region: drag">
 <div id="menu" style="width: 100px; height: 20px; app-region: no-drag"></div></div>
 </body></html>"##;
+
+/// The buttons the host draws itself, whichever system runs the tests (macOS's are the system's: none drawn).
+fn draw_the_buttons(view: &mut View) {
+    let controls = Controls { button_width: 46.0, height: 31.0, left: 0.0, right: 138.0, drawn: true };
+    view.app_window.as_mut().expect("an app window").controls = Some(controls);
+}
 
 /// A folder of its own for each call (the tests run in parallel; the manifest's length alone told two of them apart).
 fn site(manifest: &str) -> (std::path::PathBuf, String) {
@@ -48,14 +55,24 @@ fn an_app_with_a_window_controls_overlay_draws_its_title_bar_beside_the_buttons(
     let regions = view.app_regions();
     assert_eq!(regions.len(), 2, "{regions:?}");
     let (bar, menu) = (regions[0], regions[1]);
-    assert_eq!((bar.kind, bar.rect.x, bar.rect.y, bar.rect.w, bar.rect.h), (1, 0.0, 0.0, 800.0 - controls.right, controls.height));
+    let width = 800.0 - controls.left - controls.right;
+    assert_eq!((bar.kind, bar.rect.x, bar.rect.y, bar.rect.w, bar.rect.h), (1, controls.left, 0.0, width, controls.height));
     assert_eq!((menu.kind, menu.rect.w, menu.rect.h), (0, 100.0, 20.0));
-    // The window's title bar: the page's regions, then the three buttons on the right.
     let title = app.title_regions(view);
-    assert_eq!(title.iter().map(|r| r.kind).collect::<Vec<_>>(), [1, 0, 2, 3, 4]);
-    assert_eq!(title[4].rect.right(), 800.0);
-    // The buttons drawn last, over the page: the overlay's ground in the theme colour.
-    assert!(list.items.iter().any(|i| i.rgba == 0x1F1F_1FFF && i.rect.x == 800.0 - controls.right && i.rect.w == controls.right), "no overlay ground");
+    let kinds: Vec<u8> = title.iter().map(|r| r.kind).collect();
+    if cfg!(target_os = "macos") {
+        // The system's own buttons, on the left: the page's regions only, and nothing drawn beside its bar.
+        assert_eq!((controls.left, controls.right, controls.drawn), (72.0, 0.0, false));
+        assert_eq!(kinds, [1, 0]);
+        assert!(!list.items.iter().any(|i| i.rgba == 0x1F1F_1FFF), "an overlay ground");
+    } else {
+        // The window's title bar: the page's regions, then the three buttons on the right.
+        assert_eq!((controls.left, controls.right, controls.drawn), (0.0, 138.0, true));
+        assert_eq!(kinds, [1, 0, 2, 3, 4]);
+        assert_eq!(title[4].rect.right(), 800.0);
+        // The buttons drawn last, over the page: the overlay's ground in the theme colour.
+        assert!(list.items.iter().any(|i| i.rgba == 0x1F1F_1FFF && i.rect.x == 800.0 - controls.right && i.rect.w == controls.right), "no overlay ground");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -141,6 +158,7 @@ fn a_page_cannot_cover_the_windows_buttons() {
     let folder = dir.to_string_lossy().into_owned();
     let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
     let view = &mut opened.view;
+    draw_the_buttons(view);
     let app = view.app_window.clone().expect("an app window");
     let list = draw(view);
     // Drawn: the overlay's ground after the page's highest boxes.
@@ -164,6 +182,7 @@ fn a_page_with_too_many_regions_keeps_the_windows_buttons() {
     let folder = dir.to_string_lossy().into_owned();
     let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
     let view = &mut opened.view;
+    draw_the_buttons(view);
     draw(view);
     assert_eq!(view.app_regions().len(), 1000);
     let app = view.app_window.clone().unwrap();
@@ -275,6 +294,7 @@ fn the_theme_colour_a_script_changes_is_the_ground_under_the_buttons() {
     };
     let (head, meta) = (id_of("head"), id_of("meta"));
     let view = &mut opened.view;
+    draw_the_buttons(view);
     draw(view);
     let controls = view.app_window.as_ref().and_then(|a| a.controls).expect("the overlay");
     let ground = |list: &DrawList, rgba: u32| list.items.iter().any(|i| i.rgba == rgba && i.rect.x == 800.0 - controls.right && i.rect.w == controls.right);

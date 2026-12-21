@@ -91,12 +91,13 @@ pub(super) struct InlineEntry {
     width: f64,
     height: f64,
     baseline: f64,
-    /// An inline box's borders and padding (its margins are `margins`), its own font's line box, content area and
-    /// size (an atomic inline's line box too, for a percentage `vertical-align`).
+    /// An inline box's borders and padding (its margins are `margins`), its own font's line box, content area,
+    /// size and x-height (an atomic inline's line box too, for a percentage `vertical-align`).
     inset: Edges,
     strut: Option<LineMetrics>,
     area: (f64, f64),
     size: f64,
+    x_height: f64,
     /// An inline box that holds a block (CSS 2.1 §9.2.1.1), at any depth through inline boxes: split by it.
     split: bool,
     /// An inline box's `unicode-bidi` and whether it is right to left, when it opens something for the bidi
@@ -234,6 +235,7 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 strut: entry.strut,
                 em: entry.strut.map(|_| Em {
                     size: entry.size,
+                    x_height: entry.x_height,
                     ascent: entry.area.0,
                     descent: entry.area.1,
                 }),
@@ -463,6 +465,10 @@ impl inline::Sink for RunSink<'_> {
             self.in_split_boxes(entry, x, x + width, baseline);
             self.in_open_boxes(entry, baseline);
         }
+    }
+
+    fn hang(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+        self.word(node, "", x, width, baseline);
     }
 
     fn atomic(&mut self, node: u32, x: f64, top: f64) {
@@ -757,6 +763,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 strut: None,
                 area: (0.0, 0.0),
                 size: 0.0,
+                x_height: 0.0,
                 split: false,
                 embedding: None,
                 shifted,
@@ -856,6 +863,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     .and_then(|strut| Some(mode.metrics(strut.metrics?, strut.area)));
                 entry.area = strut.map_or((0.0, 0.0), |strut| mode.area(strut.area));
                 entry.size = strut.map_or(0.0, |strut| strut.size);
+                entry.x_height = strut.map_or(0.0, |strut| strut.x_height);
                 entry.embedding = strut
                     .map(|strut| strut.bidi)
                     .filter(|bidi| *bidi != crate::text::UnicodeBidi::Normal)
@@ -2024,6 +2032,7 @@ pub(crate) fn em_of(strut: Option<Strut>) -> Em {
         .filter(|strut| strut.metrics.is_some())
         .map_or(Em::default(), |strut| Em {
             size: strut.size,
+            x_height: strut.x_height,
             ascent: strut.area.0,
             descent: strut.area.1,
         })

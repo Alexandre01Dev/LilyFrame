@@ -116,3 +116,49 @@ fn a_marker_takes_its_items_colour_or_its_marker_rule() {
     assert_eq!(p.tree[markers(&p, node(&p, "b"))[0]].style.rgba, 0xFF0000FF);
     assert_eq!(marker_text(&p, "c"), "✓ ");
 }
+
+#[test]
+fn a_summary_has_its_triangle_on_the_baseline() {
+    let p = page(
+        r#"<style>#flex { display: flex; } #plain { list-style: none; } #red::marker { color: #ff000080; } #out { list-style-position: outside; }</style>
+        <details><summary id="closed">Closed</summary></details>
+        <details open><summary id="open">Open</summary><summary id="second">Second</summary></details>
+        <details><summary id="flex">Flex</summary></details><details><summary id="plain">Plain</summary></details>
+        <details><summary id="red">Red</summary></details><details><summary id="out">Outside</summary></details>
+        <details dir="rtl"><summary id="rtl">Rtl</summary></details><summary id="alone">Alone</summary>
+        <ol><li id="one">1</li><details><summary>s</summary></details><li id="two">2</li></ol>"#,
+    );
+    let picture = |id: &str| {
+        let found = markers(&p, node(&p, id));
+        assert_eq!(found.len(), 1, "{id}");
+        let n = &p.tree[found[0]];
+        // Its svg, percent-decoded.
+        let mut pieces = n.background.as_ref().expect("a picture").address.split('%');
+        let mut svg = pieces.next().unwrap().to_string();
+        for piece in pieces {
+            svg.push(u8::from_str_radix(&piece[..2], 16).unwrap() as char);
+            svg.push_str(&piece[2..]);
+        }
+        (svg, n.style.width, n.style.margin.left, n.style.margin.right)
+    };
+    // Chromium 152 at 16 px: 0.66em wide (10.546875) and 0.4em before the text (6.390625).
+    let (side, gap) = (UiLength::Points(10.546875), UiLength::Points(6.390625));
+    let (closed, width, left, right) = picture("closed");
+    assert!(closed.contains("M0 0 86 50 0 100Z") && closed.contains("#000000"), "{closed}");
+    assert_eq!((width, left, right), (side, UiLength::Points(0.0), gap));
+    assert!(picture("open").0.contains("M0 7 50 93 100 7Z"));
+    let (red, ..) = picture("red");
+    assert!(red.contains("#ff0000") && red.contains("0.50196"), "{red}");
+    // Outside: 8 px before the content edge, of no advance. Right to left: the triangle turned, its gap on the left.
+    let (_, _, left, right) = picture("out");
+    assert_eq!((left, right), (UiLength::Points(-18.546875), UiLength::Points(8.0)));
+    let (turned, _, left, right) = picture("rtl");
+    assert!(turned.contains("M100 0 14 50 100 100Z"), "{turned}");
+    assert_eq!((left, right), (gap, UiLength::Points(0.0)));
+    // Not a second summary's, one out of a details, a flex box's or a page's that takes it away.
+    for id in ["second", "alone", "flex", "plain"] {
+        assert!(markers(&p, node(&p, id)).is_empty(), "{id}");
+    }
+    // It counts for no item of a list.
+    assert_eq!((marker_text(&p, "one"), marker_text(&p, "two")), ("1. ".into(), "2. ".into()));
+}

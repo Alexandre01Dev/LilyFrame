@@ -428,3 +428,24 @@ fn every_post_message_called_with_no_message_throws_blinks_type_error_and_posts_
         assert!(asked(&frame, "frame.up").is_empty());
     }
 }
+
+/// Two iframes of a page, as one's world has the other: the host finds it (`frame.find`), carries its messages
+/// (`frame.side`) and gives it theirs, whose source is its window.
+#[test]
+fn an_iframes_world_reaches_another_iframe_of_the_page() {
+    let w = World::new();
+    w.call("__lily_load", FRAME);
+    w.call("__lily_run", "");
+    // (A host that has no such operation: no such frame, one frame.)
+    assert_eq!(w.eval("String(parent.frames['c-1']) + ' ' + parent.length + ' ' + ('c-1' in parent)"), "undefined 1 false");
+    let page = World::new();
+    page.call("__lily_load", TOP);
+    page.call("__lily_run", "");
+    page.eval("document.getElementById('f').contentWindow.postMessage({ n: 7 }, '*')");
+    let (_, message) = last_carried(&page, "frame.post");
+    w.eval("var heard = []; addEventListener('message', (e) => { heard.push(e.data.n + ' ' + e.origin + ' ' + (e.source !== parent)); e.source.postMessage('back', '*'); })");
+    w.call("__lily_side_message", &format!("5\nhttps://widget.example\n{message}"));
+    assert_eq!(w.eval("heard.join('|')"), "7 https://widget.example true");
+    let sent = asked(&w, "frame.side");
+    assert!(sent.len() == 1 && sent[0].starts_with("5\n*\n"), "{sent:?}");
+}

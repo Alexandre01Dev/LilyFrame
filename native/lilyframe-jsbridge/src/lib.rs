@@ -79,6 +79,7 @@ macro_rules! dom_source {
             include_str!("dom/js/088-xpath.js"),
             include_str!("dom/js/089-opaque-range.js"),
             include_str!("dom/js/0895-select.js"),
+            include_str!("dom/js/0896-top-layer.js"),
             include_str!("dom/js/09-host.js"),
             include_str!("dom/js/99-end.js"),
             "\0"
@@ -127,6 +128,7 @@ unsafe extern "C" {
     fn lilyjs_text(js: *mut Lfjs, length: *mut usize) -> *const c_char;
     fn lilyjs_error(js: *mut Lfjs, length: *mut usize) -> *const c_char;
     fn lilyjs_result(js: *mut Lfjs, text: *const c_char, length: usize);
+    fn lilyjs_result_buffer(js: *mut Lfjs, bytes: *const u8, length: usize);
     fn lilyjs_memory_used(js: *mut Lfjs) -> usize;
     fn lilyjs_source_hash(code: *const c_char, length: usize) -> u64;
     fn lilyjs_compile(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, flags: u32) -> c_int;
@@ -386,8 +388,40 @@ pub const LFJS_BAD_BYTECODE: c_int = 4;
 pub const LFJS_BYTECODE_MODULE: u32 = 1;
 pub const LFJS_BYTECODE_STRIP: u32 = 2;
 
-/// The DOM's bytecode, compiled by the first world of the process: the next ones run it without parsing dom.js.
+/// The DOM's bytecode, loaded or compiled by the first world of the process and shared with its frames.
 static DOM_BYTECODE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+
+fn dom_compile_flags() -> u32 {
+    if std::env::var_os("LFJS_DOM_DEBUG").is_some() { 0 } else { LFJS_BYTECODE_STRIP }
+}
+
+/// QuickJS compiles the embedded source without evaluating it. The envelope
+/// is copied before the next engine call can replace the result buffer.
+unsafe fn compile_dom(js: *mut Lfjs, flags: u32) -> Result<Vec<u8>, c_int> {
+    let status = unsafe { lilyjs_compile(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, c"lily-dom.js".as_ptr(), flags) };
+    if status != LFJS_OK {
+        return Err(status);
+    }
+    let mut length = 0;
+    let text = unsafe { lilyjs_text(js, &mut length) };
+    if text.is_null() || length == 0 {
+        return Err(LFJS_EXCEPTION);
+    }
+    Ok(unsafe { std::slice::from_raw_parts(text.cast::<u8>(), length) }.to_vec())
+}
+
+#[cfg(lfjs_quickjs)]
+fn cached_dom(flags: u32) -> Option<Vec<u8>> {
+    let (path, tag) = code_cache::dom_key(flags)?;
+    // Don't create a cache or key for a consumer that never built a DOM.
+    if !path.is_file() {
+        return None;
+    }
+    let id = code_cache::source_id(&path, &DOM_SOURCE.as_bytes()[..DOM_SOURCE.len() - 1])?;
+    let bytes = code_cache::load(&path, &tag, false, &id)?;
+    code_cache::trace("hit", &path, bytes.len());
+    Some(bytes)
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lfjs_abi_version() -> u32 {
@@ -470,15 +504,13 @@ pub(crate) unsafe fn new_world(
             lfjs_free(js);
             return std::ptr::null_mut();
         }
-        let name = c"lily-dom.js";
         let bytecode = DOM_BYTECODE.get_or_init(|| {
-            // LFJS_DOM_DEBUG keeps the DOM's line numbers in stack traces (lily-dom.js: src/dom/js concatenated).
-            let strip = if std::env::var_os("LFJS_DOM_DEBUG").is_some() { 0 } else { LFJS_BYTECODE_STRIP };
-            (lilyjs_compile(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), strip) == LFJS_OK).then(|| {
-                let mut length = 0;
-                let text = lilyjs_text(js, &mut length);
-                std::slice::from_raw_parts(text as *const u8, length).to_vec()
-            })
+            let flags = dom_compile_flags();
+            #[cfg(lfjs_quickjs)]
+            if let Some(bytes) = cached_dom(flags) {
+                return Some(bytes);
+            }
+            compile_dom(js, flags).ok()
         });
         if let Some(bytes) = bytecode {
             // Kept for the process: iframes' realms run it too.
@@ -489,7 +521,7 @@ pub(crate) unsafe fn new_world(
             None => LFJS_BAD_BYTECODE,
         };
         if status == LFJS_BAD_BYTECODE {
-            status = lilyjs_eval(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), 0);
+            status = lilyjs_eval(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, c"lily-dom.js".as_ptr(), 0);
         }
         if status != LFJS_OK {
             // (LFJS_DOM_DEBUG: why the DOM did not start, on stderr.)
@@ -673,9 +705,8 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
         let dom = unsafe { lilyjs_dom(js) } as *mut dom::ffi::DomWorld;
         if !dom.is_null() {
             let text = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, length) } };
-            let href = std::str::from_utf8(text).ok().and_then(idb::load_href);
+            let idb::LoadSaid { href, network, no_web_security, opaque } = std::str::from_utf8(text).map(idb::load_said).unwrap_or_default();
             // (An opaque origin's page, as the host says it: no origin's storage, whatever its address, as if opaque.)
-            let opaque = std::str::from_utf8(text).is_ok_and(idb::load_opaque);
             unsafe { (*dom).idb.host_loaded(if opaque { None } else { href.as_deref() }) };
             // A page from the web whose network is its app's: as the host says it (trust.rs's `navigate`).
             if let Some(w) = world::World::of(js) {
@@ -685,7 +716,9 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
                     eprintln!("lilyframe_jsbridge: an opaque origin's page has no storage: its world's `storage` capability is withdrawn");
                 }
                 let web = href.as_deref().is_some_and(|h| matches!(h.split(':').next().map(str::to_ascii_lowercase).as_deref(), Some("http" | "https")));
-                w.network_page.set(web && std::str::from_utf8(text).is_ok_and(idb::load_network));
+                w.network_page.set(web && network);
+                let own = || href.as_deref().and_then(|h| net::Url::parse(h).ok()).filter(|_| !opaque).map(|u| u.origin());
+                *w.web_origin.borrow_mut() = (w.network_page.get() && !no_web_security).then(|| own().unwrap_or_else(|| "null".into()));
             }
         }
     }
@@ -821,6 +854,15 @@ pub unsafe extern "C" fn lfjs_error(js: *mut Lfjs, length: *mut usize) -> *const
     unsafe { lilyjs_error(js, length) }
 }
 
+/// Inside a host call: `__lily_host` returns an ArrayBuffer of these bytes (the other engines': taken, not copied).
+///
+/// # Safety
+/// `js` is a live world inside a host call.
+#[cfg(lfjs_quickjs)]
+pub(crate) unsafe fn lilyjs_result_bytes(js: *mut Lfjs, bytes: Vec<u8>) {
+    unsafe { lilyjs_result_buffer(js, bytes.as_ptr(), bytes.len()) }
+}
+
 /// # Safety
 /// `js` is a live world inside a host call; `text` has `length` bytes.
 #[unsafe(no_mangle)]
@@ -919,11 +961,44 @@ unsafe extern "C" {
     fn lilyjs_give_cached(js: *mut Lfjs, code: *const c_char, length: usize, module: c_int) -> c_int;
 }
 
+/// Optional host build step. Prepare the bridge's own bootstrap without
+/// installing a DOM, executing scripts, or accepting any caller-supplied bytes.
+/// LFJS_OK on success, -1 if unsupported, or the engine's compilation error.
+///
+/// # Safety
+/// The caller owns a live compiler world for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_cache_dom(js: *mut Lfjs) -> c_int {
+    #[cfg(feature = "v8")]
+    {
+        // The runtime evaluates this as a classic script with the same name.
+        unsafe { v8world::cache_script(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, c"lily-dom.js".as_ptr(), 0) }
+    }
+    #[cfg(lfjs_quickjs)]
+    {
+        let flags = dom_compile_flags();
+        let Some((path, tag)) = code_cache::dom_key(flags) else { return LFJS_EXCEPTION };
+        let Some(id) = code_cache::source_id(&path, &DOM_SOURCE.as_bytes()[..DOM_SOURCE.len() - 1]) else { return LFJS_EXCEPTION };
+        let bytes = match unsafe { compile_dom(js, flags) } {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        if code_cache::store(&path, &tag, false, &id, &bytes) { LFJS_OK } else { LFJS_EXCEPTION }
+    }
+    #[cfg(not(any(lfjs_quickjs, feature = "v8")))]
+    {
+        let _ = js;
+        -1
+    }
+}
+
 /// A host's ahead-of-time build of its site's script (C#'s `LilyScriptBytecode.CompileSite`): the bridge compiles `code`
 /// (the source as the host read it from the site) itself, and keeps its bytecode in the host's own sealed code cache
-/// (code_cache.rs: LilyFrame's protected folder, the file bound to that very source, this QuickJS and this build).
+/// (code_cache.rs: LilyFrame's protected folder, the file bound to that very source, engine and build).
 /// Nothing the content gave is read: there is no bytecode to give here. `LFJS_OK`; `LFJS_EXCEPTION` (the source does
-/// not compile, its error in lfjs_error; or no cache); -1 where the engine has no such cache (V8).
+/// not compile, its error in lfjs_error; or no cache); -1 where the engine has no such cache.
+/// V8 prepares external scripts eligible for its automatic cache and reads them on ordinary evaluation.
+/// `module` is 0 for a classic script, 1 for a module element, 2 for an imported module.
 ///
 /// # Safety
 /// `js` is a live world; `code` has `length` bytes; `filename` is null or NUL-terminated.
@@ -931,9 +1006,13 @@ unsafe extern "C" {
 pub unsafe extern "C" fn lfjs_cache_script(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int {
     #[cfg(lfjs_quickjs)]
     {
-        unsafe { lilyjs_cache_script(js, code, length, filename, module) }
+        unsafe { lilyjs_cache_script(js, code, length, filename, c_int::from(module != 0)) }
     }
-    #[cfg(not(lfjs_quickjs))]
+    #[cfg(feature = "v8")]
+    {
+        unsafe { v8world::cache_script(js, code, length, filename, module) }
+    }
+    #[cfg(not(any(lfjs_quickjs, feature = "v8")))]
     {
         let _ = (js, code, length, filename, module);
         -1

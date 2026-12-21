@@ -58,6 +58,42 @@ fn same_with_and_without(body: &str) {
 }
 
 #[test]
+fn positioned_rows_keep_each_offset_and_explicit_inheritance() {
+    let rows = (0..24).map(|i| format!("<div style='position:absolute;top:{}px'><span>word</span><em style='top:inherit'>x</em></div>", i * 19 - 8)).collect::<String>();
+    let input = text(&rows);
+    let before = matched_hits();
+    let with = compiled(&input, true);
+    assert!(matched_hits() >= before + 23);
+    assert_same(&with, &compiled(&input, false), "row offsets");
+    same_with_and_without("<div style='top:2em'>a</div><div style='top:30%'>b</div><div style='top:1px;inset:0'>c</div>");
+}
+
+#[test]
+fn literal_boxes_reuse_declarations_but_inherit_each_parents_metrics() {
+    // Every parent has a distinct size, so there is no exact parent hit.
+    // The span inherits both metrics, including the kind of its line height.
+    let rows = (10..34).map(|size| {
+        let height = if size % 2 == 0 { format!("{}px", size + 8) } else { "1.5".to_string() };
+        format!("<div style='font-size:{size}px;line-height:{height}'><span style='display:inline;font-size:inherit;color:#123;padding:0 2px'>x</span></div>")
+    }).collect::<String>();
+    let input = text(&rows);
+    let before = matched_hits();
+    let with = compiled(&input, true);
+    assert!(matched_hits() - before >= 23, "literal spans should reuse the first match");
+    assert_same(&with, &compiled(&input, false), "different inherited text sizes and line heights");
+
+    // A superficially identical property list can depend on either metric,
+    // override one of them, or depend on a different inherited colour.
+    for declarations in ["padding:1em", "width:3ch", "height:2lh", "font-size:12px", "line-height:125%", "padding:var(--pad, 1em)", "color:inherit"] {
+        let rows = [("12", "red"), ("20", "red"), ("24", "blue"), ("16", "red")].map(|(size, color)| {
+            format!("<div style='font-size:{size}px;color:{color}'><span style='{declarations}'>x</span></div>")
+        }).join("");
+        let input = text(&rows);
+        assert_same(&compiled(&input, true), &compiled(&input, false), declarations);
+    }
+}
+
+#[test]
 fn elements_matched_alike_under_parents_of_other_values_compute_their_own() {
     // An inherited colour, a custom property, a non-inherited value asked with `inherit`.
     same_with_and_without("<div style='color: red'><span class=s>a</span></div><div style='color: blue'><span class=s>a</span></div>");

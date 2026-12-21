@@ -110,7 +110,8 @@ function build(options = {}, done) {
   if (!hasCompiler()) return done ? done(null, null) : null;
   privateFolder(plan.dir);
   // (Built under a name of its own and renamed: two processes building at once each finish with a whole file.)
-  const partial = `${plan.out}.${process.pid}.partial`;
+  // A synchronous window handle can also be requested during a background build for screen.
+  const partial = `${plan.out}.${process.pid}.${done ? 'async' : 'sync'}.partial`;
   const args = compileArguments({ ...plan, out: partial });
   const finish = () => {
     fs.renameSync(partial, plan.out);
@@ -152,7 +153,7 @@ function packaged() {
 
 let native; // undefined: not looked for yet; null: none
 let problem = null;
-let building = false;
+let building = null; // callbacks waiting for a background build
 
 function loadFile(file) {
   try {
@@ -187,7 +188,11 @@ function load() {
 /** As load(), but a build that is not there yet is made in the background: `then(addon)` once there is one. */
 function loadSoon(then) {
   if (native !== undefined || process.platform !== 'darwin' || setting() === '0') {
-    if (native) then(native);
+    if (native) then?.(native);
+    return;
+  }
+  if (building) {
+    if (then) building.add(then);
     return;
   }
   const own = setting();
@@ -200,24 +205,34 @@ function loadSoon(then) {
     }
   } catch {}
   if (ready) {
-    if (loadFile(ready)) then(native);
+    if (loadFile(ready)) then?.(native);
     return;
   }
-  if (building) return;
-  building = true;
-  build({}, (error, file) => {
-    building = false;
-    if (native !== undefined) {
-      if (native) then(native);
-      return;
-    }
-    if (error || !file) {
+  // An app addon can ask for the run loop while screen's build is in flight.
+  const callbacks = (building = new Set(then ? [then] : []));
+  const finish = (error, file) => {
+    building = null;
+    if (native === undefined && (error || !file)) {
       problem = error ? error.message : 'no compiler: install Xcode or its command line tools (xcode-select --install)';
       native = null;
-      return;
     }
-    if (loadFile(file)) then(native);
+    if (native === undefined) loadFile(file);
+    if (native) for (const callback of callbacks) callback(native);
+  };
+  setImmediate(() => {
+    if (native !== undefined) return finish();
+    try {
+      build({}, finish);
+    } catch (error) {
+      finish(error);
+    }
   });
+}
+
+/** Use a packaged or cached addon immediately. On a first source run prepare it for next time, without starting Cocoa. */
+function displays() {
+  loadSoon();
+  return native?.displays?.() || null;
 }
 
 // ---- The run loop ----
@@ -274,7 +289,7 @@ function watchAddons({ target = process, platform = process.platform } = {}) {
     const result = original.apply(this, arguments);
     const file = String(filename);
     if (!pump.timer && file.endsWith('.node') && path.basename(file) !== NAME) {
-      setImmediate(() => loadSoon(() => startRunLoop()));
+      setImmediate(() => loadSoon(startRunLoop));
     }
     return result;
   };
@@ -355,6 +370,11 @@ module.exports = {
   build,
   load,
   loadSoon,
+  displays,
+  // An app may ask for these in a utility process or before its first
+  // addon. Never load, build or start Cocoa just to answer either query.
+  systemVersion: () => native?.systemVersion?.(),
+  systemDark: () => native?.systemDark?.(),
   startRunLoop,
   running,
   watchAddons,

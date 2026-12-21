@@ -385,6 +385,71 @@ fn item_delta(store: &[u8], outer: usize, inner: usize, coords: &[f64]) -> Optio
     Some(total)
 }
 
+/// GPOS with its pairs' kerning at `coords`: each first advance moved by its VariationIndex (GDEF's store), which is
+/// then gone. None when nothing varies in it, or it is malformed.
+fn kerning_at(gpos: &[u8], gdef: &[u8], coords: &[f64]) -> Option<Vec<u8>> {
+    if u16_at(gdef, 0)? != 1 || u16_at(gdef, 2)? < 3 {
+        return None;
+    }
+    let store = gdef.get(u32_at(gdef, 14)? as usize..).filter(|s| s.len() < gdef.len())?;
+    let mut out = gpos.to_vec();
+    let mut changed = false;
+    // (No more records than the table has bytes: a malformed one's sets lie over each other.)
+    let mut left = gpos.len();
+    // The record's first value at `at`, its format `format`, its device tables' offsets from `parent`.
+    let mut moved = |at: usize, format: u16, parent: usize| -> Option<()> {
+        left = left.checked_sub(1)?;
+        let field = |bit: u16| at + 2 * (format & (bit - 1)).count_ones() as usize;
+        let (advance, device) = (field(0x4), field(0x40));
+        let offset = u16_at(&out, device)? as usize;
+        if offset == 0 {
+            return Some(());
+        }
+        let table = parent + offset;
+        if u16_at(gpos, table + 4)? == 0x8000 {
+            let delta = item_delta(store, u16_at(gpos, table)? as usize, u16_at(gpos, table + 2)? as usize, coords)?;
+            let value = (i16_at(&out, advance)? as f64 + delta).round().clamp(-32768.0, 32767.0) as i16;
+            out[advance..advance + 2].copy_from_slice(&value.to_be_bytes());
+            out[device..device + 2].fill(0);
+            changed = true;
+        }
+        Some(())
+    };
+    let list = u16_at(gpos, 8)? as usize;
+    for lookup in 0..u16_at(gpos, list)? as usize {
+        let lookup = list + u16_at(gpos, list + 2 + 2 * lookup)? as usize;
+        for i in 0..u16_at(gpos, lookup + 4)? as usize {
+            let mut kind = u16_at(gpos, lookup)?;
+            let mut at = lookup + u16_at(gpos, lookup + 6 + 2 * i)? as usize;
+            if kind == 9 {
+                kind = u16_at(gpos, at + 2)?;
+                at += u32_at(gpos, at + 4)? as usize;
+            }
+            if kind != 2 {
+                continue;
+            }
+            let (format, format2) = (u16_at(gpos, at + 4)?, u16_at(gpos, at + 6)?);
+            if format & 0x44 != 0x44 {
+                continue;
+            }
+            let size = 2 * ((format & 0xFF).count_ones() + (format2 & 0xFF).count_ones()) as usize;
+            if u16_at(gpos, at)? == 1 {
+                for set in 0..u16_at(gpos, at + 8)? as usize {
+                    let set = at + u16_at(gpos, at + 10 + 2 * set)? as usize;
+                    for pair in 0..u16_at(gpos, set)? as usize {
+                        moved(set + 4 + pair * (2 + size), format, set)?;
+                    }
+                }
+            } else {
+                for pair in 0..u16_at(gpos, at + 12)? as usize * u16_at(gpos, at + 14)? as usize {
+                    moved(at + 16 + pair * size, format, at)?;
+                }
+            }
+        }
+    }
+    changed.then_some(out)
+}
+
 /// HVAR's advance delta for a glyph at `coords` (it rules over gvar's phantom points when the font has it).
 fn hvar_advance(hvar: &[u8], glyph: usize, coords: &[f64]) -> Option<f64> {
     let store = hvar.get(u32_at(hvar, 4)? as usize..)?;
@@ -449,6 +514,286 @@ fn read_simple(g: &[u8], contours: usize) -> Option<(Vec<usize>, Vec<bool>, Vec<
     Some((ends, flags.iter().map(|f| f & 1 != 0).collect(), xs.into_iter().zip(ys).collect()))
 }
 
+/// Each composite glyph's box, and its side bearing with it, from its components' as they are now (`loca` of 32-bit
+/// offsets, four bytes of `hmtx` a glyph). It kept its default weight's, which the rasterizer cuts a glyph to: at 900
+/// the i of vuejs.org's title (a dotless i and its dot, in Inter) lost both its sides, as would every accented letter.
+fn composite_boxes(glyf: &mut [u8], loca: &[u8], hmtx: &mut [u8]) {
+    let glyphs = (loca.len() / 4).saturating_sub(1);
+    let boxes: Vec<Option<[f64; 4]>> = (0..glyphs).map(|g| composite_box(glyf, loca, g, 0)).collect();
+    for (g, found) in boxes.iter().enumerate() {
+        let (Some(found), Some(at)) = (found, u32_at(loca, 4 * g).map(|at| at as usize)) else { continue };
+        let sides = [found[0].floor(), found[1].floor(), found[2].ceil(), found[3].ceil()].map(|v| v.clamp(-32768.0, 32767.0) as i16);
+        let (Some(before), Some(bearing)) = (i16_at(glyf, at + 2), i16_at(hmtx, 4 * g + 2)) else { continue };
+        for (k, side) in sides.iter().enumerate() {
+            glyf[at + 2 + 2 * k..at + 4 + 2 * k].copy_from_slice(&side.to_be_bytes());
+        }
+        let bearing = (bearing as i32 + sides[0] as i32 - before as i32).clamp(-32768, 32767) as i16;
+        hmtx[4 * g + 2..4 * g + 4].copy_from_slice(&bearing.to_be_bytes());
+    }
+}
+
+/// The box (left, bottom, right, top) of the composite glyph `glyph`, the union of its components'; None for one that is
+/// no composite, or whose components are placed by their points or nest too deep (its box then stays).
+fn composite_box(glyf: &[u8], loca: &[u8], glyph: usize, depth: usize) -> Option<[f64; 4]> {
+    let (from, to) = (u32_at(loca, 4 * glyph)? as usize, u32_at(loca, 4 * glyph + 4)? as usize);
+    let g = glyf.get(from..to).filter(|g| g.len() >= 10)?;
+    if i16_at(g, 0)? >= 0 || depth > 8 {
+        return None;
+    }
+    let mut all: Option<[f64; 4]> = None;
+    let mut at = 10;
+    loop {
+        // (As `instance_at` writes them: the offsets in words.)
+        let (flags, index) = (u16_at(g, at)?, u16_at(g, at + 2)? as usize);
+        if flags & 0x02 == 0 {
+            return None;
+        }
+        let (dx, dy) = (i16_at(g, at + 4)? as f64, i16_at(g, at + 6)? as f64);
+        at += 8;
+        // x' = xx x + yx y, y' = xy x + yy y.
+        let [xx, xy, yx, yy] = if flags & 0x08 != 0 {
+            let scale = f2dot14_at(g, at)?;
+            at += 2;
+            [scale, 0.0, 0.0, scale]
+        } else if flags & 0x40 != 0 {
+            at += 4;
+            [f2dot14_at(g, at - 4)?, 0.0, 0.0, f2dot14_at(g, at - 2)?]
+        } else if flags & 0x80 != 0 {
+            at += 8;
+            [f2dot14_at(g, at - 8)?, f2dot14_at(g, at - 6)?, f2dot14_at(g, at - 4)?, f2dot14_at(g, at - 2)?]
+        } else {
+            [1.0, 0.0, 0.0, 1.0]
+        };
+        // SCALED_COMPONENT_OFFSET: the offset is the component's own, before its scale.
+        let (dx, dy) = if flags & 0x800 != 0 { (dx * xx.hypot(xy), dy * yy.hypot(yx)) } else { (dx, dy) };
+        let part = (u32_at(loca, 4 * index)? as usize, u32_at(loca, 4 * index + 4)? as usize);
+        // (A component without an outline, a space, has no box.)
+        if part.1 >= part.0 + 10 {
+            let own = match composite_box(glyf, loca, index, depth + 1) {
+                Some(own) => own,
+                None if i16_at(glyf, part.0)? < 0 => return None,
+                None => [i16_at(glyf, part.0 + 2)?, i16_at(glyf, part.0 + 4)?, i16_at(glyf, part.0 + 6)?, i16_at(glyf, part.0 + 8)?].map(f64::from),
+            };
+            for (x, y) in [(own[0], own[1]), (own[0], own[3]), (own[2], own[1]), (own[2], own[3])] {
+                let (x, y) = (xx * x + yx * y + dx, xy * x + yy * y + dy);
+                all = Some(all.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]));
+            }
+        }
+        if flags & 0x20 == 0 {
+            return all;
+        }
+    }
+}
+
+/// How much a synthetic bold thickens, in ems, half of it on each side of an outline: Skia's fake bold, 1/24 of the size
+/// up to 9 px and 1/32 from 36 px (SkScalerContext's kStdFakeBoldInterpValues), taken at 20 px, as a file has one.
+const FAKE_BOLD: f64 = 1.0 / 26.5;
+
+/// A contour's points moved outwards by `by` (its inside is on the right of its way round, as TrueType fills it): along
+/// each corner's bisector, no further than the shorter of its two sides lets it (FreeType's FT_Outline_EmboldenXY).
+fn thicken(contour: &[(f64, f64)], by: f64) -> Vec<(f64, f64)> {
+    let n = contour.len();
+    let side = |from: (f64, f64), to: (f64, f64)| {
+        let (x, y) = (to.0 - from.0, to.1 - from.1);
+        let length = x.hypot(y);
+        (x / length, y / length, length)
+    };
+    (0..n)
+        .map(|i| {
+            let p = contour[i];
+            // (Its neighbours elsewhere: some fonts repeat a point.)
+            let before = (1..n).map(|k| contour[(i + n - k) % n]).find(|&q| q != p);
+            let after = (1..n).map(|k| contour[(i + k) % n]).find(|&q| q != p);
+            let (Some(before), Some(after)) = (before, after) else { return p };
+            let (a, b) = (side(before, p), side(p, after));
+            let along = a.0 * b.0 + a.1 * b.1;
+            if along <= -0.9375 {
+                return p;
+            }
+            let turn = b.1 * a.0 - b.0 * a.1;
+            let shortest = a.2.min(b.2);
+            let scale = if by * turn <= shortest * (1.0 + along) { by / (1.0 + along) } else { shortest / turn };
+            (p.0 - (a.1 + b.1) * scale, p.1 + (a.0 + b.0) * scale)
+        })
+        .collect()
+}
+
+/// How far a synthetic italic leans: Skia's skew, a quarter of the height (14 degrees).
+const FAKE_ITALIC: f64 = 0.25;
+
+/// The font `sfnt` thickened and leaning, as a browser draws the bold and the italic of a family that has neither (CSS
+/// Fonts 4 §2.8, its advances as they are); None for one without TrueType outlines, or that does not read.
+pub fn synthesized(sfnt: &[u8], bold: bool, italic: bool) -> Option<Vec<u8>> {
+    let t = tables(sfnt)?;
+    let (glyf, loca, head, hhea, hmtx, maxp) =
+        (table(&t, b"glyf")?, table(&t, b"loca")?, table(&t, b"head")?, table(&t, b"hhea")?, table(&t, b"hmtx")?, table(&t, b"maxp")?);
+    let by = if bold { f64::from(u16_at(head, 18)?) * FAKE_BOLD / 2.0 } else { 0.0 };
+    let lean = if italic { FAKE_ITALIC } else { 0.0 };
+    let glyphs = u16_at(maxp, 4)? as usize;
+    let long_loca = i16_at(head, 50)? != 0;
+    let loca_at = |i: usize| -> Option<usize> { if long_loca { Some(u32_at(loca, 4 * i)? as usize) } else { Some(u16_at(loca, 2 * i)? as usize * 2) } };
+    let metrics = (u16_at(hhea, 34)? as usize).max(1);
+    let (mut new_glyf, mut new_loca, mut new_hmtx) = (Vec::with_capacity(glyf.len()), Vec::with_capacity(4 * (glyphs + 1)), Vec::with_capacity(4 * glyphs));
+    for gi in 0..glyphs {
+        new_loca.extend_from_slice(&(new_glyf.len() as u32).to_be_bytes());
+        let (from, to) = (loca_at(gi)?, loca_at(gi + 1)?);
+        let g = if to > from { glyf.get(from..to)? } else { &[][..] };
+        let at = new_glyf.len();
+        if g.len() < 10 {
+        } else if let contours @ 0.. = i16_at(g, 0)? {
+            let (ends, on, points) = read_simple(g, contours as usize)?;
+            let outlines = || ends.iter().scan(0, |from, &end| Some(std::mem::replace(from, end + 1)..end + 1));
+            // (Some fonts draw their outlines the other way round: the glyph's own area says so.)
+            let mut area = 0.0;
+            for outline in outlines() {
+                let contour = points.get(outline)?;
+                area += (0..contour.len()).map(|i| (contour[i], contour[(i + 1) % contour.len()])).map(|(p, q)| p.0 * q.1 - q.0 * p.1).sum::<f64>();
+            }
+            let by = if area > 0.0 { -by } else { by };
+            let moved: Vec<(i32, i32)> = outlines()
+                .flat_map(|outline| if bold { thicken(&points[outline], by) } else { points[outline].to_vec() })
+                .map(|p| ((p.0 + lean * p.1).round() as i32, p.1.round() as i32))
+                .collect();
+            write_simple(&mut new_glyf, &ends, &on, &moved);
+        } else {
+            // A composite: its components are drawn so in their own glyphs, and stand where the slant takes them.
+            new_glyf.extend_from_slice(g);
+            let side = |i: usize| i16_at(g, i).map(f64::from);
+            let (low, high) = ((side(2)? - by, side(4)? - by), (side(6)? + by, side(8)? + by));
+            for (i, v) in [low.0 + lean * low.1, low.1, high.0 + lean * high.1, high.1].into_iter().enumerate() {
+                new_glyf[at + 2 + 2 * i..][..2].copy_from_slice(&(v.round() as i16).to_be_bytes());
+            }
+            if italic {
+                let mut parts = Vec::new();
+                let mut rest = 10;
+                loop {
+                    let flags = u16_at(g, rest)?;
+                    let (words, scale) = (flags & 0x01 != 0, if flags & 0x08 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 });
+                    let end = rest + if words { 8 } else { 6 };
+                    // (Offsets, in words so that a slanted one fits; matched points are kept.)
+                    if flags & 0x02 != 0 {
+                        let (x, y) = if words { (i16_at(g, rest + 4)?, i16_at(g, rest + 6)?) } else { (*g.get(rest + 4)? as i8 as i16, *g.get(rest + 5)? as i8 as i16) };
+                        parts.extend_from_slice(&(flags | 0x01).to_be_bytes());
+                        parts.extend_from_slice(g.get(rest + 2..rest + 4)?);
+                        parts.extend_from_slice(&((f64::from(x) + lean * f64::from(y)).round() as i16).to_be_bytes());
+                        parts.extend_from_slice(&y.to_be_bytes());
+                    } else {
+                        parts.extend_from_slice(g.get(rest..end)?);
+                    }
+                    parts.extend_from_slice(g.get(end..end + scale)?);
+                    rest = end + scale;
+                    if flags & 0x20 == 0 {
+                        break;
+                    }
+                }
+                // (Its instructions, if any, follow as they were.)
+                new_glyf.truncate(at + 10);
+                new_glyf.extend_from_slice(&parts);
+                new_glyf.extend_from_slice(g.get(rest..)?);
+            }
+        }
+        // The outline stays where it was from its origin: its side bearing follows its new left edge.
+        let mut bearing = f64::from(if gi < metrics { i16_at(hmtx, 4 * gi + 2) } else { i16_at(hmtx, 4 * metrics + 2 * (gi - metrics)) }.unwrap_or(0));
+        if let (Some(old), Some(new)) = (i16_at(g, 2), i16_at(&new_glyf, at + 2)) {
+            bearing += f64::from(new) - f64::from(old);
+        }
+        new_hmtx.extend_from_slice(&u16_at(hmtx, 4 * gi.min(metrics - 1))?.to_be_bytes());
+        new_hmtx.extend_from_slice(&(bearing as i16).to_be_bytes());
+        while new_glyf.len() % 4 != 0 {
+            new_glyf.push(0);
+        }
+    }
+    new_loca.extend_from_slice(&(new_glyf.len() as u32).to_be_bytes());
+    let mut new_head = head.to_vec();
+    new_head[8..12].copy_from_slice(&[0; 4]);
+    new_head[50..52].copy_from_slice(&1u16.to_be_bytes());
+    let mut new_hhea = hhea.to_vec();
+    new_hhea[34..36].copy_from_slice(&(glyphs as u16).to_be_bytes());
+    use std::borrow::Cow;
+    let made = t.iter().filter_map(|&(tag, data)| {
+        let table = match &tag {
+            b"fvar" | b"gvar" | b"avar" | b"HVAR" | b"MVAR" | b"STAT" | b"cvar" | b"hdmx" | b"LTSH" | b"VDMX" => return None,
+            b"glyf" => Cow::Borrowed(new_glyf.as_slice()),
+            b"loca" => Cow::Borrowed(new_loca.as_slice()),
+            b"hmtx" => Cow::Borrowed(new_hmtx.as_slice()),
+            b"head" => Cow::Borrowed(new_head.as_slice()),
+            b"hhea" => Cow::Borrowed(new_hhea.as_slice()),
+            _ => Cow::Borrowed(data),
+        };
+        Some((tag, table))
+    });
+    write_sfnt(made.collect())
+}
+
+/// The face a browser makes of a site's `face` for a text whose family has no bold or no italic of its own
+/// (`synthesized`), its unicode-range subsets' too, each made once and written to the font cache. None for a face it
+/// makes none of (the platform's, a font without TrueType outlines).
+pub fn synthetic_face(family: &str, face: &str, bold: bool, italic: bool) -> Option<String> {
+    type Made = std::collections::HashMap<(String, bool, bool), Option<String>>;
+    static MADE: std::sync::OnceLock<std::sync::Mutex<Made>> = std::sync::OnceLock::new();
+    let mark = match (bold, italic) {
+        (true, true) => "bold italic",
+        (true, false) => "bold",
+        (false, true) => "italic",
+        (false, false) => return None,
+    };
+    // By its file: another page's face may bear its name.
+    let file_of = |face: &str| -> Option<String> {
+        let file = crate::site::site_face_file(face)?;
+        let mut made = MADE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = made.get(&(file.clone(), bold, italic)) {
+            return known.clone();
+        }
+        let make = || {
+            let sfnt = std::fs::read(&file).ok()?;
+            let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("made-{}", mark.replace(' ', "-")))?;
+            if cached(&path) { Some(path) } else { write_made(path, &synthesized(&sfnt, bold, italic)?) }
+        };
+        let path = make();
+        made.insert((file.clone(), bold, italic), path.clone());
+        path
+    };
+    let register = |face: &str| -> Option<String> {
+        let file = file_of(face)?;
+        let name = format!("{face} +{mark}");
+        if crate::site::site_face_file(&name).as_deref() != Some(file.as_str()) {
+            crate::site::register_site_face(&name, &file);
+            crate::site::register_site_family(&name, family);
+            derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+        }
+        Some(name)
+    };
+    let name = register(face)?;
+    if let Some(segments) = crate::site::face_segments(face) {
+        let made = segments.iter().map(|s| (register(&s.face).unwrap_or_else(|| s.face.clone()), s.ranges.clone())).collect();
+        crate::site::register_face_segments(&name, made);
+    }
+    Some(name)
+}
+
+/// A simple glyph written: its ends, which points are on the curve, its points as words, no instructions.
+fn write_simple(out: &mut Vec<u8>, ends: &[usize], on: &[bool], points: &[(i32, i32)]) {
+    let (mut low, mut high) = (points.first().copied().unwrap_or_default(), points.first().copied().unwrap_or_default());
+    for p in points {
+        (low, high) = ((low.0.min(p.0), low.1.min(p.1)), (high.0.max(p.0), high.1.max(p.1)));
+    }
+    for v in [ends.len() as i32, low.0, low.1, high.0, high.1] {
+        out.extend_from_slice(&(v as i16).to_be_bytes());
+    }
+    for e in ends {
+        out.extend_from_slice(&(*e as u16).to_be_bytes());
+    }
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend(on.iter().map(|&o| o as u8));
+    for axis in [|p: &(i32, i32)| p.0, |p: &(i32, i32)| p.1] {
+        let mut last = 0;
+        for p in points {
+            out.extend_from_slice(&((axis(p) - last) as i16).to_be_bytes());
+            last = axis(p);
+        }
+    }
+}
+
 /// The font `sfnt` with `wght` at `weight`, static; None for a font it cannot instance (not TrueType outlines, no
 /// gvar, a table that does not read).
 pub fn instance(sfnt: &[u8], weight: f64) -> Option<Vec<u8>> {
@@ -493,31 +838,10 @@ pub fn instance_at(sfnt: &[u8], values: &[([u8; 4], f64)]) -> Option<Vec<u8>> {
             let n = original.len();
             let d = glyph_deltas(gvar, gi, &coords, n + 4, Some((&original, &ends)))?;
             let moved: Vec<(i32, i32)> = original.iter().zip(&d).map(|(p, q)| ((p.0 + q.0).round() as i32, (p.1 + q.1).round() as i32)).collect();
-            let (x0, y0, x1, y1) = if moved.is_empty() {
-                (0, 0, 0, 0)
-            } else {
-                (moved.iter().map(|p| p.0).min()?, moved.iter().map(|p| p.1).min()?, moved.iter().map(|p| p.0).max()?, moved.iter().map(|p| p.1).max()?)
-            };
+            let x0 = moved.iter().map(|p| p.0).min().unwrap_or(0);
             new_adv = (adv + d[n + 1].0 - d[n].0).round();
             new_side = x0 as f64 - (pp1 + d[n].0).round();
-            let mut out = Vec::with_capacity(12 + 2 * contours + 5 * n);
-            for v in [contours as i16, x0 as i16, y0 as i16, x1 as i16, y1 as i16] {
-                out.extend_from_slice(&v.to_be_bytes());
-            }
-            for e in &ends {
-                out.extend_from_slice(&(*e as u16).to_be_bytes());
-            }
-            out.extend_from_slice(&0u16.to_be_bytes());
-            out.extend(on.iter().map(|&o| o as u8));
-            let mut last = (0i32, 0i32);
-            let mut ys = Vec::with_capacity(2 * n);
-            for p in &moved {
-                out.extend_from_slice(&((p.0 - last.0) as i16).to_be_bytes());
-                ys.extend_from_slice(&((p.1 - last.1) as i16).to_be_bytes());
-                last = *p;
-            }
-            out.extend_from_slice(&ys);
-            new_glyf.extend_from_slice(&out);
+            write_simple(&mut new_glyf, &ends, &on, &moved);
         } else {
             // A composite: its components' offsets move (one point each), then the phantom points.
             let mut at = 10;
@@ -579,16 +903,19 @@ pub fn instance_at(sfnt: &[u8], values: &[([u8; 4], f64)]) -> Option<Vec<u8>> {
         new_hmtx.extend_from_slice(&(new_side.clamp(-32768.0, 32767.0) as i16).to_be_bytes());
     }
     new_loca.extend_from_slice(&(new_glyf.len() as u32).to_be_bytes());
+    composite_boxes(&mut new_glyf, &new_loca, &mut new_hmtx);
     let mut new_head = head.to_vec();
     new_head[8..12].copy_from_slice(&[0; 4]);
     new_head[50..52].copy_from_slice(&1u16.to_be_bytes());
     let mut new_hhea = hhea.to_vec();
     new_hhea[10..12].copy_from_slice(&widest.to_be_bytes());
     new_hhea[34..36].copy_from_slice(&(glyphs as u16).to_be_bytes());
+    let new_gpos = table(&t, b"GPOS").zip(table(&t, b"GDEF")).and_then(|(gpos, gdef)| kerning_at(gpos, gdef, &coords));
     use std::borrow::Cow;
     let mut out_tables: Vec<([u8; 4], Cow<'_, [u8]>)> = Vec::new();
     for (tag, data) in &t {
         let replaced = match tag {
+            b"GPOS" if new_gpos.is_some() => Cow::Borrowed(new_gpos.as_deref().unwrap_or(data)),
             b"fvar" | b"gvar" | b"avar" | b"HVAR" | b"MVAR" | b"STAT" | b"cvar" | b"hdmx" | b"LTSH" | b"VDMX" => continue,
             b"glyf" => Cow::Borrowed(new_glyf.as_slice()),
             b"loca" => Cow::Borrowed(new_loca.as_slice()),
@@ -697,7 +1024,8 @@ fn instance_path(hash: u64, suffix: &str) -> Option<String> {
         return None;
     }
     let folder = crate::woff::cache_folder()?;
-    let name = format!("{hash:016x}-{suffix}.ttf");
+    // (The 3: one more each time instances are made differently, for those already written to be made again.)
+    let name = format!("{hash:016x}-3-{suffix}.ttf");
     let path = if cfg!(windows) { crate::site::combine(&folder, &name) } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
     Some(path)
 }
@@ -707,10 +1035,81 @@ fn cached(path: &str) -> bool {
 }
 
 fn write_instance(sfnt: &[u8], path: String, values: &[([u8; 4], f64)]) -> Option<String> {
-    let made = instance_at(sfnt, values)?;
+    write_made(path, &instance_at(sfnt, values)?)
+}
+
+/// The font of `file` with the measures an @font-face rule gives it (`FaceMetrics`), written once in the font cache: the
+/// units of its em make it larger or smaller, its lines' measures are in its tables. None when there is nothing to change,
+/// or it is not a font of one face.
+pub fn with_metrics(file: &str, metrics: crate::cascade::FaceMetrics) -> Option<String> {
+    if metrics == crate::cascade::FaceMetrics::NORMAL {
+        return None;
+    }
+    let sfnt = std::fs::read(file).ok()?;
+    let part = |p: Option<f64>| p.map_or("n".to_string(), |p| format!("{:.0}", p * 1e4));
+    let suffix = format!("fit-{:.0}-{}-{}-{}", metrics.size * 1e4, part(metrics.ascent), part(metrics.descent), part(metrics.gap));
+    let path = instance_path(crate::woff::fnv1a(&sfnt), &suffix)?;
+    if cached(&path) { Some(path) } else { write_made(path, &fitted(&sfnt, metrics)?) }
+}
+
+/// `with_metrics`' font. An override is a part of the font size, which `size-adjust` scales too (Blink,
+/// `SimpleFontData::PlatformInit`: the size is adjusted first): in the file's units, which are then another part of the em.
+fn fitted(sfnt: &[u8], metrics: crate::cascade::FaceMetrics) -> Option<Vec<u8>> {
+    let all = tables(sfnt)?;
+    let mut head = table(&all, b"head")?.to_vec();
+    let mut hhea = table(&all, b"hhea")?.to_vec();
+    let mut os2 = table(&all, b"OS/2").map(<[u8]>::to_vec);
+    let units = f64::from(u16_at(&head, 18)?);
+    let scaled = (units / metrics.size).round();
+    if !(16.0..=16384.0).contains(&scaled) {
+        return None;
+    }
+    head.get_mut(18..20)?.copy_from_slice(&(scaled as u16).to_be_bytes());
+    if metrics.ascent.is_some() || metrics.descent.is_some() || metrics.gap.is_some() {
+        let word = |t: &[u8], at: usize| u16_at(t, at).map(|v| f64::from(v as i16));
+        // (The lines the font has by itself, where one is not said: the table's whose use the font asks for.)
+        let typo = os2.as_deref().filter(|t| t.len() >= 78 && u16_at(t, 62).is_some_and(|f| f & 0x80 != 0));
+        let own = match typo {
+            Some(t) => [word(t, 68)?, word(t, 70)?, word(t, 72)?],
+            None => [word(&hhea, 4)?, word(&hhea, 6)?, word(&hhea, 8)?],
+        };
+        let lines = [
+            metrics.ascent.map_or(own[0], |a| a * units),
+            metrics.descent.map_or(own[1], |d| -d * units),
+            metrics.gap.map_or(own[2], |g| g * units),
+        ]
+        .map(|v| v.round().clamp(-32768.0, 32767.0) as i16);
+        for (at, value) in [4, 6, 8].into_iter().zip(lines) {
+            hhea.get_mut(at..at + 2)?.copy_from_slice(&value.to_be_bytes());
+        }
+        if let Some(os2) = os2.as_mut().filter(|t| t.len() >= 78) {
+            for (at, value) in [68, 70, 72].into_iter().zip(lines) {
+                os2[at..at + 2].copy_from_slice(&value.to_be_bytes());
+            }
+            os2[74..76].copy_from_slice(&(lines[0].max(0) as u16).to_be_bytes());
+            os2[76..78].copy_from_slice(&(lines[1].unsigned_abs()).to_be_bytes());
+        }
+    }
+    let made = all.iter().filter(|(tag, _)| !matches!(tag, b"hdmx" | b"VDMX" | b"LTSH")).map(|(tag, data)| {
+        let data = match tag {
+            b"head" => std::borrow::Cow::Borrowed(&head[..]),
+            b"hhea" => std::borrow::Cow::Borrowed(&hhea[..]),
+            b"OS/2" => std::borrow::Cow::Borrowed(os2.as_deref().unwrap_or(data)),
+            _ => std::borrow::Cow::Borrowed(*data),
+        };
+        (*tag, data)
+    });
+    let mut out = write_sfnt(made.collect())?;
+    // (A font of CFF outlines keeps its kind.)
+    out[..4].copy_from_slice(sfnt.get(..4)?);
+    Some(out)
+}
+
+/// A made font's bytes written at `path` in the font cache, whole or not at all.
+fn write_made(path: String, made: &[u8]) -> Option<String> {
     std::fs::create_dir_all(std::path::Path::new(&path).parent()?).ok()?;
     let temporary = format!("{path}.{}.tmp", std::process::id());
-    std::fs::write(&temporary, &made).ok()?;
+    std::fs::write(&temporary, made).ok()?;
     if std::fs::rename(&temporary, &path).is_err() {
         let _ = std::fs::remove_file(&temporary);
         if !std::fs::metadata(&path).is_ok_and(|m| m.len() == made.len() as u64) {
@@ -863,7 +1262,16 @@ pub fn tracking(face: &str, size: f64) -> f64 {
         }
     };
     let Some(info) = info else { return 0.0 };
-    let track = &info.tracking;
+    tracked(&info.tracking, size)
+}
+
+/// `tracking` of a face that stands in for another font (`fallback::stand_in_track`): that font's; 0 for any other face.
+pub fn stand_in_tracking(face: &str, size: f64) -> f64 {
+    crate::fallback::stand_in_track(face).map_or(0.0, |track| tracked(track, size))
+}
+
+/// What a track (ems at each size, by size) adds to an advance at `size` px.
+fn tracked(track: &[(f64, f64)], size: f64) -> f64 {
     let after = track.partition_point(|t| t.0 < size);
     let ems = match (after.checked_sub(1).map(|i| track[i]), track.get(after)) {
         (Some(a), Some(&b)) => a.1 + (b.1 - a.1) * (size - a.0) / (b.0 - a.0),
@@ -892,6 +1300,7 @@ const OPTICAL_CACHE: usize = 512;
 /// bear the same names).
 pub fn forget_faces() {
     plain_faces().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    featured_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
     optical_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
     derived().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
@@ -928,6 +1337,333 @@ pub fn variation_settings(value: &str) -> Vec<([u8; 4], f64)> {
         out.push((tag, v));
     }
     out
+}
+
+/// `font-variant-alternates` as the features it asks for, written as `font-feature-settings` is (CSS Fonts 4 §6.8): the
+/// names it calls are the family's own (`values`, by kind and name).
+pub fn alternate_settings(value: &str, values: impl Fn(&str, &str) -> Option<Vec<u16>>) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = value.trim();
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| c == '(' || c.is_whitespace()).unwrap_or(rest.len());
+        let kind = rest[..end].to_ascii_lowercase();
+        if kind == "historical-forms" {
+            out.push("\"hist\" 1".into());
+        }
+        let mut after = end;
+        if rest[end..].starts_with('(') {
+            let close = rest[end..].find(')').map_or(rest.len(), |c| end + c);
+            for name in rest[end + 1..close].split(',') {
+                let Some(v) = values(&kind, &name.trim().to_ascii_lowercase()) else { continue };
+                match kind.as_str() {
+                    "styleset" => out.extend(v.iter().filter(|n| (1..=20).contains(*n)).map(|n| format!("\"ss{n:02}\" 1"))),
+                    "character-variant" if (1..=99).contains(&v[0]) => out.push(format!("\"cv{:02}\" {}", v[0], v.get(1).copied().unwrap_or(1))),
+                    "stylistic" => out.push(format!("\"salt\" {}", v[0])),
+                    "swash" => out.push(format!("\"swsh\" {0}, \"cswh\" {0}", v[0])),
+                    "ornaments" => out.push(format!("\"ornm\" {}", v[0])),
+                    "annotation" => out.push(format!("\"nalt\" {}", v[0])),
+                    _ => {}
+                }
+            }
+            after = (close + 1).min(rest.len());
+        }
+        rest = rest[after..].trim_start();
+    }
+    out.join(", ")
+}
+
+/// The OpenType features a text asks for: `font-variant-numeric`'s words, then `font-feature-settings`' tags, which win
+/// (CSS Fonts 4 §7.2). By tag, each with its value, 0 for off; empty for a value that does not read.
+pub fn font_features(numeric: &str, settings: &str) -> std::collections::BTreeMap<[u8; 4], u16> {
+    let mut out = std::collections::BTreeMap::new();
+    for word in numeric.split_ascii_whitespace() {
+        let tag = match word.to_ascii_lowercase().as_str() {
+            "lining-nums" => b"lnum",
+            "oldstyle-nums" => b"onum",
+            "proportional-nums" => b"pnum",
+            "tabular-nums" => b"tnum",
+            "slashed-zero" => b"zero",
+            _ => continue,
+        };
+        out.insert(*tag, 1);
+    }
+    for part in settings.split(',') {
+        let part = part.trim();
+        let Some(quote) = part.chars().next().filter(|q| matches!(q, '"' | '\'')) else { continue };
+        let Some(end) = part[1..].find(quote).map(|e| e + 1) else { continue };
+        let Ok(tag): Result<[u8; 4], _> = part[1..end].as_bytes().try_into() else { continue };
+        let value = match part[end + 1..].trim().to_ascii_lowercase().as_str() {
+            "" | "on" => 1,
+            "off" => 0,
+            v => match v.parse::<u16>() {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
+        };
+        out.insert(tag, value);
+    }
+    out
+}
+
+/// The glyphs a font's GSUB puts for others one for one under `features` (single and alternate substitutions, in its
+/// default script's lookups, in their order): what a change of the letters' own shapes is made of (`cv11`, `ss01`,
+/// `tnum`, `zero`). Ligatures and substitutions that depend on what is beside are not.
+fn substitutions(gsub: &[u8], features: &std::collections::BTreeMap<[u8; 4], u16>) -> Option<Vec<(u16, Vec<usize>)>> {
+    let scripts = u16_at(gsub, 4)? as usize;
+    let list = u16_at(gsub, 6)? as usize;
+    // Latin's default language, else the default script's, else the first's.
+    let mut chosen = None;
+    for i in 0..u16_at(gsub, scripts)? as usize {
+        let at = scripts + 2 + 6 * i;
+        let tag = gsub.get(at..at + 4)?;
+        let rank = match tag {
+            b"latn" => 2,
+            b"DFLT" => 1,
+            _ => 0,
+        };
+        let offset = scripts + u16_at(gsub, at + 4)? as usize;
+        if chosen.is_none_or(|(best, _)| rank > best) {
+            chosen = Some((rank, offset));
+        }
+    }
+    let script = chosen?.1;
+    let language = script + u16_at(gsub, script).filter(|&o| o != 0)? as usize;
+    let mut wanted: std::collections::BTreeMap<usize, u16> = std::collections::BTreeMap::new();
+    for i in 0..u16_at(gsub, language + 4)? as usize {
+        let index = u16_at(gsub, language + 6 + 2 * i)? as usize;
+        let record = list + 2 + 6 * index;
+        let tag: [u8; 4] = gsub.get(record..record + 4)?.try_into().ok()?;
+        let Some(&value) = features.get(&tag).filter(|&&v| v > 0) else { continue };
+        let feature = list + u16_at(gsub, record + 4)? as usize;
+        for k in 0..u16_at(gsub, feature + 2)? as usize {
+            wanted.insert(u16_at(gsub, feature + 4 + 2 * k)? as usize, value);
+        }
+    }
+    let lookups = u16_at(gsub, 8)? as usize;
+    let mut out = Vec::new();
+    for (index, value) in wanted {
+        let lookup = lookups + u16_at(gsub, lookups + 2 + 2 * index)? as usize;
+        let mut kind = u16_at(gsub, lookup)?;
+        let mut subtables = Vec::new();
+        for i in 0..u16_at(gsub, lookup + 4)? as usize {
+            let mut at = lookup + u16_at(gsub, lookup + 6 + 2 * i)? as usize;
+            if u16_at(gsub, lookup)? == 7 {
+                kind = u16_at(gsub, at + 2)?;
+                at += u32_at(gsub, at + 4)? as usize;
+            }
+            subtables.push(at);
+        }
+        if matches!(kind, 1 | 3) {
+            // (The kind and the alternate wanted: 0 for a single substitution.)
+            out.push((if kind == 1 { 0 } else { value }, subtables));
+        }
+    }
+    Some(out)
+}
+
+/// A glyph's place in a coverage table.
+fn covered(b: &[u8], at: usize, glyph: u16) -> Option<usize> {
+    let count = u16_at(b, at + 2)? as usize;
+    if u16_at(b, at)? == 1 {
+        let glyphs = b.get(at + 4..at + 4 + 2 * count)?;
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let middle = (low + high) / 2;
+            match u16_at(glyphs, 2 * middle)?.cmp(&glyph) {
+                std::cmp::Ordering::Equal => return Some(middle),
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+            }
+        }
+        return None;
+    }
+    for i in 0..count {
+        let r = at + 4 + 6 * i;
+        let (first, last) = (u16_at(b, r)?, u16_at(b, r + 2)?);
+        if (first..=last).contains(&glyph) {
+            return Some(u16_at(b, r + 4)? as usize + (glyph - first) as usize);
+        }
+    }
+    None
+}
+
+fn substituted(gsub: &[u8], lookups: &[(u16, Vec<usize>)], glyph: u16) -> u16 {
+    let mut now = glyph;
+    for (alternate, subtables) in lookups {
+        for &at in subtables {
+            let next = (|| {
+                let place = covered(gsub, at + u16_at(gsub, at + 2)? as usize, now)?;
+                if *alternate > 0 {
+                    let set = at + u16_at(gsub, at + 6 + 2 * place)? as usize;
+                    return (*alternate <= u16_at(gsub, set)?).then(|| u16_at(gsub, set + 2 * *alternate as usize)).flatten();
+                }
+                if u16_at(gsub, at)? == 1 { Some(now.wrapping_add(u16_at(gsub, at + 4)?)) } else { u16_at(gsub, at + 6 + 2 * place) }
+            })();
+            if let Some(next) = next {
+                now = next;
+                break;
+            }
+        }
+    }
+    now
+}
+
+/// Every character a font's Unicode cmap has (its format 12 or 4 table) with its glyph, in order.
+fn characters(cmap: &[u8]) -> Option<Vec<(u32, u16)>> {
+    let mut best: Option<(u8, usize)> = None;
+    for i in 0..u16_at(cmap, 2)? as usize {
+        let r = 4 + 8 * i;
+        let at = u32_at(cmap, r + 4)? as usize;
+        let unicode = matches!((u16_at(cmap, r)?, u16_at(cmap, r + 2)?), (0, _) | (3, 1) | (3, 10));
+        let rank = match u16_at(cmap, at) {
+            Some(12) if unicode => 2,
+            Some(4) if unicode => 1,
+            _ => continue,
+        };
+        if best.is_none_or(|b| rank > b.0) {
+            best = Some((rank, at));
+        }
+    }
+    let (rank, at) = best?;
+    let mut out = Vec::new();
+    if rank == 2 {
+        for i in 0..u32_at(cmap, at + 12)? as usize {
+            let g = at + 16 + 12 * i;
+            let (first, last, glyph) = (u32_at(cmap, g)?, u32_at(cmap, g + 4)?, u32_at(cmap, g + 8)?);
+            if last < first || last > 0x10FFFF || out.len() + (last - first) as usize > 0x110000 {
+                return None;
+            }
+            out.extend((first..=last).map(|c| (c, (glyph + (c - first)) as u16)));
+        }
+        return Some(out);
+    }
+    let segments = u16_at(cmap, at + 6)? as usize / 2;
+    for i in 0..segments {
+        let end = u16_at(cmap, at + 14 + 2 * i)?;
+        let start = u16_at(cmap, at + 16 + 2 * segments + 2 * i)?;
+        let delta = u16_at(cmap, at + 16 + 4 * segments + 2 * i)?;
+        let place = at + 16 + 6 * segments + 2 * i;
+        let range = u16_at(cmap, place)? as usize;
+        if start > end {
+            return None;
+        }
+        for c in start..=end {
+            let glyph = if range == 0 {
+                c.wrapping_add(delta)
+            } else {
+                match u16_at(cmap, place + range + 2 * (c - start) as usize) {
+                    Some(0) | None => 0,
+                    Some(g) => g.wrapping_add(delta),
+                }
+            };
+            if glyph != 0 && c != 0xFFFF {
+                out.push((c as u32, glyph));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// A font whose characters are drawn with the glyphs `features` put for theirs (`substitutions`): its own but for its
+/// cmap. None when they change none of them.
+pub fn featured(sfnt: &[u8], features: &std::collections::BTreeMap<[u8; 4], u16>) -> Option<Vec<u8>> {
+    let all = tables(sfnt)?;
+    let gsub = table(&all, b"GSUB")?;
+    let lookups = substitutions(gsub, features).filter(|l| !l.is_empty())?;
+    let mut characters = characters(table(&all, b"cmap")?)?;
+    let mut changed = false;
+    for (_, glyph) in &mut characters {
+        let drawn = substituted(gsub, &lookups, *glyph);
+        changed |= drawn != *glyph;
+        *glyph = drawn;
+    }
+    if !changed {
+        return None;
+    }
+    // One table of format 12, for Unicode's platform and for Windows'.
+    let mut groups: Vec<(u32, u32, u32)> = Vec::new();
+    for (c, glyph) in characters {
+        match groups.last_mut() {
+            Some(g) if g.1 + 1 == c && g.2 + (c - g.0) == glyph as u32 => g.1 = c,
+            _ => groups.push((c, c, glyph as u32)),
+        }
+    }
+    let mut cmap: Vec<u8> = Vec::new();
+    for word in [0u16, 2, 0, 4, 0, 20, 3, 10, 0, 20, 12, 0] {
+        cmap.extend_from_slice(&word.to_be_bytes());
+    }
+    for long in [16 + 12 * groups.len() as u32, 0, groups.len() as u32] {
+        cmap.extend_from_slice(&long.to_be_bytes());
+    }
+    for (first, last, glyph) in groups {
+        for long in [first, last, glyph] {
+            cmap.extend_from_slice(&long.to_be_bytes());
+        }
+    }
+    let made = all.iter().map(|(tag, data)| (*tag, if tag == b"cmap" { std::borrow::Cow::Owned(cmap.clone()) } else { std::borrow::Cow::Borrowed(*data) }));
+    let mut out = write_sfnt(made.collect())?;
+    // (A font of CFF outlines keeps its kind.)
+    out[..4].copy_from_slice(sfnt.get(..4)?);
+    Some(out)
+}
+
+type FeaturedKey = (String, String);
+fn featured_cache() -> &'static std::sync::Mutex<std::collections::HashMap<FeaturedKey, Option<String>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<FeaturedKey, Option<String>>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The face a text in the site's face `face` is drawn in under `font-variant-numeric` and `font-feature-settings`: a
+/// font of the same outlines whose characters are drawn with the glyphs those features ask for (`featured`), written
+/// once to the font cache, its unicode-range subsets' too. None when they change nothing of it, or it is not a site's.
+pub fn featured_face(face: &str, numeric: &str, settings: &str) -> Option<String> {
+    let features = font_features(numeric, settings);
+    let suffix: Vec<String> = features.iter().filter(|(_, v)| **v > 0).map(|(t, v)| format!("{}{v}", String::from_utf8_lossy(t))).collect();
+    if suffix.is_empty() || !suffix.iter().all(|s| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ')) {
+        return None;
+    }
+    let suffix = suffix.join("-");
+    let key = (face.to_string(), suffix.clone());
+    if let Some(found) = featured_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return found.clone();
+    }
+    // Its name under these features, for the font at `path`.
+    let named = |face: &str, path: &str| -> String {
+        let name = format!("{face} %{suffix}");
+        crate::site::register_site_face(&name, path);
+        if let Some(family) = crate::site::site_family(face) {
+            crate::site::register_site_family(&name, &family);
+        }
+        derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+        name
+    };
+    let register = |face: &str| -> Option<String> {
+        let sfnt = std::fs::read(crate::site::site_face_file(face)?).ok()?;
+        let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("features-{}", suffix.replace(' ', "_")))?;
+        let path = if cached(&path) { path } else { write_made(path, &featured(&sfnt, &features)?)? };
+        Some(named(face, &path))
+    };
+    let made = match crate::site::face_segments(face) {
+        None => register(face),
+        // (Any subset may be the one whose letters change; the others stay themselves.)
+        Some(segments) => {
+            let own = register(face);
+            let changed: Vec<Option<String>> = segments.iter().map(|s| if s.face == face { own.clone() } else { register(&s.face) }).collect();
+            let any = own.is_some() || changed.iter().any(Option::is_some);
+            let name = own.or_else(|| any.then(|| crate::site::site_face_file(face).map(|file| named(face, &file))).flatten());
+            if let Some(name) = &name {
+                let renamed = segments.iter().zip(changed).map(|(s, new)| (new.unwrap_or_else(|| s.face.clone()), s.ranges.clone())).collect();
+                crate::site::register_face_segments(name, renamed);
+            }
+            name
+        }
+    };
+    let mut cache = featured_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= OPTICAL_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, made.clone());
+    made
 }
 
 /// The face a text in the site's face `face` at `size` px is drawn in, as Chromium sets a variable font's axes: `opsz`
@@ -1050,6 +1786,46 @@ mod tests {
         ]).unwrap()
     }
 
+    /// A font of two letters (`a` and `b`, format 4 cmap), whose `cv11` draws `a` with glyph 3 and whose `salt` offers `b`
+    /// glyphs 4 and 5.
+    fn lettered_font() -> Vec<u8> {
+        use std::borrow::Cow::Owned;
+        let be = |words: &[u16]| words.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+        let cmap = be(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 98, 0xFFFF, 0, 97, 0xFFFF, (1u16).wrapping_sub(97), 1, 0, 0]);
+        // The header, the script list (at 10), the feature list (32), the lookup list (58).
+        let mut gsub = be(&[1, 0, 10, 32, 58, 1]);
+        gsub.extend_from_slice(b"DFLT");
+        gsub.extend_from_slice(&be(&[8, 4, 0, 0, 0xFFFF, 2, 0, 1])); // the script at 18, its default language at 22
+        assert_eq!(gsub.len(), 32);
+        gsub.extend_from_slice(&be(&[2])); // the features, at 32
+        gsub.extend_from_slice(b"cv11");
+        gsub.extend_from_slice(&be(&[14]));
+        gsub.extend_from_slice(b"salt");
+        gsub.extend_from_slice(&be(&[20, 0, 1, 0, 0, 1, 1]));
+        assert_eq!(gsub.len(), 58);
+        gsub.extend_from_slice(&be(&[2, 6, 28])); // the lookups, at 58
+        gsub.extend_from_slice(&be(&[1, 0, 1, 8, 2, 8, 1, 3, 1, 1, 1])); // at 64: single, format 2: glyph 1 -> 3
+        assert_eq!(gsub.len(), 58 + 28);
+        gsub.extend_from_slice(&be(&[3, 0, 1, 8, 1, 8, 1, 14, 1, 1, 2, 2, 4, 5])); // at 86: alternates of glyph 2: 4, 5
+        super::write_sfnt(vec![(*b"cmap", Owned(cmap)), (*b"GSUB", Owned(gsub)), (*b"head", Owned(vec![0; 54]))]).unwrap()
+    }
+
+    #[test]
+    fn features_draw_a_letter_with_another_glyph() {
+        let font = lettered_font();
+        let drawn = |settings: &str| {
+            let made = super::featured(&font, &super::font_features("", settings))?;
+            super::characters(super::table(&super::tables(&made)?, b"cmap")?)
+        };
+        assert_eq!(super::characters(super::table(&super::tables(&font).unwrap(), b"cmap").unwrap()), Some(vec![(97, 1), (98, 2)]));
+        assert_eq!(drawn("\"cv11\""), Some(vec![(97, 3), (98, 2)]));
+        assert_eq!(drawn("\"cv11\" off, 'salt' 2"), Some(vec![(97, 1), (98, 5)]));
+        assert_eq!(drawn("\"salt\" 3"), None, "no such alternate");
+        assert_eq!(drawn("\"cv10\", \"cv11\" 0"), None);
+        let asked = super::font_features("tabular-nums slashed-zero", "\"tnum\" 0, 'ss01', bad, \"toolong\"");
+        assert_eq!(asked.into_iter().collect::<Vec<_>>(), vec![(*b"ss01", 1), (*b"tnum", 0), (*b"zero", 1)]);
+    }
+
     #[test]
     fn packed_tuples_keep_advances_and_table_checksums() {
         let font = test_font();
@@ -1069,6 +1845,66 @@ mod tests {
         bad[23] = 8;
         assert!(super::glyph_deltas(&bad, 0, &[0.0], 4, None).is_none());
         assert!(super::instance_path(0, "opsz17-/../1").is_none());
+    }
+
+    #[test]
+    fn kerning_varies_with_its_pairs_index() {
+        let words = |w: &[i32]| w.iter().flat_map(|&v| (v as u16).to_be_bytes()).collect::<Vec<u8>>();
+        // One axis, a region peaking at 1, two rows: -40 and 100.
+        let gdef = words(&[1, 3, 0, 0, 0, 0, 0, 0, 18, 1, 0, 12, 1, 0, 22, 1, 1, 0, 0x4000, 0x4000, 2, 1, 1, 0, -40, 100]);
+        // A lookup of pairs (one set, two glyphs'), and one of classes in an extension: 20 and -10 units.
+        let gpos = words(&[
+            1, 0, 0, 0, 10, 2, 6, 42, 2, 0, 1, 8, 1, 0, 0x44, 0, 2, 14, 14, 1, 9, 20, 8, 0, 0, 0x8000, //
+            9, 0, 1, 8, 1, 2, 0, 8, 2, 0, 0x44, 0, 0, 0, 1, 2, -10, 24, 5, 0, 0, 1, 0x8000,
+        ]);
+        for (at, pair, class) in [(0.0, 20, -10), (0.5, 0, 40), (1.0, -20, 90)] {
+            let made = super::kerning_at(&gpos, &gdef, &[at]).unwrap();
+            assert_eq!((&made[42..46], &made[84..92]), (&words(&[pair, 0])[..], &words(&[class, 0, 5, 0])[..]), "{at}");
+        }
+        assert!(super::kerning_at(&gpos, &gdef[..4], &[1.0]).is_none());
+        for cut in 0..gpos.len() {
+            assert!(super::kerning_at(&gpos[..cut], &gdef, &[1.0]).is_none(), "{cut}");
+        }
+    }
+
+    #[test]
+    fn a_composites_box_is_its_components() {
+        let simple = |sides: [i16; 4]| [&[0u8, 1][..], &sides.map(i16::to_be_bytes).concat()[..], &[0, 0][..]].concat();
+        // Its components (flags, glyph, offset, scale), under the box of another weight.
+        let composite = |parts: &[(u16, u16, [i16; 2], &[u8])]| {
+            let mut g = [&(-1i16).to_be_bytes()[..], &[40i16, 0, 60, 90].map(i16::to_be_bytes).concat()[..]].concat();
+            for (flags, glyph, offset, scale) in parts {
+                g.extend([flags.to_be_bytes(), glyph.to_be_bytes()].concat());
+                g.extend(offset.map(i16::to_be_bytes).concat());
+                g.extend_from_slice(scale);
+            }
+            g
+        };
+        // An i: its stem, its dot; then an accented one made of it, its accent at half its size and mirrored.
+        let glyphs = [
+            simple([10, 0, 70, 100]),
+            simple([-5, 0, 65, 60]),
+            composite(&[(0x23, 0, [0, 0], &[]), (0x03, 1, [10, 120], &[])]),
+            composite(&[(0x23, 2, [0, 0], &[]), (0x43, 1, [100, 200], &[0xE0, 0, 0x20, 0])]),
+            Vec::new(),
+            composite(&[(0x01, 0, [1, 2], &[])]),
+        ];
+        let (mut glyf, mut loca, mut hmtx) = (Vec::new(), vec![0u8; 4], Vec::new());
+        for g in &glyphs {
+            glyf.extend_from_slice(g);
+            loca.extend((glyf.len() as u32).to_be_bytes());
+            hmtx.extend([1, 0, 0, 40]);
+        }
+        super::composite_boxes(&mut glyf, &loca, &mut hmtx);
+        let sides = |g: usize| {
+            let at = super::u32_at(&loca, 4 * g).unwrap() as usize;
+            [2, 4, 6, 8].map(|k| super::i16_at(&glyf, at + k).unwrap())
+        };
+        assert_eq!((sides(0), sides(2), sides(3)), ([10, 0, 70, 100], [5, 0, 75, 180], [5, 0, 103, 230]));
+        // One placed by its points keeps its own.
+        assert_eq!(sides(5), [40, 0, 60, 90]);
+        // Drawn where they were: a bearing follows its box.
+        assert_eq!([0, 2, 3, 5].map(|g| super::i16_at(&hmtx, 4 * g + 2).unwrap()), [40, 5, 5, 40]);
     }
 
     #[test]

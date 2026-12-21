@@ -321,8 +321,8 @@ public sealed class DocumentMeasurementTests
             Create create = Export<Create>(module, "lf_ui_document_create");
             Destroy destroy = Export<Destroy>(module, "lf_ui_document_destroy");
             RawApply apply = Export<RawApply>(module, "lf_ui_document_apply");
-            // (The document ABI the core takes: 50 since lot 49's fields of 09/12; 1 to 49 are refused.)
-            Assert.Equal(UiDocumentStatus.Ok, create(50, 0, out IntPtr document));
+            // (The document ABI the core takes: 51 since min(), max() and clamp(); 1 to 50 are refused.)
+            Assert.Equal(UiDocumentStatus.Ok, create(51, 0, out IntPtr document));
             try
             {
                 UiNodeId[] ids = new UiNodeId[2];

@@ -211,6 +211,8 @@ pub fn path_of(text: &str) -> PathBuf {
     // file:///C:/x -> C:/x ; file://server/share -> \\server\share
     let path = match decoded.strip_prefix('/') {
         Some(p) if p.len() >= 2 && p.as_bytes()[1] == b':' => p.to_string(),
+        // (Off Windows, file:////tmp/x is `file:///` before a Unix path: /tmp/x, as `within_site_granted` has it.)
+        Some(p) if !cfg!(windows) && p.starts_with('/') => p.to_string(),
         Some(p) => format!("/{p}"),
         None => format!("//{decoded}"),
     };
@@ -856,6 +858,9 @@ mod tests {
         assert_eq!(path_of("file:///c%3A/Users/x%20y/a.json"), PathBuf::from("c:/Users/x y/a.json"));
         assert_eq!(path_of("file:///C:/a"), PathBuf::from("C:/a"));
         assert_eq!(path_of("C:\\a\\b"), PathBuf::from("C:\\a\\b"));
+        assert_eq!(path_of("file:///tmp/a"), PathBuf::from("/tmp/a"));
+        // A Unix path after `file:///`; on Windows, a share.
+        assert_eq!(path_of("file:////tmp/a"), PathBuf::from(if cfg!(windows) { "//tmp/a" } else { "/tmp/a" }));
     }
 
     /// `operate_in` keeps the answers about a folder the page may only read: the same answer again, until the page

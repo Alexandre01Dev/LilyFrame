@@ -12,6 +12,21 @@ const { RUNTIME_DEFAULT, splitFlags, nodeArgs, runtimeFlags, utilityExecArgv, ma
 
 const once = (emitter, name) => new Promise((resolve) => emitter.once(name, resolve));
 
+test('compact Node heaps only on a tested runtime, respecting explicit flags', () => {
+  const env = { UNBOUND_ELECTRON_COMPACT_HEAP: '1' };
+  const compact = runtimeFlags(env, '14.6.202.34-node.24');
+  for (const flag of ['--memory-saver-mode', '--flush-baseline-code', '--bytecode-old-age=3', '--no-memory-pool']) {
+    assert.ok(compact.includes(flag));
+  }
+  if (process.versions.v8.startsWith('14.6.')) {
+    const child = spawnSync(process.execPath, [...compact, '-e', 'process.exit(0)'], { encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+  }
+  assert.deepEqual(runtimeFlags(env, '13.1.0'), [RUNTIME_DEFAULT]);
+  assert.deepEqual(runtimeFlags({}, '14.6.0'), [RUNTIME_DEFAULT]);
+  assert.deepEqual(runtimeFlags({ ...env, UNBOUND_ELECTRON_JS_FLAGS: '' }, '14.6.0'), []);
+});
+
 test("a --js-flags value: V8's flags, whatever the spaces between them", () => {
   assert.deepEqual(splitFlags('  --expose-gc\t--max-old-space-size=100 \n'), ['--expose-gc', '--max-old-space-size=100']);
   assert.deepEqual(splitFlags(''), []);

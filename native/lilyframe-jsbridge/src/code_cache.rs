@@ -90,7 +90,14 @@ pub fn path_in(dir: &Path, engine: &str, source: &[u8], module: bool) -> Option<
 
 /// The cache file of a source in `dir`, whatever its size.
 fn file_in(dir: &Path, engine: &str, source: &[u8], module: bool) -> PathBuf {
-    dir.join(format!("{engine}-{:016x}-{}-{}.bin", fnv1a(source), source.len(), if module { 'm' } else { 's' }))
+    file_and_hash_in(dir, engine, source, module).0
+}
+
+/// The same name hash also identifies a candidate for mapped_source. Both the
+/// source mapping and the sealed cache are still verified independently.
+pub(crate) fn file_and_hash_in(dir: &Path, engine: &str, source: &[u8], module: bool) -> (PathBuf, u64) {
+    let hash = fnv1a(source);
+    (dir.join(format!("{engine}-{hash:016x}-{}-{}.bin", source.len(), if module { 'm' } else { 's' })), hash)
 }
 
 /// The cache file of a source, in the cache's folder; None when the cache is off or the source too small.
@@ -532,7 +539,7 @@ pub const MIN_MAPPED: usize = 256 * 1024;
 /// the user's own, the text is smaller than `MIN_MAPPED`, LFJS_MAP_SOURCES=0, or the file could not be written or mapped.
 /// The files count in the folder's quota as the cache's own do (a use marks one used).
 #[cfg(all(unix, feature = "v8"))]
-pub fn mapped_source(engine: &str, text: &[u8]) -> Option<Mapped> {
+pub fn mapped_source(engine: &str, text: &[u8], name_hash: Option<u64>) -> Option<Mapped> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if text.len() < MIN_MAPPED || !*ON.get_or_init(|| std::env::var("LFJS_MAP_SOURCES").map_or(true, |v| v != "0")) {
         return None;
@@ -541,7 +548,7 @@ pub fn mapped_source(engine: &str, text: &[u8]) -> Option<Mapped> {
     if !crate::private_dir::claim(&dir) {
         return None;
     }
-    let name = format!("latin1-{:016x}-{}-t.bin", fnv1a(text), text.len());
+    let name = format!("latin1-{:016x}-{}-t.bin", name_hash.unwrap_or_else(|| fnv1a(text)), text.len());
     let path = dir.join(&name);
     if let Some(m) = Mapped::of(&path, text) {
         mark_used(&path);
@@ -726,6 +733,16 @@ fn quickjs_tag() -> &'static str {
     })
 }
 
+/// QuickJS runs the DOM from an envelope shared with all frames. Keep that
+/// private bootstrap separate from page-script entries, including ones whose
+/// source happens to be identical. Debug builds retain source locations.
+#[cfg(lfjs_quickjs)]
+pub(crate) fn dom_key(strip: u32) -> Option<(PathBuf, String)> {
+    let tag = format!("dom{strip}-{}", quickjs_tag());
+    let source = &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1];
+    Some((path(&tag, source, false)?, tag))
+}
+
 /// A cache file's path for lilyjs.c, UTF-8 and NUL-ended, in `path`: 0 when it does not fit or holds a NUL, else 1
 /// when the file is there, 2 when it is to be written.
 ///
@@ -792,19 +809,17 @@ pub unsafe extern "C" fn lilyjs_cache_check(path: *const std::ffi::c_char, code:
     }
 }
 
-/// Writes a sealed cache file for lilyjs.c.
+/// Writes a sealed cache file for lilyjs.c. Returns 1 on success.
 ///
 /// # Safety
 /// `path` is NUL-terminated UTF-8; `data` has `length` bytes, `code` `code_length`.
 #[cfg(lfjs_quickjs)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lilyjs_cache_store(path: *const std::ffi::c_char, data: *const u8, length: usize, code: *const std::ffi::c_char, code_length: usize, module: std::ffi::c_int) {
+pub unsafe extern "C" fn lilyjs_cache_store(path: *const std::ffi::c_char, data: *const u8, length: usize, code: *const std::ffi::c_char, code_length: usize, module: std::ffi::c_int) -> std::ffi::c_int {
     let path = PathBuf::from(unsafe { std::ffi::CStr::from_ptr(path) }.to_string_lossy().into_owned());
     let payload = unsafe { std::slice::from_raw_parts(data, length) };
     let source = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), code_length) };
-    if let Some(id) = source_id(&path, source) {
-        store(&path, quickjs_tag(), module != 0, &id, payload);
-    }
+    source_id(&path, source).is_some_and(|id| store(&path, quickjs_tag(), module != 0, &id, payload)) as std::ffi::c_int
 }
 
 /// For lilyjs.c, the cache file of a script a host's build gives (`lfjs_cache_script`, `lfjs_give_cached_script`): the

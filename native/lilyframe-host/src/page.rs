@@ -4,6 +4,8 @@
 
 use crate::bundle::{Bundle, Reader};
 use crate::style::{SharedStyle, Style, field};
+use lilyframe_compiler::node::{Always, Apart, Look, Looks, OrNone, SharedLook, shared_name};
+use std::rc::Rc;
 
 /// How a text leaf looks (the C# host's `LilyTextStyle`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -17,6 +19,10 @@ pub struct TextStyle {
     /// A line over each text line (text-decoration: overline), and one through it (line-through), drawn by the host.
     pub overline: bool,
     pub line_through: bool,
+    /// Drawn without the system's font smoothing (-webkit-font-smoothing: antialiased).
+    pub unsmoothed: bool,
+    /// Its letters are never drawn joined in one glyph (font-variant-ligatures: none).
+    pub unligated: bool,
     /// The lines' colour (the decorating box's text-decoration-color, bundle prop DECORATION_RGBA), 0 for the text's own.
     pub decoration_rgba: u32,
     /// Its text-shadow (bundle prop TEXT_SHADOW): text shadow steps, the first on top; None for none.
@@ -29,6 +35,70 @@ pub struct TextStyle {
     pub decoration_thickness: Option<f32>,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
+}
+
+/// A text's look, shared by the nodes that have the same.
+pub type SharedText = SharedLook<TextStyle>;
+
+impl TextStyle {
+    /// Every member at its first value: a box's.
+    pub const PLAIN: TextStyle = TextStyle {
+        font_size: 0.0,
+        rgba: 0,
+        line_height: 0.0,
+        letter_spacing: 0.0,
+        underline: false,
+        overline: false,
+        line_through: false,
+        unsmoothed: false,
+        unligated: false,
+        decoration_rgba: 0,
+        shadow: None,
+        decoration_style: 0,
+        underline_offset: None,
+        decoration_thickness: None,
+        face: String::new(),
+    };
+}
+
+impl OrNone for TextStyle {
+    fn none() -> &'static TextStyle {
+        // SAFETY: every member is empty, a number or a flag.
+        static PLAIN: Always<TextStyle> = unsafe { Always::new(TextStyle::PLAIN) };
+        PLAIN.get()
+    }
+}
+
+thread_local! {
+    static TEXTS: std::cell::RefCell<Looks<TextStyle>> = std::cell::RefCell::default();
+}
+
+impl Look for TextStyle {
+    fn quick_hash(&self) -> u64 {
+        let mut h: u64 = 0;
+        let mut add = |w: u64| h = (h.rotate_left(5) ^ w).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        add(self.font_size.to_bits());
+        add(self.line_height.to_bits());
+        add(self.letter_spacing.to_bits());
+        add(u64::from(self.rgba) << 32 | u64::from(self.decoration_rgba));
+        add(u64::from(self.underline) | u64::from(self.overline) << 1 | u64::from(self.line_through) << 2 | u64::from(self.unsmoothed) << 3 | u64::from(self.unligated) << 4);
+        for chunk in self.face.as_bytes().chunks(8) {
+            let mut w = [0u8; 8];
+            w[..chunk.len()].copy_from_slice(chunk);
+            add(u64::from_le_bytes(w));
+        }
+        h
+    }
+
+    fn with_table<R>(f: impl FnOnce(&mut Looks<Self>) -> R) -> R {
+        TEXTS.with_borrow_mut(f)
+    }
+}
+
+/// Lets go of the looks and names no node of this thread has any more.
+pub fn prune_shared() {
+    TEXTS.with_borrow_mut(Looks::prune);
+    lilyframe_compiler::node::prune_shared();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -245,7 +315,8 @@ pub const APP_REGION_DRAG: u8 = 1;
 /// `Node::app_region`: it does not, inside a drag region.
 pub const APP_REGION_NO_DRAG: u8 = 2;
 
-/// One node of the page.
+/// One node of the page. What few nodes have is apart (`Rare`, read and written through the node as its own members), as
+/// in the compiler's: a page of 21,000 nodes held 14 MB of 672-byte nodes.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Node {
     pub parent: Option<usize>,
@@ -253,9 +324,22 @@ pub struct Node {
     /// Shared with the nodes of the same style.
     pub style: SharedStyle,
     pub text: Option<String>,
-    pub text_style: TextStyle,
-    pub strut: Option<Box<TextStyle>>,
+    pub text_style: SharedText,
+    pub strut: Option<SharedText>,
+    pub cursor: Cursor,
+    pub name: Option<Rc<str>>,
+    pub tag: Option<Rc<str>>,
+    pub selection_rgba: u32,
+    pub selection_text_rgba: u32,
+    /// Its visibility as drawn, then as computed (VISIBILITY; `lilyframe_compiler::node::VISIBLE`, `HIDDEN`,
+    /// `COLLAPSE`), both visible when the record gives none: an element's differ while a transition of its visibility
+    /// runs (the compiler holds what was drawn; the host runs the transition, `Page::animate_visibility`). Its colours are
+    /// those drawn already (faded out when not visible).
+    pub visibility: [u8; 2],
+    pub control: Control,
     pub line_break: bool,
+    /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
+    pub line_height_fixed: bool,
     pub selectable: bool,
     pub fixed: bool,
     /// Its style is of document ABI 45 or later: its compiler marks the stacking contexts the core does not see
@@ -264,6 +348,13 @@ pub struct Node {
     pub click: bool,
     /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): the core's hit test passes through it.
     pub no_pointer: bool,
+    /// What few nodes have; none, as every member at its first value.
+    pub rare: Apart<Rare>,
+}
+
+/// What few nodes have (`Node`'s other members, reached through it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rare {
     /// A form control the page draws (`appearance: none`): its own frame, no arrow (FLAGS bit 32).
     pub page_look: bool,
     pub control_accent: Option<u32>,
@@ -271,9 +362,7 @@ pub struct Node {
     pub mixed: bool,
     /// CSS `app-region`: [`APP_REGION_DRAG`] (FLAGS bit 128), [`APP_REGION_NO_DRAG`] (bit 256) or 0.
     pub app_region: u8,
-    pub cursor: Cursor,
     pub field: Option<Box<FieldSpec>>,
-    pub control: Control,
     pub tab_index: Option<i32>,
     pub outline: Option<Box<Outline>>,
     /// Columns, rows, areas, auto columns, auto rows.
@@ -281,6 +370,8 @@ pub struct Node {
     /// Row start, row end, column start, column end.
     pub grid_placement: Option<Box<[GridLine; 4]>>,
     pub border_sides: Option<Box<BorderSides>>,
+    /// Its border-image (BORDER_IMAGE), drawn in place of its border's colours and styles.
+    pub border_image: Option<Box<lilyframe_compiler::node::BorderImage>>,
     pub corner_radius: f32,
     pub image: Option<Box<Image>>,
     pub background: Option<Box<Image>>,
@@ -295,13 +386,9 @@ pub struct Node {
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
     pub counter: Option<Box<Counter>>,
-    pub name: Option<String>,
-    pub tag: Option<String>,
     pub label: Option<String>,
     pub href: Option<String>,
     pub z_index: Option<i32>,
-    pub selection_rgba: u32,
-    pub selection_text_rgba: u32,
     /// A video or audio element (bundle prop MEDIA).
     pub media: Option<Box<MediaSpec>>,
     /// A replaced element's natural size (bundle format 5): the core measures its leaf by it.
@@ -322,11 +409,6 @@ pub struct Node {
     pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
     /// Its transformation's functions (TRANSFORM_SOURCE), when it draws one: what a transition of it interpolates.
     pub transform_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
-    /// Its visibility as drawn, then as computed (VISIBILITY; `lilyframe_compiler::node::VISIBLE`, `HIDDEN`,
-    /// `COLLAPSE`), both visible when the record gives none: an element's differ while a transition of its visibility
-    /// runs (the compiler holds what was drawn; the host runs the transition, `Page::animate_visibility`). Its colours are
-    /// those drawn already (faded out when not visible).
-    pub visibility: [u8; 2],
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
     /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
     pub group_opacity: Option<f64>,
@@ -336,6 +418,9 @@ pub struct Node {
     pub filter: Option<lilyframe_compiler::filter::NodeFilter>,
     /// Its mask (MASK, CSS mask-image's first layer): its background shows only through the picture's alpha.
     pub mask: Option<Box<Image>>,
+    /// Its mask's layers' origin and clip boxes and how each is put with the ones under it, the top one first
+    /// (MASK_LAYERS); empty: each from and in the border box, added.
+    pub mask_layers: Vec<[u8; 3]>,
     /// Its clip-path shape (CLIP_PATH): drawn, with all it holds, as one picture through the shape's coverage in its
     /// border box; a stacking context (the C# `LilyNode.ClipPath`).
     pub clip_path: Option<Box<lilyframe_compiler::clip_path::ClipPath>>,
@@ -367,14 +452,91 @@ pub struct Node {
     /// Its columns (MULTICOL, document ABI 44): a multi-column container's count, width, fill and rule, or a child's
     /// breaks, sent with `LF_UI_EXTRA_MULTICOL`; None for a box without (or a record out of the core's domain).
     pub multicol: Option<Box<crate::core::Multicol>>,
-    /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
-    pub line_height_fixed: bool,
     /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
     /// is put together (the edit area's fields, in order).
     pub date_input: Option<Box<lilyframe_compiler::dates::DateInput>>,
     /// Its box-shadow (BOX_SHADOW), the first on top, colours resolved: outer ones drawn under its background, inset ones
     /// over it inside its padding box (the C# `LilyNode.Shadows`, `LilyShadowPainter`).
     pub shadows: Option<Box<Vec<lilyframe_compiler::node::Shadow>>>,
+}
+
+impl Rare {
+    /// Every member at its first value: a node with none of them.
+    pub const NONE: Rare = Rare {
+        page_look: false,
+        control_accent: None,
+        control_dark: false,
+        mixed: false,
+        app_region: 0,
+        field: None,
+        tab_index: None,
+        outline: None,
+        grid: None,
+        grid_placement: None,
+        border_sides: None,
+        border_image: None,
+        corner_radius: 0.0,
+        image: None,
+        background: None,
+        radii_percent: None,
+        radii_y_percent: None,
+        hover_rgba: 0,
+        pressed_rgba: 0,
+        counter: None,
+        label: None,
+        href: None,
+        z_index: None,
+        media: None,
+        natural: None,
+        gauge: None,
+        checked: false,
+        disabled: false,
+        multiple: false,
+        list_text_rgba: 0,
+        iframe: None,
+        form: None,
+        motion: None,
+        transform_source: None,
+        group_opacity: None,
+        filter: None,
+        mask: None,
+        mask_layers: Vec::new(),
+        clip_path: None,
+        border_shape: None,
+        anchor: None,
+        backdrop: None,
+        blend: 0,
+        scrollbar: None,
+        text_overflow: false,
+        background_clip: 0,
+        background_boxes: Vec::new(),
+        math: None,
+        multicol: None,
+        date_input: None,
+        shadows: None,
+    };
+}
+
+impl OrNone for Rare {
+    fn none() -> &'static Rare {
+        // SAFETY: every member is empty, a number or a flag.
+        static NONE: Always<Rare> = unsafe { Always::new(Rare::NONE) };
+        NONE.get()
+    }
+}
+
+impl std::ops::Deref for Node {
+    type Target = Rare;
+    fn deref(&self) -> &Rare {
+        self.rare.get()
+    }
+}
+
+impl std::ops::DerefMut for Node {
+    /// (A box made for a node without one: ask whether a member is there before asking for it to write.)
+    fn deref_mut(&mut self) -> &mut Rare {
+        self.rare.get_mut()
+    }
 }
 
 /// A `<video>`'s media (MEDIA: its address, then a byte of flags, then since `lily/host-paint` a second one): what
@@ -396,6 +558,8 @@ pub struct MediaSpec {
     /// controlslist="noplaybackrate": no speed in the menu (and no menu button when that leaves it empty).
     pub no_playback_rate: bool,
     pub no_picture_in_picture: bool,
+    /// An address of the web asked for only once it is to play (`preload="none"`): pressing it starts it.
+    pub on_play: bool,
 }
 
 /// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
@@ -463,7 +627,8 @@ fn easing(r: &mut Reader) -> Option<lilyframe_compiler::motion::Easing> {
 
 fn text_style(r: &mut Reader) -> Option<TextStyle> {
     let (font_size, rgba, line_height, letter_spacing) = (r.f64()?, r.u32()?, r.f64()?, r.f64()?);
-    // Its lines (format 13: 1 under, 2 over, 4 through; an older bundle wrote 1 for the underline alone).
+    // Its lines (format 13: 1 under, 2 over, 4 through; an older bundle wrote 1 for the underline alone), and 8 when it is
+    // drawn without the system's font smoothing, 16 when its letters are never joined.
     let lines = r.u8()?;
     Some(TextStyle {
         font_size,
@@ -473,6 +638,8 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         underline: lines & 1 != 0,
         overline: lines & 2 != 0,
         line_through: lines & 4 != 0,
+        unsmoothed: lines & 8 != 0,
+        unligated: lines & 16 != 0,
         decoration_rgba: 0,
         shadow: None,
         decoration_style: 0,
@@ -504,6 +671,31 @@ fn matrix(r: &mut Reader) -> Option<lilyframe_compiler::filter::ColorMatrix> {
         *v = r.f32()?;
     }
     Some(lilyframe_compiler::filter::ColorMatrix(m))
+}
+
+/// A border-image's record (BORDER_IMAGE).
+fn border_image(r: &mut Reader) -> Option<lilyframe_compiler::node::BorderImage> {
+    use lilyframe_compiler::node::BorderImageLength::{self, Auto, Number, Percent, Px};
+    let picture = image(r)?;
+    let mut sides = || -> Option<[BorderImageLength; 4]> {
+        let mut out = [Auto; 4];
+        for side in &mut out {
+            let unit = r.u8()?;
+            // (A record is not trusted: a length that is no number, or below zero, counts for nothing.)
+            let value = Some(r.f32()?).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0);
+            *side = match unit {
+                1 => Number(value),
+                2 => Px(value),
+                3 => Percent(value),
+                _ => Auto,
+            };
+        }
+        Some(out)
+    };
+    let (slice, width, outset) = (sides()?, sides()?, sides()?);
+    let mut image = lilyframe_compiler::node::Image::new(&picture.address);
+    image.alpha = picture.alpha;
+    Some(lilyframe_compiler::node::BorderImage { image, slice, width, outset, fill: r.u8()? != 0, repeat: [r.u8()?, r.u8()?] })
 }
 
 fn image(r: &mut Reader) -> Option<Image> {
@@ -544,6 +736,8 @@ impl Node {
         for (tag, bytes) in props(record)? {
             node.set_prop(tag, bytes)?;
         }
+        node.text_style.share();
+        node.rare.tidy();
         Some(node)
     }
 
@@ -558,8 +752,8 @@ impl Node {
                 self.contexts_marked = bytes.len() >= crate::style::STYLE_SIZE;
             }
             prop::TEXT => self.text = Some(text()?),
-            prop::TEXT_STYLE => self.text_style = text_style(&mut r)?,
-            prop::STRUT => self.strut = Some(Box::new(text_style(&mut r)?)),
+            prop::TEXT_STYLE => self.text_style = text_style(&mut r)?.into(),
+            prop::STRUT => self.strut = Some(text_style(&mut r)?.into()),
             prop::FLAGS => {
                 let flags = r.u32()?;
                 self.line_break = flags & 1 != 0;
@@ -672,6 +866,7 @@ impl Node {
                 self.grid_placement = Some(Box::new([line()?, line()?, line()?, line()?]));
             }
             prop::BORDER_SIDES => self.border_sides = Some(Box::new(sides(&mut r)?)),
+            prop::BORDER_IMAGE => self.border_image = Some(Box::new(border_image(&mut r)?)),
             prop::CORNER_RADIUS => self.corner_radius = r.f32()?,
             prop::IMAGE => self.image = Some(Box::new(image(&mut r)?)),
             prop::BACKGROUND => self.background = Some(Box::new(image(&mut r)?)),
@@ -687,8 +882,8 @@ impl Node {
                 self.counter =
                     Some(Box::new(Counter { label: (label >= 0).then_some(label as usize), one: r.str()?, many: r.str()? }));
             }
-            prop::NAME => self.name = Some(text()?),
-            prop::TAG => self.tag = Some(text()?),
+            prop::NAME => self.name = Some(shared_name(std::str::from_utf8(bytes).ok()?)),
+            prop::TAG => self.tag = Some(shared_name(std::str::from_utf8(bytes).ok()?)),
             prop::LABEL => self.label = Some(text()?),
             prop::HREF => self.href = Some(text()?),
             prop::Z_INDEX => self.z_index = Some(r.i32()?),
@@ -711,6 +906,7 @@ impl Node {
                     no_fullscreen: more & 4 != 0,
                     no_playback_rate: more & 8 != 0,
                     no_picture_in_picture: more & 16 != 0,
+                    on_play: more & 32 != 0,
                 }));
             }
             prop::NATURAL => self.natural = Some(Box::new((r.f64()?, r.f64()?))),
@@ -912,6 +1108,10 @@ impl Node {
             }
             prop::FILTER_STEPS => self.filter = Some(filter_steps(&mut r)?),
             prop::MASK => self.mask = Some(Box::new(image(&mut r)?)),
+            prop::MASK_LAYERS => {
+                let count = r.u8()? as usize;
+                self.mask_layers = (0..count).map(|_| Some([r.u8()?, r.u8()?, r.u8()?])).collect::<Option<_>>()?;
+            }
             prop::CLIP_PATH => {
                 use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH, SHAPE};
                 let (kind, even_odd, count) = (r.u8()?, r.u8()? == 1, r.u16()? as usize);
@@ -1184,10 +1384,12 @@ impl Node {
             prop::GRID => self.grid = from.grid.clone(),
             prop::GRID_PLACEMENT => self.grid_placement = from.grid_placement.clone(),
             prop::BORDER_SIDES => self.border_sides = from.border_sides.clone(),
+            prop::BORDER_IMAGE => self.border_image = from.border_image.clone(),
             prop::CORNER_RADIUS => self.corner_radius = from.corner_radius,
             prop::IMAGE => self.image = from.image.clone(),
             prop::BACKGROUND => self.background = from.background.clone(),
             prop::MASK => self.mask = from.mask.clone(),
+            prop::MASK_LAYERS => self.mask_layers = from.mask_layers.clone(),
             prop::CLIP_PATH => self.clip_path = from.clip_path.clone(),
             prop::BORDER_SHAPE => self.border_shape = from.border_shape.clone(),
             prop::ANCHOR => self.anchor = from.anchor.clone(),
@@ -1260,10 +1462,12 @@ impl Node {
         check(prop::GRID, self.grid == other.grid);
         check(prop::GRID_PLACEMENT, self.grid_placement == other.grid_placement);
         check(prop::BORDER_SIDES, self.border_sides == other.border_sides);
+        check(prop::BORDER_IMAGE, self.border_image == other.border_image);
         check(prop::CORNER_RADIUS, self.corner_radius == other.corner_radius);
         check(prop::IMAGE, self.image == other.image);
         check(prop::BACKGROUND, self.background == other.background);
         check(prop::MASK, self.mask == other.mask);
+        check(prop::MASK_LAYERS, self.mask_layers == other.mask_layers);
         check(prop::RADII_PERCENT, self.radii_percent == other.radii_percent);
         check(prop::RADII_Y_PERCENT, self.radii_y_percent == other.radii_y_percent);
         check(prop::HOVER, self.hover_rgba == other.hover_rgba);
@@ -1317,6 +1521,19 @@ impl Node {
             || self.border_shape.is_some()
             || self.backdrop.is_some()
             || self.blend != 0
+            || self.masks_all()
+    }
+
+    /// Whether its mask covers more than its own background and picture (which are drawn through it by themselves, an
+    /// icon's): what it holds, its text, its border, its shadows or its control. One picture then, seen through its mask.
+    pub fn masks_all(&self) -> bool {
+        self.mask.is_some()
+            && (!self.children.is_empty()
+                || self.text.is_some()
+                || self.control != Control::None
+                || self.shadows.is_some()
+                || self.border_image.is_some()
+                || (self.style.border().iter().any(|&w| w > 0.0) && (self.border_sides.is_some() || self.style.border_rgba() & 0xFF != 0)))
     }
 
     pub fn is_clickable(&self) -> bool {
@@ -1338,6 +1555,7 @@ impl Node {
     pub fn is_interactive(&self) -> bool {
         self.hover_rgba != 0
             || self.audio_controls()
+            || self.media.as_deref().is_some_and(|m| m.on_play)
             || self.pressed_rgba != 0
             || self.is_clickable()
             || self.field.is_some()
@@ -1347,6 +1565,11 @@ impl Node {
 
     pub fn is_toggle(&self) -> bool {
         matches!(self.control, Control::Checkbox | Control::Radio)
+    }
+
+    /// Whether a corner may have a radius, in pixels or in percentages: a box without any is cut and drawn square.
+    pub fn has_radii(&self) -> bool {
+        self.radii_have_percent() || self.style.radii().iter().any(|&r| r != 0.0) || self.style.radii_y_raw().iter().any(|&r| r != 0.0)
     }
 
     /// Whether a corner's radius has a percentage, across (`radii_percent`) or down (`radii_y_percent`): the host
@@ -1541,7 +1764,9 @@ impl Page {
                     nodes[edit].children.iter().copied().filter(|&c| nodes[c].name.as_deref() == Some("::-webkit-datetime-edit-field")).collect()
                 })
                 .unwrap_or_default();
-            if let Some(date) = nodes[i].date_input.as_deref_mut() {
+            if nodes[i].date_input.is_some()
+                && let Some(date) = nodes[i].date_input.as_deref_mut()
+            {
                 for (field, b) in date.fields.iter_mut().zip(boxes) {
                     field.node = Some(b);
                 }
@@ -1620,6 +1845,13 @@ impl Page {
     pub fn resize(&mut self, width: f64, height: f64) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
         let restyled = live.resize(width, height);
+        self.take_restyled(restyled)
+    }
+
+    /// A page compiled in the process, for a screen of another density: what that restyles.
+    pub fn set_pixel_ratio(&mut self, ratio: f64) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.set_pixel_ratio(ratio);
         self.take_restyled(restyled)
     }
 
@@ -1704,6 +1936,17 @@ impl Page {
 
     pub fn live(&self) -> Option<&crate::live::LiveStates> {
         self.live.as_ref()
+    }
+
+    pub(crate) fn trim_styles(&mut self) {
+        self.styles.prune();
+        if let Some(live) = self.live_mut() {
+            live.trim_styles();
+        }
+        lilyframe_compiler::node::prune_shared();
+        if self.nodes.capacity() > self.nodes.len() + 64 {
+            self.nodes.shrink_to_fit();
+        }
     }
 
     /// The page's nodes after its tree changed (its scripts' changes compiled into it, `LiveStates::restructure`), in
@@ -2017,6 +2260,7 @@ impl Page {
             let filter_layer = current.filter.is_some() != value.filter.is_some()
                 || current.group_opacity.is_some() != value.group_opacity.is_some()
                 || current.clip_path.is_some() != value.clip_path.is_some()
+                || current.masks_all() != value.masks_all()
                 || current.border_shape.is_some() != value.border_shape.is_some()
                 || current.backdrop.is_some() != value.backdrop.is_some()
                 || current.blend != value.blend
@@ -2047,9 +2291,9 @@ impl Page {
                     shadow: current.text_style.shadow.clone(),
                     underline_offset: current.text_style.underline_offset,
                     decoration_thickness: current.text_style.decoration_thickness,
-                    ..value.text_style.clone()
+                    ..(*value.text_style).clone()
                 }
-                    == current.text_style;
+                    == *current.text_style;
             // A new shadow or line colour (a hover's) is drawn by the host alone: told as recoloured, the page drawn again.
             let recoloured = colour_only
                 && (value.text_style.rgba != current.text_style.rgba
@@ -2060,8 +2304,12 @@ impl Page {
             let strut = differing.contains(&prop::STRUT);
             // Its grid, or its columns (sent with the display patch, document ABI 44).
             let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT) || differing.contains(&prop::MULTICOL);
+            // A replaced element's natural size (a picture come, or another one a script gave it) is what the core
+            // measures it by, and in no field of its style. (Before, `img.src = …` drew the new picture in the old one's
+            // box, and one a script added stayed 0 wide once it had come.)
+            let natural = differing.contains(&prop::NATURAL);
             let mut fields = fields;
-            if strut {
+            if strut || natural {
                 fields |= field::CONTENT;
             }
             if grid {
@@ -2178,7 +2426,7 @@ mod iframe_record_tests {
         let id = tree.add_node(node);
         let index = std::collections::HashMap::from([(id, 0)]);
         let bytes = lilyframe_compiler::record::record(&tree, id, &index);
-        *Node::from_record(&bytes).expect("the record reads").iframe.expect("an iframe")
+        *Node::from_record(&bytes).expect("the record reads").iframe.clone().expect("an iframe")
     }
 
     #[test]
@@ -2285,7 +2533,7 @@ mod animation_record_tests {
     #[test]
     fn an_animation_with_lengths_reads_as_written() {
         let read = Node::from_record(&record(animation())).expect("the record reads");
-        let animations = read.motion.and_then(|m| m.animations).expect("its animations");
+        let animations = read.motion.clone().and_then(|m| m.animations).expect("its animations");
         assert_eq!(animations, vec![animation()]);
     }
 
@@ -2304,7 +2552,7 @@ mod animation_record_tests {
             ..animation()
         };
         let read = Node::from_record(&record(spin.clone())).expect("the record reads");
-        let animations = read.motion.and_then(|m| m.animations).expect("its animations");
+        let animations = read.motion.clone().and_then(|m| m.animations).expect("its animations");
         assert_eq!(animations, vec![spin.clone()]);
         // A quarter of the way, a quarter turn (about the centre).
         let quarter = animations[0].at(0.25).transform;
@@ -2400,4 +2648,44 @@ fn border_shape_of(bytes: &[u8]) -> Option<lilyframe_compiler::clip_path::Border
     };
     let shape = clip_body(bytes.get(outer_at..)?)?;
     Some(lilyframe_compiler::clip_path::BorderShape { shape, inner, boxes, borders, width, rgba })
+}
+
+#[cfg(test)]
+mod node_size_tests {
+    use super::*;
+
+    /// A page has tens of thousands of nodes, twice (the compiler's and this one's): what few have goes in `Rare`.
+    #[test]
+    fn a_node_stays_small() {
+        assert!(size_of::<Node>() <= 200, "{} bytes", size_of::<Node>());
+        assert!(size_of::<lilyframe_compiler::node::Node>() <= 200, "{} bytes", size_of::<lilyframe_compiler::node::Node>());
+    }
+
+    #[test]
+    fn a_rare_member_reads_as_unset_until_written_and_an_empty_box_is_let_go() {
+        let mut node = Node::default();
+        assert!(node.image.is_none() && node.z_index.is_none() && !node.rare.is_apart(), "reading makes nothing");
+        node.z_index = Some(3);
+        assert!(node.rare.is_apart());
+        assert_ne!(node, Node::default());
+        node.z_index = None;
+        assert_eq!(node, Node::default(), "a box that says nothing is no difference");
+        node.rare.tidy();
+        assert!(!node.rare.is_apart());
+    }
+
+    #[test]
+    fn nodes_of_one_look_share_it_until_one_changes() {
+        let look = TextStyle { font_size: 13.333, face: "Inter".into(), ..Default::default() };
+        let (mut a, b): (SharedText, SharedText) = (look.clone().into(), look.clone().into());
+        assert!(std::ptr::eq(&*a, &*b), "one copy");
+        a.rgba = 0xFF00_00FF;
+        assert_eq!((a.rgba, b.rgba), (0xFF00_00FF, 0));
+        assert_ne!(a, b);
+        a.rgba = 0;
+        assert_eq!(a, b);
+        a.share();
+        assert!(std::ptr::eq(&*a, &*b), "shared again");
+        assert_eq!(*SharedText::default(), TextStyle::default(), "a box holds none");
+    }
 }

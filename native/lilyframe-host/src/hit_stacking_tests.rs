@@ -55,6 +55,24 @@ fn all(view: &View, x: f32, y: f32, expected: &str) {
 /// A context of z-index 5 holding the box and a menu of two items (VS Code's), a sibling before it.
 const MENU: &str = "<p id=text style='margin:0;height:40px'>text of the page</p><div id=ctx style='position:absolute;z-index:5;left:50px;top:60px;width:0;height:0'><a href=#x id=block></a><div id=menu style='width:200px;background:white'><a href=#x class=item id=one>One</a><a href=#x class=item id=two>Two</a></div></div>";
 
+/// A fixed box is out of the clip of a box of no height, painted and hit over the page (Chromium 152's
+/// `elementFromPoint`; Google's consent dialog); a box in it that is not fixed is clipped away, and takes no click.
+#[test]
+fn a_fixed_box_inside_an_empty_overflow_clip_takes_the_click_and_the_rest_does_not() {
+    let o = open("empty-clip", "<a href=#ok id=search style='width:200px;height:60px'></a>\
+        <div style='height:0;overflow:hidden'><div style='position:fixed;left:0;top:0;width:400px;height:300px;z-index:99'>\
+        <a id=dialog href=#blocked style='width:400px;height:300px'></a></div></div>");
+    all(&o.view, 60.0, 20.0, "dialog");
+    // The clip of a box with room, away from the fixed box, holds it no more; the fixed box itself takes the pointer.
+    let o = open("small-clip", "<a href=#ok id=search style='width:200px;height:60px'></a>\
+        <div style='height:10px;overflow:hidden'><a id=dialog href=#blocked style='position:fixed;left:0;top:0;width:400px;height:300px;z-index:99'></a></div>");
+    all(&o.view, 60.0, 20.0, "dialog");
+    let o = open("empty-clip-relative", "<a href=#ok id=search style='width:200px;height:60px'></a>\
+        <div style='height:0;overflow:hidden;position:relative'><div style='position:absolute;left:0;top:-60px;width:400px;height:300px;z-index:99'>\
+        <a id=menu href=#other style='width:400px;height:300px'></a></div></div>");
+    all(&o.view, 60.0, 20.0, "search");
+}
+
 #[test]
 fn a_fixed_box_of_negative_z_index_is_under_its_contexts_content_for_every_hit_test() {
     if !fonts() {
@@ -300,4 +318,34 @@ fn a_fixed_box_in_a_scrolling_positioned_box_is_painted_in_tree_order_among_its_
     // Found as painted: the form over the artwork, and beside it the wrapper (transparent, over the artwork too).
     assert_eq!(name_of(&opened.view, opened.view.node_at(150.0, 120.0)), "form");
     assert_eq!(name_of(&opened.view, opened.view.node_at(300.0, 250.0)), "wrap");
+}
+
+/// A positioned box that draws nothing itself still paints the fixed boxes hoisted to it: once each, over what is before
+/// the box in the tree and under what is after, whatever the box clips (Google's consent dialog is in such a box; none
+/// was drawn).
+#[cfg(feature = "inspector")]
+#[test]
+fn a_fixed_box_in_a_positioned_box_that_draws_nothing_is_painted_once_and_in_order() {
+    let fixed = "<div style='position:fixed;left:0;top:0;width:100px;height:100px;background:#ff0000'></div>";
+    for (tag, around) in [
+        ("empty", format!("<div style='position:relative'>{fixed}</div>")),
+        ("clip", format!("<div style='position:relative;overflow:hidden'>{fixed}</div>")),
+        ("in-flow", format!("<div style='position:relative;overflow:hidden'><p style='margin:0'>{fixed}</p></div>")),
+        ("absolute", format!("<div style='position:absolute;width:0;height:0'>{fixed}</div>")),
+        ("two", format!("<div style='position:relative;overflow:hidden'><div style='position:relative'>{fixed}</div></div>")),
+        ("context", format!("<div style='position:relative;overflow:hidden;z-index:0'><div style='position:relative'>{fixed}</div></div>")),
+        ("raised", format!("<div style='position:relative'><div style='position:relative;z-index:0'>{}</div></div>", fixed.replace("left", "z-index:4;left"))),
+    ] {
+        let mut o = open(&format!("hoisted-{tag}"), &format!(
+            "<div style='position:relative;width:200px;height:50px;background:#00ff00'></div>{around}\
+             <div style='position:absolute;left:0;top:0;width:50px;height:50px;background:#0000ff'></div>"
+        ));
+        let mut list = DrawList::new();
+        o.view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+        let drawn: Vec<u32> = list.items.iter().map(|i| i.rgba).filter(|c| [0xFF00_00FF, 0x00FF_00FF, 0x0000_FFFF].contains(c)).collect();
+        assert_eq!(drawn, [0x00FF_00FF, 0xFF00_00FF, 0x0000_FFFF], "{tag}");
+        // No clip cuts it.
+        let seen: Vec<u32> = crate::inspect::items_at(&list, 75.0, 75.0).iter().map(|&(i, _, _)| list.items[i].rgba).collect();
+        assert_eq!(seen.first(), Some(&0xFF00_00FF), "{tag}: {seen:x?}");
+    }
 }

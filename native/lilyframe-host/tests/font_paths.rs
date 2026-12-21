@@ -27,7 +27,6 @@ fn a_font_file_is_an_absolute_path_on_a_local_disk() {
         // The NT and device prefixes, in every spelling.
         r"\??\C:\Windows\win.ini",
         r"\??\UNC\server\share\x.ttf",
-        "/??/C:/Windows/win.ini",
         r"\??/UNC/server/share/x.ttf",
         r"\\?\C:\Windows\Fonts\times.ttf",
         r"\\?\UNC\server\share\x.ttf",
@@ -54,6 +53,8 @@ fn a_font_file_is_an_absolute_path_on_a_local_disk() {
     for name in refused {
         assert!(!local_font_file(name), "{name:?}");
     }
+    // The NT prefix in `/`: elsewhere a folder like any other.
+    assert_eq!(local_font_file("/??/C:/Windows/win.ini"), !cfg!(windows));
     // A drive letter that is no local disk: none of them, whichever letters this machine has.
     #[cfg(windows)]
     {

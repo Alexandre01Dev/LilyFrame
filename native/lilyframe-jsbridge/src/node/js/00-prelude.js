@@ -15,6 +15,9 @@
   const info = JSON.parse(lf.info());
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const ObjectFreeze = Object.freeze;
+  // The bridge's UTF-8 natives, as src/dom/js/01-core.js names them for 07-window.js's TextEncoder and TextDecoder.
+  const nativeUtf8 = G.__lily_utf8;
+  const nativeFromUtf8 = G.__lily_from_utf8;
 
   // ---- DOMException (Node has it; the DOM's URL and base64 throw it). ----
 

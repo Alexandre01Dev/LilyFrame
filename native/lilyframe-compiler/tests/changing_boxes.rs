@@ -113,7 +113,7 @@ fn a_hidden_tables_cells_outside_a_row_get_their_anonymous_boxes() {
         (p.tree[row].name.clone(), p.tree[row].style.display)
     };
     let p = compiled(CARDS, 390.0);
-    assert_eq!(wrapped(&p), (Some("#anonymous-row".to_string()), UiDisplay::TableRow));
+    assert_eq!(wrapped(&p), (Some("#anonymous-row".into()), UiDisplay::TableRow));
     let mut walked = compiled(CARDS, 1000.0);
     walked.set_restructures(true);
     walked.resize(390.0, 800.0);

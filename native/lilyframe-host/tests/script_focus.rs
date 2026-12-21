@@ -17,7 +17,8 @@ mod fake_host;
 use fake_host::FakeHost;
 
 /// A world that, on a message from the page around it (`__lily_message`), asks the host to focus an element, as the
-/// bridge's `focus()` does (`hostCall('focus', id)`), its answers kept; it changes nothing in the DOM.
+/// bridge's `focus()` does (`hostCall('focus', id)`), or, on one that says so, to take the focus away, as its `blur()`
+/// does (`hostCall('blur')`), its answers kept; it changes nothing in the DOM.
 #[derive(Default)]
 struct Focuses {
     element: Option<i32>,
@@ -25,11 +26,12 @@ struct Focuses {
 }
 
 impl JsWorld for Focuses {
-    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+    fn call(&mut self, name: &str, message: &str) -> Result<String, String> {
         if name == "__lily_message"
             && let Some(id) = self.element
         {
-            self.answers.borrow_mut().push(host_op("focus", &id.to_string()));
+            let answer = if message.contains("blur") { host_op("blur", "") } else { host_op("focus", &id.to_string()) };
+            self.answers.borrow_mut().push(answer);
         }
         Ok(if name == "__lily_mutations" { "[]".into() } else { String::new() })
     }
@@ -75,7 +77,7 @@ fn opened(name: &str) -> (Site, lilyframe_host::Opened, Scripts, Focuses) {
     let base = std::env::temp_dir().join(format!("lilyframe-host-script-focus-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    std::fs::write(base.join("index.html"), "<!doctype html><html><body><p>before</p><input id=field><p>after</p><script>1</script></body></html>").unwrap();
+    std::fs::write(base.join("index.html"), "<!doctype html><html><head><style>form:focus-within{background:#008000}</style></head><body><p>before</p><form><input id=field></form><p>after</p><script>1</script></body></html>").unwrap();
     let site = Site(base.clone());
     let mut opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
     draw(&mut opened.view);
@@ -127,6 +129,29 @@ fn a_field_focused_on_a_laid_out_page_is_focused_at_once() {
     scripts.post_message(&mut world, &mut opened.view, "\"focus\"");
     assert!(focused_field(&opened.view).is_some(), "the field has the focus");
 }
+
+/// `element.blur()`: the field's focus goes, and the `:focus-within` of what holds it with it (its background green
+/// while the field has the focus); asked before the layout that was to focus the field, that focus is not given.
+#[test]
+fn a_field_a_script_blurs_leaves_the_focus_and_its_boxs_focus_within() {
+    let (_site, mut opened, mut scripts, mut world) = opened("blurred");
+    let within = |view: &View| view.page.nodes.iter().any(|n| n.style.rgba() == 0x0080_00ff);
+    assert!(!within(&opened.view));
+    scripts.post_message(&mut world, &mut opened.view, "\"focus\"");
+    draw(&mut opened.view);
+    assert!(focused_field(&opened.view).is_some() && within(&opened.view), "focused, its box green");
+    scripts.post_message(&mut world, &mut opened.view, "\"blur\"");
+    draw(&mut opened.view);
+    assert_eq!(opened.view.doc.focused().0, None);
+    assert!(!within(&opened.view), "its box green no more");
+    opened.view.recompile_wanted = true;
+    scripts.frame(&mut world, &mut opened.view);
+    scripts.post_message(&mut world, &mut opened.view, "\"focus\"");
+    scripts.post_message(&mut world, &mut opened.view, "\"blur\"");
+    draw(&mut opened.view);
+    assert_eq!(opened.view.doc.focused().0, None, "blurred before the layout that was to focus it");
+}
+
 /// What the user types into a field is kept for the page's input handlers: the field's node and its whole value after
 /// each edit, and nothing for a value a script set.
 #[test]

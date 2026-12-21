@@ -271,9 +271,11 @@ fn a_page_navigated_to_is_one_of_the_site() {
         format!("file:///{site}/sub/..%2F..%2Foutside/secret.html"),
         format!("file:///{site}"),
         format!("file://127.0.0.1/{}", site.replacen(':', "$", 1)),
-        format!("file:///{site}/index.html:hidden"),
         "https://attacker.example/x".into(),
     ] {
         assert_eq!(page_of(url.clone()), None, "{url}");
     }
+    // An alternate stream on Windows; elsewhere a file's name like any other.
+    let colon = page_of(format!("file:///{site}/index.html:hidden"));
+    assert_eq!(colon.as_deref(), if cfg!(windows) { None } else { Some("index.html:hidden") });
 }

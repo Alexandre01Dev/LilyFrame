@@ -21,16 +21,38 @@ pub enum Length {
     /// below 0 it is 0 for a property that takes no negative value (`nonnegative`: sizes, gaps, padding), as
     /// `CalculationValue::Evaluate` clamps it.
     Calc { px: f32, percent: f32, nonnegative: bool },
+    /// `min()`, `max()` or `clamp()` of a percentage and lengths (document ABI 51), all floats as Chromium evaluates
+    /// them: what [`Bound`] makes of `px` plus `percent` (0–100) of the reference and `limit`, below 0 as `Calc`.
+    Bounded { bound: Bound, px: f32, percent: f32, limit: f32, nonnegative: bool },
+}
+
+/// How a [`Length::Bounded`] is bounded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bound {
+    /// `min(px + percent, limit)`.
+    Min,
+    /// `max(px + percent, limit)`.
+    Max,
+    /// `clamp(px, percent, limit)`: the least, `px`, wins over the most (CSS Values 4 §10.3).
+    Clamp,
+}
+
+/// `Pixels() + Percent() / 100 * max_value` in floats; None for a percentage of nothing.
+fn pixels_and_percent(px: f32, percent: f32, reference: Option<f64>) -> Option<f32> {
+    if percent == 0.0 {
+        return Some(px);
+    }
+    Some(px + percent / 100.0 * reference? as f32)
 }
 
 impl Length {
     pub const ZERO: Length = Length::Points(0.0);
 
-    /// Whether it refers to its reference (a percentage, or a `calc()` with one): indefinite without it.
+    /// Whether it refers to its reference (a percentage, or a math function with one): indefinite without it.
     pub(crate) fn has_percent(self) -> bool {
         match self {
             Length::Percent(_) => true,
-            Length::Calc { percent, .. } => percent != 0.0,
+            Length::Calc { percent, .. } | Length::Bounded { percent, .. } => percent != 0.0,
             _ => false,
         }
     }
@@ -39,6 +61,9 @@ impl Length {
     pub(crate) fn non_negative(self) -> Length {
         match self {
             Length::Calc { px, percent, .. } => Length::Calc { px, percent, nonnegative: true },
+            Length::Bounded { bound, px, percent, limit, .. } => {
+                Length::Bounded { bound, px, percent, limit, nonnegative: true }
+            }
             other => other,
         }
     }
@@ -55,12 +80,15 @@ impl Length {
         )
     }
 
-    /// The number carried by the length; `Auto` carries 0, as in C#. A `calc()` carries the size of its parts (0 when
-    /// both are, never negative; not finite when one is not).
+    /// The number carried by the length; `Auto` carries 0, as in C#. A math function carries the size of its parts (0
+    /// when all are, never negative; not finite when one is not).
     pub(crate) fn value(self) -> f64 {
         match self {
             Length::Points(value) | Length::Percent(value) => value,
             Length::Calc { px, percent, .. } => f64::from(px.abs()) + f64::from(percent.abs()),
+            Length::Bounded { px, percent, limit, .. } => {
+                f64::from(px.abs()) + f64::from(percent.abs()) + f64::from(limit.abs())
+            }
             _ => 0.0,
         }
     }
@@ -79,12 +107,16 @@ impl Length {
             Length::Points(value) => Some(layout_unit(value)),
             Length::Percent(value) => reference
                 .map(|reference| layout_unit(f64::from(reference as f32 * value as f32 / 100.0))),
-            // `Pixels() + Percent() / 100 * max_value` in floats, clamped at 0 for a non-negative property.
+            // Clamped at 0 for a non-negative property.
             Length::Calc { px, percent, nonnegative } => {
-                let value = if percent == 0.0 {
-                    px
-                } else {
-                    px + percent / 100.0 * reference? as f32
+                let value = pixels_and_percent(px, percent, reference)?;
+                Some(layout_unit(f64::from(if nonnegative { value.max(0.0) } else { value })))
+            }
+            Length::Bounded { bound, px, percent, limit, nonnegative } => {
+                let value = match bound {
+                    Bound::Min => pixels_and_percent(px, percent, reference)?.min(limit),
+                    Bound::Max => pixels_and_percent(px, percent, reference)?.max(limit),
+                    Bound::Clamp => pixels_and_percent(0.0, percent, reference)?.min(limit).max(px),
                 };
                 Some(layout_unit(f64::from(if nonnegative { value.max(0.0) } else { value })))
             }
@@ -960,6 +992,11 @@ pub struct Style {
     /// whatever its placeholder). Its max-content sizes are unchanged, and so is a percentage maximum width, unlike a
     /// replaced element's. The compiler gives such a control `contain: inline-size` with its intrinsic width too.
     pub compressible: bool,
+    /// An anonymous block a compiler puts around a box's content (a `<button>`'s, centred in it;
+    /// `LF_UI_CONTAIN_ANONYMOUS`): a percentage height in it refers to its own containing block's height, as if it were
+    /// not there (CSS 2.1 §9.2.1.1; Blink's `CalculateChildPercentageSize` in `length_utils.cc`, whose anonymous
+    /// blocks pass on the size they were given).
+    pub anonymous: bool,
     /// CSS Fragmentation 3 §3.3 `orphans` and `widows` of a block container: the fewest of its lines a column ends
     /// with before a break between them (`orphans`) and starts with after one (`widows`), when the columns can keep
     /// them; 2 initially, 0 taken as 1.
@@ -1101,6 +1138,7 @@ impl Style {
         line_clamp: 0,
         replaced: false,
         compressible: false,
+        anonymous: false,
         orphans: 2,
         widows: 2,
         inline_baseline: InlineBaseline {
@@ -1114,13 +1152,23 @@ impl Style {
         fn zero(value: f64) -> f64 {
             if value == 0.0 { 0.0 } else { value }
         }
+        fn single(value: f32) -> f32 {
+            if value == 0.0 { 0.0 } else { value }
+        }
         fn length(value: Length) -> Length {
             match value {
                 Length::Points(value) => Length::Points(zero(value)),
                 Length::Percent(value) => Length::Percent(zero(value)),
                 Length::Calc { px, percent, nonnegative } => Length::Calc {
-                    px: if px == 0.0 { 0.0 } else { px },
-                    percent: if percent == 0.0 { 0.0 } else { percent },
+                    px: single(px),
+                    percent: single(percent),
+                    nonnegative,
+                },
+                Length::Bounded { bound, px, percent, limit, nonnegative } => Length::Bounded {
+                    bound,
+                    px: single(px),
+                    percent: single(percent),
+                    limit: single(limit),
                     nonnegative,
                 },
                 other => other,

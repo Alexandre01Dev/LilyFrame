@@ -75,7 +75,7 @@ fn looks(view: &View) -> Vec<u64> {
             for line in node.grid_placement.as_deref().into_iter().flatten() {
                 (line.kind, line.integer, &line.name).hash(&mut h);
             }
-            for t in [Some(&node.text_style), node.strut.as_deref()].into_iter().flatten() {
+            for t in [Some(&*node.text_style), node.strut.as_deref()].into_iter().flatten() {
                 (t.rgba, t.font_size.to_bits(), t.line_height.to_bits(), t.letter_spacing.to_bits()).hash(&mut h);
             }
             node.group_opacity.map(f64::to_bits).hash(&mut h);

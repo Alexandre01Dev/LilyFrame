@@ -63,6 +63,15 @@ impl Placement {
         self.bounds.intersect(&self.clip)
     }
 
+    /// The view kept within `room`, the part of the window the inspector's panel leaves (`ViewPages::set_room`): what
+    /// went past the panel's edge is taken off its size, so that its page is laid out beside the panel, as the window's
+    /// own page is, and not under it.
+    fn within(&self, room: Rect) -> Placement {
+        let b = self.bounds;
+        let bounds = Rect::new(b.x, b.y, (room.right() - b.x).min(b.w).max(0.0), (room.bottom() - b.y).min(b.h).max(0.0));
+        Placement { bounds, clip: self.clip.intersect(&room), ..*self }
+    }
+
     /// Whether the point (window coordinates) is on what is seen of the page.
     pub fn hit(&self, x: f32, y: f32) -> bool {
         let r = self.shown();
@@ -253,6 +262,8 @@ pub struct Layer {
 pub struct RemoteNews {
     /// The frames received, in order, by view: the compositor shows each view's last and gives the others back.
     pub frames: Vec<(u64, Frame)>,
+    /// The surfaces the page hosts let go of without a frame, by view (after its frames).
+    pub dropped: Vec<(u64, u32)>,
     /// The pages whose page host is gone (its link ended) or that the window dropped: their layers go.
     pub gone: Vec<u64>,
     /// A page's look changed (its cursor, its regions): the window's pointer may change.
@@ -335,6 +346,9 @@ pub struct ViewPages {
     remotes: Vec<RemotePage>,
     /// The last layout, bottom to top, plain views included.
     order: Vec<Placement>,
+    /// The placements as they were asked, and the part of the window they are kept in (`set_room`).
+    asked: Vec<Placement>,
+    room: Option<Rect>,
     latch: GestureLatch,
     /// The window has no system frame (`frame: false`, or a titleBarStyle other than the default): its views' pages'
     /// draggable regions move it, as Electron's (a framed window's views' regions drag nothing).
@@ -345,6 +359,10 @@ pub struct ViewPages {
     /// The window's pixels per point, and whether it is focused (a page host's page is told whether it has the keys).
     scale: f32,
     window_focused: bool,
+    /// The frames a second of the window's screen (0: not known).
+    hz: f32,
+    /// Where the window is on the screen, as the page hosts were last told.
+    origin: (f32, f32),
     /// Pages dropped since the compositor last asked.
     gone: Vec<u64>,
     /// The screen the window is on, as its views' pages see it (`View::screen`, CSS pixels: they are not zoomed); None
@@ -370,11 +388,15 @@ impl ViewPages {
             zoom_said: false,
             remotes: Vec::new(),
             order: Vec::new(),
+            asked: Vec::new(),
+            room: None,
             latch: GestureLatch::default(),
             drag_regions: false,
             remote_identity: None,
             scale: 1.0,
             window_focused: false,
+            hz: 0.0,
+            origin: (0.0, 0.0),
             gone: Vec::new(),
             screen: None,
         }
@@ -440,6 +462,15 @@ impl ViewPages {
         }
     }
 
+    /// The frames a second of the screen the window is on, each turn: the page hosts told when that changes.
+    pub fn set_refresh_rate(&mut self, hz: f32) {
+        let origin = crate::session::screen_origin();
+        if hz != self.hz || origin != self.origin {
+            (self.hz, self.origin) = (hz, origin);
+            self.send_layouts();
+        }
+    }
+
     /// Each page host told its view's layout, when it changed.
     fn send_layouts(&mut self) {
         let (scale, focused) = (self.scale, self.window_focused.then_some(self.focused).flatten());
@@ -452,6 +483,8 @@ impl ViewPages {
                 visible: r.place.visible && !shown.is_empty(),
                 focused: focused == Some(r.id),
                 background: r.place.background,
+                hz: self.hz,
+                origin: (self.origin.0 + r.place.bounds.x, self.origin.1 + r.place.bounds.y),
             };
             if r.sent != Some(layout) {
                 r.sent = Some(layout);
@@ -516,6 +549,9 @@ impl ViewPages {
                         let n = json::parse(&text).and_then(|j| j.get("cursor").and_then(Json::num)).unwrap_or(0.0) as i64;
                         r.cursor = if n <= 0 { CursorShape::Default } else { CursorShape::Keyword((n - 1).min(255) as u8) };
                         news.changed = true;
+                    }
+                    view_link::kind::DROP => {
+                        news.dropped.extend(view_link::parse_drop(&text).into_iter().map(|s| (r.id, s)));
                     }
                     view_link::kind::REGIONS => {
                         r.regions = view_link::parse_regions(&text);
@@ -591,6 +627,23 @@ impl ViewPages {
         let regions: Vec<Region> =
             page.view.app_regions().iter().map(|t| Region { x: t.rect.x, y: t.rect.y, w: t.rect.w, h: t.rect.h, kind: t.kind }).collect();
         view_link::drags_at(&regions, (at.0 - page.place.bounds.x) / zoom, (at.1 - page.place.bounds.y) / zoom)
+    }
+
+    /// The part of the window the views may cover (window coordinates): what the inspector's panel leaves of it, None
+    /// for all of it. A view over the panel hid it (a page host's frames are shown over the window's own) while the
+    /// panel, which hears the pointer first, took the presses made on the view.
+    pub fn set_room(&mut self, room: Option<Rect>) {
+        if self.room != room {
+            self.room = room;
+            let asked = std::mem::take(&mut self.asked);
+            self.layout(&asked);
+        }
+    }
+
+    /// The buttons held let go: the window took the press now heard (it drags the window by a title bar), and its
+    /// release will not be heard here.
+    pub fn let_go(&mut self) {
+        (self.buttons, self.held) = (0, None);
     }
 
     /// The pages, bottom to top.
@@ -762,6 +815,17 @@ impl ViewPages {
     /// A frame to settle follows only a change: the inspector lays its page out at every frame, and a settle asked each
     /// time kept the loop drawing without end (scalpel's window with F12 open: 640 frames a second, 125 % of a core).
     pub fn layout(&mut self, placements: &[Placement]) {
+        if self.asked.as_slice() != placements {
+            self.asked = placements.to_vec();
+        }
+        let fitted: Vec<Placement>;
+        let placements = match self.room {
+            Some(room) => {
+                fitted = placements.iter().map(|p| p.within(room)).collect();
+                &fitted[..]
+            }
+            None => placements,
+        };
         let changed = self.order.as_slice() != placements;
         self.order = placements.to_vec();
         for r in &mut self.remotes {
@@ -987,6 +1051,12 @@ impl ViewPages {
     /// a press focuses. The window's page is told when the pointer left it for a page; it gets the event when no page
     /// took it.
     pub fn pointer(&mut self, host: &mut dyn Host, p: Pointer, mods: i32) -> PointerRoute {
+        // A button pressed that is held already: its release was never heard (a menu of the system's, a dialog or
+        // another window took it). The gesture it held is over: counted on, it kept the pointer on its page for good.
+        let bit = 1u32 << p.button.min(31);
+        if p.kind == PointerKind::Down && self.buttons & bit != 0 {
+            self.let_go();
+        }
         let target = self.held.unwrap_or_else(|| self.hit(p.x, p.y));
         let mut route = PointerRoute::default();
         if target != self.hovered {
@@ -1021,7 +1091,7 @@ impl ViewPages {
             if self.buttons == 0 {
                 self.held = Some(target);
             }
-            self.buttons += 1;
+            self.buttons |= bit;
             self.focus(target);
         }
         if let Some(id) = target {
@@ -1049,7 +1119,7 @@ impl ViewPages {
             }
         }
         if p.kind == PointerKind::Up {
-            self.buttons = self.buttons.saturating_sub(1);
+            self.buttons &= !bit;
             if self.buttons == 0 {
                 self.held = None;
             }
@@ -1566,6 +1636,57 @@ mod tests {
         }
         assert_eq!(gone, vec![5], "its page host gone, its layer goes");
         assert_eq!(pages.hit(150.0, 10.0), None);
+    }
+
+    /// The inspector's panel docked beside the views (`set_room`): a view that reached under it is given what the panel
+    /// leaves, its page laid out there, no press on the panel is its; the panel gone, it has its size again. A layout
+    /// sent meanwhile is kept within the room too.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_keeps_out_of_the_inspector_s_panel() {
+        let mut page_host = FakePageHost::new("room");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.set_window(1.0, true);
+        pages.layout(&[placed(5, 0.0, 400.0)]);
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        let mut told = |n| page_host.heard(n).iter().filter(|(k, _)| *k == crate::view_link::kind::LAYOUT).map(|(_, b)| Layout::parse(b).unwrap().width).collect::<Vec<_>>();
+        assert_eq!(told(1), [400.0]);
+        assert_eq!(pages.hit(350.0, 10.0), Some(5));
+        pages.set_room(Some(Rect::new(0.0, 0.0, 300.0, 100.0)));
+        assert_eq!(told(1), [300.0], "laid out beside the panel, not under it");
+        assert_eq!(pages.layers()[0].bounds.w, 300.0);
+        assert_eq!((pages.hit(350.0, 10.0), pages.hit(250.0, 10.0)), (None, Some(5)), "the panel's place is not the view's");
+        pages.layout(&[placed(5, 100.0, 300.0)]);
+        assert_eq!(told(1), [200.0], "a layout sent while it is docked");
+        pages.set_room(None);
+        assert_eq!(told(1), [300.0], "the panel closed: as the program laid it out");
+        assert_eq!(pages.hit(350.0, 10.0), Some(5));
+    }
+
+    /// A press whose release never came (a system's menu or a title bar's drag took it): the next press ends that
+    /// gesture, and the pointer goes to what is under it again. Held by a count of buttons, it stayed on the first page.
+    #[test]
+    fn a_release_never_heard_does_not_keep_the_pointer() {
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        let at = |kind, x, button| Pointer { kind, x, y: 10.0, button, notches: 0.0, shift: false };
+        pages.layout(&[placed(5, 0.0, 100.0), placed(6, 200.0, 100.0)]);
+        pages.held = Some(Some(5));
+        pages.buttons = 1;
+        pages.pointer(&mut host, at(PointerKind::Move, 250.0, 0), 0);
+        assert_eq!(pages.held, Some(Some(5)), "a drag past its edge is still its own");
+        pages.pointer(&mut host, at(PointerKind::Down, 250.0, 0), 0);
+        assert_ne!(pages.held, Some(Some(5)), "pressed again: that gesture was over");
+        pages.pointer(&mut host, at(PointerKind::Down, 250.0, 1), 0);
+        pages.pointer(&mut host, at(PointerKind::Up, 250.0, 0), 0);
+        assert!(pages.held.is_some(), "the other button holds it still");
+        pages.pointer(&mut host, at(PointerKind::Up, 250.0, 1), 0);
+        assert_eq!((pages.held, pages.buttons), (None, 0));
+        pages.pointer(&mut host, at(PointerKind::Down, 250.0, 0), 0);
+        pages.let_go();
+        assert_eq!((pages.held, pages.buttons), (None, 0));
     }
 
     /// Without a page host, a plain view's background is drawn in the window's frame between the pages drawn there: no

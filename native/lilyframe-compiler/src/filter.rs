@@ -298,7 +298,7 @@ impl Filter {
 }
 
 /// Where the parenthesis open at `open` closes; None when it does not.
-fn matching_parenthesis(b: &[u8], open: usize) -> Option<usize> {
+pub(crate) fn matching_parenthesis(b: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0i32;
     for (k, &c) in b.iter().enumerate().skip(open) {
         if c == b'(' {

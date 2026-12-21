@@ -65,6 +65,33 @@ test("a build is copied file by file, only what changed", () => {
     assert.equal(fs.readFileSync(path.join(to, "src", "app.css"), "utf8"), "p{color:red}");
 });
 
+test("--both writes the site for every browser again at each save", { skip: !process.env.UNBOUND_BROWSER && "UNBOUND_BROWSER" }, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "lily-dev-both-"));
+    const site = path.join(root, "site");
+    const both = path.join(root, "public");
+    fs.mkdirSync(site);
+    fs.writeFileSync(path.join(site, "index.html"), '<!doctype html><title>x</title><script type="application/froglet" src="logic.flet"></script><p id="p">x</p>');
+    fs.writeFileSync(path.join(site, "logic.flet"), 'include std.dom;\n\nexport fun start() { const p = document.getElementById("p"); if (p != null) { p.textContent = "y"; } }\n');
+    fs.writeFileSync(path.join(site, "style.css"), "p{}");
+    // (No FrogLight here: a program that waits.)
+    const p = spawn(process.execPath, [path.join(here, "lily-dev.mjs"), "--site", site, "--both", both, "--froglight", path.join(root, "wait.sh")], { stdio: ["ignore", "pipe", "inherit"] });
+    fs.writeFileSync(path.join(root, "wait.sh"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    try {
+        const lines = readline.createInterface({ input: p.stdout })[Symbol.asyncIterator]();
+        const next = async () => JSON.parse((await lines.next()).value);
+        const first = await next();
+        assert.deepEqual([first.event, first.status, first.both], ["build", "ok", both], JSON.stringify(first));
+        for (const name of ["index.html", "logic.js", "logic.flet", "style.css", "froglet-vm.js"]) assert.ok(first.changed.includes(name), name);
+        const html = fs.readFileSync(path.join(both, "index.html"), "utf8");
+        assert.match(html, /<script type="module" src="logic\.js"><\/script>\s*<script type="application\/froglet" src="logic\.flet"><\/script>/);
+        fs.writeFileSync(path.join(site, "style.css"), "p{color:red}");
+        assert.deepEqual((await next()).changed, ["style.css"]);
+    } finally {
+        p.kill();
+        fs.rmSync(root, { recursive: true });
+    }
+});
+
 test("a Froglet page's logic goes beside its library as bytecode, rebuilt by its sources' saves", () => {
     const site = path.join(os.tmpdir(), "site");
     assert.equal(bytecodeOf(site, path.join(site, "logic.flet")), path.join(site, ".lily", "froglet", "logic.fletbc"));

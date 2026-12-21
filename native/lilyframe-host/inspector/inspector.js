@@ -9,7 +9,8 @@
   const outbox = [];
   const waiting = new Map();
   const handlers = new Map();
-  let nextId = 1;
+  // (From anywhere: the UI started again on another page does not take an answer to the one before for its own.)
+  let nextId = 1 + Math.floor(Math.random() * 1e9);
 
   function rpc(op, args) {
     const id = nextId++;
@@ -773,6 +774,34 @@
     // The panes turn (side by side, or one above the other): the splitter as it was left for that way.
     setTimeout(() => { applySplit(); placeInks(); }, 120);
   });
+
+  // The window's pages, when its program gives several (a browser's tabs): the one shown is chosen here, and the
+  // program shows it. The list is drawn again only when it changed: an open list stays under the pointer.
+  let pagesText = '';
+  let pageLate = 0; // (said only when the page's process is long to answer)
+  on('pages', (m) => {
+    const several = m.pages.length > 1 || (m.pages.length === 1 && m.pages[0].id !== m.current);
+    $('#page-bar').style.display = several ? '' : 'none';
+    clearTimeout(pageLate);
+    if (m.waiting) pageLate = setTimeout(() => $('#page-wait').classList.add('on'), 500);
+    else $('#page-wait').classList.remove('on');
+    const select = $('#page');
+    const text = JSON.stringify(m.pages);
+    if (text !== pagesText) {
+      pagesText = text;
+      select.textContent = '';
+      for (const p of m.pages) {
+        const o = document.createElement('option');
+        o.value = String(p.id);
+        o.textContent = p.title || p.url || `Page ${p.id}`;
+        select.appendChild(o);
+      }
+    }
+    select.value = String(m.current);
+    const shown = m.pages.find((p) => p.id === m.current);
+    select.title = shown ? (shown.url || shown.title) : '';
+  });
+  $('#page').addEventListener('change', (e) => rpc('page.select', { page: Number(e.target.value) }).catch(fail));
 
   // Input.
 

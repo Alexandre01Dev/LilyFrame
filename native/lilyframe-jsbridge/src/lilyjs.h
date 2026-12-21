@@ -83,6 +83,9 @@ LILYJS_API const char *lilyjs_error(lilyjs *js, size_t *length);
 /* Inside a host call: what __lily_host returns (a string). */
 LILYJS_API void lilyjs_result(lilyjs *js, const char *text, size_t length);
 
+/* The same, an ArrayBuffer of these bytes (copied). */
+LILYJS_API void lilyjs_result_buffer(lilyjs *js, const uint8_t *bytes, size_t length);
+
 /* Bytes QuickJS has allocated for this world. */
 LILYJS_API size_t lilyjs_memory_used(lilyjs *js);
 

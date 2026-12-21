@@ -20,7 +20,9 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "position" => vec!["static", "relative", "absolute", "fixed", "sticky"],
         // Inherited, laid out by the core (document ABI 39): without its keywords font-kerning: none would be dropped.
         "font-kerning" => vec!["auto", "normal", "none"],
-        "font-optical-sizing" => vec!["auto", "none"],
+        "font-optical-sizing" | "font-synthesis-weight" => vec!["auto", "none"],
+        "-webkit-font-smoothing" => vec!["auto", "none", "antialiased", "subpixel-antialiased"],
+        "font-synthesis-style" => vec!["auto", "none", "oblique-only"],
         "box-sizing" => vec!["content-box", "border-box"],
         "margin-trim" => vec!["none", "block", "inline", "block-start", "block-end", "inline-start", "inline-end"],
         "flex-direction" => vec!["row", "row-reverse", "column", "column-reverse"],
@@ -88,13 +90,15 @@ const OTHER_PROPERTIES: &[&str] = &[
     "animation-name", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count",
     "animation-direction", "animation-fill-mode", "animation-play-state", "translate", "rotate", "scale", "perspective", "transform-origin", "-webkit-transform-origin", "word-wrap", "border-inline-start",
     "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
-    "-webkit-line-clamp", "clip",
+    "-webkit-line-clamp", "clip", "quotes", "tab-size",
     // Read with display: -webkit-box and -webkit-line-clamp (document ABI 32).
     "-webkit-box-orient",
     // Size containment's sizes (document ABI 29).
     "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height",
     // MathML Core §4: math-depth, math-style, math-shift (MathML boxes, document ABI 42).
     "math-depth", "math-style", "math-shift",
+    // Whether a missing bold or italic is made (its values: `is_valid`).
+    "font-synthesis",
     // CSS Anchor Positioning 1 (RECORD prop ANCHOR, resolved by the host).
     "anchor-name", "position-anchor", "position-try-fallbacks", "position-try",
 ];
@@ -136,7 +140,7 @@ const SIZE_PROPERTIES: &[&str] = &[
 
 pub const WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer"];
 
-const LENGTH_UNITS: &[&str] = &[
+pub(crate) const LENGTH_UNITS: &[&str] = &[
     "px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "ch", "ex", "cm", "mm", "in", "pt", "pc", "q", "fr", "lh",
     "rlh", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "svh", "lvh", "dvh", "svw", "lvw", "dvw", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax",
 ];
@@ -286,12 +290,24 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if property == "font-size" && FONT_SIZE_KEYWORDS.contains(&value) {
         return true;
     }
+    if property == "white-space" {
+        return white_space(value).is_some();
+    }
     if let Some(valid) = alignment_valid(property, value) {
         return valid;
     }
     let tokens: Vec<&str> = value.split(' ').filter(|t| !t.is_empty()).collect();
     if property == "text-align-last" && tokens.len() != 1 {
         return false;
+    }
+    // A number of spaces, or a length: one, not negative.
+    if property == "tab-size" {
+        return tokens.len() == 1 && (tokens[0].parse::<f64>().is_ok_and(|n| n >= 0.0) || lengths_valid("padding-left", &tokens) && !tokens[0].ends_with('%'));
+    }
+    // none, or what may be made, each named once.
+    if property == "font-synthesis" {
+        return tokens == ["none"]
+            || tokens.iter().enumerate().all(|(i, t)| matches!(*t, "weight" | "style" | "small-caps" | "position") && !tokens[..i].contains(t));
     }
     if let Some(keywords) = keywords(property) {
         return tokens.iter().all(|t| keywords.contains(t));
@@ -303,6 +319,37 @@ pub fn is_valid(property: &str, value: &str) -> bool {
         return number_valid(property, &tokens);
     }
     OTHER_PROPERTIES.contains(&property)
+}
+
+/// white-space's value as its one keyword: one of CSS 2's, or CSS Text 4's shorthand of white-space-collapse and
+/// text-wrap-mode, in any order. None for what a browser drops: `white-space: -moz-pre-wrap !important` after
+/// `white-space: pre-wrap` was kept and laid out as normal, python.org's code on one wrapped line.
+pub fn white_space(value: &str) -> Option<&'static str> {
+    const KEYWORDS: &[&str] = &["normal", "nowrap", "pre", "pre-wrap", "pre-line", "break-spaces"];
+    if let Some(keyword) = KEYWORDS.iter().find(|k| **k == value) {
+        return Some(keyword);
+    }
+    let (mut collapse, mut wrap) = (None, None);
+    for token in value.split_whitespace() {
+        let (part, value) = match token {
+            "collapse" | "preserve" | "preserve-breaks" | "break-spaces" => (&mut collapse, token),
+            "wrap" | "nowrap" => (&mut wrap, token),
+            _ => return None,
+        };
+        if part.replace(value).is_some() {
+            return None;
+        }
+    }
+    Some(match (collapse, wrap) {
+        (None, None) => return None,
+        (None | Some("collapse"), Some("nowrap")) => "nowrap",
+        (Some("preserve"), Some("nowrap")) => "pre",
+        (Some("preserve"), _) => "pre-wrap",
+        // (Breaks kept without wrapping has no keyword of CSS 2: its breaks count for more.)
+        (Some("preserve-breaks"), _) => "pre-line",
+        (Some("break-spaces"), _) => "break-spaces",
+        _ => "normal",
+    })
 }
 
 /// A length property's value (`tokens`): one to four lengths it allows, or its keywords.
@@ -435,6 +482,12 @@ fn content_alignment(value: &str, justify: bool) -> bool {
         || (!justify && (value == "baseline" || value == "first baseline"))
         || DISTRIBUTIONS.contains(&value)
         || positioned(value, CONTENT_POSITIONS, if justify { &["left", "right"] } else { &[] })
+}
+
+/// Whether `is_valid` judges the values of a property other than a colour's (which `supported` reads itself, those the
+/// cascade resolves before it paints them being no colour here).
+pub(crate) fn judges(property: &str) -> bool {
+    color_count(property).is_none() && known(property)
 }
 
 fn known(property: &str) -> bool {

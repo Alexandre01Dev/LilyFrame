@@ -21,6 +21,19 @@ const SCRIPT = `(async () => {
   try {
     const r = await fetch('/api/echo', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'ping' });
     seen.echo = { status: r.status, body: await r.json() };
+    // (Every byte as it is, of a fetch, an XMLHttpRequest and a form's file: bytes that are no UTF-8 were U+FFFD.)
+    const bytes = new Uint8Array([10, 24, 0, 255, 128, 1]);
+    seen.bytes = [await (await fetch('/api/bytes', { method: 'POST', body: bytes })).text()];
+    seen.bytes.push(await new Promise((resolve) => {
+      const x = new XMLHttpRequest();
+      x.open('POST', '/api/bytes');
+      x.onloadend = () => resolve(x.responseText);
+      x.send(bytes.buffer);
+    }));
+    const form = new FormData();
+    form.append('a "b"', 'x\\ny');
+    form.append('f', new File([bytes], 'p.bin'));
+    seen.bytes.push(await (await fetch('/api/bytes', { method: 'POST', body: form })).text());
   } catch (e) {
     seen.error = String((e && e.message) || e);
   }
@@ -86,6 +99,7 @@ app.whenReady().then(() => {
     if (url.pathname === '/css/late.css') return new Response('p { color: green }', { headers: { 'content-type': 'text/css' } });
     if (url.pathname === '/js/mod.js') return new Response('export const value = 42;', { headers: { 'content-type': 'text/javascript' } });
     if (url.pathname === '/api/echo') return Response.json({ method: request.method, body: await request.text() }, { status: 201 });
+    if (url.pathname === '/api/bytes') return new Response(Buffer.from(await request.arrayBuffer()).toString('hex'));
     if (url.pathname === '/report') {
       report(JSON.parse(url.searchParams.get('seen')));
       return new Response('ok');

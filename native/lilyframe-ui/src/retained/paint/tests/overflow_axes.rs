@@ -296,7 +296,7 @@ fn overflow_axes_push_the_band_every_time_the_clip_is_pushed() {
 
 /// A box that clips one axis has room inside as long as it has some on that axis: with no height, `overflow-x: clip`
 /// still shows what overflows it down (its content, a positioned box and a `z-index` layer inside it, drawn and hit),
-/// cut across at its 50. With no width it shows nothing, a fixed box inside it included, as a clip on both axes.
+/// cut across at its 50. With no width it shows nothing but a fixed box inside it, as a clip on both axes.
 #[test]
 fn overflow_axes_an_empty_box_clips_everything_only_on_the_axis_it_clips() {
     use Overflow::{Clip, Visible};
@@ -344,13 +344,16 @@ fn overflow_axes_an_empty_box_clips_everything_only_on_the_axis_it_clips() {
         assert_eq!(at(&document, 10.0, 40.0), Some(ids[2]), "{x:?} {y:?}");
         assert_eq!(at(&document, 10.0, 70.0), Some(ids[3]), "{x:?} {y:?}");
 
-        // No extent on the clipped axis: nothing inside is drawn or hit.
+        // No extent on the clipped axis: nothing inside is drawn or hit but the fixed box, at its static position: after
+        // the 90 of the others, or at the start of a flex row.
         let (document, root, ids) = children(axes(size(0.0, 50.0), x, y));
-        for node in &ids[1..] {
+        for node in &ids[1..4] {
             assert_eq!(fills(&document, *node), 0, "{x:?} {y:?}");
         }
+        assert_eq!(fills(&document, ids[4]), 1, "{x:?} {y:?}");
+        assert_eq!(at(&document, 5.0, if turned { 5.0 } else { 95.0 }), Some(ids[4]), "{x:?} {y:?}");
         assert!(pushes(&document, ids[0]).is_empty(), "{x:?} {y:?}");
-        for (across, down) in [(5.0, 5.0), (10.0, 40.0), (10.0, 70.0)] {
+        for (across, down) in [(5.0, 15.0), (10.0, 40.0), (10.0, 70.0)] {
             assert_eq!(at(&document, across, down), Some(root), "{x:?} {y:?} {across} {down}");
         }
     }

@@ -152,8 +152,14 @@ function extraArgs(value = process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS || '') {
  * The environment of a window's FrogLight, from the main process's (`base`): the main process's link (`token`), the
  * engine and the bridge, the page's V8 flags, and where the window's stats go.
  */
-function windowEnv(base, { token, engine, bridge, jsFlags = '' }) {
+function windowEnv(base, { token, engine, bridge, jsFlags = '' }, host = process.platform) {
   const env = { ...base, UNBOUND_ELECTRON_TOKEN: token };
+  // Match FrogLight's space_efficient_malloc before launch, saving its macOS exec.
+  // Its opt-out is checked by presence (even an empty value).
+  if (host === 'darwin' && env.MallocSpaceEfficient === undefined && env.FROGLIGHT_MALLOC_DEFAULT === undefined) {
+    if (env.UNBOUND_ELECTRON_MALLOC_DEFAULT === '1') env.FROGLIGHT_MALLOC_DEFAULT = '1';
+    else env.MallocSpaceEfficient = '1';
+  }
   if (engine) env.FROG_ENGINE = engine;
   if (bridge) env.FROG_JSBRIDGE = bridge;
   // The page's scripts run unbounded (no memory budget, no slice limit), as an Electron renderer's.
@@ -168,27 +174,34 @@ function windowEnv(base, { token, engine, bridge, jsFlags = '' }) {
   return env;
 }
 
+/** Whether a site's folder is one protocol.cjs wrote for a page of an address (https:, an app's own scheme). */
+const spooled = (site) => String(site).split(/[\\/]/).some((part) => part.startsWith('unbound-electron-schemes-'));
+
 /**
  * A window's FrogLight: `site` its folder, `page` the page in it, `endpoint` and `token` the main process's link, `id`
  * the window's, `jsFlags` the app's V8 flags for its page (the bridge's LFJS_V8_FLAGS), `args` more of FrogLight's
  * arguments, `extra` false to leave out UNBOUND_ELECTRON_FROGLIGHT_ARGS (a WebContentsView's page host). Its output goes
  * to the main process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1: only its errors).
  */
-function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], extra = true, jsFlags = '' }) {
+function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], extra = true, jsFlags = '', prepare = false }) {
   const exe = froglightPath();
   if (!exe) throw new Error(`unbound-electron: ${missing()}`);
   const env = windowEnv(process.env, { token, engine: enginePath(), bridge: bridgePath(), jsFlags });
+  // A page an address brought (protocol.cjs's folder, a new one at each run): its start-up snapshot would never be read
+  // again, would cost its compilation while the page is shown, and would leave a site's page in the user's cache.
+  if (env.FROGLIGHT_STARTUP_SNAPSHOT === undefined && spooled(site)) env.FROGLIGHT_STARTUP_SNAPSHOT = '0';
   const argv = [
     '--site', site,
     '--page', page,
     '--electron', endpoint,
     '--electron-window', String(id),
+    ...(prepare ? ['--prepare-window'] : []),
     ...(width > 0 && height > 0 ? ['--size', `${Math.round(width)}x${Math.round(height)}`] : []),
     ...args,
     // (UNBOUND_ELECTRON_FROGLIGHT_ARGS, for the app's windows: not a WebContentsView's page host, `extra` false.)
     ...(extra ? extraArgs() : []),
   ];
-  const child = spawn(exe, argv, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
+  const child = spawn(exe, argv, { env, stdio: [prepare ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: false });
   const quiet = process.env.UNBOUND_ELECTRON_QUIET === '1';
   const forward = (stream, isErr) => {
     let rest = '';

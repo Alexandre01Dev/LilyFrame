@@ -13,7 +13,8 @@
 //! from is the host's to get right: never a manifest found beside the content, audit C1, lily/trust-capabilities).
 //!
 //! Protected: other origins than those the host allows (the allow list stands in for CORS: a page reads what it may
-//! reach, and reaches only what the host lists; no list, no origin); the user's machine and local network (loopback,
+//! reach, and reaches only what the host lists; no list, no origin; a page from the web, which the host lets reach
+//! every origin, reads only what each lets it read: CORS itself, cors.rs); the user's machine and local network (loopback,
 //! private, link-local addresses, local names, public names that resolve to them, names that do not resolve, and the
 //! address really connected to: refused unless the host names that origin, or grants `localNetwork`); the user's files
 //! (no `file:` here: the network takes http, https, ws and wss only; the page's own site stays the host's to serve);
@@ -52,6 +53,7 @@
 //! - `net.realm` -> a number for a realm of the world (the page's, an iframe's): its events are polled apart.
 //! - `net.fetch` `{realm, url, method, headers: [[name, value]…], redirect: "follow"|"manual"|"error", secure, upload}`,
 //!   a newline, then the body as a binary string (one character per byte) -> the request's id.
+//! - `net.send`: `net.fetch`, its body the bytes after the newline as they are (`__lily_host`'s third argument).
 //! - `net.abort` id.
 //! - `net.ws.open` `{realm, url, protocols: […], secure}` -> the socket's id.
 //! - `net.ws.send` `"<id> t"` or `"<id> b"`, a newline, the message (text, or a binary string).
@@ -60,7 +62,12 @@
 //!   `head` {status, statusText, url, redirected, headers, opaque}, `data` (bytes), `upload` {loaded, total}, `end`,
 //!   `error` {message, timeout}; `open` {protocol}, `message` {binary} (text, or bytes), `sent` {amount},
 //!   `close` {code, reason, clean}.
+//! - `net.poll.raw` realm -> the same, but bytes are not in the text: their event says `raw`, and `net.bytes` gives them,
+//!   one event's a call in the events' order, as an ArrayBuffer (a download made text and back cost several copies of
+//!   each byte). What a poll's reader did not take goes at the next poll.
 
+mod body;
+mod cors;
 mod policy;
 mod url;
 
@@ -134,6 +141,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use crate::json::{quote, Json};
 use crate::world::World;
+pub use body::Body;
 pub use policy::Policy;
 #[cfg(test)]
 pub use policy::DEFAULT_MAX_RESPONSE_BYTES;
@@ -146,7 +154,7 @@ pub struct Request {
     pub url: Url,
     pub method: String,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub body: Body,
     pub connect_timeout_ms: u32,
     pub idle_timeout_ms: u32,
 }
@@ -380,6 +388,8 @@ struct Shared {
     space: Condvar,
     /// The bytes the inbox may hold before a request's thread waits (the policy's maxBufferedBytes).
     budget: AtomicUsize,
+    /// The preflights passed (cors.rs), while each holds.
+    preflights: Mutex<cors::Passed>,
     /// Requests and sockets under way, with their realm.
     live: Mutex<HashMap<u64, (u32, Arc<Cancel>)>>,
     /// Realms gone (their iframe removed): their events are dropped (audit M2, R5).
@@ -536,6 +546,8 @@ pub struct Net {
     /// Realms issued (`net.realm`): a request names one of them, or 0.
     next_realm: Cell<u32>,
     sockets: RefCell<HashMap<u64, SocketSide>>,
+    /// The bytes of the events the last `net.poll.raw` told, until `net.bytes` takes each.
+    raw: RefCell<VecDeque<Vec<u8>>>,
 }
 
 impl Drop for Net {
@@ -588,15 +600,51 @@ fn close_frame(code: &str, reason: &str) -> Result<(u16, String), String> {
     Ok((code, reason.to_string()))
 }
 
-pub fn op(world: &World, op: &str, arg: &str) -> Result<String, String> {
+/// `net.bytes`: the bytes of the next event the last `net.poll.raw` told, handed over whole.
+pub fn take_bytes(world: &World) -> Option<Vec<u8>> {
+    world.slot::<Net>().raw.borrow_mut().pop_front()
+}
+
+/// The isolate reads its default locale once, before the page's language is known: told to read it again
+/// (`v8::Isolate::LocaleConfigurationChangeNotification`, which the v8 crate links and does not declare).
+#[cfg(feature = "v8")]
+fn locale_changed() {
+    unsafe extern "C" {
+        fn v8__Isolate__GetCurrent() -> *mut std::ffi::c_void;
+        #[cfg_attr(target_env = "msvc", link_name = "?LocaleConfigurationChangeNotification@Isolate@v8@@QEAAXXZ")]
+        #[cfg_attr(not(target_env = "msvc"), link_name = "_ZN2v87Isolate37LocaleConfigurationChangeNotificationEv")]
+        fn locale_configuration_change(isolate: *mut std::ffi::c_void);
+    }
+    // SAFETY: a method of the isolate this thread has entered, without argument or result.
+    unsafe {
+        let isolate = v8__Isolate__GetCurrent();
+        if !isolate.is_null() {
+            locale_configuration_change(isolate);
+        }
+    }
+}
+
+pub fn op(world: &World, op: &str, arg: &str, body: Body) -> Result<String, String> {
     let net = world.slot::<Net>();
     match op {
+        // Whether `net.send` takes its body as an array of typed arrays, read where they are (V8: v8world.rs's host_call).
+        "net.pieces" => return Ok(if cfg!(feature = "v8") { "1" } else { "" }.into()),
+        // The language of the world's pages (a BCP 47 tag), as they load: their `Intl`'s and `toLocaleString`'s default.
+        "net.language" => {
+            #[cfg(feature = "v8")]
+            {
+                v8::icu::set_default_locale(arg);
+                locale_changed();
+            }
+            return Ok(String::new());
+        }
         "net.realm" => {
             let r = net.next_realm.get() + 1;
             net.next_realm.set(r);
             return Ok(r.to_string());
         }
-        "net.poll" => return Ok(poll(net, arg.trim().parse().unwrap_or(0))),
+        "net.poll" => return Ok(poll(net, arg.trim().parse().unwrap_or(0), false)),
+        "net.poll.raw" => return Ok(poll(net, arg.trim().parse().unwrap_or(0), true)),
         "net.realm.close" => {
             if let Ok(realm) = arg.trim().parse::<u32>()
                 && realm != 0
@@ -612,7 +660,18 @@ pub fn op(world: &World, op: &str, arg: &str) -> Result<String, String> {
                 if let Some((_, c)) = c {
                     c.cancel();
                 }
-                net.sockets.borrow_mut().remove(&id);
+                // What a request had brought and nobody read yet goes with it (cancelled above: nothing follows); a
+                // socket's close is still to be told.
+                if net.sockets.borrow_mut().remove(&id).is_none() {
+                    let mut inbox = net.shared.inbox.lock().unwrap();
+                    let mut gone = 0;
+                    inbox.events.retain(|e| {
+                        let keep = e.id != id || e.kind == "close";
+                        gone += if keep { 0 } else { e.payload.len() };
+                        keep
+                    });
+                    inbox.bytes = inbox.bytes.saturating_sub(gone);
+                }
                 net.shared.space.notify_all();
             }
             return Ok(String::new());
@@ -645,22 +704,29 @@ pub fn op(world: &World, op: &str, arg: &str) -> Result<String, String> {
     }
     // Opening something: the capability first.
     let policy = Policy::of(&world.caps()).ok_or_else(|| crate::caps::refusal("net", op))?;
+    // (The origin of a page from the web, as the host gave its address: its requests are under CORS.)
+    let web = world.web_origin.borrow().clone();
     net.shared.budget.store(policy.max_buffered_bytes, Ordering::SeqCst);
     match op {
-        "net.fetch" => start_fetch(net, policy, arg),
-        "net.ws.open" => start_socket(net, policy, arg),
+        "net.fetch" => {
+            let (head, body) = arg.split_once('\n').unwrap_or((arg, ""));
+            start_fetch(net, policy, web, head, binary_bytes(body)?.into())
+        }
+        "net.send" => start_fetch(net, policy, web, arg, body),
+        "net.ws.open" => start_socket(net, policy, web, arg),
         _ => Err(format!("NotSupportedError: no network operation {op}")),
     }
 }
 
-fn poll(net: &Net, realm: u32) -> String {
+fn poll(net: &Net, realm: u32, raw: bool) -> String {
     let mut out = String::new();
     let mut closed = Vec::new();
     let mut inbox = net.shared.inbox.lock().unwrap();
     let mut kept = VecDeque::with_capacity(inbox.events.len());
     let mut taken = 0usize;
+    let mut apart = VecDeque::new();
     while let Some(ev) = inbox.events.pop_front() {
-        if ev.realm != realm || out.len() > 16 << 20 {
+        if ev.realm != realm || out.len() > 16 << 20 || (raw && taken > 16 << 20) {
             kept.push_back(ev);
             continue;
         }
@@ -673,9 +739,12 @@ fn poll(net: &Net, realm: u32) -> String {
         if ev.kind == "close" {
             closed.push(ev.id);
         }
-        let _ = write!(out, "{{\"id\":{},\"e\":\"{}\"{},\"n\":{n}}}\n", ev.id, ev.kind, ev.fields);
+        let out_of_text = raw && matches!(ev.payload, Payload::Bytes(_));
+        let mark = if out_of_text { ",\"raw\":true" } else { "" };
+        let _ = write!(out, "{{\"id\":{},\"e\":\"{}\"{}{mark},\"n\":{n}}}\n", ev.id, ev.kind, ev.fields);
         match ev.payload {
             Payload::None => {}
+            Payload::Bytes(b) if raw => apart.push_back(b),
             Payload::Bytes(b) => out.extend(b.iter().map(|&c| c as char)),
             Payload::Text(t) => out.push_str(&t),
         }
@@ -683,6 +752,9 @@ fn poll(net: &Net, realm: u32) -> String {
     inbox.events = kept;
     inbox.bytes -= taken.min(inbox.bytes);
     drop(inbox);
+    if raw {
+        *net.raw.borrow_mut() = apart;
+    }
     if taken > 0 {
         net.shared.space.notify_all();
     }
@@ -697,8 +769,7 @@ fn str_field<'a>(j: &'a Json, k: &str) -> &'a str {
     j.get(k).and_then(Json::str).unwrap_or("")
 }
 
-fn start_fetch(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
-    let (head, body) = arg.split_once('\n').unwrap_or((arg, ""));
+fn start_fetch(net: &Net, policy: Policy, web: Option<String>, head: &str, body: Body) -> Result<String, String> {
     let j = Json::parse(head).map_err(|e| format!("TypeError: {e}"))?;
     let realm = net.realm(&j)?;
     let url = Url::parse(str_field(&j, "url")).map_err(|e| format!("TypeError: {e}"))?;
@@ -711,7 +782,6 @@ fn start_fetch(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
         .map(|h| h.array().iter().filter_map(|p| Some((p.array().first()?.str()?.to_string(), p.array().get(1)?.str()?.to_string()))).collect())
         .unwrap_or_default();
     let headers = policy::request_headers(&pairs)?;
-    let body = binary_bytes(body)?;
     if (method == "GET" || method == "HEAD") && !body.is_empty() {
         return Err("TypeError: a GET or HEAD request cannot have a body".into());
     }
@@ -738,7 +808,7 @@ fn start_fetch(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
     };
     let spawned = std::thread::Builder::new().name("lfjs-net".into()).stack_size(STACK).spawn(move || {
         let _running = running;
-        run_fetch(&shared, realm, id, &cancel, &policy, request, redirect, secure_page, upload);
+        run_fetch(&shared, realm, id, &cancel, &policy, web, request, redirect, secure_page, upload);
         shared.finish(id);
     });
     if spawned.is_err() {
@@ -769,6 +839,31 @@ fn send(
     sys::send(req, cancel, progress, connected)
 }
 
+/// CORS's preflight of a request (cors.rs): OPTIONS at its address, before it, nothing of it but its method and its
+/// headers' names. How long the answer holds, or why the console says it refuses; an error of the network's own apart.
+fn preflight(c: &cors::Crossing, req: &Request, names: &[String], cancel: &Arc<Cancel>, policy: &Policy) -> Result<Result<std::time::Duration, String>, NetError> {
+    let mut headers = c.headers();
+    headers.push(("Accept".into(), "*/*".into()));
+    headers.push(("Access-Control-Request-Method".into(), req.method.clone()));
+    if !names.is_empty() {
+        headers.push(("Access-Control-Request-Headers".into(), names.join(",")));
+    }
+    headers.extend(req.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("user-agent")).cloned());
+    let ask = Request {
+        url: req.url.clone(),
+        method: "OPTIONS".into(),
+        headers,
+        body: Body::default(),
+        connect_timeout_ms: req.connect_timeout_ms,
+        idle_timeout_ms: req.idle_timeout_ms,
+    };
+    cancel.arm(policy.connect_timeout_ms.saturating_add(policy.idle_timeout_ms));
+    let reached = |remote: Option<std::net::IpAddr>| check_remote(policy, &ask.url, remote).map_err(|e| NetError::new(Kind::Network, e));
+    let (head, _body) = send(&ask, cancel, &mut |_, _| {}, &reached)?;
+    reached(head.remote)?;
+    Ok(c.check_preflight(&ask.url, &head, &req.method, names))
+}
+
 fn error_fields(e: &NetError) -> String {
     format!(",\"message\":{},\"timeout\":{}", quote(&e.message), e.kind == Kind::Timeout)
 }
@@ -784,7 +879,7 @@ fn check_remote(policy: &Policy, url: &Url, remote: Option<std::net::IpAddr>) ->
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, policy: &Policy, mut req: Request, redirect: &str, secure_page: bool, upload: bool) {
+fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, policy: &Policy, web: Option<String>, mut req: Request, redirect: &str, secure_page: bool, upload: bool) {
     // Once cancelled (by the page, the world, or a timeout the watchdog reported), nothing more is said nor done.
     let origin = Arc::new(Mutex::new(req.url.origin()));
     {
@@ -804,6 +899,9 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
     let fail = |e: NetError| emit("error", error_fields(&e), Payload::None);
     // A hop the page did not ask for is refused without naming where the server sent it (audit F4).
     let refused_hop = || NetError::new(Kind::Network, "NetworkError: a redirection to an address the 'net' capability does not reach".to_string());
+    // (CORS's refusal: what the page is told says nothing of the answer, the console says why.)
+    let forbidden = |why: String| emit("error", format!(",\"message\":\"NetworkError: refused by CORS\",\"timeout\":false,\"console\":{}", quote(&why)), Payload::None);
+    let mut crossing = web.map(cors::Crossing::new);
     let mut redirected = false;
     for hop in 0..=MAX_REDIRECTS {
         if hop > 0
@@ -813,6 +911,25 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
         }
         if let Err(e) = policy.check_resolved(&req.url) {
             return fail(if hop > 0 { refused_hop() } else { NetError::new(Kind::Network, e) });
+        }
+        // What the browser says of the request itself (a page's own Origin and Referer were dropped), and the question
+        // asked first for one no form could send.
+        let own = req.headers.len();
+        if let Some(c) = &mut crossing {
+            c.hop(&req.url);
+            if c.crossed {
+                if let Some(names) = cors::preflight_needs(&req.method, &req.headers) {
+                    let key = cors::Passed::key(&c.origin, &req.url, &req.method, &names);
+                    if !shared.preflights.lock().unwrap().holds(&key) {
+                        match preflight(c, &req, &names, cancel, policy) {
+                            Ok(Ok(age)) => shared.preflights.lock().unwrap().keep(key, age),
+                            Ok(Err(why)) => return forbidden(why),
+                            Err(e) => return fail(if hop > 0 { refused_hop() } else { e }),
+                        }
+                    }
+                }
+                req.headers.extend(c.headers());
+            }
         }
         let mut last_reported = 0u64;
         // The connection, the body sent and the head received: each step within its time (the watchdog).
@@ -837,6 +954,14 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
         // Where the answer really came from, before the page sees any of it.
         if let Err(e) = check_remote(policy, &req.url, head.remote) {
             return fail(if hop > 0 { refused_hop() } else { NetError::new(Kind::Network, e) });
+        }
+        req.headers.truncate(own);
+        // Another origin's answer, a redirection too: read only as it says.
+        let crossed = crossing.as_ref().filter(|c| c.crossed);
+        if let Some(c) = crossed
+            && let Err(why) = c.check(&req.url, &head)
+        {
+            return forbidden(why);
         }
         if matches!(head.status, 301 | 302 | 303 | 307 | 308)
             && let Some(location) = head.header("location").map(str::to_owned)
@@ -882,7 +1007,8 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
             quote(&head.status_text),
             quote(&req.url.href())
         );
-        for (i, (k, v)) in head.headers.iter().enumerate() {
+        let shown = if crossed.is_some() { cors::exposed(&head) } else { head.headers.clone() };
+        for (i, (k, v)) in shown.iter().enumerate() {
             let _ = write!(fields, "{}[{},{}]", if i > 0 { "," } else { "" }, quote(k), quote(v));
         }
         fields.push(']');
@@ -934,7 +1060,7 @@ fn page_origin(given: Option<&str>) -> Option<String> {
     ((url.scheme == "http" || url.scheme == "https") && url.origin() == given).then(|| given.to_string())
 }
 
-fn start_socket(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
+fn start_socket(net: &Net, policy: Policy, web: Option<String>, arg: &str) -> Result<String, String> {
     let j = Json::parse(arg).map_err(|e| format!("SyntaxError: {e}"))?;
     let realm = net.realm(&j)?;
     let url = Url::parse(str_field(&j, "url")).map_err(|e| format!("SyntaxError: {e}"))?;
@@ -947,7 +1073,7 @@ fn start_socket(net: &Net, policy: Policy, arg: &str) -> Result<String, String> 
     }
     let secure_page = j.get("secure").and_then(Json::bool) == Some(true);
     policy.check(&url, secure_page)?;
-    let page_origin = page_origin(j.get("origin").and_then(Json::str));
+    let page_origin = web.or_else(|| page_origin(j.get("origin").and_then(Json::str)));
     let running = Arc::new(Running::new(&net.shared, &policy)?);
     let id = net.id();
     let cancel = Arc::new(Cancel::default());

@@ -1676,7 +1676,9 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     js::set_capabilities(granted);
     let has_scripts =
         !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts() || (electron_start.is_some() && args.scripts));
-    let froglet_script = match dom.as_ref().filter(|_| args.scripts).map(|d| lilyframe_host::froglet::script_of(&d.document)) {
+    // (On a page of the web, that script is one of a type unknown here, as in any browser: its JavaScript runs. The app
+    // that opens the Froglet version of such a page gives it a site of its own.)
+    let froglet_script = match dom.as_ref().filter(|_| args.scripts && !lilyframe_host::electron::network_page()).map(|d| lilyframe_host::froglet::script_of(&d.document)) {
         Some(Ok(script)) => script,
         Some(Err(why)) => {
             eprintln!("{why}");
@@ -1706,6 +1708,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     // (A window whose page draws its title bar is shown once its frame is out: `undecorate` below.)
     let titled = opened.view.app_window.as_ref().is_some_and(|a| a.controls.is_some());
     let (hwnd, mut scale) = make_window(&title, width, height, show && !titled)?;
+    lilyframe_host::set_screen_scale(f64::from(scale));
     crate::trace("window made");
     let mut host = CpuHost {
         scale,
@@ -1877,6 +1880,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 Event::Size(..) => {}
                 Event::Dpi(s) => {
                     scale = s;
+                    lilyframe_host::set_screen_scale(f64::from(s));
                     SCALE.with(|c| c.set(s));
                     shown = None;
                 }
@@ -2185,9 +2189,9 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         inspector.end_page(&mut list);
         host.scale = scale;
         // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
-        {
+        if inspector.attends() {
             let (_, footprint) = sys::memory();
-            let info = lilyframe_host::inspect::HostInfo {
+            let info = crate::inspector::HostInfo {
                 host: "FrogLight (CPU)".into(),
                 title: view.document_title.clone().unwrap_or_default(),
                 url: args.site.as_ref().map_or_else(|| bundle.to_string(), |s| format!("{s}/{}", args.page)),

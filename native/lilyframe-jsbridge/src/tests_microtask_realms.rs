@@ -219,11 +219,9 @@ fn an_iframes_microtask_error_is_reported_to_the_iframe() {
     assert_eq!(r, r#"["own child object",""]"#);
 }
 
-/// Rejections: no realm is handed another's. The bridge sets no promise rejection tracker in either engine, so no
-/// `unhandledrejection` nor `rejectionhandled` is fired at all, in any realm: a worker's promise rejected with an object
-/// of its own (by `Promise.reject`, by a thenable whose `then` throws, by an `async` function) and left unhandled, then
-/// handled late, reaches neither the page's events nor its own. (Should a tracker come, its events are the realm's whose
-/// promise it is: this test then names what they must be.)
+/// Rejections: no realm is handed another's. The engine's tracker tells the realm whose promise it is, alone: a worker's
+/// promises rejected with an object of its own (by `Promise.reject`, by a thenable whose `then` throws, by an `async`
+/// function) and left unhandled, one of them handled late, are its own events and none of the page's.
 #[test]
 fn no_realm_is_handed_another_realms_rejection() {
     let w = app_world();
@@ -238,7 +236,7 @@ fn no_realm_is_handed_another_realms_rejection() {
          setTimeout(function () {{ kept.catch(function () {{}}); }}, 5);
          onmessage = function () {{ postMessage(events.join('|') || 'none'); }};"
     );
-    let r = settle(
+    let r = settle_real(
         &w,
         &format!(
             "{APP}
@@ -246,13 +244,13 @@ fn no_realm_is_handed_another_realms_rejection() {
              for (const t of ['unhandledrejection', 'rejectionhandled'])
                addEventListener(t, (e) => {{ const g = lilyGlobalOf(e.reason) || lilyGlobalOf(e.promise); pageEvents.push(t + (g && g !== pageMine ? ' foreign' : ' own')); }});
              const worker = workerOf({});
-             await new Promise((r) => setTimeout(r, 30));
+             await new Promise((r) => setTimeout(r, 100));
              const got = await new Promise((r) => {{ worker.onmessage = (e) => r(e.data); worker.postMessage('report'); setTimeout(() => r('no word'), 15000); }});
              return [got, pageEvents.join('|'), pageGot.join('|'), typeof globalThis.reachedBy];",
             crate::json::quote(&code)
         ),
     );
-    assert_eq!(r, r#"["none","","","undefined"]"#);
+    assert_eq!(r, r#"["unhandledrejection|unhandledrejection|unhandledrejection|rejectionhandled","","","undefined"]"#);
 }
 
 /// Timers, observers, event listeners, thenables: no realm runs a worker's function, since a worker hands the page
@@ -299,8 +297,8 @@ fn a_worker_hands_the_page_no_function_for_its_timers_observers_or_promises() {
 /// Rejections, page -> worker (the audit's note on the test above, which keeps the other way): the page's promises
 /// rejected with objects of its own (by `Promise.reject`, by a thenable whose `then` throws, by an `async` function),
 /// left unhandled, one handled late, made where the worker's checkpoint may run their jobs (inside the page's pump,
-/// outside its tasks, as the first test's page does). The worker's rejection events get nothing of the page's: none
-/// fires at all while the bridge sets no rejection tracker.
+/// outside its tasks, as the first test's page does). The worker's rejection events get nothing of the page's: they are
+/// the page's own events, and none fires in the worker.
 #[test]
 fn no_worker_is_handed_its_pages_rejections() {
     let w = app_world();

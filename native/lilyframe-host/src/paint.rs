@@ -5,6 +5,7 @@
 use crate::draw::{DrawList, Rect, round};
 use crate::page::{BorderLine, BorderSide, BorderSides};
 use crate::style::Style;
+use lilyframe_compiler::values::words;
 
 /// The most dashes or dots one side draws (security audit E1 of the hosts at ABI 41/43, 2026-11-25: a dotted outline
 /// offset by 1e6 px drew 4 million rectangles a frame, a dotted border on a box 1e9 px tall would draw 500 million).
@@ -262,6 +263,9 @@ fn length(value: &str, of: f32) -> Option<f32> {
     if value == "auto" {
         return None;
     }
+    if value.contains('(') {
+        return lilyframe_compiler::values::math_pixels(value, f64::from(of)).map(|v| v as f32);
+    }
     if let Some(p) = value.strip_suffix('%') {
         return p.parse::<f32>().ok().map(|p| of * p / 100.0);
     }
@@ -270,7 +274,7 @@ fn length(value: &str, of: f32) -> Option<f32> {
 
 /// `background-size` in `area` for an image of natural size `iw`×`ih`.
 pub fn image_size(size: &str, area: Rect, iw: f32, ih: f32) -> (f32, f32) {
-    let parts: Vec<&str> = size.split(' ').filter(|s| !s.is_empty()).collect();
+    let parts = words(size);
     if parts.len() == 1 && (parts[0] == "cover" || parts[0] == "contain") {
         let scale = if parts[0] == "cover" { (area.w / iw).max(area.h / ih) } else { (area.w / iw).min(area.h / ih) };
         return (iw * scale, ih * scale);
@@ -292,7 +296,10 @@ pub fn image_size(size: &str, area: Rect, iw: f32, ih: f32) -> (f32, f32) {
 
 /// `background-position` of a `w`×`h` image in `area`.
 pub fn image_position(position: &str, area: Rect, w: f32, h: f32) -> (f32, f32) {
-    let parts: Vec<&str> = position.split(' ').filter(|s| !s.is_empty()).collect();
+    let parts = words(position);
+    if parts.len() > 2 {
+        return edge_position(&parts, area, w, h);
+    }
     let (mut horizontal, mut vertical) = ("0%", "0%");
     if parts.len() == 1 {
         (horizontal, vertical) =
@@ -317,6 +324,27 @@ pub fn image_position(position: &str, area: Rect, w: f32, h: f32) -> (f32, f32) 
         }
     };
     (area.x + offset(horizontal, area.w - w), area.y + offset(vertical, area.h - h))
+}
+
+/// `background-position` of three or four parts (`right 10px bottom 5px`, `right 10px center`): each edge and how far in
+/// from it, in any order.
+fn edge_position(parts: &[&str], area: Rect, w: f32, h: f32) -> (f32, f32) {
+    let (mut x, mut y) = (None, None);
+    let mut at = 0;
+    while at < parts.len() {
+        let edge = parts[at];
+        let across = matches!(edge, "left" | "right");
+        let room = if across { area.w - w } else { area.h - h };
+        let far = matches!(edge, "right" | "bottom");
+        let inwards = parts.get(at + 1).and_then(|p| length(p, room));
+        at += 1 + usize::from(inwards.is_some());
+        let offset = inwards.unwrap_or(0.0);
+        if across || matches!(edge, "top" | "bottom") {
+            *(if across { &mut x } else { &mut y }) = Some(if far { room - offset } else { offset });
+        }
+    }
+    // (The one no edge was named for: `center`.)
+    (area.x + x.unwrap_or((area.w - w) / 2.0), area.y + y.unwrap_or((area.h - h) / 2.0))
 }
 
 /// An image's rectangle on device pixels, at least one pixel each way.
@@ -363,6 +391,23 @@ mod tests {
         assert_eq!(image_position("center", area, 100.0, 100.0), (50.0, 0.0));
         assert_eq!(image_position("right bottom", area, 100.0, 50.0), (100.0, 50.0));
         assert_eq!(image_position("top", area, 100.0, 50.0), (50.0, 0.0));
+    }
+
+    #[test]
+    fn sizes_and_positions_in_math_and_from_an_edge() {
+        let area = Rect::new(0.0, 0.0, 200.0, 100.0);
+        // Svelte's logo: `background: url(...) no-repeat 0 50% / calc(100% - var(--padding-right)) auto`.
+        assert_eq!(image_size("calc(100% - 32px) auto", area, 84.0, 42.0), (168.0, 84.0));
+        assert_eq!(image_size("auto calc(100% - 20px)", area, 20.0, 40.0), (40.0, 80.0));
+        assert_eq!(image_size("min(100px, 25%) calc((50% + 10px) / 2)", area, 10.0, 10.0), (50.0, 30.0));
+        assert_eq!(image_size("clamp(20px, 60%, 90px)", area, 10.0, 10.0), (90.0, 90.0));
+        assert_eq!(image_position("calc(100% - 10px) calc(50% + 5px)", area, 100.0, 50.0), (90.0, 30.0));
+        assert_eq!(image_position("right 10px bottom 5px", area, 100.0, 50.0), (90.0, 45.0));
+        assert_eq!(image_position("bottom 5px right 10px", area, 100.0, 50.0), (90.0, 45.0));
+        assert_eq!(image_position("right 10px center", area, 100.0, 50.0), (90.0, 25.0));
+        assert_eq!(image_position("center bottom 5px", area, 100.0, 50.0), (50.0, 45.0));
+        assert_eq!(image_position("left 20% top", area, 100.0, 50.0), (20.0, 0.0));
+        assert_eq!(image_position("right calc(10% + 4px) top 10px", area, 100.0, 50.0), (86.0, 10.0));
     }
 
     #[test]

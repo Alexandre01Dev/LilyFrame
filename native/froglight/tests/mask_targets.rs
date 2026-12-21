@@ -154,3 +154,29 @@ fn a_rounded_clip_cuts_what_a_matrix_only_moves_with_no_layer() {
         assert!(is(picture.at(x, y), green), "the clip's corner at {x}, {y}, outside its curve: {:?}", picture.at(x, y));
     }
 }
+
+/// A mask on a background of pictures: a gradient with nothing past its disc (GitLab's dots, dots of a sheet laid under a
+/// mask), the same under two layers of it, and a gradient's text (`background-clip: text`).
+const PICTURED: &str = "<!DOCTYPE html><html><head><style>
+  div { position: absolute; width: 100px; height: 100px; top: 20px }
+  #disc { left: 20px; background: radial-gradient(circle, #ff0000 20px, transparent 21px); mask-image: linear-gradient(#000, #000) }
+  #two { left: 140px; background: linear-gradient(90deg, #0000ff 50%, transparent 50%), linear-gradient(#ff0000 50%, transparent 50%); mask-image: linear-gradient(#000, #000) }
+  #plain { left: 260px; background: #0000ff; mask-image: linear-gradient(90deg, #000 50%, transparent 50%) }
+</style></head><body style=\"margin:0;background:#00ff00\"><div id=disc></div><div id=two></div><div id=plain></div></body></html>";
+
+#[test]
+fn a_mask_shows_nothing_where_the_picture_under_it_is_transparent() {
+    let Some((text, picture)) = run(PICTURED, "masked-pictures") else { return };
+    let (red, green, blue) = ((255, 0, 0), (0, 255, 0), (0, 0, 255));
+    assert!(is(picture.at(70.0, 70.0), red), "the disc: {:?}", picture.at(70.0, 70.0));
+    // (White, the mask's own colour, before.)
+    assert!(is(picture.at(30.0, 30.0), green), "around the disc: {:?}", picture.at(30.0, 30.0));
+    // The layers one over the other, not one times the other.
+    assert!(is(picture.at(160.0, 40.0), blue), "the upper layer: {:?}", picture.at(160.0, 40.0));
+    assert!(is(picture.at(220.0, 40.0), red), "the lower one beside it: {:?}", picture.at(220.0, 40.0));
+    assert!(is(picture.at(220.0, 100.0), green), "neither: {:?}", picture.at(220.0, 100.0));
+    assert!(is(picture.at(280.0, 70.0), blue) && is(picture.at(340.0, 70.0), green), "a colour through its mask");
+    // A colour alone is drawn into its mask, with no target of its own: five targets for the three (a mask layer's and
+    // its picture's, twice, and the third's mask).
+    assert_eq!(text.lines().filter(|l| l.contains("Target at ")).map(|l| l.split(':').next().unwrap_or("")).collect::<std::collections::BTreeSet<_>>().len(), 5, "{text}");
+}

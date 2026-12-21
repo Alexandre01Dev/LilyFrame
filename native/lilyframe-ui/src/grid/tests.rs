@@ -234,3 +234,45 @@ fn names_are_identifiers() {
         assert!(!is_name(name), "{name}");
     }
 }
+
+/// A math function of a percentage and lengths (document ABI 51) is a breadth wherever a percentage is: a track, either
+/// end of `minmax()`, `fit-content()`'s argument, and a fixed size beside an automatic repeat.
+#[test]
+fn math_functions_are_breadths() {
+    use crate::flex::{Bound, Length};
+    let calc = |px, percent| Breadth::Math(Length::Calc { px, percent, nonnegative: true });
+    let bounded = |bound, px, percent, limit| Breadth::Math(Length::Bounded { bound, px, percent, limit, nonnegative: true });
+    for (text, breadth) in [
+        ("calc(50% + -10px)", calc(-10.0, 50.0)),
+        ("calc( -.5% + 100px )", calc(100.0, -0.5)),
+        ("min(100% + 0px, 250px)", bounded(Bound::Min, 0.0, 100.0, 250.0)),
+        ("max(5% + 1.5px , 20px)", bounded(Bound::Max, 1.5, 5.0, 20.0)),
+        ("clamp(10px, 5%, 20px)", bounded(Bound::Clamp, 10.0, 5.0, 20.0)),
+    ] {
+        assert_eq!(tracks(text).unwrap(), [format!("{breadth:?} {breadth:?}")], "{text}");
+        let fitted = match breadth {
+            Breadth::Math(length) => Breadth::FitContentMath(length),
+            other => other,
+        };
+        assert_eq!(tracks(&format!("fit-content({text})")).unwrap(), [format!("Auto {fitted:?}")], "{text}");
+        assert_eq!(tracks(&format!("minmax({text}, 1fr)")).unwrap(), [format!("{breadth:?} Fr(1.0)")], "{text}");
+        assert!(tracks(&format!("repeat(auto-fit, minmax({text}, 1fr)) {text}")).is_ok(), "{text}");
+    }
+    for text in [
+        "calc(50%)",
+        "calc(10px + 50%)",
+        "calc(50% - 10px)",
+        "calc(50% + 10)",
+        "min(50%, 10px)",
+        "min(50% + 0px, 10%)",
+        "clamp(10px, 5% + 1px, 20px)",
+        "clamp(10px, 5%)",
+        "calc(50% + 10px",
+        "calc(--5% + 10px)",
+        "min-content(1px)",
+        "fit-content(1fr)",
+        "fit-content(auto)",
+    ] {
+        assert_eq!(tracks(text), Err(GridError::Syntax), "{text}");
+    }
+}

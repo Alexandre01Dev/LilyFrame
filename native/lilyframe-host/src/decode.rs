@@ -1,4 +1,4 @@
-//! Raster images a page compiled in the process names (`open_site`: PNG, JPEG, GIF, BMP, WebP, ICO), decoded by the
+//! Raster images a page compiled in the process names (`open_site`: PNG, JPEG, GIF, BMP, WebP, ICO, AVIF), decoded by the
 //! system's codecs into straight RGBA, top row first, as a bundle carries them decoded by its writer (the C# host's
 //! StbImageSharp). Windows: the Windows Imaging Component (WIC), its COM by hand, on a thread of its own in the
 //! multithreaded apartment (the window's thread enters no apartment, as FrogLight's video keeps it). macOS: ImageIO.
@@ -7,6 +7,10 @@
 /// The most pixels an image decoded may have (2^26: 256 MB of RGBA while it is decoded, an 8,192 px square): past it,
 /// not shown. (It was a canvas's 2^28: a file of 383 bytes then cost 1 GB, 2 GB with the codec's own copy: E1 of
 /// site-images' audit.)
+
+// (The compiler's own reader, which sizes a page's pictures; by its file, since the JavaScript bridge has this one so too.)
+#[path = "../../lilyframe-compiler/src/avif.rs"]
+mod avif;
 pub const MAX_PIXELS: u64 = 1 << 26;
 /// The longest side an image decoded may have (a canvas's: 32,767 px).
 pub const MAX_SIDE: u32 = 32_767;
@@ -31,6 +35,7 @@ pub enum Format {
     Bmp,
     WebP,
     Ico,
+    Avif,
 }
 
 /// The format a file's signature says, None for any other.
@@ -47,6 +52,8 @@ pub fn format(d: &[u8]) -> Option<Format> {
         Some(Format::Bmp)
     } else if d.len() >= 22 && d[..4] == [0, 0, 1, 0] && le16(d, 4).is_some_and(|n| n >= 1) {
         Some(Format::Ico)
+    } else if avif::named(d) {
+        Some(Format::Avif)
     } else {
         None
     }
@@ -727,6 +734,9 @@ fn declared(d: &[u8]) -> Option<(u32, u32)> {
     if d.starts_with(b"GIF8") {
         return Some((le16(d, 6)?, le16(d, 8)?));
     }
+    if avif::named(d) {
+        return avif::size(d);
+    }
     if d.starts_with(&[0xFF, 0xD8]) {
         // The first frame header (SOF0 to SOF15 but DHT, JPG and DAC), segment by segment.
         let mut i = 2;
@@ -773,6 +783,8 @@ mod platform {
             Bmp => Guid(0x0af1d87e, 0xfcfe, 0x4188, [0xbd, 0xeb, 0xa7, 0x90, 0x64, 0x71, 0xcb, 0xe3]),
             WebP => Guid(0xe094b0e2, 0x67f2, 0x45b3, [0xb0, 0xea, 0x11, 0x53, 0x37, 0xca, 0x7c, 0xf3]),
             Ico => Guid(0xa3a860c4, 0x338f, 0x4c17, [0x91, 0x9a, 0xfb, 0xa4, 0xb5, 0x62, 0x8f, 0x21]),
+            // (The HEIF container's, which reads an AVIF where the system's AV1 extension is installed.)
+            Avif => Guid(0xe1e62521, 0x6787, 0x405b, [0xa3, 0x39, 0x50, 0x07, 0x15, 0xb5, 0x76, 0x3f]),
         }
     }
     const COINIT_MULTITHREADED: u32 = 0;
@@ -1099,6 +1111,7 @@ mod platform {
             super::Format::Bmp => uti.eq_ignore_ascii_case("com.microsoft.bmp"),
             super::Format::WebP => uti.eq_ignore_ascii_case("org.webmproject.webp") || uti.eq_ignore_ascii_case("public.webp"),
             super::Format::Ico => uti.eq_ignore_ascii_case("com.microsoft.ico"),
+            super::Format::Avif => uti.eq_ignore_ascii_case("public.avif") || uti.eq_ignore_ascii_case("public.avis"),
         }
     }
 
@@ -1131,7 +1144,7 @@ mod platform {
     #[cfg(test)]
     pub fn has_decoder(format: super::Format) -> bool {
         match format {
-            super::Format::Png | super::Format::Jpeg | super::Format::Gif | super::Format::Bmp | super::Format::Ico | super::Format::WebP => true,
+            super::Format::Png | super::Format::Jpeg | super::Format::Gif | super::Format::Bmp | super::Format::Ico | super::Format::WebP | super::Format::Avif => true,
         }
     }
 
@@ -1421,11 +1434,11 @@ mod tests {
         d
     }
 
-    /// M1 of site-images' audit: a file is one of the six formats by its first bytes, or it is not decoded: a TIFF
+    /// M1 of site-images' audit: a file is one of the seven formats by its first bytes, or it is not decoded: a TIFF
     /// (whatever its name: the store never looks at one), a DDS, a JPEG XR, an HEIF, a camera's raw file are not given
     /// to the system, which has a codec for each on some machines.
     #[test]
-    fn only_the_six_formats_are_decoded_each_known_by_its_signature() {
+    fn only_the_seven_formats_are_decoded_each_known_by_its_signature() {
         assert_eq!(tiff().len(), 111);
         assert_eq!(format(&tiff()), None);
         assert!(decode(&tiff()).is_none() && size(&tiff()).is_none(), "a TIFF");
@@ -1434,7 +1447,7 @@ mod tests {
             b"DDS |\0\0\0 a DirectDraw surface",
             b"II\xbc\x01 a JPEG XR picture file",
             b"\0\0\0\x18ftypheic\0\0\0\0mif1heic an HEIF",
-            b"\0\0\0\x1cftypavif\0\0\0\0avifmif1 an AVIF",
+            b"\0\0\0\x40ftypavif\0\0\0\0avif an AVIF cut in its brands",
             b"\0\0\x02\0\x01\0 a cursor, not an icon file",
             b"GIF8 but neither version 87a nor 89a",
         ];
@@ -1459,6 +1472,33 @@ mod tests {
         let mut masked = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01".to_vec();
         masked.extend_from_slice(&tiff());
         assert!(decode(&masked).is_none(), "a PNG's first bytes over a TIFF");
+    }
+
+    /// An AVIF of 64 by 32 pixels, its left half red and its right half blue (sips, from a PNG).
+    const AVIF: &[u8] = include_bytes!("../tests/images/halves.avif");
+
+    #[test]
+    fn an_avif_says_its_size_and_its_pixels() {
+        assert_eq!(format(AVIF), Some(Format::Avif));
+        assert_eq!(size(AVIF), Some((64, 32)));
+        // Its size is found in the file's head; one whose head was cut before it says none.
+        assert_eq!(size_of_head(&AVIF[..AVIF.len() - 8], AVIF.len() as u64, &mut |_, _| None), Some((64, 32)));
+        assert_eq!(size(&AVIF[..60]), None);
+        // Whatever a box's length says, the walk ends.
+        for at in 0..AVIF.len().min(400) {
+            for value in [0, 1, 0x7F, 0xFF] {
+                let mut odd = AVIF.to_vec();
+                odd[at] = value;
+                let _ = size(&odd);
+            }
+        }
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let (w, h, rgba) = decode(AVIF).expect("an AVIF decoded");
+        assert_eq!((w, h), (64, 32));
+        let near = |i: usize, wanted: [u8; 3]| rgba[4 * i..][..3].iter().zip(wanted).all(|(&a, b)| a.abs_diff(b) <= 24) && rgba[4 * i + 3] == 255;
+        assert!(near(0, [255, 0, 0]) && near(60, [0, 0, 255]), "{:?} {:?}", &rgba[..4], &rgba[240..244]);
     }
 
     /// The sizes read from the headers of the formats the system's frame alone bounded before (BMP, WebP, ICO).

@@ -381,7 +381,7 @@ fn every_pass_of_a_page_is_framed_with_its_own_window() {
     };
     // 600 siblings each asking :has(~ .flag) of those after it, the flag last: about 180,000 steps a restyle of them all.
     let html = format!(
-        "<!DOCTYPE html><style>i {{ display: block }} i:has(~ .flag) {{ display: none }} .on + i {{ color: red }}</style><body><b id=first></b>{}<i class=flag></i>",
+        "<!DOCTYPE html><style>i {{ display: block }} i:has(~ .flag) {{ display: none }} .on ~ i {{ color: red }}</style><body><b id=first></b>{}<i class=flag></i>",
         "<i></i>".repeat(600)
     );
     let hidden = |p: &CompiledPage| p.tree.nodes.iter().filter(|n| n.name.as_deref() == Some("i") && n.style.display == UiDisplay::None).count();

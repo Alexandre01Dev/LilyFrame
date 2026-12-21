@@ -21,6 +21,7 @@
 // one. The theme and the language are the window's, every pane's.
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, ipcMain, dialog, nativeTheme, clipboard } = require('electron');
 const ui = require('../scalpel-ui.cjs');
 const tiles = require('../scalpel-tiles.cjs');
@@ -439,6 +440,47 @@ function tilesInput(input) {
     default:
   }
 }
+
+// A separate channel keeps URLs out of profiler traces, settings and reports.
+let buildingWeb;
+function fromScalpel(event) {
+  return !V3 && win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame
+    && event.sender.getURL() === pathToFileURL(path.join(__dirname, 'index.html')).href;
+}
+ipcMain.on('stop-web', (event) => {
+  if (fromScalpel(event)) buildingWeb?.controller?.abort();
+});
+app.on('before-quit', (event) => {
+  if (!buildingWeb?.controller) return;
+  event.preventDefault();
+  buildingWeb.quitting = true;
+  buildingWeb.controller.abort();
+});
+ipcMain.on('build-web', async (event, settings) => {
+  if (buildingWeb || !fromScalpel(event)) return;
+  const controller = settings?.watch === true ? new AbortController() : null;
+  buildingWeb = { controller: null };
+  const notify = (state) => {
+    if (fromScalpel(event)) event.reply('web-status', state);
+  };
+  try {
+    const result = await require('../scalpel-unbound-web.cjs').build(settings, async (name) => {
+      const title = i18n.within(sentLang || 'en', () => i18n.tr('Save as macOS App…'));
+      const r = await dialog.showSaveDialog(win, {
+        title, defaultPath: path.join(app.getPath('desktop'), name), filters: [{ name: 'Application', extensions: ['app'] }],
+      });
+      if (r.canceled || !r.filePath || win.isDestroyed()) return null;
+      buildingWeb.controller = controller;
+      notify({ building: true });
+      return r.filePath;
+    }, { signal: controller?.signal, notify });
+    notify(result);
+  } finally {
+    const resumeQuit = buildingWeb.quitting;
+    buildingWeb = null;
+    if (resumeQuit) app.quit();
+  }
+});
 
 ipcMain.on('input', (_event, msg) => {
   // (v3: v1's message, as JSON.)

@@ -24,7 +24,7 @@ fn folder() -> Option<PathBuf> {
 
 /// A folder of the cache (LILYFRAME_CACHE, else LilyFrame's in the local application data on Windows, else
 /// ~/.cache/lilyframe).
-fn cache_folder(name: &str) -> Option<PathBuf> {
+pub(crate) fn cache_folder(name: &str) -> Option<PathBuf> {
     if let Ok(p) = std::env::var("LILYFRAME_CACHE")
         && !p.is_empty()
     {

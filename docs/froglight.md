@@ -280,9 +280,164 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   closed, one per site, page (with its query: each folder VS Code opens has its own, a new one none) and window size,
   the 32 most recently written kept; it gives way when the page has caught up with it and stopped growing (a live page, its clock or spinner changing it, is not waited for to hold still), at a key or a press, the window resized,
   or after 20 s. A capture never uses it; `FROGLIGHT_STARTUP_SNAPSHOT=0` turns it off.
+  The packaged macOS desktop editor disables it by default so a stale file cannot cover the current one.
+- **Native Froglet startup** in a packaged app keeps the initial layout for script queries. When that layout
+  has nothing to draw, FrogLight can run the next turn before presenting the first frame. On macOS, AppKit
+  starts while a worker validates a visible `--app` bundle and discovers the engine. Native code still loads
+  after validation and the usual permission checks. FrogLight installs the application menu directly,
+  without first building GLFW's temporary menu. Set `FROGLIGHT_GLFW_MENU=1` for the GLFW menu during
+  startup. Set `FROGLIGHT_SERIAL_START=1` to disable parallel startup and the empty first frame shortcut.
+  When native Froglet window controls are known at creation, FrogLight can request a borderless window
+  immediately and restore native resizing. It leaves events queued for at most two hidden layout turns.
+  Set `FROGLIGHT_SYSTEM_FRAME=1` to start with the system title bar or `FROGLIGHT_POLL_ON_OPEN=1` to
+  dispatch events immediately. Exploration and capture windows use the regular creation path.
+- **Overlapping desktop startup**. When the graphics library supports it, FrogLight asks for the device
+  after setting the renderer and memory profile. Metal can prepare its queue, upload buffers and internal
+  shaders while AppKit finishes launching. The main thread still creates the window and attaches its layer.
+  The engine releases an unused device on an early return. Set `FROG_PREPARE_CONTEXT=0` to compare with
+  synchronous device creation. For visible packaged macOS apps with native Froglet permission, the page
+  worker also indexes the system UI font and its axes before the first script produces text.
+  With `FROGLIGHT_TRACE_START=1`, subtract `window creation requested` from `engine window made` for the
+  first window call including a possible transparency retry. On macOS these timestamps start at the first
+  trace marker. Presentation, ordering the window in and visibility on screen are separate events.
+- **Local Mac distribution**. Run `python3 scripts/compact-macos.py INPUT NEW_OUTPUT` on a standalone
+  release binary before packaging it. Keep the original with its diagnostic symbols. The tool requires
+  Apple command line tools, a plain ad hoc signature and no entitlements. It signs the smaller copy ad hoc
+  and checks its code, exports, imports and UUID per architecture. Sign the enclosing app after assembly.
+- **Memory at startup**. The loader mounts assets from the validated bundle buffer. A cached native
+  library still has to match every byte. Packed pages skip encoding new dynamic styles for read-only
+  storage. Each stylesheet shares identical declaration values within that sheet, keeping imports separate.
+  A visible packaged macOS app with idle trimming enabled returns spare Metal surfaces once after
+  300 ms without a presentation. Each new presentation moves that deadline. The visible surface stays
+  in place. The usual longer idle pass also releases redundant styles in small live trees.
+- **First appearance on macOS**. A packaged app shows its first rendered frame without an opening
+  animation by default. Set `FROGLIGHT_OPEN_ANIMATION=1` to keep AppKit's normal animation or `0`
+  to request an immediate first show in another app. Subsequent window animations are unchanged.
+- **Font metrics**. When several sizes need kerning for the same font file, the host can reuse the
+  measured pairs of a larger character set. It skips this shortcut for empty results and tables
+  loaded from a bundle. Font sizes and the limits on retained tables stay the same.
 - **Comparing pictures**: `froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]` compares the engine's BMP
   captures and PNG screenshots over their common area: the share of identical pixels, the share within 8, the mean
   difference, and a picture of where they differ.
+
+## Choosing what to compile at launch
+
+A site can put `lilyframe.launch.json` in the folder passed to `--site`. Each field is optional.
+This project prepares its markup and its first paint order, then watches its external style sheets.
+
+```json
+{
+  "html": "compiled",
+  "styling": "hot",
+  "render": "compiled"
+}
+```
+
+| Component | `compiled` reuses | `hot` watches |
+| --- | --- | --- |
+| `html` | Parsed initial DOM, checked against the source, XML mode and scripting mode | HTML, HTM and XHTML |
+| `styling` | Parsed stylesheet rules and declarations | CSS files |
+| `render` | First paint order, checked against the stacking tree, layers, command kinds and owners | Image assets including SVG, PNG and JPEG |
+
+`runtime` is the default for an omitted field. It builds from source at launch without a watcher.
+`hot` also builds from source and uses the reload rules below. A style block in the HTML belongs to the HTML
+file when watching for edits. Native Froglet logic still needs a restart for markup changes. The VM can reload it.
+Switching a component to `compiled` never freezes state, text layout, the DOM or styles set by scripts.
+Selectors and the cascade still respond to the environment. The first draw may need a new plan if scripts
+changed the page. GPU resources, shader programs and font sizes are created on the target device.
+
+```sh
+froglight --site dist --app --size 1200x800 --prepare
+froglight --site dist --app --size 1200x800
+froglight --site dist --app --compiled all --live styling
+froglight --site dist --app --runtime all
+```
+
+`--prepare` builds locally for the chosen page and size without opening a window or running app scripts.
+It prepares all three components unless excluded with `--runtime`. It leaves the preferences unchanged.
+Run it on the target machine. A normal compiled launch also builds missing or invalid entries. The private
+cache lives under `LILYFRAME_CACHE` or the normal FrogLight cache directory, in `compiled-v1`. Its files
+include source text. The cache keeps up to 512 files or 256 MiB, with limits of 16 MiB per input and
+64 MiB per entry. Use `FROGLIGHT_TRACE_COMPILED=1` to see which components were reused or built.
+
+`--live`, `--compiled` and `--runtime` take a comma-separated list or `all`. They override the file for this
+launch only, last choice per component wins. `--watch` starts with all components hot and includes scripts
+and other files. Component flags then take precedence. `--hot <dll>` continues to reload the engine itself.
+Changing the launch preferences takes effect on the next launch.
+
+## Building a single-page application ahead of time
+
+```sh
+froglight --site dist --page index.html --app --size 1200x800 --build dashboard.lfb
+froglight dashboard.lfb
+froglight dashboard.lfb --size 900x600
+```
+
+Use a dedicated distribution folder. The builder reads one local HTML entry point and writes a
+versioned application section after its LFB page picture. The result can be moved away from the
+site. It needs a compatible FrogLight runtime and graphics engine. A JavaScript application also
+needs its bridge. Choose the app's usual window size for the first command.
+
+The bundle holds the parsed DOM, linked and embedded style rules, selector programs, inline
+declarations, the initial node records and a paint plan. It can reuse the node records directly
+for an eligible inert page with matching environment, fonts and viewport. Scripts, controls or
+images can require the full live tree. A new viewport, theme or DOM can require new style,
+layout and paint decisions. A changed stacking order invalidates the plan.
+
+The builder prepares bounded font metrics, glyph advances, kerning pairs and raster images,
+including static SVG sizes. Other sizes and dynamic images still use the original assets. System
+fonts and the GPU remain device-dependent. The distribution includes supported local scripts,
+media, fonts and web manifests. Hidden directories, test files, symlinks and unrelated native
+libraries are skipped. Keep private data outside the distribution. Multi-page navigation, files
+fetched at runtime and external services need separate provisioning. The format is limited to
+256 MiB per application and 96 MiB per component. It does not conceal source code.
+
+With the corresponding QuickJS or V8 bridge, the build prepares the DOM bootstrap and eligible
+local external scripts of at least 16 KiB, including the module named by the Froglet web loader.
+The host does not run the app to build it. Script bytecode lives in the bridge's private cache
+on the build machine. A cold machine uses the packaged JavaScript. Inline, small and dynamically
+imported scripts can still compile at runtime. Use `LFJS_TRACE_CODE_CACHE=1` to check reuse.
+
+A native Froglet page needs its prebuilt library for the target system. Only run trusted
+applications with `--grant froglet-native`. A package cannot issue its own grant. On macOS
+the host may keep a verified copy under `native-sites-v1` in the user's private cache.
+The bundle checksum detects accidental damage. It does not authenticate the publisher.
+
+For a macOS application with a single signed Froglet dylib, the packager can put the library
+directly in the application before signing it. This avoids extracting and validating a new copy
+of executable code on the first launch of each profile.
+
+```sh
+python3 scripts/stage-macos-logic.py dashboard.lfb Dashboard.app/Contents/Resources
+```
+
+Run this on your own build with a new Resources directory. Sign the library before building
+the original bundle. Leave its bytes unchanged when signing the outer application. The tool
+retains the original bundle and creates a matched pair under Resources, `app.lfb` and the
+library in `.lily/froglet/`. Use the matching macOS host in `Contents/MacOS` and the same
+explicit native grant. The host checks the canonical paths and SHA-256 before using the
+library. Distribute the complete application. For an older runtime or a portable single file,
+use the original bundle.
+
+`FROGLIGHT_TRACE_COMPILED=1` prints lookup counts when the app exits. To edit the original
+site, use `--site` and the launch modes above. After editing, run `--build` again. Opening a
+compiled application directly never starts a source watcher.
+
+### Reusing an earlier build
+
+Set `FROGLIGHT_BUILD_BASE` to a trusted local `.lfb` from the same toolchain when invoking
+`--build`. The compiler reuses matching stylesheet, selector, inline style, paint and font
+metric entries. It still rebuilds the document and picture data. It writes a new bundle
+containing only referenced entries and logs the reuse count. A missing or unreadable
+base falls back to a normal build. Keep the output path separate from the base.
+
+On Unix an embedding browser can set `FROGLIGHT_OPEN_SOCKET` to a private datagram
+socket outside the imported site. Gesture-approved HTTP(S) links go to that socket.
+An adjacent file with extension `.url` supplies the top-level document URL for a
+browser-managed page. In that mode the browser also receives location changes as
+`link`, `redirect` or `replace`, followed by a tab and the destination. The receiver
+must validate every request, restrict remote resources and bound redirect chains.
+This channel grants neither filesystem access nor direct network access to page scripts.
 
 ## Hot reload (`--watch`)
 
@@ -359,7 +514,12 @@ kept. It starts FrogLight with `--watch`, a capture and the inspector's endpoint
 object per line: `ready` (the site, the
 page, the endpoint's address, the capture's path), `build` (status, ms, the output's last lines), `hotreload` (the
 HOTRELOAD line), `tier` (with `--logic`: when the page went native, `buildMs` after its build started, or a build
-stopped as `stale`), `log` (FrogLight's errors and warnings; all its lines with `--verbose`) and `exit`. Its tests:
+stopped as `stale`), `log` (FrogLight's errors and warnings; all its lines with `--verbose`) and `exit`.
+
+`--site <folder> --both <folder>` also writes the site for a server, at the start and after each change (`build` events
+with `both`): each page names its logic twice, the JavaScript frog makes of its `.flet`, for the browsers, and the
+`.flet` itself, which Unbound Browser compiles and runs on FletVm without loading the JavaScript. The files are
+`unbound-browser --double`'s (unbound-web's README; `--unbound`, else `UNBOUND_BROWSER`, else `~/.frog/bin`). Its tests:
 `node --test scripts/lily-dev.test.mjs` (with `FROGLIGHT` set, also against FrogLight).
 
 ## Engine hot reload (`--hot`)

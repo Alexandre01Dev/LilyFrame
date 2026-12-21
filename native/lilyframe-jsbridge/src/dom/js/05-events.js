@@ -172,7 +172,10 @@
         shiftKey: !!shiftKey, metaKey: !!metaKey, button: button | 0, relatedTarget });
     },
   });
-  for (const [k, from] of [['pageX', 'clientX'], ['pageY', 'clientY'], ['x', 'clientX'], ['y', 'clientY'], ['layerX', 'clientX'], ['layerY', 'clientY']])
+  // (pageX, pageY: from the document's corner, the window's scroll counted.)
+  for (const [k, from, axis] of [['pageX', 'clientX', 'x'], ['pageY', 'clientY', 'y']])
+    Object.defineProperty(MouseEvent.prototype, k, { get() { return state(this)[from] + windowScroll[axis]; }, enumerable: true, configurable: true });
+  for (const [k, from] of [['x', 'clientX'], ['y', 'clientY'], ['layerX', 'clientX'], ['layerY', 'clientY']])
     Object.defineProperty(MouseEvent.prototype, k, { get() { return state(this)[from]; }, enumerable: true, configurable: true });
   Object.defineProperty(MouseEvent.prototype, 'relatedTarget', { get() { return state(this).relatedTarget; }, enumerable: true, configurable: true });
   for (const [k, axis] of [['offsetX', 'clientX'], ['offsetY', 'clientY']])
@@ -187,9 +190,17 @@
       enumerable: true, configurable: true,
     });
   Object.defineProperty(MouseEvent.prototype, 'which', { get() { const s = state(this); return s.which || s.button + 1; }, enumerable: true, configurable: true });
+  const coalescedMoves = new WeakMap(); // the user's pointermove -> the move it stands for
   const PointerEvent = eventInterface('PointerEvent', MouseEvent, { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0,
     tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, pointerType: '', isPrimary: false, persistentDeviceId: 0 }, {
-    getCoalescedEvents() { return []; },
+    // The user's move: the moves it stands for, one here (the host gives a move a frame). A script's event: none.
+    getCoalescedEvents() {
+      const move = coalescedMoves.get(this);
+      if (!move) return [];
+      eventTrusted.add(move);
+      state(move).target = state(this).target;
+      return [move];
+    },
     getPredictedEvents() { return []; },
   });
   eventInterface('WheelEvent', MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
@@ -605,15 +616,61 @@
       reportingError = false;
     }
   }
+
+  // ---- Promises rejected with no handler (HTML's "unhandled promise rejections"). ----
+  // The bridge tells each one as V8 and QuickJS see it (`handled` false: rejected while nothing handles it; true: a
+  // handler came after). Those still unhandled once the microtasks have run are told in a task of the page (the pump's
+  // first, 07-window.js): `unhandledrejection` at the window, then the console unless a listener canceled it, with
+  // Blink's words. One handled after it was told gets `rejectionhandled`.
+  let rejections = [];
+  let rejectionsTelling = null; // those of the task under way: one's listener may handle the next one
+  const rejectionsTold = new WeakSet();
+  const applyKept = Reflect.apply, defineKept = Object.defineProperty;
+  const toldAdd = WeakSet.prototype.add, toldHas = WeakSet.prototype.has, toldDelete = WeakSet.prototype.delete;
+  const rejectionsPending = () => rejections.length > 0;
+  function rejection(promise, reason, handled) {
+    if (!handled) {
+      // (A definition, not push: a page's setter on Array.prototype takes nothing.)
+      defineKept(rejections, rejections.length, { __proto__: null, value: { __proto__: null, promise, reason, handled: false }, writable: true, enumerable: true, configurable: true });
+      return;
+    }
+    // From the end: a promise rejected and handled at once is the last one.
+    for (let of = 0; of < 2; of++) {
+      const list = of ? rejectionsTelling : rejections;
+      for (let i = list ? list.length - 1 : -1; i >= 0; i--) {
+        if (list[i].promise !== promise || list[i].handled) continue;
+        list[i].handled = true;
+        if (list === rejections) while (list.length && list[list.length - 1].handled) list.length--;
+        return;
+      }
+    }
+    if (!applyKept(toldHas, rejectionsTold, [promise])) return;
+    applyKept(toldDelete, rejectionsTold, [promise]);
+    queueTask(() => { fireEvent(G, new PromiseRejectionEvent('rejectionhandled', { __proto__: null, promise, reason })); });
+  }
+  function tellRejections() {
+    const list = rejectionsTelling = rejections;
+    rejections = [];
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
+      if (r.handled) continue;
+      const event = new PromiseRejectionEvent('unhandledrejection', { __proto__: null, promise: r.promise, reason: r.reason, cancelable: true });
+      if (fireEvent(G, event)) logError(r.reason, 'Uncaught (in promise) ');
+      if (!r.handled) applyKept(toldAdd, rejectionsTold, [r.promise]);
+      r.handled = true;
+    }
+    rejectionsTelling = null;
+  }
+
   // The console's line for it: the ErrorEvent's message, as Blink's MainThreadDebugger::ExceptionThrown reports it to
   // the console's client (Electron's 'console-message'). LFJS_CONSOLE_DETAIL: the error's name, message and stack
   // instead, read as the page left them (getters and Error.prepareStackTrace run), for developers.
-  function logError(e) {
+  function logError(e, prefix = 'Uncaught ') {
     let text = null;
     if (consoleDetail) {
-      try { text = e instanceof Error ? `${e.name}: ${e.message}${e.stack ? '\n' + e.stack : ''}` : 'Uncaught ' + String(e); } catch { /* the plain text */ }
+      try { text = e instanceof Error ? `${e.name}: ${e.message}${e.stack ? '\n' + e.stack : ''}` : prefix + String(e); } catch { /* the plain text */ }
     }
-    if (text === null) text = 'Uncaught ' + exceptionText(e);
+    if (text === null) text = prefix + exceptionText(e);
     hostCall('console', '[' + hostString('error') + ',' + hostString(text) + ']');
   }
 

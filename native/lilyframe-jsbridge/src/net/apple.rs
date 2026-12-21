@@ -22,7 +22,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use super::{policy, BodyReader, Cancel, Head, Kind, Message, NetError, Policy, Request, Socket, Url};
+use super::{policy, Body, BodyReader, Cancel, Head, Kind, Message, NetError, Policy, Request, Socket, Url};
 
 type P = *mut c_void;
 
@@ -68,6 +68,9 @@ struct Mac {
     stack_block: P,
     block_copy: unsafe extern "C" fn(P) -> P,
     block_release: unsafe extern "C" fn(P),
+    data_create: unsafe extern "C" fn(*const c_void, usize, P, P) -> P,
+    data_concat: unsafe extern "C" fn(P, P) -> P,
+    dispatch_release: unsafe extern "C" fn(P),
     session: P,
 }
 
@@ -181,6 +184,63 @@ unsafe fn heap_block(m: &Mac, invoke: P, context: P) -> P {
         context: std::sync::atomic::AtomicPtr::new(context),
     };
     unsafe { (m.block_copy)((&stack as *const Block) as P) }
+}
+
+/// A request's body as the session takes it: a small one copied (`autoreleased`), a larger one a dispatch_data_t, which
+/// is an NSData made of regions, each piece's bytes read where they are and its holder kept until the system lets the
+/// region go; a piece said several times in a row is one region, joined with itself. Retained when the bool says so.
+unsafe fn body_data(m: &Mac, body: &Body) -> (P, bool) {
+    if body.len() <= 64 << 10 {
+        return (unsafe { ns_data(m, &body.to_vec()) }, false);
+    }
+    unsafe extern "C" fn dispose(block: *mut Block) {
+        let holder = unsafe { (*block).context.swap(null_mut(), std::sync::atomic::Ordering::AcqRel) };
+        if !holder.is_null() {
+            drop(unsafe { Box::from_raw(holder as *mut Arc<dyn super::body::Holder>) });
+        }
+    }
+    unsafe extern "C" fn let_go(_: *mut Block) {}
+    static HELD: BlockDescriptor = BlockDescriptor { reserved: 0, size: std::mem::size_of::<Block>(), copy: block_copy_helper, dispose };
+    let (mut whole, mut last, mut last_piece): (P, P, (*const u8, usize)) = (null_mut(), null_mut(), (null_mut(), 0));
+    for (bytes, holder) in body.pieces() {
+        if last.is_null() || last_piece != (bytes.as_ptr(), bytes.len()) {
+            let block = Block {
+                isa: m.stack_block,
+                flags: BLOCK_HAS_COPY_DISPOSE,
+                reserved: 0,
+                invoke: let_go as P,
+                descriptor: &HELD,
+                context: std::sync::atomic::AtomicPtr::new(Box::into_raw(Box::new(holder.clone())) as P),
+            };
+            unsafe {
+                // (The data copies its destructor, which is on the heap already: one more hold of it.)
+                let block = (m.block_copy)((&block as *const Block) as P);
+                let region = (m.data_create)(bytes.as_ptr().cast(), bytes.len(), null_mut(), block);
+                (m.block_release)(block);
+                if !last.is_null() {
+                    (m.dispatch_release)(last);
+                }
+                last = region;
+            }
+            last_piece = (bytes.as_ptr(), bytes.len());
+        }
+        unsafe {
+            let joined = (m.data_concat)(if whole.is_null() { last } else { whole }, if whole.is_null() { empty_data(m) } else { last });
+            if !whole.is_null() {
+                (m.dispatch_release)(whole);
+            }
+            whole = joined;
+        }
+    }
+    if !last.is_null() {
+        unsafe { (m.dispatch_release)(last) };
+    }
+    (whole, true)
+}
+
+/// The empty dispatch_data_t, a constant of the system's (made of no bytes: nothing to let go).
+unsafe fn empty_data(m: &Mac) -> P {
+    unsafe { (m.data_create)(std::ptr::null(), 0, null_mut(), null_mut()) }
 }
 
 /// Calls a block the system gave (a completion handler) with one pointer-sized argument.
@@ -400,6 +460,9 @@ fn mac() -> Result<&'static Mac, String> {
             stack_block: dl::symbol(system, c"_NSConcreteStackBlock")?,
             block_copy: f!(system, c"_Block_copy"),
             block_release: f!(system, c"_Block_release"),
+            data_create: f!(system, c"dispatch_data_create"),
+            data_concat: f!(system, c"dispatch_data_create_concat"),
+            dispatch_release: f!(system, c"dispatch_release"),
             session: null_mut(),
         };
         let pool = (m.pool_push)();
@@ -592,7 +655,11 @@ pub fn send(
             send!(m, fn(P, P) -> (), request, c"addValue:forHTTPHeaderField:", unsafe { ns_string(m, v) }, unsafe { ns_string(m, k) });
         }
         if !req.body.is_empty() {
-            send!(m, fn(P) -> (), request, c"setHTTPBody:", unsafe { ns_data(m, &req.body) });
+            let (data, retained) = unsafe { body_data(m, &req.body) };
+            send!(m, fn(P) -> (), request, c"setHTTPBody:", data);
+            if retained {
+                unsafe { (m.dispatch_release)(data) };
+            }
         }
         let task = send!(m, fn(P) -> P, m.session, c"dataTaskWithRequest:", request);
         cancel.arm(req.connect_timeout_ms.saturating_add(req.idle_timeout_ms));
@@ -751,8 +818,7 @@ impl Socket for AppleSocket {
 pub fn connect_socket(
     url: &Url,
     protocols: &[String],
-    // The page's origin, not sent here: the system's WebSocket task takes no header (winhttp.rs sends it).
-    _page_origin: Option<&str>,
+    page_origin: Option<&str>,
     policy: &Policy,
     cancel: &Arc<Cancel>,
     connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,
@@ -767,11 +833,15 @@ pub fn connect_socket(
         if nsurl.is_null() {
             return Err(NetError::new(Kind::Network, format!("SyntaxError: {origin}: the system does not read this URL")));
         }
-        let array = send!(m, fn() -> P, unsafe { class(m, c"NSMutableArray") }, c"array");
-        for p in protocols {
-            send!(m, fn(P) -> (), array, c"addObject:", unsafe { ns_string(m, p) });
+        // A request and not `webSocketTaskWithURL:protocols:`, which takes no header: servers check the page's Origin.
+        let request = send!(m, fn(P) -> P, unsafe { class(m, c"NSMutableURLRequest") }, c"requestWithURL:", nsurl);
+        let protocols = protocols.join(", ");
+        for (name, value) in [("Origin", page_origin), ("Sec-WebSocket-Protocol", (!protocols.is_empty()).then_some(&*protocols))] {
+            if let Some(value) = value {
+                send!(m, fn(P, P) -> (), request, c"setValue:forHTTPHeaderField:", unsafe { ns_string(m, value) }, unsafe { ns_string(m, name) });
+            }
         }
-        let task = send!(m, fn(P, P) -> P, m.session, c"webSocketTaskWithURL:protocols:", nsurl, array);
+        let task = send!(m, fn(P) -> P, m.session, c"webSocketTaskWithRequest:", request);
         if !task.is_null() {
             send!(m, fn(isize) -> (), task, c"setMaximumMessageSize:", policy.max_message_bytes.min(isize::MAX as u64) as isize);
         }

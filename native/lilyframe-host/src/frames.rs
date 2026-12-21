@@ -65,6 +65,23 @@ impl FrameScripts {
     }
 }
 
+/// A message waiting for an iframe's page: from the page around it, or from another of that page's iframes (`from`, its
+/// serial); the origin of the page that sent it, a newline, the bridge's message.
+pub(crate) struct Posted {
+    pub from: Option<u64>,
+    pub text: String,
+}
+
+/// One of a page's iframes as the others' pages find it (HTML's document-tree child navigables of `parent`): by its
+/// place in the document or by its name. Its serial is its own while the page's nodes move.
+pub(crate) struct Sibling {
+    pub serial: u64,
+    pub name: String,
+    pub origin: String,
+    /// The address its page is at, for a page of the same origin (`location.href`); empty until it runs, or without one.
+    pub address: String,
+}
+
 /// How near the view a lazy iframe is loaded: Chromium's distance for a fast connection (1250 CSS pixels, its
 /// LazyFrameLoading threshold for 4G; a local site loads as fast), the C# `LilyIframeLoadings.LazyDistance`.
 pub const LAZY_DISTANCE: f32 = 1250.0;
@@ -135,11 +152,24 @@ impl Frame {
         }
     }
 
+    /// Its scripts' animation frames on the beats of the screen the page around it is on.
+    fn beat_as(&mut self, step: Option<std::time::Duration>) {
+        if let Some(view) = self.view.as_mut() {
+            view.frame_step = step;
+        }
+    }
+
     /// Its scripts' turn: the pointer's last move, the timers due by now, what they changed applied (the page compiled
     /// again when it must be).
     fn pump(&mut self) {
+        let (width, height) = (self.content.w as f64, self.content.h as f64);
         if let (Some(s), Some(view)) = (self.scripts.as_mut(), self.view.as_mut()) {
             s.flush_move(view);
+            // Its element given another size by the page around it: its viewport (innerWidth, its media queries) and its
+            // resize event, as the window's (reCAPTCHA's challenge, opened from 0 by 0, laid itself out for the old size).
+            if s.scripts.viewport_size() != (width, height) {
+                s.scripts.viewport(s.world.as_mut(), view, width, height);
+            }
             s.scripts.frame(s.world.as_mut(), view);
         }
     }
@@ -250,6 +280,10 @@ impl View {
     /// A message for the page of iframe `n` (its scripts' `message` event, at the frame's next turn): false when it is
     /// dropped (too many wait: a frame that never starts keeps no unbounded queue).
     pub(crate) fn post_to_frame(&mut self, n: usize, message: String) -> bool {
+        self.queue_for_frame(n, Posted { from: None, text: message })
+    }
+
+    fn queue_for_frame(&mut self, n: usize, message: Posted) -> bool {
         const MAX_WAITING: usize = 1024;
         let waiting = self.frame_posts.entry(n).or_default();
         if waiting.len() >= MAX_WAITING {
@@ -273,6 +307,48 @@ impl View {
         if opaque == Some(false) { self.origin.clone() } else { String::new() }
     }
 
+    /// The page's iframes listed for their pages, in document order, when they are not since the page last changed: each
+    /// is there from the first script of any of them, started or not, as an iframe in the document is a browser's.
+    fn list_frames(&mut self) {
+        static SERIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        if std::mem::replace(&mut self.frames_listed, true) {
+            return;
+        }
+        if self.iframe_nodes.is_none() {
+            self.iframe_nodes = Some((0..self.page.nodes.len()).filter(|&n| self.native_frame(n)).collect());
+        }
+        let nodes = self.iframe_nodes.clone().unwrap_or_default();
+        let list = nodes
+            .iter()
+            .map(|&n| {
+                let serial = *self.frame_serials.entry(n).or_insert_with(|| SERIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                let name = self.page.nodes[n].iframe.as_deref().and_then(|i| i.name.clone()).unwrap_or_default();
+                Sibling { serial, name, origin: self.frame_origin(n), address: String::new() }
+            })
+            .collect();
+        *self.frame_list.borrow_mut() = list;
+    }
+
+    /// Frame `n`'s page about to run: the others as they are listed, its own origin among them.
+    fn seat_frame(&mut self, n: usize, f: &mut Frame) {
+        self.list_frames();
+        let (Some(&serial), Some(view)) = (self.frame_serials.get(&n), f.view.as_mut()) else { return };
+        if view.siblings.is_none() {
+            view.siblings = Some((serial, self.frame_list.clone()));
+        }
+        if let Some(own) = self.frame_list.borrow_mut().iter_mut().find(|s| s.serial == serial)
+        {
+            if own.origin != view.origin {
+                own.origin = view.origin.clone();
+            }
+            if let Some(web) = &f.web
+                && own.address != web.frame.url
+            {
+                own.address = web.frame.url.clone();
+            }
+        }
+    }
+
     /// What this page's iframes posted to it since the last time, each with its iframe's node.
     pub(crate) fn take_frame_messages(&mut self) -> Vec<(usize, String)> {
         std::mem::take(&mut self.frame_messages)
@@ -285,20 +361,37 @@ impl View {
     /// iframe says hello, as Turnstile's api.js is added.)
     pub(crate) fn renumber_frame_messages(&mut self, node_of: &dyn Fn(usize) -> Option<usize>) {
         if !self.frame_posts.is_empty() {
-            let posts: Vec<(usize, Vec<String>)> = self.frame_posts.drain().filter_map(|(n, m)| node_of(n).map(|p| (p, m))).collect();
+            let posts: Vec<(usize, Vec<Posted>)> = self.frame_posts.drain().filter_map(|(n, m)| node_of(n).map(|p| (p, m))).collect();
             self.frame_posts.extend(posts);
         }
         self.frame_messages.retain_mut(|(n, _)| node_of(*n).map(|p| *n = p).is_some());
+        self.frame_serials = self.frame_serials.drain().filter_map(|(n, s)| node_of(n).map(|p| (p, s))).collect();
+        self.frames_listed = false;
     }
 
     /// The messages waiting for frame `n`'s world given to it, and what its page posted out taken (before and after its
     /// turn).
     fn exchange_messages(&mut self, n: usize, f: &mut Frame) {
+        if f.scripts.is_some() {
+            self.seat_frame(n, f);
+        }
         let Some(s) = f.scripts.as_mut() else { return };
         let Some(view) = f.view.as_mut() else { return };
         if let Some(posts) = self.frame_posts.remove(&n) {
-            for message in posts {
-                s.scripts.post_message(s.world.as_mut(), view, &message);
+            for Posted { from, text } in posts {
+                match from {
+                    None => s.scripts.post_message(s.world.as_mut(), view, &text),
+                    Some(serial) => s.scripts.post_side_message(s.world.as_mut(), view, serial, &text),
+                }
+            }
+        }
+        // (For another of this page's iframes: given when that one's page is, now, of the target origin.)
+        for (to, target, text) in s.scripts.take_side_outbox() {
+            let Some(node) = self.frame_serials.iter().find(|(_, serial)| **serial == to).map(|(node, _)| *node) else { continue };
+            if target_matches(&target, &view.origin, &self.frame_origin(node)) {
+                let text = format!("{}\n{text}", serialized(&view.origin));
+                self.queue_for_frame(node, Posted { from: self.frame_serials.get(&n).copied(), text });
+                self.wake_now();
             }
         }
         let outbox = s.scripts.take_frame_outbox();
@@ -369,26 +462,29 @@ impl View {
         let seen = content.intersect(&self.bounds);
         if content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0 {
             if !f.started {
-                self.start_frame(&mut f);
+                self.list_frames();
+                self.start_frame(n, &mut f);
             }
             self.exchange_messages(n, &mut f);
-            self.draw_frame(host, list, &mut f, scale);
+            self.draw_frame(host, list, n, &mut f, scale);
             self.exchange_messages(n, &mut f);
         } else if f.started || content.w <= 0.0 || content.h <= 0.0 {
             // Just out of the view (within the paint's margin, so not undrawn either): its scripts go on as an undrawn
             // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of no size
             // (0 by 0: a frame that only does work), it loads and runs as an undrawn one does, nothing of it shown.
             if !f.started {
-                self.start_frame(&mut f);
+                self.list_frames();
+                self.start_frame(n, &mut f);
             }
             self.exchange_messages(n, &mut f);
+            f.beat_as(self.frame_step);
             f.pump();
             self.exchange_messages(n, &mut f);
         }
         self.iframes.insert(n, f);
     }
 
-    pub(crate) fn draw_frame(&mut self, host: &mut dyn Host, list: &mut DrawList, f: &mut Frame, scale: f32) {
+    pub(crate) fn draw_frame(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, f: &mut Frame, scale: f32) {
         // Its CSS animations' and transitions' events of the last frame, to its scripts (dropped without any); then its
         // timers due, and what its scripts changed compiled (its scroll kept), before it is drawn.
         if let Some(view) = f.view.as_mut() {
@@ -400,6 +496,7 @@ impl View {
         if let Some(view) = f.view.as_mut() {
             (view.motion_clock, view.motion_virtual_clock) = (Some(self.motion_now()), self.motion_virtual_clock);
         }
+        f.beat_as(self.frame_step);
         f.pump();
         let scripted = f.scripts.is_some();
         // Its animations, transitions and scripts follow this page's clock (a capture's virtual one).
@@ -440,7 +537,7 @@ impl View {
             // the frame's size, its scroll kept (by its scripts' turn when it runs scripts: its DOM is theirs).
             Ok(()) if view.recompile_wanted && !scripted => {
                 let scroll = view.scroll_y();
-                self.start_frame(f);
+                self.start_frame(n, f);
                 if let Some(v) = f.view.as_mut() {
                     v.set_scroll_y(scroll);
                 }
@@ -457,7 +554,7 @@ impl View {
 
     /// The frame's page compiled for its content box and a view made for it (laid out when it is drawn), its scripts
     /// run when it has any and may run them.
-    pub(crate) fn start_frame(&self, f: &mut Frame) {
+    pub(crate) fn start_frame(&self, n: usize, f: &mut Frame) {
         f.started = true;
         f.view = None;
         f.scripts = None;
@@ -551,6 +648,8 @@ impl View {
                     view.origin = self.origin.clone();
                 }
                 view.parent_origin = Some(self.origin.clone());
+                // (Its scripts, started below, find the page's other iframes from their first line.)
+                view.siblings = self.frame_serials.get(&n).map(|&serial| (serial, self.frame_list.clone()));
                 view.frame_place = f.place;
                 view.frame_withheld = self.withholds(f);
                 // Its shadows' textures are given back by this page's frame, never in the middle of one.
@@ -638,10 +737,12 @@ impl View {
             }
             f.place = place;
             if !f.started {
-                self.start_frame(&mut f);
+                self.list_frames();
+                self.start_frame(n, &mut f);
             }
             // Its scripts go on while it is not drawn (their timers, what they change compiled), its messages with them.
             self.exchange_messages(n, &mut f);
+            f.beat_as(self.frame_step);
             f.pump();
             self.exchange_messages(n, &mut f);
             self.iframes.insert(n, f);
@@ -801,6 +902,8 @@ impl View {
     /// The pointer left the view (it left the window, or the view showed an iframe's page): nothing in it is hovered
     /// any more and the cursor is the arrow again.
     pub fn pointer_left(&mut self) {
+        self.bar.pointer_left();
+        self.hbar.pointer_left();
         self.states_at = None;
         self.hover(None);
         self.cursor = crate::view::CursorShape::Default;

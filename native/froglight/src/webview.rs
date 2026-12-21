@@ -401,15 +401,251 @@ impl WebViews {
     }
 }
 
+// ---- The system's web view in the window itself. ----
+
+/// A process as the module reads it (`lfwv_process`).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Process {
+    kind: u32,
+    pid: i32,
+    memory: u64,
+    cpu_ns: u64,
+}
+
+struct SystemApi {
+    new_in: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    appearance: unsafe extern "C" fn(*mut c_void, u32),
+    free: unsafe extern "C" fn(*mut c_void),
+    set_wake: unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(usize)>, usize),
+    load: unsafe extern "C" fn(*mut c_void, *const Source),
+    revisit: unsafe extern "C" fn(*mut c_void, *const c_char),
+    place: unsafe extern "C" fn(*mut c_void, f64, f64, f64, f64, u32),
+    reload: unsafe extern "C" fn(*mut c_void),
+    back: unsafe extern "C" fn(*mut c_void),
+    forward: unsafe extern "C" fn(*mut c_void),
+    execute: unsafe extern "C" fn(*mut c_void, u64, *const c_char),
+    processes: unsafe extern "C" fn(*mut c_void, *mut Process, u32) -> u32,
+    usage: unsafe extern "C" fn(i32, *mut Process) -> u32,
+    error: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
+    poll: unsafe extern "C" fn(*mut c_void, *mut Event) -> u32,
+}
+
+impl SystemApi {
+    #[cfg(target_os = "macos")]
+    fn load() -> Result<SystemApi, String> {
+        unsafe extern "C" {
+            fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+            fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+        let file = lilyframe_host::project::library_file("lilyframe_webview");
+        let path = std::env::var_os("FROG_WEBVIEW")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join(&file)))
+            .filter(|p| p.is_file())
+            .ok_or_else(|| format!("{file} is not beside FrogLight"))?;
+        let name = CString::new(path.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
+        // SAFETY: the module's own functions, of the types its header gives (checked by its ABI's number), kept loaded.
+        unsafe {
+            let library = dlopen(name.as_ptr(), 2 /* RTLD_NOW */);
+            if library.is_null() {
+                return Err(format!("the web view module did not load: {}", path.display()));
+            }
+            macro_rules! f {
+                ($name:literal) => {{
+                    let p = dlsym(library, $name.as_ptr());
+                    if p.is_null() {
+                        return Err(format!("the web view module lacks {}", $name.to_string_lossy()));
+                    }
+                    std::mem::transmute(p)
+                }};
+            }
+            let abi_version: unsafe extern "C" fn() -> u32 = f!(c"lfwv_abi_version");
+            if abi_version() != ABI {
+                return Err(format!("the web view module speaks ABI {}, FrogLight {ABI}", abi_version()));
+            }
+            Ok(SystemApi {
+                new_in: f!(c"lfwv_view_new_in_window"),
+                appearance: f!(c"lfwv_view_set_appearance"),
+                free: f!(c"lfwv_view_free"),
+                set_wake: f!(c"lfwv_view_set_wake"),
+                load: f!(c"lfwv_view_load"),
+                revisit: f!(c"lfwv_view_revisit"),
+                place: f!(c"lfwv_view_place"),
+                reload: f!(c"lfwv_view_reload"),
+                back: f!(c"lfwv_view_back"),
+                forward: f!(c"lfwv_view_forward"),
+                execute: f!(c"lfwv_view_execute"),
+                processes: f!(c"lfwv_view_processes"),
+                usage: f!(c"lfwv_process_usage"),
+                error: f!(c"lfwv_view_error"),
+                poll: f!(c"lfwv_view_poll"),
+            })
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn load() -> Result<SystemApi, String> {
+        Err("no system web view in a window on this platform yet".into())
+    }
+}
+
+unsafe extern "C" fn wake_loop(_user: usize) {
+    crate::js::wake();
+}
+
+/// The system's own web view (macOS: WKWebView) in this window, over a rectangle the main process gives: what Unbound
+/// Browser compares FrogLight with. Asked with the window command `webview` (`do`: open, place, load, revisit, reload,
+/// back, forward, eval, processes, appearance, close), its answers and what happens there as the event `webview` (`kind`).
+/// Nothing is loaded nor started before `open`, which says its pages' `languages` (an Accept-Language header; none: the
+/// system's); `appearance` (system, light, dark) shows at once; `close` ends its processes.
+pub struct SystemView {
+    api: SystemApi,
+    view: *mut c_void,
+}
+
+impl SystemView {
+    /// Carries out a command; what is to be told the main process at once. `window`: the NSWindow, null elsewhere.
+    pub fn command(slot: &mut Option<SystemView>, text: &str, window: *mut c_void) -> Option<String> {
+        use lilyframe_host::json::{self, Json};
+        let cmd = json::parse(text)?;
+        let string = |k: &str| cmd.get(k).and_then(Json::str).unwrap_or("");
+        let what = string("do");
+        if what == "open" && slot.is_none() {
+            let opened = SystemApi::load().and_then(|api| {
+                // SAFETY: the window outlives the view (`main` drops it first), on its own thread.
+                let languages = CString::new(string("languages").replace('\0', "")).unwrap_or_default();
+                let view = unsafe { (api.new_in)(window, languages.as_ptr()) };
+                let v = SystemView { api, view };
+                match v.error() {
+                    Some(why) => Err(why),
+                    None => Ok(v),
+                }
+            });
+            match opened {
+                Ok(v) => {
+                    // SAFETY: a wake callable from any thread.
+                    unsafe { (v.api.set_wake)(v.view, Some(wake_loop), 0) };
+                    *slot = Some(v);
+                }
+                Err(why) => return Some(said("unavailable", &format!(",\"error\":{}", json::quote(&why)))),
+            }
+        }
+        if what == "close" {
+            *slot = None;
+            return Some(said("closed", ""));
+        }
+        let v = slot.as_ref()?;
+        let c = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
+        let number = |k: &str| cmd.get(k).and_then(Json::num).filter(|n| n.is_finite()).unwrap_or(0.0);
+        // SAFETY (each call): a live view, on the window's thread; the module copies the strings.
+        unsafe {
+            match what {
+                "appearance" => (v.api.appearance)(v.view, ["system", "light", "dark"].iter().position(|a| *a == string("appearance")).unwrap_or(0) as u32),
+                "open" | "place" => {
+                    let visible = cmd.get("visible").and_then(Json::boolean).unwrap_or(false);
+                    (v.api.place)(v.view, number("x"), number("y"), number("width"), number("height"), visible as u32);
+                    return (what == "open").then(|| said("opened", ""));
+                }
+                "load" => {
+                    let url = c(string("url"));
+                    let none = std::ptr::null();
+                    let source = Source { abi: ABI, no_scrolling: 0, transparent: 0, reserved: 0, url: url.as_ptr(), file: none, html: none, base_directory: none, root: none };
+                    (v.api.load)(v.view, &source);
+                }
+                "revisit" => (v.api.revisit)(v.view, c(string("url")).as_ptr()),
+                "reload" => (v.api.reload)(v.view),
+                "back" => (v.api.back)(v.view),
+                "forward" => (v.api.forward)(v.view),
+                "eval" => (v.api.execute)(v.view, number("id") as u64, c(string("code")).as_ptr()),
+                // (`pid`: FrogLight's process for the page beside, read by the same call.)
+                "processes" => {
+                    let mut all = [Process::default(); 4];
+                    let n = (v.api.processes)(v.view, all.as_mut_ptr(), 3) as usize;
+                    let own = (v.api.usage)(number("pid") as i32, &mut all[n]) as usize;
+                    let list: Vec<String> = all[..n + own]
+                        .iter()
+                        .map(|p| format!("{{\"kind\":{},\"pid\":{},\"memory\":{},\"cpu\":{}}}", p.kind, p.pid, p.memory, p.cpu_ns as f64 / 1e6))
+                        .collect();
+                    return Some(said("processes", &format!(",\"id\":{},\"list\":[{}]", number("id"), list.join(","))));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn error(&self) -> Option<String> {
+        let mut length = 0usize;
+        // SAFETY: the text lives until the next call on the view.
+        unsafe {
+            let why = (self.api.error)(self.view, &mut length);
+            (!why.is_null()).then(|| String::from_utf8_lossy(std::slice::from_raw_parts(why.cast::<u8>(), length)).into_owned())
+        }
+    }
+
+    /// What happened there since last asked, for the main process. What comes of the page is quoted, never put in as it is.
+    pub fn events(&self) -> Vec<String> {
+        use lilyframe_host::json::quote;
+        let mut out = Vec::new();
+        let mut event = Event { kind: 0, flag: 0, id: 0, text: std::ptr::null(), length: 0 };
+        // SAFETY: a live view; the text lives until the next poll.
+        while unsafe { (self.api.poll)(self.view, &mut event) } == 1 {
+            let text = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(event.text.cast::<u8>(), event.length)) };
+            let address = |kind: &str| said(kind, &format!(",\"url\":{}", quote(&text)));
+            out.push(match event.kind {
+                EVENT_NAVIGATED => address(if event.flag != 0 { "finished" } else { "failed" }),
+                2 => said("title", &format!(",\"title\":{}", quote(&text))),
+                4 => said("result", &format!(",\"id\":{},\"ok\":{},\"json\":{}", event.id, event.flag != 0, quote(&text))),
+                6 => said("history", &format!(",\"back\":{},\"forward\":{}", event.flag & 1 != 0, event.flag & 2 != 0)),
+                7 => address("started"),
+                8 => address("committed"),
+                9 => address("link"),
+                _ => continue,
+            });
+        }
+        out
+    }
+}
+
+fn said(kind: &str, more: &str) -> String {
+    format!("{{\"ev\":\"webview\",\"kind\":\"{kind}\"{more}}}")
+}
+
+impl Drop for SystemView {
+    fn drop(&mut self) {
+        // SAFETY: a view of this module, freed once.
+        unsafe { (self.api.free)(self.view) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn the_system_view_is_not_there_before_it_is_opened_and_without_a_window_says_why() {
+        let mut slot = None;
+        let none = std::ptr::null_mut();
+        for text in ["", "{}", r#"{"op":"webview","do":"load","url":"https://a/"}"#, r#"{"do":"eval","id":1,"code":"1"}"#] {
+            assert_eq!(SystemView::command(&mut slot, text, none), None, "{text}");
+        }
+        let answer = SystemView::command(&mut slot, r#"{"do":"open"}"#, none).unwrap();
+        assert!(slot.is_none() && answer.starts_with(r#"{"ev":"webview","kind":"unavailable","error":""#), "{answer}");
+        assert!(lilyframe_host::json::parse(&answer).is_some());
+        assert_eq!(SystemView::command(&mut slot, r#"{"do":"close"}"#, none).as_deref(), Some(r#"{"ev":"webview","kind":"closed"}"#));
+    }
+
+    #[test]
     fn the_web_view_takes_marked_iframes_and_web_addresses_not_our_own_pages() {
         use lilyframe_host::page::Iframe;
         let s = |v: &str| Some(v.to_string());
-        let iframe = |f: Iframe| Node { iframe: Some(Box::new(f)), ..Default::default() };
+        let iframe = |f: Iframe| {
+            let mut node = Node::default();
+            node.iframe = Some(Box::new(f));
+            node
+        };
         let nodes = vec![
             Node::default(),
             iframe(Iframe { source: s("https://example.com/"), url: s("https://example.com/"), ..Default::default() }),

@@ -4,8 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
-use lilyframe_compiler::html::{self, Dom, Element, ElementId, DOCUMENT};
+use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges, UsedBox};
+use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT};
 use lilyframe_compiler::node::{NodeId, Tree};
 use lilyframe_compiler::record::{node_section, read_nodes, record};
 use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
@@ -20,6 +20,9 @@ use crate::record::{Node, NodeKind, Record};
 /// exact): the page in that state or at that width is the one compiled there.
 pub struct LiveStates {
     page: CompiledPage,
+    /// Until the first change a prepared static page only needs its DOM,
+    /// element places and the inputs for rebuilding the live compilation.
+    deferred: Option<Box<Deferred>>,
     /// Each node of the page by its place, and back.
     at: Placement,
     /// The compilation of the site's DOM the page's copy of it (`page.dom`) follows (`Touched::epoch`).
@@ -41,6 +44,15 @@ pub struct LiveStates {
     /// How many new elements a change brings, at least, for some to be held, and how many go in a part (`hold_back`):
     /// `HOLD_MIN` and `HOLD_PART` when far elements sleep (None), another pair in a test.
     hold: Option<(usize, usize)>,
+}
+
+struct Deferred {
+    options: CompileOptions,
+    canvas: u32,
+    archive: crate::prepared::Cache,
+    elements: Vec<(ElementId, usize)>,
+    /// The screen's density it was compiled for; None when nothing of it depends on one.
+    ratio: Option<f64>,
 }
 
 /// How many new elements a change brings, at least, for all but its first `HOLD_PART` to be held out of the page's
@@ -126,6 +138,17 @@ fn verify_splice() -> bool {
 }
 
 impl LiveStates {
+    /// Small DOM patches stay off the compiler's bulk interning path. Coalesce
+    /// their duplicate styles during idle trim, keeping the tree's spare nodes.
+    pub(crate) fn trim_styles(&mut self) {
+        // Bound synchronous work on the input thread. Large inserts already
+        // run this pass in Compilation::restructure.
+        if self.deferred.is_none() && self.page.tree.nodes.len() <= 4096 {
+            self.page.tree.intern_unshared();
+        }
+        self.page.rest();
+    }
+
     /// The states of a page compiled in the process, its nodes by their place (`order`, pre-order from the viewport's
     /// node): restyles restructure its tree.
     pub fn new(page: CompiledPage, order: Vec<NodeId>, epoch: u64) -> LiveStates {
@@ -139,6 +162,7 @@ impl LiveStates {
         page.set_holds_visibility(true);
         LiveStates {
             page,
+            deferred: None,
             at,
             epoch,
             whole: whole_by_default(),
@@ -148,6 +172,33 @@ impl LiveStates {
             held_above: HashSet::new(),
             hold: None,
         }
+    }
+
+    /// Materialise the original state before applying the first change. The
+    /// old places may be used for patches only if all original records agree.
+    fn resume(&mut self) -> Result<(), &'static str> {
+        let Some(pending) = &self.deferred else { return Ok(()) };
+        let mut page = crate::prepared::during_open(Some(pending.archive.clone()), || {
+            compile_dom(self.page.dom.clone(), pending.options.clone())
+        });
+        let mismatch = "prepared page differs from its live compilation";
+        let root = viewport_root_in(&mut page, pending.canvas, false).ok_or(mismatch)?;
+        let bytes = pending.archive.load(crate::prepared::Part::Page, &[]).ok_or(mismatch)?;
+        if !page.has_states() || prepared_nodes(&bytes).is_none_or(|b| b.nodes != section_nodes(&node_section(&page.tree, root))) {
+            return Err(mismatch);
+        }
+        let (at, refusal) = Placement::of(&page.tree, page.tree.placed(root));
+        if refusal.is_some() || pending.elements.len() != page.built.len()
+            || pending.elements.iter().any(|&(e, p)| page.built.get(&e).and_then(|node| at.place(node)) != Some(p))
+        {
+            return Err(mismatch);
+        }
+        let whole = self.whole;
+        (page.elements, page.unsupported, page.warnings, page.not_drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        page.built = Default::default();
+        *self = Self::placed(page, at, self.epoch);
+        self.whole = whole;
+        Ok(())
     }
 
     /// The places walked again whole at every change from now on (`LF_LIVE_WHOLE`): what a test compares the places
@@ -190,6 +241,14 @@ impl LiveStates {
     /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
     /// focused one and whether the keyboard focused it); the records of the nodes that changed.
     pub fn apply(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>) -> Restyled {
+        if self.deferred.is_some() && focus.is_none() {
+            // No author state selectors or interactive elements. The UA
+            // focus-visible rule still applies if the host requests focus.
+            return Restyled::Records(Vec::new());
+        }
+        if self.resume().is_err() {
+            return Restyled::Tree(TreeChange::default());
+        }
         let node = |i: Option<usize>| i.and_then(|i| self.at.nodes.get(i).copied());
         let (hovered, pressed, focused) = (node(hover), node(active), node(focus.map(|f| f.0)));
         let before = self.page.restructured();
@@ -210,8 +269,24 @@ impl LiveStates {
 
     /// The page for another colour scheme; the records of the nodes that changed.
     pub fn set_dark(&mut self, dark: bool) -> Restyled {
+        if self.deferred.as_ref().is_some_and(|p| p.options.color_scheme_dark == Some(dark)) {
+            return Restyled::Records(Vec::new());
+        }
+        if self.resume().is_err() {
+            return Restyled::Tree(TreeChange::default());
+        }
         let before = self.page.restructured();
         let (_, patched) = self.page.set_dark(dark);
+        self.restyled(before, patched)
+    }
+
+    /// The page for a screen of another density (`set_screen_scale`); the records of the nodes that changed.
+    pub fn set_pixel_ratio(&mut self, ratio: f64) -> Restyled {
+        if self.deferred.as_ref().is_some_and(|p| p.ratio.is_none_or(|r| r == ratio)) || self.resume().is_err() {
+            return Restyled::Records(Vec::new());
+        }
+        let before = self.page.restructured();
+        let (_, patched) = self.page.set_pixel_ratio(ratio);
         self.restyled(before, patched)
     }
 
@@ -222,6 +297,9 @@ impl LiveStates {
     /// An element's visibility (`node`, its node's place) drawn as `drawn`, or as it computes it (None): a transition's
     /// or an animation's of this moment (`CompiledPage::animate_visibility`); the records of the nodes that changed.
     pub fn animate_visibility(&mut self, node: usize, drawn: Option<u8>, animation: bool) -> Restyled {
+        if self.resume().is_err() {
+            return Restyled::Tree(TreeChange::default());
+        }
         let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
         let before = self.page.restructured();
         let (_, patched) = self.page.animate_visibility(id, drawn, animation);
@@ -231,6 +309,9 @@ impl LiveStates {
     /// The declarations the host's animations give an element (`node`, its node's place) now
     /// (`CompiledPage::animate_declarations`).
     pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Restyled {
+        if self.resume().is_err() {
+            return Restyled::Tree(TreeChange::default());
+        }
         let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
         let before = self.page.restructured();
         let (_, patched) = self.page.animate_declarations(id, declarations);
@@ -245,12 +326,19 @@ impl LiveStates {
         keyframes: &[lilyframe_compiler::motion::ScriptKeyframe],
         timing: &lilyframe_compiler::motion::ScriptTiming,
     ) -> Result<lilyframe_compiler::motion::ScriptEffect, String> {
+        self.resume()?;
         let Some(&id) = self.at.nodes.get(node) else { return Err("no element there".into()) };
         self.page.script_effect(id, keyframes, timing)
     }
 
     /// The page for a window of this size; the records of the nodes that changed.
     pub fn resize(&mut self, width: f64, height: f64) -> Restyled {
+        if self.deferred.as_ref().is_some_and(|p| (p.options.viewport_width, p.options.viewport_height) == (width, height)) {
+            return Restyled::Records(Vec::new());
+        }
+        if self.resume().is_err() {
+            return Restyled::Tree(TreeChange::default());
+        }
         let before = self.page.restructured();
         let (_, patched) = self.page.resize(width, height);
         self.restyled(before, patched)
@@ -261,6 +349,7 @@ impl LiveStates {
     /// place (`CompiledPage::restructure`), and what that did in the page's places. Err (why) when it cannot be done in
     /// place: the page must then be compiled again. `LF_TRACE_LIVE` says how long each part took.
     pub fn restructure(&mut self, dom: &Dom, touched: &Touched, changes: &DomChanges) -> Result<TreeChange, &'static str> {
+        self.resume()?;
         let t0 = std::time::Instant::now();
         let unheld = self.unhold_all();
         let (copied, woken) = self.follow(dom, touched);
@@ -275,6 +364,7 @@ impl LiveStates {
     /// As `restructure`, returning `DomRestructured::InPlace` when the tree's topology and element places stayed
     /// identical (avoiding a full-page `retree` and `View::rebase`).
     pub fn restructure_dom(&mut self, dom: &Dom, touched: &Touched, changes: &DomChanges) -> Result<DomRestructured, &'static str> {
+        self.resume()?;
         let t0 = std::time::Instant::now();
         let unheld = self.unhold_all();
         let kept = self.page.dom.nodes.len();
@@ -285,19 +375,8 @@ impl LiveStates {
         let t1 = std::time::Instant::now();
         let r = self.page.restructure(&with_unheld(with_woken(changes, &woken), &unheld))?;
         let t2 = std::time::Instant::now();
-        // (With elements held, a tree change: what shows it brings them in, `View::bring_in_held`.)
-        let can_in_place = !changes.sheets
-            && self.held.is_empty()
-            && r.in_place
-            && !r.patched.iter().any(|&n| {
-                let x = &self.page.tree[n];
-                x.iframe.is_some() || x.media.is_some() || x.date_input.is_some()
-            });
-        let out = if can_in_place {
-            self.page.take_reparented();
-            self.how = "in place";
-            let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, &r.patched);
-            if refused.is_some() { Err(FLATTENED) } else { Ok(DomRestructured::InPlace(self.records(patched))) }
+        let out = if !changes.sheets && self.patches_in_place(&r) {
+            self.patched_in_place(&r)
         } else {
             self.retree(r.remap.as_deref(), &r.patched).map(DomRestructured::Tree)
         };
@@ -460,7 +539,7 @@ impl LiveStates {
         let nodes = self.page.element_nodes();
         self.asleep
             .iter()
-            .map(|(&e, &(_, width, height))| (nodes.and_then(|m| m.get(&e)).and_then(|&n| self.at.place(n)), e, width, height))
+            .map(|(&e, &(_, width, height))| (nodes.and_then(|m| m.get(&e)).and_then(|n| self.at.place(n)), e, width, height))
             .collect()
     }
 
@@ -538,6 +617,50 @@ impl LiveStates {
         let woken: Vec<(ElementId, Option<String>)> = list.into_iter().map(|e| (e, self.wake_in_copy(e))).collect();
         let r = self.page.restructure(&with_woken(&DomChanges::default(), &woken))?;
         self.retree(r.remap.as_deref(), &r.patched).map(Some)
+    }
+
+    /// Whether the page was built without some of its pictures, which are to come (`bring_in_pictures`).
+    pub fn awaits_pictures(&self) -> bool {
+        self.page.awaits_pictures()
+    }
+
+    /// The elements built without a picture that has come since (`come` holds of its address) built again with it, and
+    /// what that did in the page's places; None when none has. Err as `restructure`'s.
+    pub fn bring_in_pictures(&mut self, come: &dyn Fn(&str) -> bool) -> Result<Option<DomRestructured>, &'static str> {
+        // (A large change's parts brought in first, `View::bring_in_held`.)
+        if self.deferred.is_some() || !self.held.is_empty() {
+            return Ok(None);
+        }
+        let changes = self.page.pictures_come(come);
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let started = std::time::Instant::now();
+        let count = changes.attributes.len();
+        let r = self.page.restructure(&changes)?;
+        let out = if self.patches_in_place(&r) { self.patched_in_place(&r) } else { self.retree(r.remap.as_deref(), &r.patched).map(DomRestructured::Tree) };
+        if crate::trace::live() {
+            eprintln!("trace: live: pictures come for {count} elements, built again in {:.2} ms ({})", started.elapsed().as_secs_f64() * 1000.0, self.how);
+        }
+        out.map(Some)
+    }
+
+    /// Whether what a change did can be shown by patching nodes where they are (`patched_in_place`).
+    fn patches_in_place(&self, r: &lilyframe_compiler::compiler::Restructured) -> bool {
+        // (With elements held, a tree change: what shows it brings them in, `View::bring_in_held`.)
+        self.held.is_empty()
+            && r.in_place
+            && !r.patched.iter().any(|&n| {
+                let x = &self.page.tree[n];
+                x.iframe.is_some() || x.media.is_some() || x.date_input.is_some()
+            })
+    }
+
+    fn patched_in_place(&mut self, r: &lilyframe_compiler::compiler::Restructured) -> Result<DomRestructured, &'static str> {
+        self.page.take_reparented();
+        self.how = "in place";
+        let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, &r.patched);
+        if refused.is_some() { Err(FLATTENED) } else { Ok(DomRestructured::InPlace(self.records(patched))) }
     }
 
     /// Whether elements a change brought are held out of the page's copy of the DOM (`hold_back`).
@@ -771,6 +894,19 @@ impl LiveStates {
         }
     }
 
+    /// An element's resolved values, as `getComputedStyle` gives them (`CompiledPage::resolved_style`): `used` its box as
+    /// laid out, `only` one property.
+    pub fn resolved_style(&mut self, element: ElementId, pseudo: Option<&str>, used: Option<&UsedBox>, only: Option<&str>) -> Option<Vec<(&'static str, String)>> {
+        self.resume().ok()?;
+        self.page.resolved_style(element, pseudo, used, only)
+    }
+
+    /// A custom property of an element, or of its pseudo-element (`CompiledPage::resolved_custom`).
+    pub fn resolved_custom(&mut self, element: ElementId, pseudo: Option<&str>, name: &str) -> Option<String> {
+        self.resume().ok()?;
+        self.page.resolved_custom(element, pseudo, name)
+    }
+
     /// Every element's place now (elements by their ids in the DOM): what the scripts' elements are found by when
     /// several changes went by before they looked (`View::pending_element_places`).
     /// The page's DOM as its states last followed it (the site's, as the scripts left it, at its last change).
@@ -780,13 +916,19 @@ impl LiveStates {
 
     /// The rules that match an element of the page, as an inspector shows them (`CompiledPage::matched_rules`).
     pub fn matched_rules(&mut self, element: ElementId) -> Vec<lilyframe_compiler::cascade::MatchedRule> {
+        if self.resume().is_err() {
+            return Vec::new();
+        }
         self.page.matched_rules(element)
     }
 
     pub fn element_places(&self) -> Vec<(ElementId, usize)> {
+        if let Some(pending) = &self.deferred {
+            return pending.elements.clone();
+        }
         self.page
             .element_nodes()
-            .map(|m| m.iter().filter_map(|(&e, &n)| self.at.place(n).map(|p| (e, p))).collect())
+            .map(|m| m.iter().filter_map(|(e, n)| self.at.place(n).map(|p| (e, p))).collect())
             .unwrap_or_default()
     }
 }
@@ -807,6 +949,8 @@ struct Placement {
     naming: Vec<NodeId>,
     /// Whether the page nests as deep as the core may flatten it (`SHALLOW`): its places are walked whole then.
     deep: bool,
+    /// Whether it has boxes in the top layer, placed elsewhere than under their parent (`Tree::placed`): walked whole too.
+    layered: bool,
 }
 
 /// How deep a page's nodes may be for its places to be followed from its changed nodes (`spliced`): two levels short of
@@ -823,7 +967,8 @@ impl Placement {
         let (parents, refused) = lilyframe_compiler::record::core_tree(tree, &nodes, &places);
         let naming = nodes.iter().copied().filter(|&n| names_places(&tree[n])).collect();
         let deep = deepest(&parents) > SHALLOW;
-        (Placement { nodes, places, parents, naming, deep }, refused)
+        let layered = nodes.iter().any(|&n| tree[n].top_layer != 0);
+        (Placement { nodes, places, parents, naming, deep, layered }, refused)
     }
 
     fn place(&self, n: NodeId) -> Option<usize> {
@@ -870,7 +1015,7 @@ fn spliced(
     patched: &HashSet<NodeId>,
     element_of: &dyn Fn(NodeId) -> Option<ElementId>,
 ) -> Option<TreeChange> {
-    if at.deep {
+    if at.deep || at.layered {
         return None;
     }
     let old_count = at.nodes.len();
@@ -918,7 +1063,7 @@ fn spliced(
                     // A new one: its subtree in pre-order, none of it kept, none of it as deep as the core flattens.
                     stack.push((c, depth + 1));
                     while let Some((n, d)) = stack.pop() {
-                        if at.place(n).is_some() || d > SHALLOW {
+                        if at.place(n).is_some() || d > SHALLOW || tree[n].top_layer != 0 {
                             return None;
                         }
                         run.push(n);
@@ -1032,7 +1177,7 @@ fn rebuilt(
         None => at.nodes[0],
         Some(map) => map.get(at.nodes[0]).copied().flatten().ok_or("the viewport's node taken out")?,
     };
-    let (next, refused) = Placement::of(tree, tree.descendants_and_self(top));
+    let (next, refused) = Placement::of(tree, tree.placed(top));
     // One it could not (N6): compiled again, which says why.
     if refused.is_some() {
         return Err(FLATTENED);
@@ -1373,6 +1518,12 @@ pub struct LiveSite {
     /// What the batch's records did, for `reconcile`: each element's children before the batch changed them, the
     /// elements the batch made, and the elements whose texts it changed in place.
     batch: Batch,
+    /// The constructed style sheets the page's scripts adopted (`Record::Sheet`), by their numbers.
+    constructed: HashMap<i32, std::sync::Arc<str>>,
+    /// Those each shadow root (by its host), or the document, adopted, in order.
+    adopted: HashMap<ElementId, Vec<i32>>,
+    /// How many times its scripts opened a modal dialog or a popover: the order of the last one in the top layer.
+    opened: u32,
 }
 
 /// What a batch of records did, for `LiveSite::reconcile`.
@@ -1440,6 +1591,127 @@ pub fn read_site_file(root: &str, file: &str) -> std::io::Result<Vec<u8>> {
     std::fs::read(&*lilyframe_compiler::site::os_path(file)).map_err(|_| missing())
 }
 
+/// Only accept the four sections emitted by Bundle::write_page. A page
+/// picture cannot introduce scripts, state deltas, media or an alternate DOM.
+fn prepared_nodes(bytes: &[u8]) -> Option<Bundle> {
+    use crate::bundle::Reader;
+    if bytes.len() > 96 << 20 {
+        return None;
+    }
+    let mut r = Reader::new(bytes);
+    if r.bytes(8)? != b"LFBUNDLE" || r.u32()? != crate::bundle::VERSION || r.u32()? != 0 {
+        return None;
+    }
+    for (tag, limit) in [(b"META", 16), (b"FACE", 1024), (b"NODE", 65536), (b"IMGS", 0), (b"END\0", 0)] {
+        if r.bytes(4)? != tag || r.u32()? != 0 {
+            return None;
+        }
+        let length = usize::try_from(r.u64()?).ok()?;
+        let body = r.bytes(length)?;
+        if tag == b"END\0" {
+            if !body.is_empty() {
+                return None;
+            }
+        } else if Reader::new(body).u32()? > limit || (tag == b"IMGS" && body.len() != 4) {
+            return None;
+        }
+    }
+    if !r.done() {
+        return None;
+    }
+    let bundle = Bundle::parse(bytes).ok()?;
+    if !static_records(&bundle) {
+        return None;
+    }
+    Some(bundle)
+}
+
+/// Never open an address or font file chosen by a stored record. The only
+/// faces allowed here are exact entries of this machine's font catalogue.
+fn static_records(bundle: &Bundle) -> bool {
+    if bundle.page_scrollbar.is_some() || !bundle.images.is_empty() || bundle.nodes.is_empty()
+        || bundle.nodes.len() > 65536 || bundle.faces.first().is_none_or(|(name, _)| !name.is_empty())
+        || bundle.meta.keys().any(|k| !matches!(k.as_str(), "viewport.width" | "viewport.height" | "states" |
+            "overscroll-y" | "window.border" | "window.border.inactive" | "window.radius"))
+    {
+        return false;
+    }
+    let faces = platform_faces();
+    for (name, file) in &bundle.faces {
+        let key = if name.is_empty() { "times new roman" } else { name.as_str() };
+        if faces.get(key).map_or("", String::as_str) != file || (!name.is_empty() && file.is_empty()) {
+            return false;
+        }
+    }
+    let mut stack = Vec::new();
+    for (i, (parent, bytes)) in bundle.nodes.iter().enumerate() {
+        while stack.last().is_some_and(|p| p != parent) {
+            stack.pop();
+        }
+        if (i == 0 && *parent != -1) || (i != 0 && stack.is_empty()) || stack.len() >= lilyframe_compiler::record::CORE_MAX_DEPTH {
+            return false;
+        }
+        stack.push(i as i32);
+        if !static_record(bytes, i == 0) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Filter tags *before* decoding the general NODE format. In particular
+/// reject recursive image layers, cursor image lists, animations, controls
+/// and all location-bearing properties without following their counts.
+fn static_record(bytes: &[u8], root: bool) -> bool {
+    use crate::page::prop;
+    let Some(props) = crate::page::props(bytes) else { return false };
+    let mut seen = 0u128;
+    for (tag, body) in props {
+        if tag >= 128 || (seen & (1u128 << tag)) != 0 {
+            return false;
+        }
+        seen |= 1u128 << tag;
+        match tag {
+            prop::STYLE if body.len() == crate::style::STYLE_SIZE => {}
+            prop::FLAGS if body.len() == 4 => {}
+            prop::CURSOR if body.len() == 5 && body[1..] == [0; 4] => {}
+            prop::TEXT | prop::TEXT_STYLE | prop::STRUT | prop::NAME | prop::TAG | prop::LABEL | prop::Z_INDEX |
+            prop::OUTLINE | prop::GRID | prop::GRID_PLACEMENT | prop::BORDER_SIDES | prop::CORNER_RADIUS |
+            prop::RADII_PERCENT | prop::RADII_Y_PERCENT | prop::SELECTION | prop::GROUP_OPACITY | prop::VISIBILITY |
+            prop::TEXT_OVERFLOW | prop::BACKGROUND_CLIP | prop::BOX_SHADOW | prop::TEXT_SHADOW | prop::DECORATION_RGBA |
+            prop::DECORATION_STYLE | prop::UNDERLINE_OFFSET | prop::DECORATION_THICKNESS | prop::SCROLLBAR => {}
+            _ => return false,
+        }
+    }
+    let required = (1u128 << prop::STYLE) | (1u128 << prop::FLAGS);
+    if seen & required != required {
+        return false;
+    }
+    crate::page::Node::from_record(bytes).is_some_and(|n| !n.click && (!root || n.name.as_deref() == Some("#viewport")))
+}
+
+/// A conservative allow-list for the first page. The build separately
+/// checks the compiled cascade (including linked sheets) and every NODE.
+fn static_document(dom: &Dom) -> bool {
+    nodes_and_self(dom, DOCUMENT).into_iter().all(|i| {
+        let e = &dom[i];
+        let inert = match e.tag.as_str() {
+            "#document" | "#text" | "html" | "head" | "body" | "title" | "style" | "div" | "span" |
+            "main" | "article" | "header" | "footer" | "nav" | "aside" | "section" | "figure" | "figcaption" |
+            "p" | "br" | "hr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "code" | "b" | "strong" |
+            "i" | "em" | "small" | "s" | "u" | "mark" | "blockquote" | "ol" | "ul" | "li" | "dl" | "dt" | "dd" => true,
+            "meta" => !e.has_attr("http-equiv"),
+            "link" => e.attr("rel") == Some("stylesheet") && e.attr("href").is_some_and(|href| {
+                !href.is_empty() && !href.starts_with("//") && !href.contains([':', '\\', '\0']) && !href.split('/').any(|p| p == "..")
+            }),
+            _ => false,
+        };
+        inert && !e.attributes.iter().any(|(name, _)| {
+            name.starts_with("on") || matches!(name.as_str(), "contenteditable" | "autofocus" | "tabindex" | "draggable" | "popover" | "src" | "srcdoc")
+        })
+    })
+}
+
 impl LiveSite {
     /// Reads the page `page` of the site in `folder` for a window of `width` by `height`.
     pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
@@ -1447,11 +1719,12 @@ impl LiveSite {
         let (page, rest) = page.find(['?', '#']).map_or((page, ""), |i| page.split_at(i));
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let root = lilyframe_compiler::site::full_path(folder);
-        // (The page a page navigated to among them: of the site only.)
-        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
+        let dom = crate::prepared::page_document(page, options.xhtml, options.scripting, || {
+            read_site_file(&root, &file).map(|bytes| decode_text(&bytes)).map_err(|e| format!("{file}: {e}"))
+        })?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         let href = page_href(&file, rest);
-        Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
+        Ok(LiveSite::from_dom(options, root, directory, href, dom, None, width, height))
     }
 
     /// The page an iframe shows, for a frame of `width` by `height` (`LilyIframePages.Compile`): its `srcdoc`, in
@@ -1554,7 +1827,21 @@ impl LiveSite {
         height: f64,
     ) -> LiveSite {
         // As a browser running scripts reads it (a noscript's content raw text), as the C# compiler does.
-        let mut dom = html::parse_with(text, options.xhtml, options.scripting);
+        let dom = crate::prepared::document(text, options.xhtml, options.scripting);
+        LiveSite::from_dom(options, root, directory, href, dom, frame, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_dom(
+        options: CompileOptions,
+        root: String,
+        directory: String,
+        href: String,
+        mut dom: Dom,
+        frame: Option<bool>,
+        width: f64,
+        height: f64,
+    ) -> LiveSite {
         // The device's data-platform and data-form-factor on the root, when the app's host asked for them.
         lilyframe_compiler::device::mark_root(&mut dom);
         let base_resolve = options.resolve_image.clone();
@@ -1563,7 +1850,7 @@ impl LiveSite {
             let address = base_resolve.as_ref().and_then(|r| r(src)).or_else(|| crate::images::resolve_live_image(src));
             // (The image trace: a picture the page names that the compiler cannot draw, a grey box in its place; the
             // node names no picture then, so the view's lines never show it.)
-            if address.is_none() {
+            if address.is_none() && !lilyframe_compiler::site::picture_coming() {
                 crate::images::trace_image!(
                     "unresolved",
                     src,
@@ -1605,6 +1892,9 @@ impl LiveSite {
             detached: Vec::new(),
             forgotten: Vec::new(),
             batch: Batch::default(),
+            constructed: HashMap::new(),
+            adopted: HashMap::new(),
+            opened: 0,
         };
         // Ids in document order, the document 0 (the C# bundle writer's numbering).
         let mut next = 1;
@@ -1680,7 +1970,113 @@ impl LiveSite {
     /// The page compiled from its DOM as it is now, as a bundle (in memory): its nodes in their window, the fonts they
     /// use, and its DOM for its scripts.
     pub fn compile(&mut self) -> Result<Bundle, String> {
+        if self.compiles == 0 && self.frame.is_none() && self.changes.is_empty() && self.dom.touched.is_empty()
+            && let Some(cache) = crate::prepared::archive()
+            && cache.stage() == crate::prepared::Stage::Packed
+            && let Some(bundle) = self.open_prepared(cache)
+        {
+            return Ok(bundle);
+        }
         self.compile_inspected(|_| {})
+    }
+
+    /// Only used by LiveSite::open, whose site callbacks come from the
+    /// current platform. Files inside the build directory are never inputs.
+    fn prepared_inputs(&self, dom: &Dom, document: &str, picture: &[u8]) -> Option<Vec<u8>> {
+        let o = &self.options;
+        if o.xhtml || !o.scripting || !o.keep_compilation || !o.states || !o.best_effort || !o.stylesheets.is_empty()
+            || o.root_id.is_some() || o.standards_mode.is_some() || o.small_viewport.is_some() || o.large_viewport.is_some()
+            || o.titlebar_area.is_some() || !static_document(dom) || !lilyframe_compiler::site::site_faces().is_empty()
+        {
+            return None;
+        }
+        let mut data = b"LFEL\x02".to_vec();
+        let canvas = WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed);
+        data.extend_from_slice(&canvas.to_le_bytes());
+        data.push(self.color_scheme_dark() as u8);
+        for value in [self.width, self.height, o.scrollbar_width, o.thin_scrollbar_width] {
+            if !value.is_finite() {
+                return None;
+            }
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        // These are stale-input checks within an archive. All file and
+        // node references are validated independently of these stamps.
+        // (The screen's density apart: a page that depends on it says which it was made for, after these.)
+        let device = lilyframe_compiler::device::Device { pixel_ratio: 1.0, ..lilyframe_compiler::device::get() };
+        let platform = format!("{device:?}/{:?}/{:?}", o.platform, o.weight_matching);
+        let mut families = platform_faces().keys().map(String::as_str).collect::<Vec<_>>();
+        families.sort_unstable();
+        let family_names = families.join("\0");
+        for bytes in [document.as_bytes(), picture, platform.as_bytes(), family_names.as_bytes()] {
+            data.extend_from_slice(&crate::bytecode::fnv1a64(bytes).to_le_bytes());
+        }
+        Some(data)
+    }
+
+    fn open_prepared(&mut self, cache: crate::prepared::Cache) -> Option<Bundle> {
+        use crate::prepared::Part;
+        let eligibility = cache.load(Part::Page, b"eligibility")?;
+        let picture = cache.load(Part::Page, &[])?;
+        let mut dom = self.dom.dom.clone();
+        lilyframe_compiler::compiler::mark_platform(&mut dom, &self.options);
+        let document = self.tree_json(&dom, DOCUMENT);
+        let inputs = self.prepared_inputs(&dom, &document, &picture)?;
+        let mut reader = crate::bundle::Reader::new(eligibility.strip_prefix(inputs.as_slice())?);
+        let ratio = Some(reader.f64()?).filter(|&r| r != 0.0);
+        if ratio.is_some_and(|r| r != lilyframe_compiler::device::get().pixel_ratio) {
+            return None;
+        }
+        let mut bundle = prepared_nodes(&picture)?;
+        if bundle.meta_f64("viewport.width") != Some(self.width) || bundle.meta_f64("viewport.height") != Some(self.height) {
+            return None;
+        }
+        let count = reader.u32()? as usize;
+        if count == 0 || count > self.ids.len() || count > bundle.nodes.len() {
+            return None;
+        }
+        let mut map = Vec::with_capacity(count);
+        let mut elements = Vec::with_capacity(count);
+        let mut seen = HashSet::new();
+        let mut prior = 0;
+        for _ in 0..count {
+            let id = reader.i32()?;
+            let place = reader.i32()?;
+            let element = *self.by_id.get(&id)?;
+            if id <= prior || place <= 0 || place as usize >= bundle.nodes.len() || dom[element].is_text() || !seen.insert(place) {
+                return None;
+            }
+            prior = id;
+            elements.push((element, place as usize));
+            map.push((id, place));
+        }
+        if !reader.done() {
+            return None;
+        }
+        let border = lilyframe_compiler::compiler::WindowBorder {
+            active: bundle.meta_rgba("window.border"),
+            inactive: bundle.meta_rgba("window.border.inactive"),
+            radius: bundle.meta_f64("window.radius").map(|v| v as f32),
+        };
+        let mut page = CompiledPage::default();
+        page.dom = dom.clone();
+        page.viewport = Some(lilyframe_compiler::compiler::CompiledViewport { window_border: border, ..Default::default() });
+        let options = CompileOptions {
+            viewport_width: self.width,
+            viewport_height: self.height,
+            color_scheme_dark: Some(self.color_scheme_dark()),
+            pixel_ratio: ratio,
+            ..self.options.clone()
+        };
+        let canvas = WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed);
+        self.epoch += 1;
+        self.compiles += 1;
+        self.dom.dom = dom;
+        let mut states = LiveStates::placed(page, Placement::default(), self.epoch);
+        states.deferred = Some(Box::new(Deferred { options, canvas, archive: cache, elements, ratio }));
+        bundle.live = Some(states);
+        bundle.dom = Some(crate::scripts::Dom { href: self.href.clone(), document, map, sources: HashMap::new() });
+        Some(bundle)
     }
 
     /// `compile`, the compiled page shown to `inspect` before it becomes the bundle: a bench reads there what the
@@ -1692,8 +2088,31 @@ impl LiveSite {
         self.compiles += 1;
         // (The states this compilation makes copy its DOM: what was touched before is in it.)
         self.epoch += 1;
+        let archive = if self.compiles == 1 && self.frame.is_none() {
+            crate::prepared::archive().filter(|s| s.stage() == crate::prepared::Stage::Build)
+        } else {
+            None
+        };
+        let eligible = archive.is_some() && page.can_defer_styles();
+        let ratio = page.pixel_ratio_asked().unwrap_or(0.0);
         let dom = std::mem::take(&mut page.dom);
         let bundle = self.bundle(page, &dom);
+        if let (Some(cache), Ok(b)) = (archive, &bundle) {
+            let picture = b.write_page();
+            cache.save(crate::prepared::Part::Page, &[], &picture);
+            if eligible && let Some(script_dom) = &b.dom
+                && let Some(mut data) = self.prepared_inputs(&dom, &script_dom.document, &picture)
+                && static_records(b)
+            {
+                data.extend_from_slice(&ratio.to_le_bytes());
+                data.extend_from_slice(&(script_dom.map.len() as u32).to_le_bytes());
+                for (id, place) in &script_dom.map {
+                    data.extend_from_slice(&id.to_le_bytes());
+                    data.extend_from_slice(&place.to_le_bytes());
+                }
+                cache.save(crate::prepared::Part::Page, b"eligibility", &data);
+            }
+        }
         // (The places freed stay free: the compilation reads the tree from the document, where none is.)
         self.dom = TrackedDom { dom, touched: Vec::new(), free: std::mem::take(&mut self.dom.free) };
         bundle
@@ -1737,6 +2156,7 @@ impl LiveSite {
                 self.by_id.remove(&id);
                 freed_ids.push(id);
             }
+            self.adopted.remove(&e);
             self.dom.free(e);
         }
         if let Some(s) = states.as_mut() {
@@ -1785,7 +2205,7 @@ impl LiveSite {
         if let Some(why) = lilyframe_compiler::record::core_refusal(&page.tree, root) {
             return Err(why);
         }
-        let (at, _) = Placement::of(&page.tree, page.tree.descendants_and_self(root));
+        let (at, _) = Placement::of(&page.tree, page.tree.placed(root));
         let mut bundle = Bundle { nodes: section_nodes(&node_section(&page.tree, root)), page_scrollbar, ..Bundle::default() };
         // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
         let faces = platform_faces();
@@ -1820,7 +2240,7 @@ impl LiveSite {
         }
         // The DOM for the scripts: the tree, each element's node, the scripts' files.
         let mut map = Vec::new();
-        for (&element, &node) in &page.built {
+        for (element, node) in page.built.iter() {
             if let (Some(&id), Some(place)) = (self.ids.get(&element), at.place(node)) {
                 map.push((id, place as i32));
             }
@@ -1850,7 +2270,7 @@ impl LiveSite {
         if page.has_states() {
             // What states do not read: the elements' list and the reports.
             (page.elements, page.unsupported, page.warnings, page.not_drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            page.built = HashMap::new();
+            page.built = Default::default();
             page.dom = dom.clone();
             bundle.live = Some(LiveStates::placed(page, at, self.epoch));
         }
@@ -1872,20 +2292,27 @@ impl LiveSite {
     }
 
     fn write_json(&self, dom: &Dom, n: ElementId, comments: &Comments, out: &mut String) {
+        use std::fmt::Write;
         let e = &dom[n];
         let id = self.ids.get(&n).copied().unwrap_or(-1);
         if e.is_text() {
-            out.push_str(&format!("{{\"i\":{id},\"x\":{}}}", json::quote(e.text.as_deref().unwrap_or(""))));
+            _ = write!(out, "{{\"i\":{id},\"x\":");
+            json::quote_into(out, e.text.as_deref().unwrap_or(""));
+            out.push('}');
             return;
         }
-        out.push_str(&format!("{{\"i\":{id},\"t\":{},\"a\":{{", json::quote(&e.tag)));
+        _ = write!(out, "{{\"i\":{id},\"t\":");
+        json::quote_into(out, &e.tag);
+        out.push_str(",\"a\":{");
         let mut first = true;
         for (k, v) in e.attributes.iter().filter(|(k, _)| !k.starts_with('#')) {
             if !first {
                 out.push(',');
             }
             first = false;
-            out.push_str(&format!("{}:{}", json::quote(k), json::quote(v)));
+            json::quote_into(out, k);
+            out.push(':');
+            json::quote_into(out, v);
         }
         out.push('}');
         if e.tag == "script" || e.tag == "style" {
@@ -2049,8 +2476,11 @@ impl LiveSite {
         }
         match &n.kind {
             NodeKind::Text(x) => el.is_text() && el.children.is_empty() && el.text.as_deref() == Some(x.as_str()),
-            NodeKind::Element { tag, attrs, raw, .. } => {
+            NodeKind::Element { tag, attrs, raw, tree, shadow, .. } => {
                 el.tag == *tag
+                    && el.tree == *tree
+                    && el.shadow == 0
+                    && shadow.is_none()
                     && el.text == *raw
                     && el.attributes.len() == attrs.len()
                     && attrs.iter().all(|(k, v)| el.attributes.iter().any(|(k2, v2)| k == k2 && v == v2))
@@ -2122,7 +2552,7 @@ impl LiveSite {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let el = &self.dom[e];
-        (&el.tag, &el.local, &el.namespace, &el.text).hash(&mut h);
+        (&el.tag, &el.local, &el.namespace, &el.text, el.tree).hash(&mut h);
         let mut attributes: Vec<&(String, String)> = el.attributes.iter().collect();
         attributes.sort_unstable();
         attributes.hash(&mut h);
@@ -2132,7 +2562,11 @@ impl LiveSite {
     /// Whether two elements are the same themselves: tag, attributes (in any order), text.
     fn same_itself(&self, a: ElementId, b: ElementId) -> bool {
         let (x, y) = (&self.dom[a], &self.dom[b]);
+        // (A shadow host stays itself: its tree's elements name it.)
         x.tag == y.tag
+            && x.tree == y.tree
+            && x.shadow == 0
+            && y.shadow == 0
             && x.local == y.local
             && x.namespace == y.namespace
             && x.text == y.text
@@ -2213,7 +2647,7 @@ impl LiveSite {
         let mut stack = vec![e];
         while let Some(n) = stack.pop() {
             let el = &self.dom[n];
-            (&el.tag, &el.local, &el.namespace, &el.text, el.children.len()).hash(&mut h);
+            (&el.tag, &el.local, &el.namespace, &el.text, el.tree, el.children.len()).hash(&mut h);
             let mut attributes: Vec<&(String, String)> = el.attributes.iter().collect();
             attributes.sort_unstable();
             attributes.hash(&mut h);
@@ -2227,6 +2661,9 @@ impl LiveSite {
         let mut stack = vec![(a, b)];
         while let Some((x, y)) = stack.pop() {
             let (x, y) = (&self.dom[x], &self.dom[y]);
+            if x.tree != y.tree || x.shadow != 0 || y.shadow != 0 {
+                return false;
+            }
             if x.tag != y.tag || x.local != y.local || x.namespace != y.namespace || x.text != y.text || x.children.len() != y.children.len() {
                 return false;
             }
@@ -2278,6 +2715,31 @@ impl LiveSite {
                 self.changes.attributes.insert(e);
                 let before = self.dom[e].attr("src").map(str::to_string);
                 self.changes.note_previous(e, "src", before.as_deref());
+                true
+            }
+            &Record::Shadow { i } => {
+                let Some(e) = get(self, i) else { return false };
+                self.hosts(e, i, &[]);
+                true
+            }
+            Record::Sheet { i, x } => {
+                self.constructed.insert(*i, x.as_str().into());
+                let users: Vec<ElementId> = self.adopted.iter().filter(|(_, l)| l.contains(i)).map(|(&e, _)| e).collect();
+                for &e in &users {
+                    self.adopt_sheets(e);
+                }
+                !users.is_empty()
+            }
+            Record::Adopt { i, l } => {
+                let e = match i {
+                    Some(i) => match get(self, *i) {
+                        Some(e) => e,
+                        None => return false,
+                    },
+                    None => DOCUMENT,
+                };
+                self.adopted.insert(e, l.clone());
+                self.adopt_sheets(e);
                 true
             }
             Record::Attr { i, n: name, v } => {
@@ -2334,8 +2796,18 @@ impl LiveSite {
                             self.dom.el(e).set_attr("value", v);
                         }
                     }
-                    "popoverOpen" => {
-                        self.dom.el(e).popover_open = *value == crate::record::PropValue::On(true);
+                    "popoverOpen" | "modal" => {
+                        let on = *value == crate::record::PropValue::On(true);
+                        self.opened += on as u32;
+                        let order = if on { self.opened } else { 0 };
+                        let element = self.dom.el(e);
+                        if name == "modal" { element.modal = on } else { element.popover_open = on }
+                        element.top_layer = order;
+                    }
+                    // (What the scripts show over the page, a dialog and its popover included: a select's list.)
+                    "topLayer" => {
+                        self.opened += 1;
+                        self.dom.el(e).top_layer = self.opened;
                     }
                     "indeterminate" if self.dom[e].tag == "input" => {
                         self.dom.el(e).indeterminate = *value == crate::record::PropValue::On(true);
@@ -2487,6 +2959,39 @@ impl LiveSite {
         self.by_id.insert(id, node);
     }
 
+    /// An element hosts the shadow tree of its own id, whose root adopted the sheets of these numbers.
+    fn hosts(&mut self, e: ElementId, id: i32, sheets: &[i32]) {
+        if self.dom[e].shadow != id {
+            self.dom.el(e).shadow = id;
+            self.changes.attributes.insert(e);
+            self.changes.note_previous(e, "\0prop", None);
+            self.changes.sheets = true;
+        }
+        if self.adopted.get(&e).map_or(!sheets.is_empty(), |l| l != sheets) {
+            self.adopted.insert(e, sheets.to_vec());
+            self.adopt_sheets(e);
+        }
+    }
+
+    /// The texts of the sheets a tree adopted, given to its host (the document's to it).
+    fn adopt_sheets(&mut self, e: ElementId) {
+        let texts = self.adopted.get(&e).into_iter().flatten().filter_map(|n| self.constructed.get(n).cloned()).collect();
+        self.dom.el(e).adopted = texts;
+        self.changes.sheets = true;
+    }
+
+    /// The shadow tree an element is in and the one it hosts, as sent.
+    fn place(&mut self, e: ElementId, id: i32, tree: i32, shadow: Option<&[i32]>) {
+        if self.dom[e].tree != tree {
+            self.dom.el(e).tree = tree;
+            self.changes.attributes.insert(e);
+            self.changes.note_previous(e, "\0prop", None);
+        }
+        if let Some(sheets) = shadow {
+            self.hosts(e, id, sheets);
+        }
+    }
+
     /// A node the DOM sent: one the page already has (it moved), or a new one built from it.
     fn materialize(&mut self, n: &Node) -> ElementId {
         let id = n.id;
@@ -2494,23 +2999,27 @@ impl LiveSite {
             self.sync(existing, n);
             return existing;
         }
-        let (tag, attrs, raw, children) = match &n.kind {
+        let (tag, attrs, raw, children, tree, shadow) = match &n.kind {
             NodeKind::Text(text) => {
                 let node = self.dom.create(Element { tag: "#text".into(), text: Some(text.clone()), ..Default::default() });
                 self.register(node, id);
                 self.batch.made.insert(node);
                 return node;
             }
-            NodeKind::Element { tag, attrs, raw, children } => (tag, attrs, raw, children),
+            NodeKind::Element { tag, attrs, raw, children, tree, shadow } => (tag, attrs, raw, children, *tree, shadow),
         };
         let mut element = Element::new(tag);
         element.text = raw.clone();
+        element.tree = tree;
         for (k, v) in attrs {
             element.set_attr(k, v.clone());
         }
         let node = self.dom.create(element);
         self.register(node, id);
         self.batch.made.insert(node);
+        if let Some(sheets) = shadow {
+            self.hosts(node, id, sheets);
+        }
         for c in children {
             let child = self.materialize(c);
             // A node the page had, moved into the new one: it leaves its parent.
@@ -2528,7 +3037,10 @@ impl LiveSite {
     /// what differs noted as changed.
     fn sync(&mut self, node: ElementId, n: &Node) {
         let (attrs, raw, children) = match &n.kind {
-            NodeKind::Element { attrs, raw, children, .. } => (attrs, raw, children),
+            NodeKind::Element { attrs, raw, children, tree, shadow, .. } => {
+                self.place(node, n.id, *tree, shadow.as_deref());
+                (attrs, raw, children)
+            }
             NodeKind::Text(text) => {
                 let text = text.as_str();
             if self.dom[node].text.as_deref() != Some(text) {
@@ -2767,6 +3279,8 @@ fn with_woken<'a>(changes: &'a DomChanges, woken: &[(ElementId, Option<String>)]
 fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
     let same = |x: &Element, y: &Element| {
         x.tag == y.tag
+            && (x.tree, x.shadow) == (y.tree, y.shadow)
+            && x.adopted == y.adopted
             && x.local == y.local
             && x.namespace == y.namespace
             && x.attributes == y.attributes
@@ -2796,6 +3310,166 @@ fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct NodesArchive {
+        packed: std::sync::atomic::AtomicBool,
+        page: std::sync::Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+    }
+
+    impl crate::prepared::Store for NodesArchive {
+        fn stage(&self) -> crate::prepared::Stage {
+            if self.packed.load(std::sync::atomic::Ordering::Relaxed) {
+                crate::prepared::Stage::Packed
+            } else {
+                crate::prepared::Stage::Build
+            }
+        }
+        fn enabled(&self, part: crate::prepared::Part) -> bool {
+            part == crate::prepared::Part::Page
+        }
+        fn load(&self, _: crate::prepared::Part, key: &[u8]) -> Option<Vec<u8>> {
+            self.page.lock().unwrap().get(key).cloned()
+        }
+        fn save(&self, _: crate::prepared::Part, key: &[u8], data: &[u8]) {
+            self.page.lock().unwrap().insert(key.to_vec(), data.to_vec());
+        }
+    }
+
+    fn static_site(source: &str) -> LiveSite {
+        let mut options = desktop_options(800.0, 600.0);
+        options.color_scheme_dark = Some(false);
+        LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), source, None, 800.0, 600.0)
+    }
+
+    #[test]
+    fn prepared_nodes_open_before_compilation_and_resume_for_size_and_theme() {
+        use crate::prepared::during_open;
+        // The archive is valid only on a host with no registered site fonts.
+        // Other tests populate the process-wide font table. Clearing it here
+        // would invalidate the fonts of concurrently running tests.
+        const CHILD: &str = "LILYFRAME_TEST_FRESH_FONT_TABLE";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "live::tests::prepared_nodes_open_before_compilation_and_resume_for_size_and_theme"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && report.contains("1 passed"), "{report}\n{}", String::from_utf8_lossy(&result.stderr));
+            return;
+        }
+        assert!(lilyframe_compiler::site::site_faces().is_empty());
+        let html = "<!doctype html><style>p{width:50vw}@media (prefers-color-scheme: dark){p{color:red}}</style><p id=p>Hi</p>";
+        let archive = std::sync::Arc::new(NodesArchive::default());
+        let original = during_open(Some(archive.clone()), || static_site(html).compile().unwrap());
+        assert!(archive.page.lock().unwrap().contains_key(b"eligibility".as_slice()));
+        archive.packed.store(true, std::sync::atomic::Ordering::Relaxed);
+        for theme_first in [true, false] {
+            let packed = during_open(Some(archive.clone()), || static_site(html).compile().unwrap());
+            assert_eq!(packed.nodes, original.nodes);
+            assert_eq!(packed.dom.as_ref().unwrap().map, original.dom.as_ref().unwrap().map);
+            let mut live = packed.live.unwrap();
+            assert!(live.deferred.is_some() && live.page.tree.nodes.is_empty());
+            live.resize(800.0, 600.0);
+            live.set_dark(false);
+            assert!(live.deferred.is_some());
+            let mut reference = static_site(html).compile().unwrap().live.unwrap();
+            for dark in [theme_first, !theme_first] {
+                for state in [&mut live, &mut reference] {
+                    if dark {
+                        state.set_dark(true);
+                    } else {
+                        state.resize(500.0, 410.0);
+                    }
+                }
+                assert!(live.deferred.is_none());
+                assert_eq!(records_of(&live.page), records_of(&reference.page));
+            }
+        }
+        for change in 0..3 {
+            let mut site = static_site(html);
+            match change {
+                0 => site.set_viewport(600.0, 500.0),
+                1 => site.set_color_scheme(true),
+                _ => site.options.scrollbar_width += 1.0,
+            }
+            let full = during_open(Some(archive.clone()), || site.compile().unwrap());
+            assert!(full.live.unwrap().deferred.is_none());
+        }
+    }
+
+    /// An archive made for another screen's density: still opened by a page nothing of which depends on it (it had the
+    /// device's, whole, in what it is told apart by: an application packed on one screen would have started slower on
+    /// every other), compiled again by one that does; and a page opened from one follows its window to another screen.
+    #[test]
+    fn prepared_nodes_open_on_a_screen_of_another_density() {
+        use crate::prepared::during_open;
+        use lilyframe_compiler::device::set_pixel_ratio;
+        // (Alone in its process: the fonts, as above, and the device are the process's.)
+        const CHILD: &str = "LILYFRAME_TEST_PIXEL_RATIO";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "live::tests::prepared_nodes_open_on_a_screen_of_another_density"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && report.contains("1 passed"), "{report}\n{}", String::from_utf8_lossy(&result.stderr));
+            return;
+        }
+        let built = |html: &str| {
+            let archive = std::sync::Arc::new(NodesArchive::default());
+            during_open(Some(archive.clone()), || static_site(html).compile().unwrap());
+            assert!(archive.page.lock().unwrap().contains_key(b"eligibility".as_slice()));
+            archive.packed.store(true, std::sync::atomic::Ordering::Relaxed);
+            archive
+        };
+        let open = |archive: &std::sync::Arc<NodesArchive>, html: &str| during_open(Some(archive.clone()), || static_site(html).compile().unwrap()).live.unwrap();
+        let plain = "<!doctype html><style>p{width:50vw}</style><p id=p>Hi</p>";
+        let asking = "<!doctype html><style>p{width:50vw}@media (min-resolution: 2dppx){p{width:9px}}</style><p id=p>Hi</p>";
+        let (plain_one, asking_one) = (built(plain), built(asking));
+        set_pixel_ratio(2.0);
+        let mut live = open(&plain_one, plain);
+        assert!(live.deferred.is_some());
+        assert!(matches!(live.set_pixel_ratio(2.0), Restyled::Records(r) if r.is_empty()) && live.deferred.is_some());
+        assert!(open(&asking_one, asking).deferred.is_none());
+        let asking_two = built(asking);
+        let mut live = open(&asking_two, asking);
+        assert!(live.deferred.is_some());
+        let two = records_of(&static_site(asking).compile().unwrap().live.unwrap().page);
+        set_pixel_ratio(1.0);
+        assert!(matches!(live.set_pixel_ratio(1.0), Restyled::Records(r) if !r.is_empty()));
+        assert!(live.deferred.is_none());
+        let one = records_of(&static_site(asking).compile().unwrap().live.unwrap().page);
+        assert_eq!(records_of(&live.page), one);
+        assert!(one != two);
+    }
+
+    #[test]
+    fn prepared_nodes_reject_dynamic_pages_files_and_invalid_records() {
+        use crate::prepared::during_open;
+        for html in [
+            "<script>document.title='x'</script><div>Hi</div>",
+            "<style>p:hover{color:red}</style><p>Hi</p>",
+            "<p onclick='x()'>Hi</p>",
+            "<input>",
+            "<iframe src='other.html'></iframe>",
+        ] {
+            let archive = std::sync::Arc::new(NodesArchive::default());
+            during_open(Some(archive.clone()), || static_site(html).compile().unwrap());
+            assert!(!archive.page.lock().unwrap().contains_key(b"eligibility".as_slice()), "{html}");
+        }
+        let mut b = static_site("<p>Hi</p>").compile().unwrap();
+        let bytes = b.write_page();
+        assert!(prepared_nodes(&bytes).is_some());
+        assert!(prepared_nodes(&bytes[..bytes.len() - 1]).is_none());
+        b.nodes[1].0 = 1;
+        assert!(prepared_nodes(&b.write_page()).is_none());
+        b.nodes[1].0 = 0;
+        b.faces[0].1 = "/not/a/platform-font.ttf".into();
+        assert!(prepared_nodes(&b.write_page()).is_none());
+    }
 
     /// A record (`__lily_mutations`) from its JSON.
     fn record_of(text: &str) -> Record {
@@ -2849,6 +3523,49 @@ mod tests {
         assert_eq!(first_difference(&states.page.dom, live.dom()), None);
         let b = live.dom()[lis[100]].children[0];
         assert_eq!(live.dom()[live.dom()[b].children[0]].text.as_deref(), Some("row hovered"));
+    }
+
+    /// A shadow tree a script attaches: its elements and host known as such, its sheets, those it adopted too, styling
+    /// it alone, in the states brought up to date as in the page compiled again.
+    #[test]
+    fn a_shadow_trees_sheets_style_it_alone_as_records_bring_it() {
+        let html = "<!doctype html><style>p { width: 10px } p:hover { width: 11px }</style><body><p id=out></p><x-a id=a></x-a></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let a = live.dom().find_by_id(DOCUMENT, "a").unwrap();
+        let i = live.js_id(a).unwrap();
+        for r in [
+            format!(r#"{{"o":"shadow","i":{i}}}"#),
+            format!(r#"{{"o":"insert","p":{i},"b":null,"n":{{"i":9001,"t":"style","a":{{}},"s":{i},"r":"p {{ height: 20px }} :host {{ display: block; height: 50px }}"}}}}"#),
+            format!(r#"{{"o":"insert","p":{i},"b":null,"n":{{"i":9002,"t":"p","a":{{"id":"in"}},"s":{i},"c":[]}}}}"#),
+        ] {
+            assert!(live.apply(&record_of(&r)), "{r}");
+        }
+        // A sheet nothing adopted yet changes nothing.
+        assert!(!live.apply(&record_of(r#"{"o":"sheet","i":1,"x":"p { width: 30px }"}"#)));
+        assert!(live.apply(&record_of(&format!(r#"{{"o":"adopt","i":{i},"l":[1]}}"#))));
+        live.reconcile();
+        let (touched, changes) = (live.take_touched(), live.take_changes());
+        assert!(changes.sheets);
+        assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        let size = |page: &CompiledPage, id: &str| {
+            let style = &page.tree.nodes.iter().find(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no {id}")).style;
+            (style.width.value, style.height.value)
+        };
+        let whole = compile_dom(live.dom().clone(), desktop_options(800.0, 600.0));
+        for page in [&states.page, &whole] {
+            assert_eq!(size(page, "in"), (30.0, 20.0));
+            assert_eq!(size(page, "a").1, 50.0);
+            assert_eq!(size(page, "out").0, 10.0);
+        }
+        // The sheet they adopted changed, then no more adopted.
+        for (r, width) in [(r#"{"o":"sheet","i":1,"x":"p { width: 31px }"}"#.to_string(), 31.0), (format!(r#"{{"o":"adopt","i":{i},"l":[]}}"#), 0.0)] {
+            assert!(live.apply(&record_of(&r)));
+            let (touched, changes) = (live.take_touched(), live.take_changes());
+            assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+            assert_eq!(size(&states.page, "in").0, width);
+        }
     }
 
     /// Rows asleep that a script builds again as they were (the worst-case page at each hover: its whole list made again,
@@ -3110,7 +3827,7 @@ mod tests {
 
     /// Every node's record, in the order the page draws them.
     fn records_of(page: &CompiledPage) -> Vec<Vec<u8>> {
-        let order = page.tree.descendants_and_self(page.root.expect("compiled"));
+        let order = page.tree.placed(page.root.expect("compiled"));
         let index: HashMap<NodeId, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
         order.iter().map(|&n| record(&page.tree, n, &index)).collect()
     }
@@ -3439,6 +4156,34 @@ mod tests {
             assert_eq!(how, "spliced", "{what}: followed from its changed nodes");
             assert_eq!(splices == 0, *what == "an attribute alone", "{what}: {splices} runs of places");
         }
+    }
+
+    /// A modal dialog and a popover opened, one in the other, moved, changed and closed: the places of what is put on top
+    /// of the page are walked whole, the page rebased the page made again; closed, a change is followed from its nodes again.
+    #[test]
+    fn what_is_opened_over_the_page_has_its_places_last_until_it_is_closed() {
+        let mut twins = Twins::new(
+            "<!doctype html><style>p:hover{color:red}</style><body><div id=a><dialog id=d><p id=p1>one</p><div id=v popover>pop</div></dialog></div><p id=z>after</p></body>",
+        );
+        let (a, d, v, z) = (twins.id("a"), twins.id("d"), twins.id("v"), twins.id("z"));
+        let prop = |i: i32, n: &str, on: bool| format!(r#"{{"o":"prop","i":{i},"n":"{n}","v":{on}}}"#);
+        let open = |on: bool| format!(r#"{{"o":"attr","i":{d},"n":"open","v":{}}}"#, if on { "\"\"" } else { "null" });
+        let title = |t: &str| format!(r#"{{"o":"insert","p":{a},"b":{d},"n":{{"i":{},"t":"p","a":{{}},"c":[{{"i":{},"x":"{t}"}}]}}}}"#, 9500 + 2 * t.len(), 9501 + 2 * t.len());
+        assert_eq!(twins.change("before", &[title("x")]).0, "spliced");
+        for (what, batch) in [
+            ("a modal dialog", vec![open(true), prop(d, "modal", true)]),
+            ("a popover in it", vec![prop(v, "popoverOpen", true)]),
+            ("a node before it", vec![title("xx")]),
+            ("a text under it", vec![format!(r#"{{"o":"text","i":{z},"x":"later","t":9600}}"#)]),
+            ("a node in it", vec![format!(r#"{{"o":"insert","p":{d},"b":null,"n":{{"i":9610,"t":"b","a":{{}},"c":[{{"i":9611,"x":"b"}}]}}}}"#)]),
+        ] {
+            assert_eq!(twins.change(what, &batch).0, "walked whole", "{what}");
+            assert!(twins.place("d") > twins.place("z"), "{what}: the dialog is after the page");
+        }
+        assert!(twins.place("v") > twins.place("d"), "the last opened is last");
+        assert_eq!(twins.spliced.at.parents[twins.place("v")], 0, "it is not in the dialog's boxes");
+        twins.change("closed", &[prop(v, "popoverOpen", false), open(false), prop(d, "modal", false)]);
+        assert_eq!(twins.change("after", &[title("xxx")]).0, "spliced");
     }
 
     /// A restyle that gives elements other boxes (a hover showing a list, hiding a hint, adding an ::after) follows its

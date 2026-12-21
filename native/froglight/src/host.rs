@@ -7,7 +7,7 @@ use std::ffi::CStr;
 use lilyframe_host::draw::Rect;
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::scrollbar::Textures;
-use lilyframe_host::view::{Glyph, Host, ImageTexture};
+use lilyframe_host::view::{Glyph, Host, ImageTexture, LateSvg};
 
 use crate::engine::{Engine, c};
 
@@ -35,6 +35,8 @@ pub struct EngineHost<'a> {
     pub corrected: HashMap<i32, bool>,
     // Per-channel LCD coverage cannot be represented by one surface alpha.
     grayscale_surface: bool,
+    /// The text being drawn is without the system's font smoothing (`Host::smooth_text`).
+    unsmoothed: bool,
     pub textures: HashMap<String, u32>,
     pub images: ImageStore,
     pub texture_bytes: usize,
@@ -51,6 +53,130 @@ pub struct EngineHost<'a> {
     unused_since: HashMap<(String, u32), std::time::Instant>,
     /// The faces the engine did not load, each said once (`font`).
     not_loaded: std::collections::HashSet<String>,
+    /// Whether a picture that changes at each frame (a gauge's svg) is written into the texture of the one it was, in place
+    /// of a texture made and one deleted a frame: for a page host (`--view-out`), whose frames `rewrites` tells apart.
+    pub reuses_textures: bool,
+    /// How many textures were written over: the same draw list after one is another picture (main.rs `picture_key`).
+    pub rewrites: u64,
+    /// The frames begun (`begin_frame`).
+    frame: u64,
+    /// The size of each image's texture, and the textures let go of that the next pictures of their size take.
+    sizes: HashMap<u32, (u32, u32)>,
+    spares: Vec<Spare>,
+}
+
+/// A texture no image shows any more, since when, and in which frame.
+struct Spare {
+    texture: u32,
+    size: (u32, u32),
+    since: std::time::Instant,
+    frame: u64,
+}
+
+/// How many spares are kept, of how many pixels each at most, and for how long.
+const SPARES: usize = 6;
+const SPARE_PIXELS: u64 = 1024 * 1024;
+const SPARE_FOR: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// What an image's upload changes of its host, the image store borrowed apart.
+struct Uploads<'a> {
+    e: &'a Engine,
+    window: i32,
+    bytes: &'a mut usize,
+    spares: &'a mut Vec<Spare>,
+    sizes: &'a mut HashMap<u32, (u32, u32)>,
+    rewrites: &'a mut u64,
+    frame: u64,
+    reuses: bool,
+}
+
+impl Uploads<'_> {
+    /// An image's pixels, in the texture of one let go of or in a new one.
+    fn put(&mut self, w: u32, h: u32, rgba: &[u8]) -> u32 {
+        if let Some(texture) = spare_for(self.spares, (w, h), self.frame) {
+            if write_over(texture, (w, h), rgba) {
+                *self.rewrites += 1;
+                self.sizes.insert(texture, (w, h));
+                return texture;
+            }
+            // SAFETY: a texture this host uploaded, which nothing shows.
+            unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
+        let texture = EngineHost::upload_pixels(self.e, self.window, self.bytes, w, h, rgba);
+        // (One reduced to what the GPU takes is not of its picture's size: no other is written over it.)
+        if self.reuses && texture != 0 && w.max(h) <= MOST_TEXELS {
+            self.sizes.insert(texture, (w, h));
+        }
+        texture
+    }
+}
+
+/// The most texels a side of a texture has (GL_MAX_TEXTURE_SIZE on every Mac, Metal's and Direct3D 11's limit).
+const MOST_TEXELS: u32 = 16384;
+
+/// A picture with a side longer than the GPU takes, brought down to it, each texel the average of those it stands for:
+/// it draws over the same box, its coordinates being shares of its size. (Before, `glTexImage2D` refused it, error 1281,
+/// and its box showed nothing: a gradient over a 20,000 px line, a sprite 17,000 px high.)
+fn within_texture_limit(width: u32, height: u32, rgba: &[u8], most: u32) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (width.min(most), height.min(most));
+    let from = |i: u32, to: u32, of: u32| (u64::from(i) * u64::from(of) / u64::from(to)) as usize;
+    let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+    for y in 0..h {
+        let rows = from(y, h, height)..from(y + 1, h, height);
+        for x in 0..w {
+            let columns = from(x, w, width)..from(x + 1, w, width);
+            let mut sum = [0u32; 4];
+            for row in rows.clone() {
+                let at = row * width as usize * 4;
+                for texel in rgba[at + columns.start * 4..at + columns.end * 4].as_chunks::<4>().0 {
+                    for (s, c) in sum.iter_mut().zip(texel) {
+                        *s += u32::from(*c);
+                    }
+                }
+            }
+            let n = (rows.len() * columns.len()) as u32;
+            out.extend(sum.map(|s| ((s + n / 2) / n) as u8));
+        }
+    }
+    (w, h, out)
+}
+
+/// The spare a picture of `size` made in frame `frame` takes: one let go of in an earlier frame (the picture the last one
+/// showed may still be on its way to the screen: the oldest first).
+fn spare_for(spares: &mut Vec<Spare>, size: (u32, u32), frame: u64) -> Option<u32> {
+    let at = spares.iter().position(|s| s.size == size && s.frame < frame)?;
+    Some(spares.remove(at).texture)
+}
+
+/// Writes `rgba` over the texture `texture`, of the same size; false where it cannot be done (no OpenGL context current).
+#[cfg(target_os = "macos")]
+fn write_over(texture: u32, (width, height): (u32, u32), rgba: &[u8]) -> bool {
+    #[link(name = "OpenGL", kind = "framework")]
+    unsafe extern "C" {
+        fn glActiveTexture(unit: u32);
+        fn glBindTexture(target: u32, id: u32);
+        fn glTexSubImage2D(target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, pixels: *const u8);
+    }
+    const GL_TEXTURE0: u32 = 0x84C0;
+    const GL_TEXTURE_2D: u32 = 0x0DE1;
+    const GL_UNSIGNED_BYTE: u32 = 0x1401;
+    if !crate::view_surface::gl_current() || rgba.len() < width as usize * height as usize * 4 {
+        return false;
+    }
+    // SAFETY: a context is current; the pixels, as many as the texture's, live through the call. (The binding is left as
+    // the engine's own upload leaves it: unit 0, nothing bound.)
+    unsafe {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width as i32, height as i32, GL_RGBA as u32, GL_UNSIGNED_BYTE, rgba.as_ptr());
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+fn write_over(_: u32, _: (u32, u32), _: &[u8]) -> bool {
+    false
 }
 
 /// The pixels of the atlas pages `glyphs` are on, at device scale `s`: each page once, its size the largest a glyph
@@ -108,7 +234,8 @@ impl<'a> EngineHost<'a> {
             offset_glyphs: HashMap::new(),
             gray_glyphs: HashMap::new(),
             corrected: HashMap::new(),
-            grayscale_surface: crate::win_polish::glass_requested(),
+            grayscale_surface: crate::win_polish::glass_requested() || crate::app::window_effect().is_some(),
+            unsmoothed: false,
             textures: HashMap::new(),
             images,
             texture_bytes: 0,
@@ -117,6 +244,11 @@ impl<'a> EngineHost<'a> {
             font_reports: HashMap::new(),
             unused_since: HashMap::new(),
             not_loaded: std::collections::HashSet::new(),
+            reuses_textures: false,
+            rewrites: 0,
+            frame: 0,
+            sizes: HashMap::new(),
+            spares: Vec::new(),
         }
     }
 
@@ -124,6 +256,39 @@ impl<'a> EngineHost<'a> {
     pub fn begin_frame(&mut self) {
         self.images.begin_frame();
         self.color_textures.clear();
+        self.frame += 1;
+        if !self.spares.is_empty() {
+            self.drop_spares(Some(SPARE_FOR));
+        }
+    }
+
+    /// Deletes the spare textures kept for longer than `kept` (all of them without it).
+    fn drop_spares(&mut self, kept: Option<std::time::Duration>) {
+        let (e, window) = (self.e, self.window);
+        self.spares.retain(|s| {
+            let keep = kept.is_some_and(|k| s.since.elapsed() < k);
+            if !keep {
+                // SAFETY: a texture this host uploaded, which nothing shows.
+                unsafe { (e.texture_delete)(s.texture, window) };
+            }
+            keep
+        });
+    }
+
+    /// An image's texture drawn from no more: kept a moment for the next picture of its size, or deleted.
+    fn let_go(&mut self, texture: u32) {
+        let size = self.sizes.remove(&texture);
+        if let Some(size) = size.filter(|s| self.reuses_textures && u64::from(s.0) * u64::from(s.1) <= SPARE_PIXELS) {
+            if self.spares.len() >= SPARES {
+                let oldest = self.spares.remove(0);
+                // SAFETY: as below.
+                unsafe { (self.e.texture_delete)(oldest.texture, self.window) };
+            }
+            self.spares.push(Spare { texture, size, since: std::time::Instant::now(), frame: self.frame });
+            return;
+        }
+        // SAFETY: a texture this host uploaded, drawn from no more.
+        unsafe { (self.e.texture_delete)(texture, self.window) };
     }
 
     /// Updates the device/raster scale, invalidating logical-scaled `Glyph` entries when the scale changes (e.g. moving a
@@ -189,7 +354,14 @@ impl<'a> EngineHost<'a> {
         if let Some(said) = said_once(handle, file, &mut self.not_loaded) {
             eprintln!("froglight: {said}");
         }
-        if handle >= 0 && physical <= PRECACHE_ASCII_UP_TO {
+        if handle >= 0 && self.font_reporter != FontReporter::Snapshot && physical <= PRECACHE_ASCII_UP_TO
+            && !self.fonts_by_file.contains_key(file)
+            && (!cfg!(target_os = "macos") || std::env::var_os("FROGLIGHT_PRECACHE_ASCII").is_some_and(|v| v == "1"))
+        {
+            // On macOS every new face (including symbol fonts) otherwise rasterizes
+            // 95 characters before presenting. Populate the atlas on actual draws.
+            // A launch preview only needs its visible glyphs. It may include whole icon fonts.
+            // Warm the first size only. During zoom rasterize additional sizes on demand.
             // FrogUI's CacheCommonCharacters: ASCII rasterized up front, only at a text size (UIFontCache.Get): a
             // heading's face at 210 px would rasterize 95 glyphs, two atlas pages, for the three letters it draws.
             unsafe { (self.e.font_cache_char_range)(handle, 32, 126, self.window) };
@@ -212,7 +384,7 @@ impl<'a> EngineHost<'a> {
         corrected
     }
 
-    /// The glyph at a quarter-pixel offset (1..3) of its pen, in logical pixels (scale 1 only).
+    /// The glyph at a quarter-pixel offset (1..3) of its pen, in logical pixels.
     fn offset_glyph(&mut self, font: i32, codepoint: u32, quarter: i32) -> Option<Glyph> {
         if let Some(g) = self.offset_glyphs.get(&(font, codepoint, quarter)) {
             return *g;
@@ -224,22 +396,25 @@ impl<'a> EngineHost<'a> {
         let status = unsafe {
             f(font, codepoint, quarter, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1)
         };
+        let s = self.scale;
         let g = (status >= 0).then(|| Glyph {
             texture: tex,
-            width: w as f32,
-            height: h as f32,
-            bearing_x: bx as f32,
-            bearing_y: by as f32,
+            width: w as f32 / s,
+            height: h as f32 / s,
+            bearing_x: bx as f32 / s,
+            bearing_y: by as f32 / s,
             uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
         });
         self.offset_glyphs.insert((font, codepoint, quarter), g);
         g
     }
 
-    /// A glyph in grayscale at a quarter-pixel offset (0..3) of its pen, in logical pixels (the C# host's
-    /// Font.GetGlyphInfo(c, subpixel, grayscale: true), e7a4bfaa).
-    fn gray_glyph(&mut self, font: i32, codepoint: u32, quarter: i32) -> Option<Glyph> {
-        if let Some(g) = self.gray_glyphs.get(&(font, codepoint, quarter)) {
+    /// A glyph in grayscale (FONT_GLYPH_GRAYSCALE) or without the system's smoothing (FONT_GLYPH_UNSMOOTHED) at a
+    /// quarter-pixel offset (0..3) of its pen, in logical pixels (the C# host's Font.GetGlyphInfo(c, subpixel,
+    /// grayscale: true), e7a4bfaa).
+    fn variant_glyph(&mut self, font: i32, codepoint: u32, quarter: i32, flags: i32) -> Option<Glyph> {
+        let variant = quarter | flags << 2;
+        if let Some(g) = self.gray_glyphs.get(&(font, codepoint, variant)) {
             return *g;
         }
         let f = self.e.optional.font_get_glyph_info_variant?;
@@ -247,7 +422,7 @@ impl<'a> EngineHost<'a> {
         let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
         // SAFETY: the out pointers are valid.
         let status = unsafe {
-            f(font, codepoint, quarter, crate::engine::FONT_GLYPH_GRAYSCALE, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1)
+            f(font, codepoint, quarter, flags, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1)
         };
         let s = self.scale;
         let g = (status >= 0).then(|| Glyph {
@@ -258,7 +433,7 @@ impl<'a> EngineHost<'a> {
             bearing_y: by as f32 / s,
             uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
         });
-        self.gray_glyphs.insert((font, codepoint, quarter), g);
+        self.gray_glyphs.insert((font, codepoint, variant), g);
         g
     }
 
@@ -294,32 +469,75 @@ impl<'a> EngineHost<'a> {
     }
 
     fn place_glyph_of(&mut self, font: i32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
-        let quarter_pens = self.scale == 1.0 && font >= 0 && self.is_corrected(font);
-        if !quarter_pens {
+        if font < 0 || !self.is_corrected(font) {
             let g = self.glyph_of_font(font, codepoint)?;
             return Some((g, self.snap(pen_x + g.bearing_x)));
         }
-        // Skia's rounding, as the C# host's CachedFont.PlaceGlyph: the pen plus an eighth, its quarter picking one of
-        // four rasterisations of the glyph.
-        let shifted = pen_x + 0.125;
-        let whole = shifted.floor();
-        let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3);
-        let g = if quarter == 0 { self.glyph_of_font(font, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }?;
+        let (whole, quarter) = self.quarter_pen(pen_x);
+        let g = self.glyph_at(font, codepoint, quarter)?;
         Some((g, whole + g.bearing_x))
     }
 
+    /// Skia's rounding, as the C# host's CachedFont.PlaceGlyph, on the device's pixels whatever their density: the pen plus
+    /// an eighth of one, its quarter picking one of four rasterisations of the glyph. (Whole device pixels at 2x moved each
+    /// letter by up to a quarter of a CSS pixel from where Chromium draws it.) The whole one in logical pixels.
+    fn quarter_pen(&self, pen_x: f32) -> (f32, i32) {
+        let shifted = pen_x * self.scale + 0.125;
+        let whole = shifted.floor();
+        (whole / self.scale, (((shifted - whole) * 4.0) as i32).clamp(0, 3))
+    }
+
+    /// The glyph at a quarter-pixel offset (0..3), as the text being drawn wants it (`Host::smooth_text`).
+    fn glyph_at(&mut self, font: i32, codepoint: u32, quarter: i32) -> Option<Glyph> {
+        if self.unsmoothed && self.is_corrected(font) && let Some(g) = self.variant_glyph(font, codepoint, quarter, crate::engine::FONT_GLYPH_UNSMOOTHED) {
+            return Some(g);
+        }
+        if quarter == 0 { self.glyph_of_font(font, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }
+    }
+
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        Self::upload_pixels(self.e, self.window, &mut self.texture_bytes, width, height, rgba)
+    }
+
+    fn upload_pixels(e: &Engine, window: i32, texture_bytes: &mut usize, width: u32, height: u32, rgba: &[u8]) -> u32 {
         // (Its size in 64 bits: a product of two u32 overflows silently in release, F4.)
         let Some(bytes) = (width as usize).checked_mul(height as usize).and_then(|p| p.checked_mul(4)) else { return 0 };
         if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 || rgba.len() < bytes {
             return 0;
         }
-        self.texture_bytes += rgba.len();
+        let reduced;
+        let (width, height, rgba) = if width.max(height) > MOST_TEXELS {
+            reduced = within_texture_limit(width, height, rgba, MOST_TEXELS);
+            (reduced.0, reduced.1, &reduced.2[..])
+        } else {
+            (width, height, rgba)
+        };
+        *texture_bytes += rgba.len();
         // SAFETY: the pixels live through the call.
         unsafe {
-            (self.e.texture_create_from_pixels)(rgba.as_ptr(), width as i32, height as i32, 0, GL_RGBA, LINEAR, self.window)
+            (e.texture_create_from_pixels)(rgba.as_ptr(), width as i32, height as i32, 0, GL_RGBA, LINEAR, window)
         }
     }
+}
+
+/// What FROG_UI_ROUND_SHAPES, FROG_UI_ROUND_CLIPS and FROG_UI_FILTER_COMPOSITE leave on (`0` turns one off). Asked of the
+/// environment once: every frame wants them, several times.
+struct Switches {
+    round_shapes: bool,
+    round_clips: bool,
+    filter_composite: bool,
+}
+
+fn switches() -> &'static Switches {
+    static ALL: std::sync::OnceLock<Switches> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let on = |name: &str| std::env::var(name).as_deref() != Ok("0");
+        Switches {
+            round_shapes: on("FROG_UI_ROUND_SHAPES"),
+            round_clips: on("FROG_UI_ROUND_CLIPS"),
+            filter_composite: on("FROG_UI_FILTER_COMPOSITE"),
+        }
+    })
 }
 
 /// FROGLIGHT_TRACE_UPLOADS: each texture a page's image puts on the GPU, with its size and key, on stderr.
@@ -493,7 +711,9 @@ impl EngineHost<'_> {
     /// when drawn). Returns their bytes.
     pub fn release_undrawn_images(&mut self, max: u64) -> u64 {
         let (textures, bytes) = self.images.release_undrawn(max);
+        self.drop_spares(None);
         for texture in textures {
+            self.sizes.remove(&texture);
             // SAFETY: a texture this host uploaded, not drawn in the last frame (its list no longer names it).
             unsafe { (self.e.texture_delete)(texture, self.window) };
         }
@@ -536,7 +756,7 @@ impl Host for EngineHost<'_> {
     fn round_shapes(&self) -> bool {
         // The engine's UI shader draws a rectangle with corners of their own (mode 11: engine_ui_shader_modes 12 or more);
         // FROG_UI_ROUND_SHAPES=0 keeps the decomposition.
-        std::env::var("FROG_UI_ROUND_SHAPES").as_deref() != Ok("0")
+        switches().round_shapes
             && self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 12)
     }
 
@@ -548,13 +768,13 @@ impl Host for EngineHost<'_> {
     fn round_clips(&self) -> bool {
         // The engine's UI shader cuts a run's rounded clip (engine_ui_shader_rounded_clip): a rounded `overflow: hidden`
         // needs no mask layer. FROG_UI_ROUND_CLIPS=0 keeps the masks (to compare the two).
-        std::env::var("FROG_UI_ROUND_CLIPS").as_deref() != Ok("0")
+        switches().round_clips
             && self.e.optional.engine_ui_shader_rounded_clip.is_some_and(|cuts| unsafe { cuts() } != 0)
     }
 
     fn blurs_layers(&self) -> bool {
         // The engine's UI shader blurs (mode 8: engine_ui_shader_modes 9 or more), as the renderer decides it.
-        std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0")
+        switches().filter_composite
             && self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 9)
     }
 
@@ -565,15 +785,15 @@ impl Host for EngineHost<'_> {
         if !(grayscale || self.grayscale_surface) || font < 0 || !self.is_corrected(font) || self.e.optional.font_get_glyph_info_variant.is_none() {
             return self.place_glyph_of(font, codepoint, pen_x);
         }
-        let quarter_pens = self.scale == 1.0;
-        let (mut pixel, mut offset) = (0f32, 0i32);
-        if quarter_pens {
-            let pen = pen_x + 0.125;
-            pixel = pen.floor();
-            offset = (((pen - pixel) * 4.0) as i32).clamp(0, 3);
-        }
-        let g = self.gray_glyph(font, codepoint, offset)?;
-        Some((g, if quarter_pens { pixel + g.bearing_x } else { self.snap(pen_x + g.bearing_x) }))
+        let unsmoothed = if self.unsmoothed { crate::engine::FONT_GLYPH_UNSMOOTHED } else { 0 };
+        let (whole, quarter) = self.quarter_pen(pen_x);
+        let g = self.variant_glyph(font, codepoint, quarter, crate::engine::FONT_GLYPH_GRAYSCALE | unsmoothed)?;
+        Some((g, whole + g.bearing_x))
+    }
+
+    fn smooth_text(&mut self, smooth: bool) {
+        // (The other systems smooth no text: their glyphs are the same.)
+        self.unsmoothed = cfg!(target_os = "macos") && !smooth;
     }
 
     fn text_corrected(&mut self, font_file: &str, size: f32) -> bool {
@@ -597,23 +817,33 @@ impl Host for EngineHost<'_> {
 
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
         let font = self.font(font_file, size);
-        self.glyph_of_font(font, codepoint)
+        self.glyph_at(font, codepoint, 0)
     }
 
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
-        let mut images = std::mem::replace(&mut self.images, ImageStore::new(HashMap::new()));
-        let result = images.image(key, rounded, shown, &mut |_, w, h, rgba| {
+        // Borrow the uploader separately. Even a cache hit used to construct
+        // and drop a temporary ImageStore for every icon in every frame.
+        let mut uploads = Uploads {
+            e: self.e,
+            window: self.window,
+            bytes: &mut self.texture_bytes,
+            spares: &mut self.spares,
+            sizes: &mut self.sizes,
+            rewrites: &mut self.rewrites,
+            frame: self.frame,
+            reuses: self.reuses_textures,
+        };
+        let result = self.images.image(key, rounded, shown, &mut |_, w, h, rgba| {
             if trace_uploads() {
                 eprintln!("upload: image {w}x{h} shown {:.0}x{:.0} {}", shown.0, shown.1, key.chars().take(120).collect::<String>());
             }
-            self.upload(w, h, rgba)
+            uploads.put(w, h, rgba)
         });
-        // The textures of raster images no longer drawn (another size of the image took their place).
-        for texture in images.take_dropped() {
-            // SAFETY: a texture this host uploaded, drawn from no more (last drawn at an earlier frame).
-            unsafe { (self.e.texture_delete)(texture, self.window) };
+        // The textures of raster images no longer drawn (another size of the image took their place), last drawn at an
+        // earlier frame.
+        for texture in self.images.take_dropped() {
+            self.let_go(texture);
         }
-        self.images = images;
         result
     }
 
@@ -627,6 +857,7 @@ impl Host for EngineHost<'_> {
     /// A view's page gone: the textures of its images deleted.
     fn drop_images(&mut self, mut images: ImageStore) {
         for texture in images.take_textures().into_iter().chain(images.take_dropped()) {
+            self.sizes.remove(&texture);
             // SAFETY: a texture this host uploaded for that page, which is drawn no more.
             unsafe { (self.e.texture_delete)(texture, self.window) };
         }
@@ -644,10 +875,36 @@ impl Host for EngineHost<'_> {
         self.images.pending(key)
     }
 
+    fn late_raster(&self, key: &str) -> Option<ImageTexture> {
+        self.reuses_textures.then(|| self.images.shown(key)).flatten()
+    }
+
+    fn svg_late(&mut self, want: &str, flying: Option<&str>, before: &str) -> Option<LateSvg> {
+        if !self.reuses_textures {
+            return None;
+        }
+        let mut uploads = Uploads {
+            e: self.e,
+            window: self.window,
+            bytes: &mut self.texture_bytes,
+            spares: &mut self.spares,
+            sizes: &mut self.sizes,
+            rewrites: &mut self.rewrites,
+            frame: self.frame,
+            reuses: true,
+        };
+        self.images.svg_late(want, flying, before, &mut |w, h, rgba| {
+            if trace_uploads() {
+                eprintln!("upload: image {w}x{h} drawn late");
+            }
+            uploads.put(w, h, rgba)
+        })
+    }
+
     fn forget_image(&mut self, key: &str) {
+        // (Drawn from no more: the draw list is being made without it.)
         for texture in self.images.forget(key) {
-            // SAFETY: a texture this host uploaded, drawn from no more (the draw list is being made without it).
-            unsafe { (self.e.texture_delete)(texture, self.window) };
+            self.let_go(texture);
         }
     }
 
@@ -699,6 +956,10 @@ impl Host for EngineHost<'_> {
     fn open_audio(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn lilyframe_host::video::VideoPlayer>> {
         let file = lilyframe_host::video::local_audio_file(address).ok()?;
         crate::media::open_audio(&file.to_string_lossy(), muted, looping, autoplay)
+    }
+
+    fn plays_media(&self) -> bool {
+        cfg!(windows)
     }
 
     fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
@@ -960,6 +1221,36 @@ mod collection_face_tests {
         }
         lines.sort();
         assert_eq!(lines.iter().map(|l| l.1).collect::<Vec<_>>(), [12, 7, 11], "Plain Cambria, Georgia, Bold Cambria: {lines:?}");
+    }
+}
+
+#[cfg(test)]
+mod spare_tests {
+    use super::{Spare, spare_for, within_texture_limit};
+
+    /// A picture takes the texture of one of its size, let go of before this frame: the one the last frame shows is not
+    /// written over in the frame that lets it go.
+    #[test]
+    fn a_picture_longer_than_a_texture_is_brought_down_to_it() {
+        // Six texels in two rows, three texels at most: each the average of two; the rows kept.
+        let row: Vec<u8> = [0u8, 10, 100, 200, 40, 60].iter().flat_map(|&c| [c, 0, 0, 255]).collect();
+        let (w, h, out) = within_texture_limit(6, 2, &[row.clone(), row].concat(), 3);
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(out.as_chunks::<4>().0.iter().map(|t| (t[0], t[3])).collect::<Vec<_>>(), [(5, 255), (150, 255), (50, 255)].repeat(2));
+        // A side not a multiple of the limit: every texel stands for one at least.
+        let (w, h, out) = within_texture_limit(1, 5, &[9, 9, 9, 9].repeat(5), 4);
+        assert_eq!((w, h, out), (1, 4, vec![9; 16]));
+    }
+
+    #[test]
+    fn a_picture_takes_a_texture_let_go_of_in_an_earlier_frame() {
+        let spare = |texture, size, frame| Spare { texture, size, since: std::time::Instant::now(), frame };
+        let mut spares = vec![spare(1, (80, 80), 4), spare(2, (572, 572), 5), spare(3, (572, 572), 6)];
+        assert_eq!(spare_for(&mut spares, (80, 40), 6), None);
+        assert_eq!(spare_for(&mut spares, (572, 572), 6), Some(2));
+        assert_eq!(spare_for(&mut spares, (572, 572), 6), None, "let go of in this frame");
+        assert_eq!(spare_for(&mut spares, (572, 572), 7), Some(3));
+        assert_eq!(spares.len(), 1);
     }
 }
 

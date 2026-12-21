@@ -20,6 +20,14 @@ function systemVersion() {
   if (system !== null) return system;
   system = os.release();
   if (process.platform === 'darwin') {
+    // The existing addon can answer synchronously without another process.
+    // Keep sw_vers for compatibility overrides and older or absent addons.
+    if (process.env.SYSTEM_VERSION_COMPAT === undefined) {
+      try {
+        const current = require('../cocoa.cjs').systemVersion();
+        if (typeof current === 'string' && /^\d+\.\d+(?:\.\d+)?$/.test(current)) return (system = current);
+      } catch {}
+    }
     try {
       system = execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8', timeout: 2000 }).trim() || system;
     } catch {}

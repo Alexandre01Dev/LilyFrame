@@ -70,6 +70,9 @@ typedef struct lfwv_source {
 #define LFWV_EVENT_SCRIPT 4    /* id: lfwv_view_execute's; flag: 1 ran; text: its result as JSON */
 #define LFWV_EVENT_SUSPENDED 5 /* flag: 1 suspended, 0 refused */
 #define LFWV_EVENT_HISTORY 6   /* flag: 1 can go back | 2 can go forward */
+#define LFWV_EVENT_STARTED 7   /* text: the address; a view in a window only, as the two below */
+#define LFWV_EVENT_COMMITTED 8 /* text: the address of the document that replaces the one before */
+#define LFWV_EVENT_LINK 9      /* text: a web address the user asked for, not followed: the host's to load */
 
 typedef struct lfwv_event {
     uint32_t kind;
@@ -122,6 +125,21 @@ uint32_t lfwv_view_animating(lfwv_view *view);
 const char *lfwv_view_error(lfwv_view *view, size_t *length);
 /* 1 when the oldest event not polled yet was put in event. */
 uint32_t lfwv_view_poll(lfwv_view *view, lfwv_event *event);
+
+typedef struct lfwv_process {
+    uint32_t kind;
+    int32_t pid;
+    uint64_t memory;
+    uint64_t cpu_ns;
+} lfwv_process;
+
+/* languages: an Accept-Language value, or NULL for the system's; appearance: 0 the system's, 1 light, 2 dark */
+lfwv_view *lfwv_view_new_in_window(void *window, const char *languages);
+void lfwv_view_set_appearance(lfwv_view *view, uint32_t appearance);
+void lfwv_view_place(lfwv_view *view, double x, double y, double width, double height, uint32_t visible);
+void lfwv_view_revisit(lfwv_view *view, const char *url);
+uint32_t lfwv_view_processes(lfwv_view *view, lfwv_process *out, uint32_t capacity);
+uint32_t lfwv_process_usage(int32_t pid, lfwv_process *out);
 
 /* ---- The life cycle. ---- */
 

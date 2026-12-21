@@ -140,7 +140,8 @@ its colour and its clip, and the element that asked for it. It replaces the hand
 
 ## The UI
 
-A dark, dense panel, docked on the right by default (Cmd+Alt+I or F12; `--inspect` opens it at start):
+A dark, dense panel, docked on the right by default (Cmd+Alt+I or F12 where the application gives it its keys, see
+"An optional module"; `--inspect` opens it at start):
 
 - a header with the pick button, the inspected host's kind and title, the undo button and the dock switch;
 - the **Elements** tree: indented rows with disclosure triangles, tags in one colour, attributes in another, hidden
@@ -294,6 +295,72 @@ The protocol is the extension surface. Anything that speaks it can inspect and c
   `scripts/inspector-mcp.test.py` tests it: its WebSocket frames, its MCP messages, each tool against a stand-in, a
   stand-in endpoint over a socket (fragments, pings, a restart with another token), seeded random input for its
   decoders, and, with `FROGLIGHT` naming a FrogLight binary, a session against FrogLight itself.
+
+## An optional module
+
+The inspector is a module an application takes or leaves, twice over.
+
+**At build time**, the Cargo feature `inspector` (on by default) of `froglight`, `froglight-core`,
+`froglight/android` and `lilyframe-host`. `cargo build --no-default-features` gives a FrogLight with no inspector: no
+provider, no endpoint, none of the UI's files, and F12 is a key like any other. `froglight/src/inspector_off.rs`
+stands in for the module, so the callers are the same. The C ABI's inspector functions are gone too: an application
+that draws its own document (below) needs the feature.
+
+**At run time**, one binary for every application, what opens it being the application's choice:
+
+| | `off` | `program` | `keys` |
+|---|---|---|---|
+| F12, Cmd+Alt+I, Cmd+Shift+C, Cmd+Shift+M (Ctrl+Shift elsewhere) | the page's | the page's | the inspector's |
+| `openDevTools()`, the menu's *Toggle Developer Tools* | nothing | opens it | opens it |
+
+- `froglight --inspector off|program|keys`. FrogLight run by hand has `keys`.
+- The web app manifest the page links (`<link rel="manifest">`): `"inspector"`, `true`, `"program"` or `false`
+  (LilyFrame's key, not the Web App Manifest's). Absent, a packaged application is `off`, a site run by FrogLight
+  `keys`.
+- unbound-electron: `webPreferences.devTools`. `false` is `off`, as in Electron. Absent is `program`: as in Electron,
+  F12 is the page's, and the application's menu or its own `openDevTools()` opens the inspector. `true`, said
+  outright, also gives the window its keys.
+
+An inspector that is `off` or closed costs a frame one test and holds no page: its UI is loaded the first time it opens.
+A page cannot open, close or point the inspector: these commands are taken from the program's link alone.
+
+## Several pages
+
+A window whose program shows several pages (an Electron window's `WebContentsView`s, a browser's tabs) has **one**
+inspector, the window's, which shows one page at a time and lists the others above its views.
+
+Each of these pages runs in a FrogLight of its own, so the panel reaches it as a remote client does:
+
+1. the program tells the window its pages: `{"op":"inspectorPages","pages":[{"id","title","url"}],"current":id,
+   "insets":{"top","right","bottom","left"}}`. `insets` is what it keeps around them (a browser's bar): the panel docks
+   within, never under;
+2. for the page shown, and only while the panel is open, the program asks its process for an endpoint
+   (`{"op":"inspectorServe"}`), which answers `{"ev":"inspector-endpoint","url"}` on its private link;
+3. the program hands that address to the window (`{"op":"inspectorConnect","id","url"}`), whose panel connects. The page's
+   process answers the requests and draws the overlay over its own frame; the window keeps the dock, the preferences and
+   the list;
+4. a page that navigates has a new process: the program asks it again and the panel goes on, its side and view kept. A
+   page that closes leaves the list. Choosing one in the list sends `{"ev":"inspector-select","id"}`; the program shows
+   it (a browser changes tab) and says the new `current`.
+
+The address is a port of 127.0.0.1 with a token of its own; it is on no command line, in no log and never given to a
+page, and a handshake with an `Origin` (any web page's) or without the token is refused.
+
+In unbound-electron this needs nothing: the views' pages are listed by themselves. A program that has its own idea of
+the list (`lib/electron/devtools.cjs`):
+
+```js
+win.inspector.provide({
+  pages: () => tabs.map((t) => ({ webContents: t.webContents, title: t.title })),
+  current: () => active.webContents,
+  select: (webContents) => show(webContents),
+  insets: () => ({ top: 84 }),
+  changed: ({ open, side, size }) => layOutPages(), // leave the panel its place
+});
+win.inspector.refresh(); // a tab opened, closed, or changed its title
+```
+
+A view drawn by its window's own process (Windows and Linux today) is not listed: the panel shows the window's page there.
 
 ## Embedding a document
 

@@ -45,7 +45,24 @@ pub enum Input {
 /// The pointer is at a point of the window: the page hears it in its own client area (`clientX`, `clientY` from the
 /// corner of the view's `bounds`), which is the window's for the window's page and is not for a WebContentsView's page
 /// drawn at its view's bounds (`view_pages.rs`).
+/// Where the page's window (or its view in it, in a page host) is on the screen, in points: a script's `screenX` and
+/// `screenY`, and its pointer events'. (0, 0) until the host says it.
+pub fn screen_origin() -> (f32, f32) {
+    let at = SCREEN_ORIGIN.load(std::sync::atomic::Ordering::Relaxed);
+    (f32::from_bits((at >> 32) as u32), f32::from_bits(at as u32))
+}
+
+pub fn set_screen_origin(x: f32, y: f32) {
+    SCREEN_ORIGIN.store((x.to_bits() as u64) << 32 | y.to_bits() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+static SCREEN_ORIGIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input: Input) -> bool {
+    // (What a script's last change put in has its boxes from here on.)
+    if !matches!(input, Input::Key(..) | Input::Text(..)) {
+        view.doc.settle();
+    }
     // The window's point as the page lays it out: undone the pinch's magnifying and the view's zoom, as the view's own
     // pointer does (`View::page_point`). Taken as page units, a tap on a phone's desktop-scaled page (zoom 0.32) or a
     // click on a page zoomed with Ctrl + hit what lay under the point's numbers in the page, not what was drawn there.

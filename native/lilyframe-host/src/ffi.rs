@@ -1257,8 +1257,10 @@ pub mod fault {
 }
 
 /// Part 4: the inspector of a document the host draws itself (`lfh_inspect_*`).
+#[cfg(feature = "inspector")]
 #[path = "ffi_inspect.rs"]
 pub mod inspect;
+#[cfg(feature = "inspector")]
 pub use inspect::*;
 
 #[unsafe(no_mangle)]

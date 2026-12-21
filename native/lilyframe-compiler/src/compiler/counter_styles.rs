@@ -23,8 +23,8 @@ const CJK_DIGITS: [&str; 10] = ["〇", "一", "二", "三", "四", "五", "六",
 impl Compilation {
     /// `n` in the counter style `style`: a predefined one, or the page's `@counter-style` of that name (its system,
     /// symbols, additive symbols, negative sign, range, pad and fallback; `extends` taking another style's algorithm).
-    /// A value out of its range, or one its system cannot write, falls back (decimal by default). None for a style
-    /// nobody defines.
+    /// A value out of its range, or one its system cannot write, falls back (decimal by default); a style nobody defines
+    /// is decimal.
     pub(crate) fn represent(&self, n: i32, style: &str, depth: u32) -> Option<CounterRepresentation> {
         if depth > 8 {
             return Some(CounterRepresentation::new(n.to_string(), "", ". "));
@@ -34,14 +34,17 @@ impl Compilation {
         }
         let lower = lower_invariant(style);
         if lower == "cjk-decimal" {
-            let text = match numeric(i64::from(n).abs(), &CJK_DIGITS) {
-                Some(cjk) => format!("{}{cjk}", if n < 0 { "-" } else { "" }),
-                None => n.to_string(),
-            };
+            // (From 0 on: a value below is written in decimal.)
+            let text = numeric(i64::from(n), &CJK_DIGITS).unwrap_or_else(|| n.to_string());
             return Some(CounterRepresentation::new(text, "", "、"));
         }
-        let suffix = if matches!(lower.as_str(), "disc" | "circle" | "square" | "none") { " " } else { ". " };
-        super::pseudo::counter_text(n, &lower).map(|text| CounterRepresentation::new(text, "", suffix))
+        if let Some((text, suffix)) = predefined(n, &lower) {
+            return Some(CounterRepresentation::new(text, "", suffix));
+        }
+        let suffix = if matches!(lower.as_str(), "disc" | "circle" | "square" | "disclosure-open" | "disclosure-closed" | "none") { " " } else { ". " };
+        // A style nobody defines writes its numbers in decimal (CSS Counter Styles 3 §2, §3.1.7).
+        let text = super::pseudo::counter_text(n, &lower).unwrap_or_else(|| n.to_string());
+        Some(CounterRepresentation::new(text, "", suffix))
     }
 
     /// The page's @counter-style of that name: its exact name, else the same letters in another case (the type of a
@@ -390,4 +393,107 @@ fn split_outside_quotes(value: &str, separator: u8) -> Vec<&str> {
     }
     parts.push(&value[start.min(b.len())..]);
     parts
+}
+
+/// The longhand styles of Chinese, Japanese and Korean (§7.1): the digits from 0, the marks of tens, hundreds and
+/// thousands, the negative sign, the suffix, and how a 1 and a 0 are written before a mark.
+const LONGHAND: &[(&str, &str, &str, &str, &str, Longhand)] = &[
+    ("simp-chinese-informal", "零一二三四五六七八九", "十百千", "负", "、", Longhand::Chinese(true)),
+    ("simp-chinese-formal", "零壹贰叁肆伍陆柒捌玖", "拾佰仟", "负", "、", Longhand::Chinese(false)),
+    ("trad-chinese-informal", "零一二三四五六七八九", "十百千", "負", "、", Longhand::Chinese(true)),
+    ("trad-chinese-formal", "零壹貳參肆伍陸柒捌玖", "拾佰仟", "負", "、", Longhand::Chinese(false)),
+    ("cjk-ideographic", "零一二三四五六七八九", "十百千", "負", "、", Longhand::Chinese(true)),
+    ("japanese-informal", "〇一二三四五六七八九", "十百千", "マイナス", "、", Longhand::MarkAlone),
+    ("japanese-formal", "零壱弐参四伍六七八九", "拾百阡", "マイナス", "、", Longhand::Whole),
+    ("korean-hangul-formal", "영일이삼사오육칠팔구", "십백천", "마이너스 ", ", ", Longhand::Whole),
+    ("korean-hanja-informal", "零一二三四五六七八九", "十百千", "마이너스 ", ", ", Longhand::MarkAlone),
+    ("korean-hanja-formal", "零壹貳參四五六七八九", "拾百仟", "마이너스 ", ", ", Longhand::Whole),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Longhand {
+    /// One 0 for the empty places inside the number; `true`: 10 to 19 begin with their mark.
+    Chinese(bool),
+    /// No 0, a mark alone for 1 of it.
+    MarkAlone,
+    /// No 0, a digit before every mark.
+    Whole,
+}
+
+/// `n` in one of CSS Counter Styles 3's styles with an algorithm of their own (the others are the browser's sheet's,
+/// `ua.rs`), with the suffix of its marker; None for another name.
+fn predefined(n: i32, style: &str) -> Option<(String, &'static str)> {
+    if style == "ethiopic-numeric" {
+        return Some((if n >= 1 { ethiopic(n) } else { n.to_string() }, "/ "));
+    }
+    let &(_, digits, marks, minus, suffix, kind) = LONGHAND.iter().find(|(name, ..)| *name == style)?;
+    if !(-9999..=9999).contains(&n) {
+        // (cjk-decimal, the fallback, begins at 0.)
+        return Some((numeric(i64::from(n), &CJK_DIGITS).unwrap_or_else(|| n.to_string()), suffix));
+    }
+    let sign = if n < 0 { minus } else { "" };
+    Some((format!("{sign}{}", longhand(n.abs(), digits, marks, kind)), suffix))
+}
+
+/// A number up to 9999 in a longhand style (`LONGHAND`).
+fn longhand(n: i32, digits: &str, marks: &str, kind: Longhand) -> String {
+    let (digits, marks): (Vec<char>, Vec<char>) = (digits.chars().collect(), marks.chars().collect());
+    if n == 0 {
+        return digits[0].to_string();
+    }
+    let mut text = String::new();
+    let mut empty = false;
+    for (place, weight) in [(3usize, 1000), (2, 100), (1, 10), (0, 1)] {
+        let digit = n / weight % 10;
+        if digit == 0 {
+            empty = !text.is_empty();
+            continue;
+        }
+        if empty && matches!(kind, Longhand::Chinese(_)) {
+            text.push(digits[0]);
+        }
+        empty = false;
+        let bare = digit == 1 && place > 0 && (kind == Longhand::MarkAlone || kind == Longhand::Chinese(true) && place == 1 && n < 20);
+        if !bare {
+            text.push(digits[digit as usize]);
+        }
+        if place > 0 {
+            text.push(marks[place - 1]);
+        }
+    }
+    text
+}
+
+/// A number from 1 in Ethiopic numerals (§7.2): two digits at a time, a mark of hundreds or of ten thousands after each.
+fn ethiopic(n: i32) -> String {
+    let mark = |base: u32, digit: i32| char::from_u32(base + digit as u32 - 1).unwrap_or_default();
+    if n == 1 {
+        return "፩".into();
+    }
+    let mut groups = Vec::new();
+    let mut rest = n;
+    while rest > 0 {
+        groups.push(rest % 100);
+        rest /= 100;
+    }
+    let mut text = String::new();
+    for (index, &value) in groups.iter().enumerate().rev() {
+        let bare = value == 0 || value == 1 && (index + 1 == groups.len() || index % 2 == 1);
+        if !bare {
+            if value >= 10 {
+                text.push(mark(0x1372, value / 10));
+            }
+            if value % 10 > 0 {
+                text.push(mark(0x1369, value % 10));
+            }
+        }
+        if index % 2 == 1 {
+            if value != 0 {
+                text.push('፻');
+            }
+        } else if index > 0 {
+            text.push('፼');
+        }
+    }
+    text
 }

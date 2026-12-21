@@ -276,20 +276,31 @@ impl Parser<'_> {
 /// A string as a JSON literal.
 pub fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+    quote_into(&mut out, s);
     out
+}
+
+/// `quote`, written at the end of `out`: what needs no escape is copied whole (a page's document is read through here,
+/// megabytes of it).
+pub fn quote_into(out: &mut String, s: &str) {
+    out.push('"');
+    let mut from = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let escape = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0..0x20 => "",
+            _ => continue,
+        };
+        out.push_str(&s[from..i]);
+        from = i + 1;
+        if escape.is_empty() { out.push_str(&format!("\\u{b:04x}")) } else { out.push_str(escape) }
+    }
+    out.push_str(&s[from..]);
+    out.push('"');
 }
 
 /// A value written back as JSON text (numbers that are not finite as `null`, as JSON.stringify writes them).
@@ -393,6 +404,8 @@ mod tests {
         assert_eq!(a[0].get("x").and_then(Json::str), Some("1,234 étés 😀"));
         assert!(a[1].get("v").unwrap().is_null());
         assert_eq!(quote("a\"b\n"), r#""a\"b\n""#);
+        assert_eq!(quote("\\\"\r\té\u{1}\u{1f}frog \u{1f438}\\"), "\"\\\\\\\"\\r\\té\\u0001\\u001ffrog \u{1f438}\\\\\"");
+        assert_eq!(quote(""), "\"\"");
         assert!(parse("[1,").is_none());
     }
 }

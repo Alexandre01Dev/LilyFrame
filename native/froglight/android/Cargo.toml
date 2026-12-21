@@ -10,8 +10,13 @@ name = "froglight"
 crate-type = ["cdylib"]
 path = "../src/main.rs"
 
+[features]
+default = ["inspector"]
+# As FrogLight's own.
+inspector = ["lilyframe_host/inspector"]
+
 [dependencies]
-lilyframe_host = { path = "../../lilyframe-host" }
+lilyframe_host = { path = "../../lilyframe-host", default-features = false }
 # The start-up snapshots' folder checked on Unix (the bridge's private_dir.rs, included by ../src/main.rs:
 # openat, O_NOFOLLOW, geteuid).
 libc = "0.2"

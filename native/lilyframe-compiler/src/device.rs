@@ -29,6 +29,9 @@ pub struct Device {
     /// turns it on; off by default, so that test suites and benches comparing pages with a browser see the page's own
     /// attributes alone.
     pub marks_root: bool,
+    /// The screen's pixels a CSS pixel covers (2 on a Retina display), the page's zoom apart: what `resolution` and
+    /// `-webkit-device-pixel-ratio` answer, and the density an image's srcset and `image-set()` are chosen for.
+    pub pixel_ratio: f64,
 }
 
 /// The platform names `data-platform` takes.
@@ -53,7 +56,7 @@ impl Device {
             "linux"
         };
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
-        Device { platform, form_factor: if phone { "mobile" } else { "desktop" }, touch: phone, safe_area: [0.0; 4], marks_root: false }
+        Device { platform, form_factor: if phone { "mobile" } else { "desktop" }, touch: phone, safe_area: [0.0; 4], marks_root: false, pixel_ratio: 1.0 }
     }
 
     /// Not a desktop: a phone or a tablet (where a site's desktop layout may be shown scaled down).
@@ -117,6 +120,16 @@ pub fn set_safe_area(insets: [f64; 4]) -> bool {
     let changed = d.safe_area != insets;
     d.safe_area = insets;
     changed
+}
+
+/// Says the screen's pixels a CSS pixel covers (the host, before its first page and at each frame). One that is no
+/// scale of a screen is not taken.
+pub fn set_pixel_ratio(ratio: f64) {
+    // (A window's framebuffer over its rounded size: 2.0008 is 2.)
+    let ratio = (ratio * 100.0).round() / 100.0;
+    if ratio.is_finite() && (0.1..=16.0).contains(&ratio) && get().pixel_ratio != ratio {
+        DEVICE.write().unwrap_or_else(|e| e.into_inner()).pixel_ratio = ratio;
+    }
 }
 
 /// Gives a parsed page's root element `data-platform` and `data-form-factor` from the device, when the host asked for
@@ -190,7 +203,7 @@ mod tests {
     #[test]
     fn the_root_is_marked_when_the_host_asks_and_the_pages_own_values_win() {
         let mut dom = crate::html::parse(r#"<html data-form-factor="tablet"><body>x</body></html>"#, false);
-        let phone = Device { platform: "android", form_factor: "mobile", touch: true, safe_area: [0.0; 4], marks_root: false };
+        let phone = Device { platform: "android", form_factor: "mobile", touch: true, safe_area: [0.0; 4], marks_root: false, pixel_ratio: 1.0 };
         mark_root_as(&mut dom, &phone);
         let html = |dom: &crate::html::Dom| dom.nodes.iter().find(|e| e.tag == "html").cloned().unwrap();
         assert_eq!(html(&dom).attr("data-platform"), None);

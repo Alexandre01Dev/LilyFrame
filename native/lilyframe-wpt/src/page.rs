@@ -74,6 +74,10 @@ fn describe(dom: &Dom, e: ElementId) -> String {
 pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String> {
     // Edge's references are taken in the light scheme, whatever the system's.
     lilyframe_host::set_color_scheme(Some(false));
+    // A headless shell has Blink's own generic families (sans-serif Arial, serif Times New Roman), not Chrome's.
+    if std::env::var("LILYFRAME_WPT_SCROLLBAR").is_ok_and(|w| w == "0") {
+        lilyframe_compiler::fallback::set_embedder_defaults(true);
+    }
     let root = full_path(wpt);
     // WPT's Ahem (/fonts/Ahem.ttf through /fonts/ahem.css) when the checkout has no `fonts` folder: a stand-in file
     // (Taffy's copy of the same font, what Edge's references were taken with then).
@@ -104,8 +108,13 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     // The host's own path. What the compiler says of the page (its approximations, each element's display) is read
     // from the same compilation (it was a second one of its own, two thirds of a page's time).
     let mut live = LiveSite::open(&root, page, VIEWPORT, VIEWPORT)?;
-    // (Edge's bar, which the expectations were measured with: not LilyFrame's own overlay one.)
-    live.set_gutters(&lilyframe_host::scrollbar::ScrollbarStyle::windows11());
+    // (The bar of the browser the expectations were measured with, not LilyFrame's own overlay one: Edge's on Windows,
+    // none in a browser without bars, as INFO.json says of the references: main.rs, `run`.)
+    let mut bar = lilyframe_host::scrollbar::ScrollbarStyle::windows11();
+    if std::env::var("LILYFRAME_WPT_SCROLLBAR").is_ok_and(|w| w == "0") {
+        bar.gutter = 0.0;
+    }
+    live.set_gutters(&bar);
     let mut display_of: HashMap<ElementId, String> = HashMap::new();
     let bundle = live.compile_inspected(|compiled| {
         let mut unsupported: Vec<String> = compiled.unsupported.clone();
@@ -116,7 +125,7 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
         display_of = compiled
             .built
             .iter()
-            .map(|(&e, &n)| (e, DISPLAYS.get(compiled.tree[n].style.display.0 as usize).copied().unwrap_or("?").to_string()))
+            .map(|(e, n)| (e, DISPLAYS.get(compiled.tree[n].style.display.0 as usize).copied().unwrap_or("?").to_string()))
             .collect();
     })?;
     lap("compiled by the host");
@@ -132,10 +141,11 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     };
     let mut order = Vec::new();
     walk(dom, body, -1, &mut order);
-    let box_of = |e: ElementId| -> Option<[f64; 4]> {
+    // The box where it is drawn, through the transformations: what the references' getBoundingClientRect gives.
+    let mut box_of = |e: ElementId| -> Option<[f64; 4]> {
         let node = *node_of.get(&live.js_id(e)?)?;
-        let b = opened.view.doc.box_of(usize::try_from(node).ok()?)?;
-        Some([b.x, b.y, b.width, b.height])
+        let (b, _) = opened.view.doc.read_box(usize::try_from(node).ok()?)?;
+        Some([b.drawn_x, b.drawn_y, b.drawn_width, b.drawn_height])
     };
     let origin = box_of(body);
     for (i, &(e, parent)) in order.iter().enumerate() {

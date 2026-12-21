@@ -347,6 +347,7 @@ impl View {
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
         let dom_release = e.kind == PointerKind::Up && e.button == 0 && std::mem::take(&mut self.dom_release);
+        self.doc.settle();
         // Magnified by a pinch, then zoomed: the pointer in the page's units (the window's corner fixed). The window's
         // own bars are not magnified: they read where it is before the magnification (`window_pointer`).
         let mut e = e;
@@ -454,7 +455,7 @@ impl View {
                     if Some(p) == over && !(dom_release && self.toggle_of(p).is_some()) {
                         if let Some(player) = self.audio_player(p) {
                             player.audio_click(e.x, e.y);
-                        } else {
+                        } else if !self.play_wanted(p) {
                             self.activate(p);
                         }
                     }
@@ -492,6 +493,12 @@ impl View {
             }
             self.cursor_key = Some(key);
             let over = self.hit_at(local.0, local.1);
+            // The hover with it, drawn at the next frame: a button whose click opens a dialog over it is hovered no more,
+            // and is again once the dialog closes, with no move (measured in Chromium).
+            if over != self.hovered && self.pressed.is_none() {
+                self.hover(over);
+                self.wake_now();
+            }
             self.cursor_for(over, p)
         };
         if cursor != self.cursor {

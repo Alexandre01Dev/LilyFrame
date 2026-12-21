@@ -5,7 +5,7 @@ use lilyframe_compiler::compiler::{compile, CompileOptions};
 fn fixed_names(body_css: &str, body: &str) -> Vec<String> {
     let html = format!("<!DOCTYPE html><html><head><style>{body_css}</style></head><body>{body}</body></html>");
     let page = compile(&html, CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() });
-    page.tree.nodes.iter().filter(|n| n.fixed).map(|n| n.name.clone().unwrap_or_default()).collect()
+    page.tree.nodes.iter().filter(|n| n.fixed).map(|n| n.name.as_deref().unwrap_or_default().to_string()).collect()
 }
 
 #[test]

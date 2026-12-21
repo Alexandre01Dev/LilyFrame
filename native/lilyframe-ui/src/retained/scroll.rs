@@ -182,6 +182,20 @@ impl UiDocument {
         )
     }
 
+    /// How far what a box that is no scroll container holds goes past its client area, right and down (its `scrollWidth`
+    /// and `scrollHeight` count it, though nothing scrolls it there; without the end padding a scroll container adds:
+    /// Blink's `LayoutBox::ScrollWidth`, core/layout/layout_box.cc).
+    pub(super) fn overflow_past(&self, slot: u32, client: (f64, f64)) -> (f64, f64) {
+        let Some((node, rect)) = self.slots[slot as usize].node.as_ref().and_then(|node| Some((node, node.rect?))) else {
+            return (0.0, 0.0);
+        };
+        let border = &self.styles[slot as usize].layout.border;
+        let port = (rect.x + border.left + client.0, rect.y + border.top + client.1);
+        let (right, bottom) = self.children_overflow(node.first_child, port, (0.0, 0.0));
+        let past = |reach: f64, edge: f64| if reach - edge > ROOM_EPSILON { reach - edge } else { 0.0 };
+        (past(right, port.0), past(bottom, port.1))
+    }
+
     /// The right and bottom edges, from `(right, bottom)` on, of a scroll container's scrollable overflow: its children
     /// from `first`, the in-flow ones with its end padding (`end`) after them, and what their descendants reach while no
     /// box clips them; fixed boxes do not scroll.
@@ -262,7 +276,10 @@ impl UiDocument {
                 .slots
                 .get(entry.slot as usize)
                 .is_some_and(|slot| slot.generation == entry.generation && slot.node.is_some());
-            let (max_x, max_y) = if live {
+            // (Held batches: the boxes it scrolls are not placed yet, and it is clamped once they are.)
+            let (max_x, max_y) = if live && self.layout_owed {
+                (f64::INFINITY, f64::INFINITY)
+            } else if live {
                 self.scroll_max(entry.slot)
             } else {
                 (0.0, 0.0)

@@ -45,7 +45,7 @@ pub fn send(
         url: req.url.href(),
         method: req.method.clone(),
         headers: req.headers.clone(),
-        body: req.body.clone(),
+        body: req.body.to_vec(),
     };
     let mut call = engine.start(request).map_err(|e| net_error(&origin, &e, cancel))?;
     let canceller = call.canceller();
@@ -193,7 +193,7 @@ mod tests {
             url: Url::parse(url).unwrap(),
             method: "GET".to_string(),
             headers: vec![("accept".to_string(), "*/*".to_string())],
-            body: Vec::new(),
+            body: crate::net::Body::default(),
             connect_timeout_ms: 5000,
             idle_timeout_ms: 5000,
         }

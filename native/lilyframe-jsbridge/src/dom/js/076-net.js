@@ -19,17 +19,15 @@
     for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return s;
   }
-  function binaryToBytes(s, start, n) {
-    if (nativeBytes) return new Uint8Array(nativeBytes(start === 0 && n === s.length ? s : s.slice(start, start + n)));
-    const out = new Uint8Array(n);
-    for (let i = 0; i < n; i++) out[i] = s.charCodeAt(start + i);
-    return out;
-  }
-  // What came back since the last turn, each event a task of its own.
+  // What came back since the last turn, each event a task of its own. Bytes come apart from the events' text, as
+  // ArrayBuffers (`net.bytes`). A turn that brought much stops there: a download faster than its page would otherwise
+  // keep this loop, and the page's frames, waiting.
+  const NET_TURN_BYTES = 1 << 20;
   function netPoll() {
     if (!netHandlers.size) return;
-    for (let round = 0; round < 16; round++) {
-      const text = hostCall('net.poll', String(netRealm()));
+    let brought = 0;
+    for (let round = 0; round < 16 && brought < NET_TURN_BYTES; round++) {
+      const text = hostCall('net.poll.raw', String(netRealm()));
       if (!text) return;
       let at = 0;
       while (at < text.length) {
@@ -37,10 +35,12 @@
         if (nl < 0) break;
         const ev = JSON.parse(text.slice(at, nl));
         const start = nl + 1;
-        at = start + ev.n;
+        at = ev.raw ? start : start + ev.n;
+        const bytes = ev.raw ? new Uint8Array(hostCall('net.bytes')) : null;
+        brought += ev.n;
         const handler = netHandlers.get(ev.id);
         if (!handler) continue;
-        const payload = ev.n === 0 ? null : ev.e === 'message' && !ev.binary ? text.slice(start, at) : binaryToBytes(text, start, ev.n);
+        const payload = ev.n === 0 ? null : bytes || text.slice(start, at);
         queueTask(() => handler(ev, payload));
       }
     }
@@ -48,7 +48,11 @@
   const pageOrigin = () => { try { return new URL(currentURL()).origin; } catch { return 'null'; } };
   const pageSecure = () => { try { return new URL(currentURL()).protocol === 'https:'; } catch { return false; } };
   // Whether a request goes over the network (another origin, http or https, 'net' granted) rather than to the host.
-  function netRoute(url) {
+  // `request`: its mode and credentials. A page from the web's goes there as CORS has it (src/net/cors.rs: checked
+  // natively, on the answer) and without credentials only: the bridge's network carries none. One with its cookies, an
+  // opaque one, an image's, are its app's main process's, which has its session's cookies and CORS of its own.
+  function netRoute(url, request = null) {
+    if (networkPage && (request === null || request.mode !== 'cors' || request.credentials === 'include')) return false;
     if (!/^https?:/i.test(url)) return false;
     let origin;
     try { origin = new URL(url).origin; } catch { return false; }
@@ -69,15 +73,25 @@
   }
   // A request over the network: its events to `on` (head, data, upload, end, error). Returns its id; throws the bridge's
   // refusal (the capability, the origin, a forbidden method, a header with CR or LF).
+  let netTakesPieces;
   function netRequest(url, method, headers, bytes, options, on) {
     const list = [];
     for (const [k, v] of headers) list.push([k, v]);
-    if (!list.some(([k]) => k === 'user-agent')) list.push(['user-agent', navigatorObject.userAgent]);
+    if (!list.some(([k]) => k === 'user-agent')) list.push(['user-agent', pageUserAgent || defaultUserAgent]);
     if (!list.some(([k]) => k === 'accept')) list.push(['accept', '*/*']);
+    if (!list.some(([k]) => k === 'accept-language')) list.push(['accept-language', pageLanguages.map((tag, i) => i ? `${tag};q=${(1 - i / 10).toFixed(1)}` : tag).join(',')]);
     const head = JSON.stringify({ realm: netRealm(), url, method, headers: list, redirect: options.redirect || 'follow', secure: pageSecure(), upload: !!options.upload });
-    const id = +hostCall('net.fetch', head + '\n' + (bytes && bytes.length ? bytesToBinary(bytes) : ''));
+    // (`bytes`: the request's own, or a blob's record. A large body goes as its pieces, which nobody writes any more: the
+    // network reads them where they are.)
+    const blob = bytes instanceof BlobRecord;
+    let body = bytes || new Uint8Array(0);
+    if (body.length >= BLOB_PIECE && (netTakesPieces ??= hostCall('net.pieces') === '1')) body = blob ? bytes.pieces : [bytes];
+    else if (blob) body = bytes.bytes;
+    const id = +hostCallBytes('net.send', head + '\n', body);
     netHandlers.set(id, (ev, payload) => {
       if (ev.e === 'end' || ev.e === 'error') netHandlers.delete(id);
+      // (Why CORS refused an answer is the console's to say, never the page's to know.)
+      if (ev.console) hostCall('console', ['error', ev.console]);
       const f = on[ev.e];
       if (f) f(ev, payload);
     });
@@ -121,10 +135,13 @@
           },
           data(ev, chunk) { if (controller) { try { controller.enqueue(chunk); } catch { /* cancelled */ } } },
           end() { finished = true; if (controller) { try { controller.close(); } catch { /* cancelled */ } } },
-          error(ev) { fault(new TypeError(`Failed to fetch: ${ev.message}`)); },
+          // (A page from the web learns nothing more, as in a browser: whether an address of this machine answers.)
+          error(ev) { fault(new TypeError(networkPage ? 'Failed to fetch' : `Failed to fetch: ${ev.message}`)); },
         });
       } catch (e) {
-        reject(new TypeError(`Failed to fetch: ${netErrorParts(e)[1]}`));
+        const why = `Failed to fetch: ${netErrorParts(e)[1]}`;
+        if (networkPage) hostCall('console', ['error', why]);
+        reject(new TypeError(networkPage ? 'Failed to fetch' : why));
         return;
       }
       abortAlgorithms(signal).push(() => {
@@ -141,16 +158,10 @@
     const upload = xhr.upload;
     const sending = bytes ? bytes.length : 0;
     let uploadDone = sending === 0;
+    // (What came is joined when the page reads it, not at each arrival: a download of many megabytes was copied whole
+    // at every chunk of it.)
     const chunks = [];
-    let loaded = 0, total = 0;
-    const joined = () => {
-      const out = new Uint8Array(loaded);
-      let at = 0;
-      for (const c of chunks) { out.set(c, at); at += c.length; }
-      chunks.length = 0;
-      if (out.length) chunks.push(out);
-      return out;
-    };
+    let loaded = 0, total = 0, told = 0, toldAt = -Infinity;
     const progress = (type, l, t) => new ProgressEvent(type, { lengthComputable: t > 0, loaded: l, total: t });
     const finishUpload = (type) => {
       if (uploadDone) return;
@@ -163,7 +174,7 @@
     const fault = (type) => {
       stopTimer();
       s.netId = 0;
-      Object.assign(s, { readyState: 4, status: 0, statusText: '', response: null, responseHeaders: {} });
+      Object.assign(s, { readyState: 4, status: 0, statusText: '', response: null, parts: null, responseHeaders: {} });
       fireEvent(xhr, new Event('readystatechange'));
       finishUpload(type);
       fireEvent(xhr, progress(type, 0, 0));
@@ -188,8 +199,13 @@
           if (s.aborted) return;
           chunks.push(chunk);
           loaded += chunk.length;
+          s.parts = chunks;
           s.readyState = 3;
-          s.response = joined();
+          // At most every 50 ms or so, as the standard has it (process body chunk).
+          const now = Date.now();
+          if (now - toldAt < 50) return;
+          toldAt = now;
+          told = loaded;
           fireEvent(xhr, new Event('readystatechange'));
           fireEvent(xhr, progress('progress', loaded, total));
         },
@@ -197,7 +213,9 @@
           if (s.aborted) return;
           stopTimer();
           s.netId = 0;
-          s.response = joined();
+          s.parts = chunks;
+          if (told < loaded) fireEvent(xhr, progress('progress', loaded, total));
+          if (s.aborted || s.parts !== chunks) return;
           s.readyState = 4;
           fireEvent(xhr, new Event('readystatechange'));
           fireEvent(xhr, progress('load', loaded, total));

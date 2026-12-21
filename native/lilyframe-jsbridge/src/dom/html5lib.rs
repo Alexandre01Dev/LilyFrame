@@ -31,7 +31,7 @@ fn dump(dom: &Dom, root: Id, depth: usize, out: &mut String) {
                             NS_XMLNS => format!("xmlns {local}"),
                             _ => local.to_string(),
                         };
-                        (name, a.value.clone())
+                        (name, a.value.to_string())
                     })
                     .collect();
                 attrs.sort();

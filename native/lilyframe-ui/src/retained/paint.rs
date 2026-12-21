@@ -35,9 +35,10 @@
 //! is painted). The scene (`last_scene_commands`) stays in tree order.
 //!
 //! A node with `display: none` paints nothing, nor does anything inside it; a clip with an empty padding box hides
-//! everything inside, which is then not emitted. Corner radii are those of the border box, elliptical (document ABI 45),
-//! scaled down together when adjacent radii overlap (CSS); a clip's radii are the inner ones, each horizontal radius
-//! less its side's border, each vertical one less its top's or bottom's (CSS Backgrounds 3 §5.2).
+//! everything inside, which is then not emitted, but the fixed boxes, which are out of it. Corner radii are those of the
+//! border box, elliptical (document ABI 45), scaled down together when adjacent radii overlap (CSS); a clip's radii are
+//! the inner ones, each horizontal radius less its side's border, each vertical one less its top's or bottom's (CSS
+//! Backgrounds 3 §5.2).
 //!
 //! The renderer recomputes nothing: rectangles are absolute, text is broken into lines and each glyph placed. Reading
 //! the list allocates nothing; see [`UiDocument::paint`].
@@ -683,6 +684,7 @@ impl UiDocument {
             pending: [(0, false, Map::IDENTITY); DEPTH],
             pending_len: 0,
             pending_floor: 0,
+            hidden_at: usize::MAX,
             layers: self.z_indexed > 0,
             outlines: self.outlined > 0,
             // A paint inside a paint (a sink that paints) finds the list taken and starts an empty one.
@@ -768,6 +770,15 @@ impl UiDocument {
             depth -= 1;
         }
         frames[depth].padding_width
+    }
+
+    /// A fixed box below `slot` is out of its clip, whatever its size: its containing block is the root, and a clip
+    /// holds what has the box in its containing block chain (CSS 2 §11.1.1). The root clips all; a transformed box is
+    /// the containing block of the fixed boxes in it, and clips them.
+    pub(crate) fn lets_fixed_out(&self, slot: u32) -> bool {
+        Some(slot) != self.root
+            && self.styles[slot as usize].transform.is_none()
+            && self.slots[slot as usize].node.is_some_and(|node| node.fixed_inside)
     }
 
     /// A placed, shown node's boxes, as the display list draws them; `None` for a node `display: none` or not
@@ -1557,6 +1568,7 @@ impl UiDocument {
         let (ascent, descent) = text::content_area(font, &strut.style);
         Some(Em {
             size: strut.style.font_size,
+            x_height: text::x_height(font, &strut.style),
             ascent,
             descent,
         })
@@ -2398,6 +2410,10 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
         }
     }
 
+    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+        self.word(node, "-", x, width, baseline);
+    }
+
     fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
         let document = self.document;
         if self.turn.is_some() {
@@ -2538,6 +2554,9 @@ struct Painter<'d, 'a, S: PaintSink> {
     pending_len: usize,
     /// Inside a fixed box: the pending clips above it, which it is out of, are never pushed.
     pending_floor: usize,
+    /// Where `pending` holds the outermost clip with no room the walk is in (`usize::MAX`: none): nothing is painted
+    /// there but the fixed boxes, which are out of it.
+    hidden_at: usize,
     /// The document holds a `z-index`: layers other than 0 can exist.
     layers: bool,
     /// The document holds an outline (document ABI 43): the outline walks run.
@@ -2588,9 +2607,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             && self.document.styles[slot as usize].layout.position == Position::Fixed;
         let parent_depth = parent.unwrap_or(0);
         let floor = self.pending_floor;
+        let hidden = self.hidden_at;
         if fixed {
             self.close_clips(parent_depth);
             self.pending_floor = self.pending_len;
+            self.hidden_at = usize::MAX;
         }
         let containing = self.containing(slot, parent);
         self.out.shift = match parent {
@@ -2601,6 +2622,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         self.paint_context(slot, depth, containing);
         if fixed {
             self.pending_floor = floor;
+            self.hidden_at = hidden;
             self.open_clips(parent_depth);
         }
     }
@@ -2657,9 +2679,36 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
     }
 
+    /// The walk is in a clip with no room.
+    fn hidden(&self) -> bool {
+        self.hidden_at != usize::MAX
+    }
+
+    /// `slot` itself painted, unless the walk is in a clip with no room, and whether to walk what is inside it. Inside a
+    /// clip with no room (its own, held as pending until `leave`), it is walked for the fixed boxes alone.
+    fn paint_box(&mut self, slot: u32, containing: Option<f64>) -> (Frame, bool) {
+        if self.hidden() {
+            return (Frame { slot, ..NO_FRAME }, self.document.lets_fixed_out(slot));
+        }
+        let (frame, enter) = self.document.paint_node(slot, containing, &mut self.out);
+        if enter || !self.document.lets_fixed_out(slot) || self.document.geometry(slot, containing).is_none() {
+            return (frame, enter);
+        }
+        self.hide(slot, frame.outer);
+        (frame, true)
+    }
+
+    /// Enter `slot`'s clip, which has no room.
+    fn hide(&mut self, slot: u32, outer: Map) {
+        self.hidden_at = self.hidden_at.min(self.pending_len);
+        self.pending[self.pending_len] = (slot, false, outer);
+        self.pending_len += 1;
+    }
+
     /// A stacking context's own box and its layers, `out` moved for it.
     fn paint_context(&mut self, slot: u32, depth: usize, containing: Option<f64>) {
-        let (frame, enter) = self.document.paint_node(slot, containing, &mut self.out);
+        let (entered, shown) = (self.pending_len, !self.hidden());
+        let (frame, enter) = self.paint_box(slot, containing);
         self.frames[depth] = frame;
         if enter && depth + 1 < DEPTH {
             let mark = self.pending_len;
@@ -2670,7 +2719,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             self.outlines(slot, depth);
             debug_assert_eq!(self.pending_len, mark);
         }
-        self.own_outline(slot, frame, containing, true);
+        if shown {
+            self.own_outline(slot, frame, containing, true);
+        }
         if enter && depth + 1 < DEPTH {
             let mark = self.pending_len;
             self.positioned(slot, depth);
@@ -2679,6 +2730,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             }
             debug_assert_eq!(self.pending_len, mark);
         }
+        self.leave(entered);
         if frame.clipped {
             self.out.command(PaintCommand::PopClip {
                 node: self.document.id_of(slot),
@@ -2693,6 +2745,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
     /// The in-flow boxes inside `slot` (at `depth`) that are not positioned, with theirs, in tree order.
     fn flow(&mut self, slot: u32, depth: usize) {
+        // A fixed box is a context, never in the flow.
+        if self.hidden() {
+            return;
+        }
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
         while let Some(current) = child {
@@ -2781,19 +2837,23 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// in-flow boxes and their outlines, its own outline, then its positioned boxes.
     fn positioned_box(&mut self, current: u32, depth: usize) {
         self.flush();
+        let (entered, shown) = (self.pending_len, !self.hidden());
         let containing = self.containing(current, Some(depth));
         self.out.shift = self.frames[depth].inner;
-        let (frame, enter) = self.document.paint_node(current, containing, &mut self.out);
+        let (frame, enter) = self.paint_box(current, containing);
         self.frames[depth + 1] = frame;
         let inside = enter && depth + 2 < DEPTH;
         if inside {
             self.flow(current, depth + 1);
             self.outlines(current, depth + 1);
         }
-        self.own_outline(current, frame, containing, true);
+        if shown {
+            self.own_outline(current, frame, containing, true);
+        }
         if inside {
             self.positioned(current, depth + 1);
         }
+        self.leave(entered);
         if frame.clipped {
             self.out.command(PaintCommand::PopClip {
                 node: self.document.id_of(current),
@@ -3013,7 +3073,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         if self.stopped() {
             return;
         }
-        if !self.outlines {
+        if !self.outlines || self.hidden() {
             return;
         }
         let mut child = self.first_child(slot);
@@ -3113,14 +3173,17 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
     }
 
-    /// Whether anything inside `slot` can be painted: it is shown and placed, and not a clip with no room.
+    /// Whether anything inside `slot` can be painted: it is shown and placed, and not a clip with no room, or one a
+    /// fixed box is out of.
     fn visible_inside(&self, slot: u32) -> bool {
         if self.transparent(slot) {
             return true;
         }
         self.document
             .geometry(slot, None)
-            .is_some_and(|geometry| !geometry.clips || !geometry.clip_box.is_empty())
+            .is_some_and(|geometry| {
+                !geometry.clips || !geometry.clip_box.is_empty() || self.document.lets_fixed_out(slot)
+            })
     }
 
     /// Enter `slot` (a child of the node at `depth`) without painting it: its frame, and its clip as pending.
@@ -3135,7 +3198,8 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
         let containing = self.containing(slot, Some(depth));
         let geometry = self.document.geometry(slot, containing)?;
-        if geometry.clips && geometry.clip_box.is_empty() {
+        let empty = geometry.clips && geometry.clip_box.is_empty();
+        if (empty || self.hidden()) && !self.document.lets_fixed_out(slot) {
             return None;
         }
         let mark = self.pending_len;
@@ -3153,7 +3217,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             // A transformed box is a context, painted by `context`, never entered unpainted with a push of its own.
             pushed: false,
         };
-        if geometry.clips {
+        if empty {
+            self.hide(slot, outer);
+        } else if geometry.clips {
             self.pending[self.pending_len] = (slot, false, outer);
             self.pending_len += 1;
         }
@@ -3168,7 +3234,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     }
 
     /// Push every pending clip not pushed yet, outermost first: something inside them is about to be painted.
+    /// Nothing is, inside a clip with no room.
     fn flush(&mut self) {
+        if self.hidden() {
+            return;
+        }
         for index in self.pending_floor..self.pending_len {
             let (slot, pushed, shift) = self.pending[index];
             if pushed {
@@ -3188,6 +3258,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
     /// Leave the pending clips above `mark`, popping those that were pushed.
     fn leave(&mut self, mark: usize) {
+        if self.hidden() && self.hidden_at >= mark {
+            self.hidden_at = usize::MAX;
+        }
         while self.pending_len > mark {
             self.pending_len -= 1;
             let (slot, pushed, _) = self.pending[self.pending_len];
@@ -3335,6 +3408,9 @@ impl Sink for ShiftSink<'_> {
     }
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.inner.space(node, x + self.dx, width, baseline + self.dy);
+    }
+    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+        self.inner.hyphen(node, x + self.dx, width, baseline + self.dy);
     }
     fn atomic(&mut self, node: u32, x: f64, top: f64) {
         self.inner.atomic(node, x + self.dx, top + self.dy);

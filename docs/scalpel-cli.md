@@ -23,6 +23,7 @@ The agent skill, `native/unbound-electron/skills/scalpel/SKILL.md`, tells an age
 | `watch --pid <pid> [--for <d>] [--every <d>] [--top <n>] [--hardware]` | The tree sampled every `--every` (5s) for `--for` (60s): a least-squares line through the tree's total, each group, role, process and category, the `--top` (5) processes and categories that changed most. Ctrl-C ends it and reports what was sampled |
 | `compare <a> <b> [--top <n>]` | b against a. Each is a pid, measured now, or a JSON file scalpel wrote (`measure`'s, `--json`'s, the window's); `file.json#case` picks a case other than the first |
 | `read <path> [--with <path>]… [--against <path>]… [--rows <n>]` | files read and interpreted, with no access to the process that wrote them: a trace, logs, a black box report (its folder or its files), a memory output, a JSON file scalpel wrote. `--with` adds files to the same report; `--against` compares another report with it. See [scalpel-reports.md](scalpel-reports.md) |
+| `unbound-web <url> --output <path.app> [--name <title>] [--width <px>] [--height <px>] [--js <engine>] [--watch [--interval <seconds>]]` | Build an offline macOS app from a public page with `unbound-web`. |
 | `help [<command>]` | The commands, options, units, exit and error codes; as data with `--format json` |
 
 Every command takes `--format text|json` (text by default) and `--json <file>`, which writes the JSON document there
@@ -32,6 +33,37 @@ options (`--pid`, `--case`, `--menu`, `--window`, `--v3`…) are unchanged.
 
 `measure`, `watch` and `compare` read `footprint`, which is macOS's; `list` works wherever `ps` does.
 
+## Build an app from a public web page
+
+Open the standard macOS window with `node native/unbound-electron/tools/scalpel.cjs --window`.
+Choose **unbound-web** in the top bar and enter a public HTTP or HTTPS address. Pick **Choose destination…**
+and select a new `.app` path. The panel reports completion, omissions or errors. Scalpel stays available
+during the build. Open the saved app yourself when ready.
+
+- **App name** defaults to the page title. The initial window size defaults to 1200 × 800 pixels.
+  Both dimensions accept whole numbers from 1 to 8192.
+- **JavaScript engine** defaults to **None** (`--js none`). QuickJS (`--js quickjs`) and V8 (`--js v8`)
+  run the downloaded scripts in the offline app. Enable scripting only for a trusted site.
+- **Watch for changes** (`--watch`) is off by default. When enabled, Scalpel checks the source online
+  every 60 seconds and rebuilds the app if the source changes. The interval accepts 10 to 86400 seconds.
+  Closing the panel keeps monitoring active. Reopen **unbound-web** and choose **Stop watching**,
+  or quit Scalpel, to keep the last saved app and end monitoring. In the CLI, press Ctrl-C.
+  Watch progress goes to stderr and the final text or JSON report is printed at shutdown.
+
+From the repository root, the equivalent command is
+
+```bash
+node native/unbound-electron/tools/scalpel.cjs unbound-web https://example.com/ --output "$HOME/Desktop/Example.app" \\
+  --name "Example" --width 1200 --height 800 --js none
+```
+
+Scalpel looks for `~/.frog/bin/unbound-web` first, then searches absolute directories on `PATH`.
+The tool fetches the page without browser cookies or login state. It creates a local snapshot.
+Dynamic sites may lose interactions or resources. Only enter public URLs, as process listings can include
+arguments. Scalpel rejects embedded credentials and common authentication parameters and omits the fragment.
+Existing destinations, including symbolic links, are refused. Text output gives the absolute destination
+and JSON includes `output` plus `omitted` for resource or update warnings. A JSON side file for this command must also be new.
+
 ## Output and exit codes
 
 With `--format json`, stdout holds exactly one JSON document and nothing else; progress lines ("pid 123 sample 1/1:
@@ -40,7 +72,7 @@ With `--format json`, stdout holds exactly one JSON document and nothing else; p
 | Code | When |
 | --- | --- |
 | 0 | done (a watch cut short by Ctrl-C, or whose process ended after its first sample, too: its `ended` says so) |
-| 1 | it could not be measured: no such process, it ended, not macOS, a file unreadable |
+| 1 | measurement, file access or app build failed |
 | 2 | the command line is wrong |
 
 A failure is a document too, when JSON was asked: `{ "schema": "scalpel/1", "command": "measure", "error": { "code":

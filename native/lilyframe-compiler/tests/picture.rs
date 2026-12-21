@@ -141,3 +141,60 @@ fn a_resize_chooses_again_and_the_natural_size_follows() {
     page.resize(1000.0, 600.0);
     assert_eq!(choice(&page), ("C:/site/b-1900.jpg".to_string(), 1000.0, 666.667));
 }
+
+/// The source a picture takes sizes its img with its width and height attributes (HTML §4.8.4.3.5): what the CSS leaves
+/// auto takes their ratio before the file is there, and the img's own are not looked at then; a source with neither
+/// leaves the img its own.
+#[test]
+fn the_chosen_sources_width_and_height_size_the_img() {
+    let page = page(
+        "<!DOCTYPE html><html><body>\
+         <picture><source srcset=\"a.png\" width=\"600\" height=\"150\"><img id=\"both\" src=\"b.png\" width=\"10\" height=\"10\"></picture>\
+         <picture><source srcset=\"a.png\" width=\"600\"><img id=\"one\" src=\"b.png\" width=\"10\" height=\"20\"></picture>\
+         <picture><source srcset=\"a.png\"><img id=\"own\" src=\"b.png\" width=\"30\" height=\"20\"></picture>\
+         <picture><source media=\"(min-width: 2000px)\" srcset=\"a.png\" width=\"600\" height=\"150\"><img id=\"past\" src=\"b.png\" width=\"40\" height=\"20\"></picture>\
+         <picture><source srcset=\"a.png\" width=\"600\" height=\"150\"><img id=\"fluid\" src=\"b.png\" style=\"width: 200px; height: auto\"></picture>\
+         </body></html>",
+    );
+    let size = |id: &str| {
+        let style = &page.tree[node(&page, id)].style;
+        (style.width.resolve(0.0), style.height.resolve(0.0))
+    };
+    assert_eq!(size("both"), (Some(600.0), Some(150.0)));
+    assert_eq!(size("one").0, Some(600.0));
+    assert_ne!(size("one").1, Some(20.0));
+    assert_eq!(size("own"), (Some(30.0), Some(20.0)));
+    assert_eq!(size("past"), (Some(40.0), Some(20.0)));
+    let fluid = &page.tree[node(&page, "fluid")];
+    assert_eq!((fluid.style.width.resolve(0.0), fluid.style.aspect_ratio), (Some(200.0), 4.0));
+}
+
+/// An AVIF's size is read from its boxes, as the other formats' from their headers: the page is laid out with it.
+#[test]
+fn an_avif_has_its_natural_size() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../lilyframe-host/tests/images/halves.avif");
+    assert_eq!(lilyframe_compiler::site::image_size(file), Some((64.0, 32.0)));
+}
+
+/// `background-position-x` and `-y` set one axis of each layer, in the order they are declared with the shorthand.
+#[test]
+fn a_backgrounds_position_is_set_an_axis_at_a_time() {
+    let page = page(
+        "<!DOCTYPE html><style>div{width:10px;height:10px;background-image:linear-gradient(red,blue)}\
+         #y{background-position-x:left;background-position-y:center}\
+         #after{background-position:3px 4px;background-position-y:bottom}\
+         #before{background-position-x:9px;background-position:1px 2px}\
+         #two{background-image:linear-gradient(red,blue),linear-gradient(red,lime);background-position-x:1px,2px}\
+         #from{background-position:5px 6px} #in{background-position-x:inherit}</style>\
+         <div id=y></div><div id=after></div><div id=before></div><div id=two></div><div id=from><div id=in></div></div>",
+    );
+    let at = |id: &str| {
+        page.tree[node(&page, id)].background.as_deref().map(|i| i.position.clone()).unwrap_or_default()
+    };
+    assert_eq!(at("y"), "left center");
+    assert_eq!(at("after"), "3px bottom");
+    assert_eq!(at("before"), "1px 2px");
+    assert_eq!(at("in"), "5px 0%");
+    let two = page.tree[node(&page, "two")].background.as_deref().unwrap();
+    assert_eq!((two.position.as_str(), two.under.as_ref().unwrap().position.as_str()), ("1px 0%", "2px 0%"));
+}

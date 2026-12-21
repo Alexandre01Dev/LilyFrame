@@ -92,6 +92,7 @@ function roleAction(role, win) {
       if (win) win.webContents.reload();
       return true;
     case 'toggledevtools':
+      if (win) win.inspector.toggle();
       return true;
     default:
       return false;
@@ -183,7 +184,7 @@ function serialize(item) {
     out.accelerator = out.accelerator || (lower === 'reload' ? 'CmdOrCtrl+R' : 'Shift+CmdOrCtrl+R');
   } else if (lower === 'toggledevtools') {
     out.label = item.label || 'Toggle Developer Tools';
-    out.enabled = false;
+    out.accelerator = out.accelerator || (process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I');
   }
   if (item.submenu) {
     out.type = 'submenu';

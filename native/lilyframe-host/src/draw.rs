@@ -953,6 +953,24 @@ impl DrawList {
         self.rect(Rect::new(x + w - t, y + from_right, t, h - from_right - to_right), rgba, 0.0, None);
     }
 
+    /// The ring a box's border of `widths` (top, right, bottom, left) makes, its outer corners rounded by `rx` across and
+    /// `ry` down (its inner ones by those less the widths beside them). Without the renderer's shapes, its sides square.
+    pub fn ring_widths(&mut self, rect: Rect, rgba: u32, widths: [f32; 4], rx: Corners, ry: Corners, scale: f32) {
+        if rx == ry && widths.iter().all(|&w| w == widths[0]) {
+            self.ring_corners(rect, rgba, widths[0], rx, scale);
+        } else if self.round_shapes {
+            self.shape(rect, rgba, Shape { rx, ry, widths, ..Shape::default() }, 0);
+        } else {
+            let [top, right, bottom, left] = widths;
+            let Rect { x, y, w, h } = rect;
+            let tall = (h - top - bottom).max(0.0);
+            self.rect(Rect::new(x, y, w, top), rgba, 0.0, None);
+            self.rect(Rect::new(x, y + h - bottom, w, bottom), rgba, 0.0, None);
+            self.rect(Rect::new(x, y + top, left, tall), rgba, 0.0, None);
+            self.rect(Rect::new(x + w - right, y + top, right, tall), rgba, 0.0, None);
+        }
+    }
+
     /// Clips what follows to `rect`, its corners rounded by `radii` (top-left, top-right, bottom-right, bottom-left), as
     /// `overflow: hidden` clips a box with rounded corners. The rectangle is a clip; what is drawn within reach of a rounded
     /// corner (in the square it is rounded in) goes through a mask layer whose mask is the rounded rectangle
@@ -1309,6 +1327,11 @@ pub fn round_half_up(v: f32) -> f32 {
     (v + 0.5).floor()
 }
 
+/// `round_half_up` to a pixel of a screen that has `screen` of them a CSS pixel.
+pub fn round_half_up_on(v: f32, screen: f32) -> f32 {
+    round_half_up(v * screen) / screen
+}
+
 /// `a · b` (System.Numerics' Matrix3x2 product): `a` applied first, then `b`.
 pub fn multiply(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
     [
@@ -1324,6 +1347,16 @@ pub fn multiply(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the foot of a letter is drawn for its line's baseline, measured in Chromium 158 on macOS on 2026-12-21
+    /// (20 px Arial, screenshots at a device pixel ratio of 1, then of 2).
+    #[test]
+    fn a_baseline_is_drawn_on_a_pixel_of_the_screen() {
+        for (baseline, one, two) in [(29.0, 29.0, 29.0), (29.1875, 29.0, 29.0), (29.25, 29.0, 29.5), (29.5, 30.0, 29.5), (29.6875, 30.0, 29.5), (29.75, 30.0, 30.0)] {
+            assert_eq!(round_half_up_on(baseline, 1.0), one, "{baseline} at 1");
+            assert_eq!(round_half_up_on(baseline, 2.0), two, "{baseline} at 2");
+        }
+    }
 
     // Edge 158 draws in grayscale the text of a group of opacity below 1, as that of a filtered layer (bs5-list-groups:
     // Bootstrap's .opacity-75 paragraphs had subpixel fringes here): a layer at an alpha below 1 says so to the text

@@ -9,7 +9,7 @@ fn page(css: &str, body: &str) -> CompiledPage {
 
 /// The names of the page's generated boxes.
 fn generated(css: &str, body: &str) -> Vec<String> {
-    page(css, body).tree.nodes.iter().filter_map(|n| n.name.clone()).filter(|n| n.starts_with("::")).collect()
+    page(css, body).tree.nodes.iter().filter_map(|n| n.name.as_deref().map(str::to_string)).filter(|n| n.starts_with("::")).collect()
 }
 
 #[test]

@@ -9,6 +9,7 @@ does not do yet.
 
 - **Track lists** (`grid-template-columns`, `-rows`): each size a `minmax(min, max)` (a single breadth is both, an
   `fr`'s minimum is `auto`, `fit-content(x)` is `minmax(auto, max-content)` with its growth limit clamped at `x`);
+  a fixed breadth is px, a percentage, or `calc()`, `min()`, `max()` or `clamp()` of both (document ABI 51);
   `repeat(n, …)` repeats its tracks and their line names; an automatic repeat (`auto-fill`, `auto-fit`) repeats as
   often as fits (each track counted at its fixed maximum, or its fixed minimum when that is larger or the maximum is not
   fixed, as Chromium: WPT `grid-auto-repeat-minmax`) in the content box's definite size, else its maximum size, at least once; with only a definite

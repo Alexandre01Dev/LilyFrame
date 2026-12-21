@@ -183,7 +183,7 @@ impl View {
             if site.is_none() {
                 self.frame_site = Some(FrameSite { root: ".".into(), directory: ".".into() });
             }
-            self.start_frame(&mut f);
+            self.start_frame(usize::MAX, &mut f);
             self.frame_site = site;
             if f.view.is_none() {
                 self.date_picker = Some(open);
@@ -194,7 +194,7 @@ impl View {
         }
         if let Some(f) = open.frame.as_mut() {
             f.content = open.rect;
-            self.draw_frame(host, list, f, scale);
+            self.draw_frame(host, list, usize::MAX, f, scale);
             // A page compiled anew (another month, another choice): what the pointer is over hovered again once it is laid out.
             if open.replay > 0 {
                 open.replay -= 1;

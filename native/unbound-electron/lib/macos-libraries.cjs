@@ -19,7 +19,7 @@
 //
 // The list: the union of Electron Framework's system load commands (arm64, `otool -L`) in Electron 39.2, 44.10 and 45.3.
 
-const os = require('node:os');
+const path = require('node:path');
 
 const LIBRARIES = [
   '/System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio',
@@ -98,10 +98,14 @@ const INSTALLED = Symbol.for('unbound-electron.macos-libraries');
  * as it was asked. Returns what it did: { loaded() } (have the libraries been loaded), or null where it does nothing
  * (not macOS).
  */
-function install({ target = process, platform = process.platform, libraries = LIBRARIES } = {}) {
+function install({ target = process, platform = process.platform, libraries = LIBRARIES,
+                   linked = process.env.UNBOUND_ELECTRON_LINKED_ADDONS || '' } = {}) {
   if (platform !== 'darwin' || typeof target.dlopen !== 'function') return null;
   if (target.dlopen[INSTALLED]) return target.dlopen[INSTALLED];
   const original = target.dlopen;
+  // A packaged app may name addons tested in a bare Node. Defer the full
+  // compatibility set until the first other addon, before its initializers run.
+  const selfContained = new Set(linked.split(',').filter(Boolean));
   let loaded = false;
   const state = { loaded: () => loaded };
   const loadLibraries = () => {
@@ -113,7 +117,7 @@ function install({ target = process, platform = process.platform, libraries = LI
     }
   };
   const dlopen = function dlopen(module, filename, flags) {
-    if (!loaded) loadLibraries();
+    if (!loaded && !(typeof filename === 'string' && selfContained.has(path.basename(filename)))) loadLibraries();
     return original.apply(this, arguments);
   };
   dlopen[INSTALLED] = state;

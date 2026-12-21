@@ -278,6 +278,7 @@ impl UiContain {
     pub const BlockSize: Self = Self(2);
     pub const Size: Self = Self(3);
     pub const Compressible: Self = Self(256);
+    pub const Anonymous: Self = Self(512);
 }
 impl core::ops::BitOr for UiContain { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
 impl core::ops::BitOrAssign for UiContain { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }
@@ -529,6 +530,9 @@ impl UiLengthUnit {
     pub const FitContent: Self = Self(5);
     pub const Stretch: Self = Self(6);
     pub const Calc: Self = Self(7);
+    pub const Min: Self = Self(8);
+    pub const Max: Self = Self(9);
+    pub const Clamp: Self = Self(10);
 }
 
 /// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 45: 976 bytes).

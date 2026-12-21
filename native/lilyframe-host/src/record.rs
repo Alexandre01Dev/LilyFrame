@@ -22,6 +22,10 @@ pub enum NodeKind {
         /// A `script`'s or a `style`'s own text, sent in place of its children.
         raw: Option<String>,
         children: Vec<Node>,
+        /// The shadow tree it is in, by its host's id; 0 for the document's own.
+        tree: i32,
+        /// The style sheets its shadow root adopted (`Record::Sheet`'s numbers), when it hosts one.
+        shadow: Option<Vec<i32>>,
     },
 }
 
@@ -47,6 +51,12 @@ pub enum Record {
     /// A node put in `p` before `b` (at its end without one).
     Insert { p: i32, b: Option<i32>, n: Node },
     Remove { p: i32, i: i32 },
+    /// An element given a shadow root.
+    Shadow { i: i32 },
+    /// The text of the constructed style sheet of this number.
+    Sheet { i: i32, x: String },
+    /// The constructed style sheets the shadow root of `i` adopted, in order; the document without one.
+    Adopt { i: Option<i32>, l: Vec<i32> },
     /// An image's source changed.
     Img { i: i32 },
     /// A text control's selection.
@@ -66,6 +76,9 @@ impl Record {
             Record::Raw { .. } => "raw",
             Record::Insert { .. } => "insert",
             Record::Remove { .. } => "remove",
+            Record::Shadow { .. } => "shadow",
+            Record::Sheet { .. } => "sheet",
+            Record::Adopt { .. } => "adopt",
             Record::Img { .. } => "img",
             Record::Sel { .. } => "sel",
             Record::Other(m) => m.get("o").and_then(Json::str).unwrap_or("?"),
@@ -96,6 +109,9 @@ impl Record {
             "raw" => Record::Raw { i: id("i")?, x: text("x")? },
             "insert" => Record::Insert { p: id("p")?, b: id("b"), n: Node::from_json(m.get("n")?) },
             "remove" => Record::Remove { p: id("p")?, i: id("i")? },
+            "shadow" => Record::Shadow { i: id("i")? },
+            "sheet" => Record::Sheet { i: id("i")?, x: text("x")? },
+            "adopt" => Record::Adopt { i: id("i"), l: numbers(m.get("l")?) },
             "img" => Record::Img { i: id("i")? },
             "sel" => Record::Sel { i: id("i")?, s: id("s")?, e: id("e")? },
             _ => return None,
@@ -107,9 +123,10 @@ impl Record {
         match self {
             Record::Attr { n, v, .. } => 32 + n.len() + v.as_ref().map_or(4, String::len),
             Record::Prop { n, v, .. } => 32 + n.len() + if let PropValue::Text(t) = v { t.len() } else { 5 },
-            Record::Text { x, .. } | Record::Data { x, .. } | Record::Raw { x, .. } => 32 + x.len(),
+            Record::Text { x, .. } | Record::Data { x, .. } | Record::Raw { x, .. } | Record::Sheet { x, .. } => 32 + x.len(),
+            Record::Adopt { l, .. } => 32 + 4 * l.len(),
             Record::Insert { n, .. } => 32 + n.size(),
-            Record::Remove { .. } | Record::Img { .. } | Record::Sel { .. } => 32,
+            Record::Remove { .. } | Record::Shadow { .. } | Record::Img { .. } | Record::Sel { .. } => 32,
             Record::Other(m) => json::stringify(m).len(),
         }
     }
@@ -143,6 +160,12 @@ impl Record {
                 out.push('}');
             }
             Record::Remove { p, i } => out.push_str(&format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}")),
+            Record::Shadow { i } => out.push_str(&format!("{{\"o\":\"shadow\",\"i\":{i}}}")),
+            Record::Sheet { i, x } => out.push_str(&format!("{{\"o\":\"sheet\",\"i\":{i},\"x\":{}}}", q(x))),
+            Record::Adopt { i, l } => {
+                let i = i.map(|i| format!("\"i\":{i},")).unwrap_or_default();
+                out.push_str(&format!("{{\"o\":\"adopt\",{i}\"l\":{}}}", list(l)));
+            }
             Record::Img { i } => out.push_str(&format!("{{\"o\":\"img\",\"i\":{i}}}")),
             Record::Sel { i, s, e } => out.push_str(&format!("{{\"o\":\"sel\",\"i\":{i},\"s\":{s},\"e\":{e}}}")),
             Record::Other(m) => out.push_str(&json::stringify(m)),
@@ -150,8 +173,18 @@ impl Record {
     }
 }
 
+/// The whole numbers of a JSON array.
+fn numbers(l: &Json) -> Vec<i32> {
+    l.array().iter().filter_map(Json::int).map(|v| v as i32).collect()
+}
+
+fn list(l: &[i32]) -> String {
+    format!("[{}]", l.iter().map(i32::to_string).collect::<Vec<_>>().join(","))
+}
+
 impl Node {
-    /// A node from its JSON (`{"i":…,"x":…}` a text, `{"i":…,"t":…,"a":{…},"c":[…]}` an element, `"r"` a raw text).
+    /// A node from its JSON (`{"i":…,"x":…}` a text, `{"i":…,"t":…,"a":{…},"c":[…]}` an element, `"r"` a raw text, `"s"`
+    /// the shadow tree it is in, `"h"` the sheets adopted by the one it hosts).
     pub fn from_json(n: &Json) -> Node {
         let id = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
         let Some(tag) = n.get("t").and_then(Json::str) else {
@@ -162,14 +195,16 @@ impl Node {
             _ => Vec::new(),
         };
         let children = n.get("c").map(Json::array).unwrap_or(&[]).iter().map(Node::from_json).collect();
-        Node { id, kind: NodeKind::Element { tag: tag.to_string(), attrs, raw: n.get("r").and_then(Json::str).map(str::to_string), children } }
+        let raw = n.get("r").and_then(Json::str).map(str::to_string);
+        let tree = n.get("s").and_then(Json::int).unwrap_or(0) as i32;
+        Node { id, kind: NodeKind::Element { tag: tag.to_string(), attrs, raw, children, tree, shadow: n.get("h").map(numbers) } }
     }
 
     /// About the size of its JSON.
     pub fn size(&self) -> usize {
         match &self.kind {
             NodeKind::Text(x) => 16 + x.len(),
-            NodeKind::Element { tag, attrs, raw, children } => {
+            NodeKind::Element { tag, attrs, raw, children, .. } => {
                 24 + tag.len()
                     + attrs.iter().map(|(k, v)| 6 + k.len() + v.len()).sum::<usize>()
                     + raw.as_ref().map_or(0, String::len)
@@ -196,7 +231,7 @@ impl Node {
         let q = json::quote;
         match &self.kind {
             NodeKind::Text(x) => out.push_str(&format!("{{\"i\":{},\"x\":{}}}", self.id, q(x))),
-            NodeKind::Element { tag, attrs, raw, children } => {
+            NodeKind::Element { tag, attrs, raw, children, tree, shadow } => {
                 out.push_str(&format!("{{\"i\":{},\"t\":{},\"a\":{{", self.id, q(tag)));
                 for (k, (name, value)) in attrs.iter().enumerate() {
                     if k > 0 {
@@ -205,6 +240,12 @@ impl Node {
                     out.push_str(&format!("{}:{}", q(name), q(value)));
                 }
                 out.push('}');
+                if *tree != 0 {
+                    out.push_str(&format!(",\"s\":{tree}"));
+                }
+                if let Some(adopted) = shadow {
+                    out.push_str(&format!(",\"h\":{}", list(adopted)));
+                }
                 if let Some(raw) = raw {
                     out.push_str(&format!(",\"r\":{}}}", q(raw)));
                     return;

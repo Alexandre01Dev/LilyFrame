@@ -222,7 +222,8 @@ fn run() {
     assert!(!js.is_null(), "the DOM did not start");
     unsafe { lfjs_set_budget(js, 20000) };
     // The site's bytecode (examples/compile --site, or FrogEngine's build): each script whose source has an envelope
-    // runs from it, mapped from its file (its functions' bodies read from there on their first call).
+    // runs from it, mapped from its file (its functions' bodies read from there on their first call). quickjs-ng's alone.
+    #[cfg(all(lfjs_quickjs, not(feature = "bellard")))]
     if let Ok(entries) = std::fs::read_dir(root.join(".lily").join("bytecode")) {
         for entry in entries.flatten() {
             if let Some(path) = entry.path().to_str().and_then(|p| std::ffi::CString::new(p).ok()) {

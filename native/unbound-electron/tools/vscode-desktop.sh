@@ -102,6 +102,25 @@ run)
     export VSCODE_DEV=1 NODE_ENV=development
   else
     export UNBOUND_ELECTRON_PACKAGED=1
+    if [[ "$OSTYPE" == darwin* ]]; then
+      # Start the first local window's engine alongside the packaged main script.
+      # Editors should show the current file as soon as it is drawn. A cached
+      # picture of yesterday's workbench can cover it until the page settles.
+      export UNBOUND_ELECTRON_PREPARE_WINDOW="${UNBOUND_ELECTRON_PREPARE_WINDOW-1}"
+      export FROGLIGHT_OPEN_ANIMATION="${FROGLIGHT_OPEN_ANIMATION-0}"
+      export FROGLIGHT_STARTUP_SNAPSHOT="${FROGLIGHT_STARTUP_SNAPSHOT-0}"
+      export UNBOUND_ELECTRON_COMPACT_HEAP="${UNBOUND_ELECTRON_COMPACT_HEAP-1}"
+      # Only the two built-in services. Extensions and terminals still run in
+      # their own processes. Set 0 to keep independent crash boundaries for all.
+      export UNBOUND_ELECTRON_UTILITY_THREADS="${UNBOUND_ELECTRON_UTILITY_THREADS-fileWatcher,shared-process}"
+      # These built-in Node addons already link their own macOS frameworks.
+      export UNBOUND_ELECTRON_LINKED_ADDONS="${UNBOUND_ELECTRON_LINKED_ADDONS-vscode-policy-watcher.node,unbound-cocoa.node,spdlog.node,vscode-sqlite3.node,keymapping.node}"
+    fi
+    # Give the bridge one local module to prepare while the window opens.
+    # It still loads and verifies the actual module. LFJS_PRELOAD_MODULE=0 opts out.
+    if [[ -z "${LFJS_PRELOAD_MODULE+x}" && -f "$root/out/vs/workbench/workbench.desktop.main.js" ]]; then
+      export LFJS_PRELOAD_MODULE="$root/out/vs/workbench/workbench.desktop.main.js"
+    fi
   fi
   exec sh "${UNBOUND_ELECTRON_CLI:-$here/bin/unbound-electron}" "$root" --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" \
     --shared-data-dir "$data/shared-data" "$@"

@@ -982,6 +982,15 @@ public enum UiLengthUnit : uint
     /// the percentage's reference, never below 0 for a size, a limit, the flex basis, a gap or padding.
     /// </summary>
     Calc = 7,
+    /// <summary>
+    /// Document ABI 51: <c>min()</c> of a <c>calc()</c> and a length (<see cref="UiLength.Min"/>), evaluated in floats
+    /// as Chromium does.
+    /// </summary>
+    Min = 8,
+    /// <summary><c>max()</c> of a <c>calc()</c> and a length (<see cref="UiLength.Max"/>).</summary>
+    Max = 9,
+    /// <summary><c>clamp()</c> of a percentage between two lengths (<see cref="UiLength.Clamp"/>).</summary>
+    Clamp = 10,
 }
 
 /// <summary>A CSS length (<c>lf_ui_length</c>, 16 bytes). The default value is <see cref="Auto"/>.</summary>
@@ -1001,8 +1010,11 @@ public readonly record struct UiLength
         Value = value;
     }
 
-    /// <summary>The percentage part of a <see cref="UiLengthUnit.Calc"/> length (0 to 100); 0 for the others.</summary>
-    public float CalcPercent => Unit == UiLengthUnit.Calc ? BitConverter.UInt32BitsToSingle(_reserved) : 0;
+    /// <summary>
+    /// The percentage part of a <see cref="UiLengthUnit.Calc"/>, <see cref="UiLengthUnit.Min"/>,
+    /// <see cref="UiLengthUnit.Max"/> or <see cref="UiLengthUnit.Clamp"/> length (0 to 100); 0 for the others.
+    /// </summary>
+    public float CalcPercent => Unit is >= UiLengthUnit.Calc and <= UiLengthUnit.Clamp ? BitConverter.UInt32BitsToSingle(_reserved) : 0;
 
     /// <summary>Automatic.</summary>
     public static UiLength Auto => default;
@@ -1021,6 +1033,22 @@ public readonly record struct UiLength
     /// </summary>
     public static UiLength Calc(float px, float percent) =>
         new(UiLengthUnit.Calc, px, BitConverter.SingleToUInt32Bits(percent));
+
+    /// <summary><c>min(px + percent%, limit)</c> (document ABI 51).</summary>
+    public static UiLength Min(float px, float percent, float limit) => Bounded(UiLengthUnit.Min, px, percent, limit);
+
+    /// <summary><c>max(px + percent%, limit)</c> (document ABI 51).</summary>
+    public static UiLength Max(float px, float percent, float limit) => Bounded(UiLengthUnit.Max, px, percent, limit);
+
+    /// <summary><c>clamp(least, percent%, most)</c> (document ABI 51).</summary>
+    public static UiLength Clamp(float least, float percent, float most) => Bounded(UiLengthUnit.Clamp, least, percent, most);
+
+    /// <summary>Two lengths as floats in <see cref="Value"/>'s bits: <paramref name="px"/> in the low half.</summary>
+    private static UiLength Bounded(UiLengthUnit unit, float px, float percent, float limit) =>
+        new(
+            unit,
+            BitConverter.UInt64BitsToDouble((ulong)BitConverter.SingleToUInt32Bits(limit) << 32 | BitConverter.SingleToUInt32Bits(px)),
+            BitConverter.SingleToUInt32Bits(percent));
 
     /// <summary><c>min-content</c> (document ABI 23; sizes, their limits and the flex basis only).</summary>
     public static UiLength MinContent => new(UiLengthUnit.MinContent, 0);

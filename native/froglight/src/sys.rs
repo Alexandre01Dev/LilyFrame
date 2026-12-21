@@ -104,7 +104,7 @@ pub fn since_process_start_ms() -> f64 {
     FIRST.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
-/// The CPU time (user and kernel) this process and this thread have had, in milliseconds (Windows; 0 elsewhere): a
+/// The CPU time (user and kernel) this process and this thread have had, in milliseconds (0 on Linux): a
 /// stage's own cost, which a machine busy with other work does not inflate as it does the wall clock's.
 pub fn cpu_ms() -> (f64, f64) {
     #[cfg(windows)]
@@ -117,6 +117,15 @@ pub fn cpu_ms() -> (f64, f64) {
             return ((k + u) as f64 / 10_000.0, (tk + tu) as f64 / 10_000.0);
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        // <time.h>: CLOCK_PROCESS_CPUTIME_ID and CLOCK_THREAD_CPUTIME_ID, in nanoseconds.
+        unsafe extern "C" {
+            safe fn clock_gettime_nsec_np(clock: i32) -> u64;
+        }
+        return (clock_gettime_nsec_np(12) as f64 / 1e6, clock_gettime_nsec_np(16) as f64 / 1e6);
+    }
+    #[allow(unreachable_code)]
     (0.0, 0.0)
 }
 

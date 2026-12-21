@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "lilyframe_ui.h"
 
-_Static_assert(LF_UI_DOCUMENT_ABI_VERSION == 45u, "document ABI 45");
+_Static_assert(LF_UI_DOCUMENT_ABI_VERSION == 51u, "document ABI 51");
 _Static_assert(sizeof(lf_ui_style) == 976, "lf_ui_style");
 _Static_assert(sizeof(lf_ui_length) == 16, "lf_ui_length");
 _Static_assert(offsetof(lf_ui_length, reserved) == 4 && offsetof(lf_ui_length, value) == 8, "calc: percent bits, then px");
@@ -24,6 +24,7 @@ _Static_assert(LF_UI_PAINT_FLAG_STACKING_CONTEXT == 2u, "stacking context (ABI 4
 _Static_assert(LF_UI_BASELINE_IGNORES_OVERFLOW == 1u && LF_UI_BASELINE_EDGE_MARGIN == 0u && LF_UI_BASELINE_EDGE_BORDER == 2u
     && LF_UI_BASELINE_EDGE_CONTENT == 4u, "baselines (ABI 45)");
 _Static_assert(LF_UI_LENGTH_CALC == 7u, "calc unit");
+_Static_assert(LF_UI_LENGTH_MIN == 8u && LF_UI_LENGTH_MAX == 9u && LF_UI_LENGTH_CLAMP == 10u, "min, max and clamp units (ABI 51)");
 _Static_assert(LF_UI_PAINT_FLAG_OUTLINE == 1u && LF_UI_PAINT_OUTLINE == 9u, "outline");
 _Static_assert(LF_UI_TEXT_FLAGS_OVERFLOW_WRAP_BREAK_WORD == 1u && LF_UI_TEXT_FLAGS_OVERFLOW_WRAP_ANYWHERE == 2u, "overflow-wrap");
 _Static_assert(LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_ALL == 4u && LF_UI_TEXT_FLAGS_WORD_BREAK_KEEP_ALL == 8u

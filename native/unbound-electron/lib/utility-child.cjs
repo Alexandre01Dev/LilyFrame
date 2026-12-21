@@ -10,6 +10,7 @@ const threads = require('node:worker_threads');
 const ports = require('./electron/ports.cjs');
 
 const thread = !threads.isMainThread && threads.workerData && threads.workerData.unboundUtility ? threads.parentPort : null;
+if (!thread) require('./malloc.cjs').restoreNodeEnv();
 
 const modulePath = process.argv[2];
 // (The app's module sees the argv a fork of it would: [execPath, its path, ...its arguments].)

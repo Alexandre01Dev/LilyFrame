@@ -341,9 +341,9 @@ mod tests {
         assert_eq!(check(&web, REALM_WORKER, "navigate", b"{\"url\":\"page2.html\"}"), Ok(false), "a worker");
         let page = Declared::new("");
         assert!(check(&page, REALM_MAIN, "navigate", next).is_err(), "a page of the app's own");
-        assert!(crate::idb::load_network(r#"{"href":"https://net.test/","network":true,"html":"<p>{\"network\":false}"}"#));
-        assert!(!crate::idb::load_network(r#"{"href":"https://net.test/","network":true,"network":false}"#), "said twice");
-        assert!(!crate::idb::load_network(r#"{"href":"https://net.test/","html":"\"network\":true"}"#), "not its first level");
+        assert!(crate::idb::load_said(r#"{"href":"https://net.test/","network":true,"html":"<p>{\"network\":false}"}"#).network);
+        assert!(!crate::idb::load_said(r#"{"href":"https://net.test/","network":true,"network":false}"#).network, "said twice");
+        assert!(!crate::idb::load_said(r#"{"href":"https://net.test/","html":"\"network\":true"}"#).network, "not its first level");
     }
 
     #[test]

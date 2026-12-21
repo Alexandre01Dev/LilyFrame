@@ -67,6 +67,45 @@ pub fn opening_title(app: Option<&AppWindow>, document_title: Option<&str>, app_
         .unwrap_or_else(|| format!("FrogLight — {shown}"))
 }
 
+/// Per-window opt-in. The launcher can select a material before creating the
+/// framebuffer. Linux composites the alpha channel using its desktop settings.
+pub fn window_effect() -> Option<&'static str> {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return None;
+    }
+    match std::env::var("FROG_WINDOW_EFFECT").as_deref() {
+        Ok("regular") => Some("regular"),
+        Ok("clear") => Some("clear"),
+        Ok("sidebar") => Some("sidebar"),
+        Ok("transparent") => Some("transparent"),
+        _ => None,
+    }
+}
+
+/// Check the actual surface. Older engines and desktops without a compositor
+/// retain an opaque clear instead of showing an uninitialized background.
+pub fn install_effect(e: &Engine, window: i32) -> bool {
+    let Some(style) = window_effect() else { return false };
+    if e.optional.window_set_transparency_hint.is_none() {
+        return false;
+    }
+    // SAFETY: the window and its GLFW handle are live on this UI thread.
+    let glfw = unsafe { (e.window_get_glfw_handle)(window) };
+    if glfw.is_null() {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::window_motion::mac::install_glass(glfw, style)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = style;
+        const GLFW_TRANSPARENT_FRAMEBUFFER: i32 = 0x0002_000A;
+        e.optional.glfw_get_window_attrib.is_some_and(|get| unsafe { get(glfw, GLFW_TRANSPARENT_FRAMEBUFFER) != 0 })
+    }
+}
+
 impl AppChrome {
     /// A window made with this title (`opening_title`): it is set again only when the page's becomes another.
     pub fn opened_with(title: &str) -> AppChrome {
@@ -216,6 +255,10 @@ impl AppChrome {
                     }
                 }
                 chrome.placed = true;
+                // Custom corners can mark the CAMetalLayer opaque again.
+                if window_effect().is_some() {
+                    install_effect(e, window);
+                }
             };
             let Some(bar) = wanted else {
                 // (None wanted: ours taken out, if they were in.)

@@ -91,6 +91,12 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     ("setState", Place::Dom, set_state),
     ("setHtmlDocument", Place::Dom, set_html_document),
     ("setShadow", Place::Dom, set_shadow),
+    ("adoptSheets", Place::Dom, adopt_sheets),
+    ("resend", Place::Dom, |w, a| {
+        unsafe { dom::lfdom_resend(w.dom, a.u32(0)) };
+        Ret::Undefined
+    }),
+    ("sheetText", Place::Dom, sheet_text),
     ("parent", Place::Dom, |w, a| link(w, a, dom::lfdom_parent)),
     ("first", Place::Dom, |w, a| link(w, a, dom::lfdom_first)),
     ("last", Place::Dom, |w, a| link(w, a, dom::lfdom_last)),
@@ -237,6 +243,8 @@ pub struct World {
     in_host: u32,
     pub(crate) depth: u32,
     result: Option<String>,
+    /// Its result as bytes (lilyjs_result_bytes), an ArrayBuffer to the script.
+    result_bytes: Option<Vec<u8>>,
     text: Vec<u8>,
     error: Vec<u8>,
     pub(crate) dom: *mut DomWorld,
@@ -312,10 +320,12 @@ fn host_call(w: &mut World, a: &mut dyn Args) -> Ret {
     };
     w.in_host -= 1;
     let result = std::mem::replace(&mut w.result, saved);
+    let bytes = w.result_bytes.take();
     if status != 0 {
         return Ret::Throw(result.unwrap_or_else(|| "the host refused the operation".into()));
     }
     match result {
+        _ if bytes.is_some() => Ret::Buffer(bytes.unwrap_or_default()),
         Some(text) => Ret::Str(text.into_bytes()),
         None => Ret::Undefined,
     }
@@ -587,6 +597,22 @@ fn set_shadow(w: &mut World, a: &mut dyn Args) -> Ret {
     Ret::Undefined
 }
 
+/// adoptSheets(root, ...numbers).
+fn adopt_sheets(w: &mut World, a: &mut dyn Args) -> Ret {
+    let root = a.u32(0);
+    let sheets: Vec<u32> = (1..a.len()).map(|i| a.u32(i)).collect();
+    unsafe { dom::lfdom_adopt_sheets(w.dom, root, sheets.as_ptr(), sheets.len()) };
+    Ret::Undefined
+}
+
+fn sheet_text(w: &mut World, a: &mut dyn Args) -> Ret {
+    let t = arg_string!(a, 1);
+    let sheet = a.u32(0);
+    let (p, n) = pn(&t);
+    unsafe { dom::lfdom_set_sheet_text(w.dom, sheet, p, n) };
+    Ret::Undefined
+}
+
 fn idb(w: &mut World, a: &mut dyn Args) -> Ret {
     let op = a.u32(0);
     let Some(request) = a.bytes(1) else { return Ret::Throw("idb(op, ArrayBuffer): not an ArrayBuffer".into()) };
@@ -742,6 +768,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, _memory_limit: usize
         in_host: 0,
         depth: 0,
         result: None,
+        result_bytes: None,
         text: vec![0],
         error: vec![0],
         dom: std::ptr::null_mut(),
@@ -863,6 +890,14 @@ pub unsafe fn lilyjs_result(js: *mut Lfjs, text: *const c_char, length: usize) {
     }
     let bytes = if text.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(text.cast::<u8>(), length) } };
     w.result = Some(String::from_utf8_lossy(bytes).into_owned());
+}
+
+/// Inside a host call: `__lily_host` returns an ArrayBuffer of these bytes, taken as they are, not copied.
+pub unsafe fn lilyjs_result_bytes(js: *mut Lfjs, bytes: Vec<u8>) {
+    let w = unsafe { &mut *(js as *mut World) };
+    if w.in_host > 0 {
+        w.result_bytes = Some(bytes);
+    }
 }
 
 pub unsafe fn lilyjs_memory_used(js: *mut Lfjs) -> usize {

@@ -42,8 +42,16 @@ function nodeArgs(args) {
 }
 
 /** unbound-electron's own V8 flags: UNBOUND_ELECTRON_JS_FLAGS (empty for none), else RUNTIME_DEFAULT. */
-function runtimeFlags(env = process.env) {
+function runtimeFlags(env = process.env, v8 = process.versions.v8) {
   const value = env.UNBOUND_ELECTRON_JS_FLAGS;
+  // Only the tested V8 line. Unknown command-line flags can stop Node before
+  // the app starts. An explicit list (including an empty string) always wins.
+  if (value === undefined && env.UNBOUND_ELECTRON_COMPACT_HEAP === '1' && v8.startsWith('14.6.')) {
+    // Let infrequently used startup code age out sooner and return freed
+    // pages instead of pooling them across collections in each Node process.
+    return [RUNTIME_DEFAULT, '--memory-saver-mode', '--memory-reducer-delay-ms=2000', '--gc-memory-reducer-start-delay-ms=3000',
+      '--flush-baseline-code', '--bytecode-old-age=3', '--no-memory-pool'];
+  }
   return splitFlags(value === undefined ? RUNTIME_DEFAULT : value);
 }
 

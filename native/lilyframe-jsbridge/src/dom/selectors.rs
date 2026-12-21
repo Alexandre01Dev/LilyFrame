@@ -19,7 +19,9 @@ pub const FOCUS_VISIBLE: u16 = 1 << 9;
 /// `checked` (`selected`) attribute.
 pub const CHECKED_DIRTY: u16 = 1 << 10;
 pub const POPOVER_OPEN: u16 = 1 << 13;
-pub const STATES: u16 = POPOVER_OPEN | CHECKED | FOCUS | HOVER | ACTIVE | CUSTOM_DEFINED | TARGET | INDETERMINATE | FOCUS_VISIBLE | CHECKED_DIRTY;
+/// A dialog shown by showModal().
+pub const MODAL: u16 = 1 << 14;
+pub const STATES: u16 = POPOVER_OPEN | MODAL | CHECKED | FOCUS | HOVER | ACTIVE | CUSTOM_DEFINED | TARGET | INDETERMINATE | FOCUS_VISIBLE | CHECKED_DIRTY;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -49,6 +51,8 @@ enum Pseudo {
     Root,
     Scope,
     Checked,
+    /// `:open`: a details or a dialog element that is (Selectors 4 §11.2).
+    Open,
     Empty,
     State(u16),
     NotState(u16),
@@ -679,12 +683,14 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "target" => Pseudo::State(TARGET),
         "indeterminate" => Pseudo::State(INDETERMINATE),
         "popover-open" => Pseudo::State(POPOVER_OPEN),
+        "modal" => Pseudo::State(MODAL),
+        "open" => Pseudo::Open,
         "defined" => Pseudo::Defined,
         "disabled" => Pseudo::Disabled(true),
         "enabled" => Pseudo::Disabled(false),
         "link" | "any-link" | "-webkit-any-link" => Pseudo::Link,
-        "visited" | "target-within" | "current" | "past" | "future" | "playing" | "paused" | "fullscreen" | "modal"
-        | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "picture-in-picture" | "open"
+        "visited" | "target-within" | "current" | "past" | "future" | "playing" | "paused" | "fullscreen"
+        | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "picture-in-picture"
         | "closed" | "host" | "blank" | "local-link" => Pseudo::Never,
         "required" => Pseudo::Required(true),
         "optional" => Pseudo::Required(false),
@@ -903,7 +909,7 @@ fn matches_attr(dom: &Dom, a: &AttrSel, id: Id, html: bool) -> bool {
             let qualified = dom.qualified(at);
             if html { qualified.eq_ignore_ascii_case(&a.name) || local.eq_ignore_ascii_case(&a.name) && at.prefix == 0 } else { local == a.name }
         })
-        .map(|at| at.value.as_str())
+        .map(|at| &*at.value)
         .collect();
     let insensitive = a.insensitive.unwrap_or(html && CASE_INSENSITIVE.contains(&a.name.to_ascii_lowercase().as_str()));
     values.iter().any(|v| {
@@ -979,6 +985,9 @@ fn matches_pseudo(dom: &Dom, p: &Pseudo, id: Id, scope: Id) -> bool {
         }
         Pseudo::Empty => dom.children(id).all(|c| !matches!(dom.kind(c), ELEMENT | TEXT | CDATA) || (dom.kind(c) != ELEMENT && dom.data(c).is_empty())),
         Pseudo::State(s) => flags & s != 0,
+        Pseudo::Open => {
+            dom.node(id).ns == NS_HTML && matches!(dom.local_name(id), "details" | "dialog") && dom.get_attr(id, "open").is_some()
+        }
         Pseudo::Checked => {
             if dom.node(id).ns != NS_HTML {
                 return false;

@@ -684,7 +684,7 @@
         for (const k of ['userAgent', 'appName', 'appCodeName', 'appVersion', 'product', 'platform', 'language', 'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'storage', 'userAgentData']) {
           if (navigator && navigator[k] !== undefined) nav[k] = navigator[k];
         }
-        Object.defineProperty(G, 'navigator', { value: Object.freeze(nav), configurable: true, writable: false });
+        Object.defineProperty(G, 'navigator', { value: nav, configurable: true, writable: false });
         const u = new URL(o.href);
         const location = Object.freeze(Object.assign(Object.create(null), {
           href: u.href, origin: u.origin, protocol: u.protocol, host: u.host, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash,

@@ -51,7 +51,8 @@ pub(crate) fn outline(shape: &Shape, style: &Style) -> Vec<Vec<V2>> {
             }
         }
         let mut closed = *closed;
-        if closed && p.len() > 2 && p[0] == p[p.len() - 1] {
+        // (Its end back at its start, an arc's rounding apart.)
+        if closed && p.len() > 2 && length(p[0] - p[p.len() - 1]) <= 0.002 * style.pixel.min(1.0) {
             p.pop();
         }
         if p.len() == 1 {
@@ -78,7 +79,20 @@ pub(crate) fn outline(shape: &Shape, style: &Style) -> Vec<Vec<V2>> {
             if closed {
                 ring.push(p[0]);
             }
-            for piece in dash(&ring, style.dashes, style.dash_offset) {
+            let mut pieces = dash(&ring, style.dashes, style.dash_offset);
+            if closed {
+                // A dash on through the subpath's start is one there, as Skia's is: no seam between its two ends.
+                let end = ring[ring.len() - 1];
+                let through = pieces.first().is_some_and(|d| d[0] == ring[0]) && pieces.last().is_some_and(|d| d[d.len() - 1] == end);
+                if through && pieces.len() > 1 {
+                    let first = pieces.remove(0);
+                    pieces.last_mut().expect("two at least").extend(first);
+                } else if through && turns_as_a_curve(p[p.len() - 1], p[0], p[1]) {
+                    stroke_polyline(&p, true, style, &mut out);
+                    continue;
+                }
+            }
+            for piece in pieces {
                 let mut d: Vec<V2> = Vec::with_capacity(piece.len());
                 for q in piece {
                     if d.last().is_none_or(|l: &V2| (l.x - q.x).abs() > 1e-6 || (l.y - q.y).abs() > 1e-6) {
@@ -132,13 +146,25 @@ fn length(v: V2) -> f32 {
     (v.x * v.x + v.y * v.y).sqrt()
 }
 
+/// Twice a contour's area, below zero wound the other way.
+fn area(contour: &[V2]) -> f32 {
+    contour.iter().zip(contour.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum()
+}
+
 fn normal(a: V2, b: V2) -> V2 {
     let d = b - a;
     let l = length(d);
     if l < 1e-12 { v2(0.0, 0.0) } else { v2(-d.y / l, d.x / l) }
 }
 
-/// A polyline cut into its dashes (lengths along it, the pattern repeated from `offset`).
+/// Whether a path goes through `at` as a curve's pieces do: no corner to be seen.
+fn turns_as_a_curve(before: V2, at: V2, after: V2) -> bool {
+    let (n0, n1) = (normal(before, at), normal(at, after));
+    n0.x * n1.x + n0.y * n1.y > 0.9
+}
+
+/// A polyline cut into its dashes (lengths along it, the pattern repeated from `offset`); two dashes with no gap between
+/// them are one.
 fn dash(points: &[V2], pattern: &[f32], offset: f32) -> Vec<Vec<V2>> {
     let total: f32 = pattern.iter().sum();
     let mut out: Vec<Vec<V2>> = Vec::new();
@@ -148,7 +174,8 @@ fn dash(points: &[V2], pattern: &[f32], offset: f32) -> Vec<Vec<V2>> {
     // Where in the pattern the path starts.
     let mut at = offset.rem_euclid(total);
     let mut index = 0;
-    while at >= pattern[index] {
+    // (A dash of no length there is its dot.)
+    while at > pattern[index] || (at == pattern[index] && at > 0.0) {
         at -= pattern[index];
         index = (index + 1) % pattern.len();
     }
@@ -161,6 +188,12 @@ fn dash(points: &[V2], pattern: &[f32], offset: f32) -> Vec<Vec<V2>> {
         let mut done = 0.0f32;
         while segment - done > left {
             done += left;
+            let next = (index + 1) % pattern.len();
+            if on && pattern[next] == 0.0 && left > 0.0 {
+                index = (next + 1) % pattern.len();
+                left = pattern[index];
+                continue;
+            }
             let p = a + (b - a) * (done / segment);
             if on {
                 current.push(p);
@@ -186,25 +219,79 @@ fn dash(points: &[V2], pattern: &[f32], offset: f32) -> Vec<Vec<V2>> {
     out
 }
 
-/// One polyline's stroke: a quadrilateral per segment, a join at each corner, caps at the ends of an open one.
+/// Where the stroke's two sides meet at `at`, a corner so slight (a curve's pieces) that its two segments' sides and its
+/// join are one line on each side: the way from `at` to the first of them. None at another corner.
+fn slight(before: V2, at: V2, after: V2, style: &Style) -> Option<V2> {
+    let half = style.width / 2.0;
+    let (n0, n1) = (normal(before, at), normal(at, after));
+    let middle = n0 + n1;
+    let cos = length(middle) / 2.0; // of half the turn
+    if cos.is_nan() || cos <= 0.97 {
+        return None;
+    }
+    // What the inner side takes of each segment, and how far past a round or a flat join the outer one meets.
+    let tan = (1.0 - cos * cos).max(0.0).sqrt() / cos;
+    let past = half * (1.0 / cos - 1.0);
+    let short = length(at - before).min(length(after - at));
+    let drawn = (style.join == Join::Miter && style.miter_limit * cos >= 1.0) || past <= 0.02 * style.pixel;
+    (drawn && half * tan <= 0.45 * short).then(|| middle * (half / (2.0 * cos * cos)))
+}
+
+/// One polyline's stroke: a quadrilateral per segment, a join at each corner, caps at the ends of an open one. Segments
+/// that follow each other as a curve's do are one contour, their sides along it.
 fn stroke_polyline(p: &[V2], closed: bool, style: &Style, out: &mut Vec<Vec<V2>>) {
     let n = p.len();
     if n < 2 {
         return;
     }
     let half = style.width / 2.0;
+    let corner = |i: usize| (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+    let mut turns: Vec<Option<V2>> = Vec::with_capacity(n);
+    for i in 0..n {
+        let (before, at, after) = corner(i);
+        turns.push(if closed || (i > 0 && i + 1 < n) { slight(before, at, after, style) } else { None });
+    }
+    if closed && n > 2 && turns.iter().all(Option::is_some) {
+        // A ring: the hole wound the other way.
+        let side = |sign: f32| (0..n).map(move |i| (i, sign));
+        let of = |(i, sign): (usize, f32)| p[i] + turns[i].unwrap_or_default() * sign;
+        let (one, other): (Vec<V2>, Vec<V2>) = (side(1.0).map(of).collect(), side(-1.0).map(of).collect());
+        let (outer, mut inner) = if area(&one).abs() >= area(&other).abs() { (one, other) } else { (other, one) };
+        inner = clockwise(inner);
+        inner.reverse();
+        out.push(clockwise(outer));
+        out.push(inner);
+        return;
+    }
     let segments = if closed { n } else { n - 1 };
-    for i in 0..segments {
-        let (a, b) = (p[i], p[(i + 1) % n]);
-        let m = normal(a, b) * half;
-        if m.x == 0.0 && m.y == 0.0 {
+    // (A closed one's pieces start at a corner that is one.)
+    let first = if closed { turns.iter().position(Option::is_none).unwrap_or(0) } else { 0 };
+    let mut done = 0;
+    while done < segments {
+        let from = done;
+        done += 1;
+        while done < segments && turns[(first + done) % n].is_some() {
+            done += 1;
+        }
+        let at = |k: usize| p[(first + k) % n];
+        let (start, end) = (normal(at(from), at(from + 1)) * half, normal(at(done - 1), at(done)) * half);
+        if start == V2::default() || end == V2::default() {
             continue;
         }
-        out.push(clockwise(vec![a + m, b + m, b - m, a - m]));
+        let way = |k: usize| if k == from { start } else if k == done { end } else { turns[(first + k) % n].unwrap_or_default() };
+        out.push((from..=done).map(|k| at(k) + way(k)).chain((from..=done).rev().map(|k| at(k) - way(k))).collect());
+        let last = out.len() - 1;
+        // (Its pieces are all wound as the first is: the whole may cross itself.)
+        if area(&[at(from) + start, at(from + 1) + start, at(from + 1) - start, at(from) - start]) < 0.0 {
+            out[last].reverse();
+        }
     }
     let corners: Vec<usize> = if closed { (0..n).collect() } else { (1..n - 1).collect() };
     for i in corners {
-        let (before, at, after) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+        if turns[i].is_some() {
+            continue;
+        }
+        let (before, at, after) = corner(i);
         join(before, at, after, style, out);
     }
     if !closed {
@@ -287,6 +374,112 @@ mod tests {
         // An offset starts inside the pattern.
         let d = dash(&[v2(0.0, 0.0), v2(10.0, 0.0)], &[2.0, 3.0], 1.0);
         assert_eq!(d[0], vec![v2(0.0, 0.0), v2(1.0, 0.0)]);
+    }
+
+    /// A stroke as it was first drawn: a piece for each segment and for each corner.
+    fn pieces(p: &[V2], closed: bool, style: &Style) -> Vec<Vec<V2>> {
+        let (n, half) = (p.len(), style.width / 2.0);
+        let mut out = Vec::new();
+        for i in 0..if closed { n } else { n - 1 } {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            let m = normal(a, b) * half;
+            out.push(clockwise(vec![a + m, b + m, b - m, a - m]));
+        }
+        for i in if closed { 0..n } else { 1..n - 1 } {
+            join(p[(i + n - 1) % n], p[i], p[(i + 1) % n], style, &mut out);
+        }
+        if !closed {
+            cap(p[1], p[0], style, &mut out);
+            cap(p[n - 2], p[n - 1], style, &mut out);
+        }
+        out
+    }
+
+    /// A curve's stroke in one contour covers what its pieces do, a corner or a crossing in it or not.
+    #[test]
+    fn a_curves_stroke_in_one_contour_covers_what_its_pieces_do() {
+        let paths = [
+            "M10 60A40 40 0 1 1 90 60",
+            "M50 50m-40 0a40 40 0 1 0 80 0a40 40 0 1 0 -80 0Z",
+            "M10 10C90 10 10 90 90 90",
+            "M10 90C120 -20 -20 -20 90 90",
+            "M10 50Q30 10 50 50T90 50L90 80 20 70Z",
+            "M20 20L80 20 80 80 20 80Z",
+            "M50 50a3 3 0 1 0 6 0a3 3 0 1 0 -6 0",
+            "M10 50L50 50 50.5 50.2 90 60",
+        ];
+        for d in paths {
+            for (width, join, cap) in [(9.0, Join::Miter, Cap::Butt), (2.5, Join::Round, Cap::Round), (14.0, Join::Bevel, Cap::Square), (0.7, Join::Miter, Cap::Round)] {
+                let style = Style { width, cap, join, miter_limit: 4.0, dashes: &[], dash_offset: 0.0, pixel: 1.0 };
+                for (points, closed) in parse_path(d, 1.0).into_iter().filter(|(p, _)| p.len() > 1) {
+                    let mut points = points;
+                    points.dedup();
+                    if closed && length(points[0] - points[points.len() - 1]) < 0.002 {
+                        points.pop();
+                    }
+                    let covered = |contours: &[Vec<V2>]| {
+                        let mut all = vec![0.0f32; 100 * 100];
+                        Raster::new(100, 100).rows(contours, false, 0..usize::MAX, |row, left, coverage| {
+                            all[row * 100 + left..][..coverage.len()].copy_from_slice(coverage);
+                        });
+                        all
+                    };
+                    let whole = outline(&vec![(points.clone(), closed)], &style);
+                    let apart = covered(&pieces(&points, closed, &style));
+                    for (at, (a, b)) in covered(&whole).iter().zip(&apart).enumerate() {
+                        assert!((a - b).abs() < 0.06, "{d}, {width} wide, pixel {} {}: {a}, not {b}", at % 100, at / 100);
+                    }
+                }
+            }
+        }
+    }
+
+    /// speedtest.net's ball, at the end of a test: a circle whose one dash is longer than it, or starts and ends where
+    /// it does, is a whole ring. It had a notch at its start, the wider the stroke the larger.
+    #[test]
+    fn a_dash_on_through_a_circles_start_has_no_seam() {
+        let ring = parse_path("M188 143A45 45 0 1 1 98 143A45 45 0 1 1 188 143Z", 1.0);
+        assert!(ring[0].1);
+        let plain = Style { width: 90.0, cap: Cap::Butt, join: Join::Miter, miter_limit: 4.0, dashes: &[], dash_offset: 0.0, pixel: 1.0 };
+        let covered = |dashes: &[f32], dash_offset: f32| {
+            let mut all = vec![0.0f32; 286 * 286];
+            Raster::new(286, 286).rows(&outline(&ring, &Style { dashes, dash_offset, ..plain }), false, 0..usize::MAX, |row, left, coverage| {
+                all[row * 286 + left..][..coverage.len()].copy_from_slice(coverage);
+            });
+            all
+        };
+        let whole = covered(&[], 0.0);
+        for (dashes, offset) in [(vec![816.814, 0.0], -204.2035), (vec![100.0, 0.0], 30.0), (vec![40.0, 0.0, 25.0, 0.0], 0.0)] {
+            for (at, (a, b)) in covered(&dashes, offset).iter().zip(&whole).enumerate() {
+                assert!((a - b).abs() < 0.03, "{dashes:?} from {offset}, pixel {} {}: {a}, not {b}", at % 286, at / 286);
+            }
+        }
+        // A dash that ends past the start: one piece there, its gap where the pattern puts it.
+        let (points, _) = &ring[0];
+        let at_start = |dashes: &[f32], offset: f32| {
+            let style = Style { width: 4.0, dashes, dash_offset: offset, ..plain };
+            let whole = outline(&ring, &style);
+            whole.iter().filter(|c| c.iter().any(|q| length(*q - points[0]) < 2.5)).count()
+        };
+        assert_eq!(at_start(&[50.0, 20.0], 25.0), 1);
+        assert_eq!(at_start(&[50.0, 20.0], 60.0), 0);
+    }
+
+    /// Dots (`0 5` with round caps) start with one at the path's start.
+    #[test]
+    fn a_dash_of_no_length_is_at_the_start_too() {
+        let d = dash(&[v2(0.0, 0.0), v2(12.0, 0.0)], &[0.0, 5.0], 0.0);
+        assert_eq!(d.iter().map(|d| d[0].x).collect::<Vec<_>>(), [0.0, 5.0, 10.0]);
+    }
+
+    #[test]
+    fn a_circles_stroke_is_two_contours() {
+        let style = Style { width: 23.0, cap: Cap::Butt, join: Join::Miter, miter_limit: 4.0, dashes: &[], dash_offset: 0.0, pixel: 0.5 };
+        let ring = parse_path("M13 143a130 130 0 1 0 260 0a130 130 0 1 0 -260 0Z", 2.0);
+        assert!(ring[0].1);
+        assert_eq!(outline(&ring, &style).len(), 2);
+        let arc = parse_path("M51 235A130 130 0 1 1 235 235", 2.0);
+        assert_eq!(outline(&arc, &style).len(), 1);
     }
 
     #[test]

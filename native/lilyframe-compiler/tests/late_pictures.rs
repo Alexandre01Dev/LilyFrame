@@ -1,0 +1,217 @@
+//! A page from the web built before its pictures have come (`site::LatePictures`): nothing waits for them, what needs
+//! one is noted, and once they come the elements they are in are built again in place, the page then the one it would
+//! have been with all of them there from the start.
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage};
+use lilyframe_compiler::html;
+use lilyframe_compiler::site::{
+    desktop_options, full_path, set_scheme_files, set_scheme_pictures, set_scheme_site, site_options, PictureAnswer,
+};
+
+#[path = "support/in_place.rs"]
+#[allow(dead_code)]
+mod in_place;
+use in_place::{id, records};
+
+/// The pictures' answers come so far, and the folder their files are in.
+static COME: Mutex<Option<(HashSet<String>, String)>> = Mutex::new(None);
+/// One test at a time: what the authority answers is the process's.
+static ONE: Mutex<()> = Mutex::new(());
+
+fn file_of(address: &str) -> Option<String> {
+    let name = address.rsplit('/').next()?.split('?').next()?.to_string();
+    let folder = COME.lock().unwrap().as_ref()?.1.clone();
+    (!name.starts_with("missing")).then(|| format!("{folder}/{name}"))
+}
+
+fn pictures(address: &str) -> PictureAnswer {
+    let come = COME.lock().unwrap().as_ref().is_some_and(|c| c.0.contains(address));
+    if come { PictureAnswer::Known(file_of(address)) } else { PictureAnswer::Coming }
+}
+
+/// A GIF of `w` by `h` pixels (its header is what a size is read from).
+fn gif(w: u16, h: u16) -> Vec<u8> {
+    let mut data = b"GIF89a".to_vec();
+    data.extend(w.to_le_bytes());
+    data.extend(h.to_le_bytes());
+    data.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B]);
+    data
+}
+
+const PICTURES: [(&str, u16, u16); 9] = [
+    ("plain.gif", 120, 80),
+    ("sized.gif", 300, 200),
+    ("wide.gif", 640, 100),
+    ("back.gif", 40, 40),
+    ("mask.gif", 20, 20),
+    ("before.gif", 16, 12),
+    ("mark.gif", 9, 9),
+    ("inside.gif", 33, 44),
+    ("far.gif", 50, 60),
+];
+
+const PAGE: &str = "<!doctype html><html><head><style>
+    p:hover { color: red }
+    #back { width: 200px; height: 50px; background: url(back.gif) }
+    #mask { width: 20px; height: 20px; background: #000; -webkit-mask-image: url(/i/mask.gif) }
+    #gen::before { content: url(before.gif) ' text' }
+    #list { list-style-image: url(mark.gif) }
+    #wide { width: 100% } #hidden { display: none }
+    </style></head><body id=body>
+    <p id=first>one <img id=plain src=plain.gif alt='a frog'> two</p>
+    <img id=sized src=sized.gif width=150 height=100 alt=x>
+    <div><img id=wide src=wide.gif></div>
+    <div id=back></div><div id=mask></div><p id=gen>x</p>
+    <ul id=list><li>a</li><li>b</li></ul>
+    <svg width=40 height=40><image href=inside.gif width=33 height=44 /></svg>
+    <div id=hidden><img src=far.gif></div>
+    <p><img id=missing src=missing.gif alt='not found'> end</p>
+    <img id=cdn src='https://cdn.test/p/far.gif?x=1'>
+    </body></html>";
+
+struct Site(std::path::PathBuf);
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn site(name: &str) -> (Site, CompileOptions) {
+    set_scheme_files(file_of);
+    set_scheme_pictures(pictures);
+    let folder = std::env::temp_dir().join(format!("lilyframe-late-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let root = folder.join("https").join("app.test");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(folder.join("answers")).unwrap();
+    for (name, w, h) in PICTURES {
+        std::fs::write(folder.join("answers").join(name), gif(w, h)).unwrap();
+    }
+    std::fs::write(root.join("index.html"), PAGE).unwrap();
+    set_scheme_site(&full_path(&root.to_string_lossy()), "https://app.test");
+    *COME.lock().unwrap() = Some((HashSet::new(), folder.join("answers").to_string_lossy().into_owned()));
+    let options = CompileOptions { best_effort: true, states: true, keep_compilation: true, ..desktop_options(800.0, 600.0) };
+    let (options, _) = site_options(&root.to_string_lossy(), "index.html", options);
+    (Site(folder), options)
+}
+
+fn compiled(options: &CompileOptions) -> CompiledPage {
+    compile_dom(html::parse_with(PAGE, false, true), options.clone())
+}
+
+fn answer(address: &str) {
+    COME.lock().unwrap().as_mut().unwrap().0.insert(address.to_string());
+}
+
+fn addresses() -> Vec<String> {
+    let mut all: Vec<String> = ["plain", "sized", "wide", "back", "before", "mark", "inside", "far", "missing"]
+        .iter()
+        .map(|n| format!("https://app.test/{n}.gif"))
+        .collect();
+    all.push("https://app.test/i/mask.gif".into());
+    all.push("https://cdn.test/p/far.gif?x=1".into());
+    all
+}
+
+fn bring_in(page: &mut CompiledPage) -> usize {
+    let changes = page.pictures_come(&|a| COME.lock().unwrap().as_ref().unwrap().0.contains(a));
+    let count = changes.attributes.len();
+    if count > 0 {
+        page.restructure(&changes).expect("in place");
+    }
+    count
+}
+
+fn same_as_whole(page: &CompiledPage, options: &CompileOptions, what: &str) {
+    let fresh = compiled(options);
+    if records(page) != records(&fresh) {
+        let x = lilyframe_compiler::record::node_section(&page.tree, page.root.unwrap());
+        let y = lilyframe_compiler::record::node_section(&fresh.tree, fresh.root.unwrap());
+        for line in lilyframe_compiler::record::describe_differences(&x, &y, 12) {
+            eprintln!("differs ({what}): {line}");
+        }
+        panic!("{what}: in place differs from compiled whole");
+    }
+}
+
+#[test]
+fn a_page_is_built_before_its_pictures_and_then_with_them() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_site, options) = site("each");
+    let mut page = compiled(&options);
+    assert!(page.awaits_pictures());
+    // One after the other, in an order of their own: after each, the page is the one compiled with what has come.
+    let mut order = addresses();
+    order.sort_by_key(|a| a.bytes().map(u32::from).sum::<u32>() % 17);
+    for address in &order {
+        answer(address);
+        assert!(bring_in(&mut page) >= 1, "{address} is in no element");
+        assert_eq!(bring_in(&mut page), 0, "{address} brought in twice");
+        same_as_whole(&page, &options, address);
+    }
+    assert!(!page.awaits_pictures(), "none is waited for any more");
+}
+
+#[test]
+fn a_picture_to_come_shows_nothing_broken_and_only_its_own_size() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_site, options) = site("shown");
+    let mut page = compiled(&options);
+    let node = |page: &CompiledPage, name: &str| page.element_nodes().unwrap().of(id(&page.dom, name));
+    let natural = |page: &CompiledPage, name: &str| page.tree[node(page, name)].natural.as_ref().map(|n| (n.0 as f64, n.1 as f64));
+    let text = |page: &CompiledPage, name: &str| {
+        let n = node(page, name);
+        page.tree.descendants_and_self(n).into_iter().filter_map(|x| page.tree[x].text.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(natural(&page, "sized"), Some((150.0, 100.0)), "the size its attributes give");
+    assert_eq!(natural(&page, "plain"), Some((0.0, 0.0)));
+    assert!(text(&page, "plain").is_empty() && text(&page, "missing").is_empty(), "no alternative text while it is to come");
+    assert_eq!(page.tree[node(&page, "plain")].style.rgba & 0xFF, 0, "nor a grey box");
+    for address in addresses() {
+        answer(&address);
+    }
+    bring_in(&mut page);
+    assert_eq!(natural(&page, "plain"), Some((120.0, 80.0)));
+    assert!(!text(&page, "missing").is_empty(), "the alternative text of the one that is not there");
+    same_as_whole(&page, &options, "all at once");
+}
+
+/// An article's sounds and videos are not read before it is shown: the host asks for each when it is to show or play it.
+#[test]
+fn a_pages_media_are_the_hosts_to_ask_for() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_site, options) = site("media");
+    let html = "<!doctype html><html><head><style>p:hover { color: red }</style></head><body>
+        <audio id=a controls preload=none><source src='//cdn.test/a.mp3' type=audio/mpeg></audio>
+        <video id=v src=v.webm controls></video>
+        <video id=p src=p.webm preload=NONE></video>
+        <video id=q src=q.webm preload=none autoplay muted></video></body></html>";
+    let page = compile_dom(html::parse_with(html, false, true), options.clone());
+    let media = |page: &CompiledPage, name: &str| {
+        let m = page.tree[page.element_nodes().unwrap().of(id(&page.dom, name))].media.clone().unwrap();
+        (m.address, m.on_play)
+    };
+    assert_eq!(media(&page, "a"), (Some("https://cdn.test/a.mp3".into()), true));
+    assert_eq!(media(&page, "v"), (Some("https://app.test/v.webm".into()), false));
+    assert_eq!(media(&page, "p"), (Some("https://app.test/p.webm".into()), true));
+    assert_eq!(media(&page, "q"), (Some("https://app.test/q.webm".into()), false));
+    assert!(!page.awaits_pictures());
+    // One that is not shown before its files: read as before.
+    let page = compile_dom(html::parse_with(html, false, true), CompileOptions { keep_compilation: false, ..options });
+    let (address, on_play) = media(&page, "a");
+    assert!(address.unwrap().ends_with("a.mp3") && !on_play);
+}
+
+#[test]
+fn a_page_whose_compilation_is_not_kept_waits_for_its_pictures() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_site, options) = site("waits");
+    let page = compiled(&CompileOptions { keep_compilation: false, ..options });
+    assert!(!page.awaits_pictures());
+    let natural: Vec<_> = page.tree.nodes.iter().filter_map(|n| n.natural.as_ref().map(|n| (n.0 as f64, n.1 as f64))).collect();
+    assert!(natural.contains(&(120.0, 80.0)), "read as before: {natural:?}");
+}

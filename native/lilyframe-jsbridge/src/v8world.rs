@@ -28,8 +28,11 @@ use std::time::{Duration, Instant};
 use crate::dom::ffi::{self as dom, DomWorld};
 use crate::{LFJS_BAD_BYTECODE, LFJS_EXCEPTION, LFJS_INTERRUPTED, LFJS_NO_FUNCTION, LFJS_OK, Lfjs, LfjsHost, stack_left, too_little_stack};
 
+mod preload;
+
 /// A world (returned to the host as its `Lfjs`).
 pub struct World {
+    preload: Option<preload::Pending>,
     host: LfjsHost,
     user: *mut c_void,
     /// The lock of the isolate while the host's call is in progress (dropped first: before `isolate`).
@@ -53,6 +56,10 @@ pub struct World {
     module_names: HashMap<i32, String>,
     /// The current host call's result.
     result: Option<String>,
+    /// Its result as bytes (lilyjs_result_bytes), an ArrayBuffer to the script.
+    result_bytes: Option<Vec<u8>>,
+    /// Its third argument's pieces, an array of typed arrays (lilyjs_body): a request's body.
+    body: Option<crate::net::Body>,
     in_host: u32,
     depth: u32,
     budget: u32,
@@ -543,6 +550,10 @@ fn utf8<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> v8::Local<'s, v8::Stri
 /// it from its file in the code cache's folder, mapped (code_cache::mapped_source), pages the system does not count in
 /// the process's footprint.
 pub(crate) fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
+    source_with_hint(scope, text, None)
+}
+
+fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: Option<u64>) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
     static ESCAPE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let latin1 = if *ESCAPE.get_or_init(|| std::env::var("LFJS_ESCAPE_SOURCES").map_or(true, |v| v != "0")) {
         crate::latin1::escaped(text)
@@ -556,7 +567,7 @@ pub(crate) fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> (v8:
             None => (text.len() >= crate::code_cache::MIN_MAPPED && text.is_ascii()).then_some(text),
         };
         if let Some(bytes) = one_byte
-            && let Some(m) = crate::code_cache::mapped_source(engine_tag(), bytes)
+            && let Some(m) = crate::code_cache::mapped_source(engine_tag(), bytes, _name_hash)
         {
             // SAFETY: `m` is a mapping of `m.length` Latin-1 bytes that stays until V8 calls `unmap` on it, once.
             match unsafe { v8::String::new_external_onebyte_raw(scope, m.address.cast(), m.length, crate::code_cache::unmap) } {
@@ -682,8 +693,20 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
         let copied = view.copy_contents(&mut arg[at..]);
         arg.truncate(at + copied);
     }
+    // `__lily_host('net.send', head, [bytes, …])`: a body's pieces, which nobody writes any more, read where they are.
+    let mut pieces = None;
+    if args.length() > 2
+        && let Ok(list) = v8::Local::<v8::Array>::try_from(args.get(2))
+    {
+        pieces = body_of(scope, list);
+        if pieces.is_none() {
+            throw_error(scope, "__lily_host(op, head, pieces): not an array of typed arrays");
+            return;
+        }
+    }
     // Which realm asks (lilyjs_calling_realm): known by the context the call comes from, not by the script.
     let (id, kind, _) = current_realm(scope);
+    w.body = pieces;
     let saved = w.result.take();
     let saved_calling = w.calling;
     w.calling = (id, kind);
@@ -697,13 +720,49 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     w.in_host -= 1;
     w.calling = saved_calling;
     let result = std::mem::replace(&mut w.result, saved);
+    let bytes = w.result_bytes.take();
+    w.body = None;
     if status != 0 {
         throw_error(scope, result.as_deref().unwrap_or("the host refused the operation"));
         return;
     }
-    if let Some(text) = result {
+    if let Some(bytes) = bytes {
+        let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+        rv.set(v8::ArrayBuffer::with_backing_store(scope, &store).into());
+    } else if let Some(text) = result {
         rv.set(utf8(scope, text.as_bytes()).into());
     }
+}
+
+/// An array's typed arrays as a request's body: their buffers' memory, held until the request has let them go. None:
+/// something else is in it.
+fn body_of(scope: &mut v8::PinScope, list: v8::Local<v8::Array>) -> Option<crate::net::Body> {
+    struct Held(#[allow(dead_code)] v8::SharedRef<v8::BackingStore>);
+    // SAFETY: V8 lets a backing store go on any thread (its allocator is told from any too: BUDGET_ALLOCATOR), and
+    // nothing of it is read through this.
+    unsafe impl Send for Held {}
+    unsafe impl Sync for Held {}
+    let mut body = crate::net::Body::default();
+    let mut last: Option<(*const u8, usize, Arc<Held>)> = None;
+    for i in 0..list.length() {
+        let view = v8::Local::<v8::ArrayBufferView>::try_from(list.get_index(scope, i)?).ok()?;
+        let length = view.byte_length();
+        if length == 0 {
+            continue;
+        }
+        // (The store first: a small array's bytes move out of the heap as its buffer is made.)
+        let store = view.get_backing_store()?;
+        let at = view.data() as *const u8;
+        let held = match &last {
+            Some((a, l, held)) if (*a, *l) == (at, length) => held.clone(),
+            _ => Arc::new(Held(store)),
+        };
+        // SAFETY: the view's bytes, in the store held; the scripts of the DOM give their own copies, which nobody
+        // writes (07-window.js).
+        unsafe { body.push(at, length, held.clone()) };
+        last = Some((at, length, held));
+    }
+    Some(body)
 }
 
 /// `__lily_entries(entries)`: the realm's host entries, kept the first time (lilyjs.c's entries_call).
@@ -940,6 +999,30 @@ fn eval_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     if let Some(value) = evaluate(scope, code, &name, module) {
         rv.set(value);
     }
+}
+
+/// V8's word of a promise rejected with no handler, or handled after that: told to the DOM of the promise's own realm
+/// (its `__lily_rejection` entry, 05-events.js), which makes the page's `unhandledrejection` and `rejectionhandled`.
+extern "C" fn promise_reject(message: v8::PromiseRejectMessage) {
+    let handled = match message.get_event() {
+        v8::PromiseRejectEvent::PromiseRejectWithNoHandler => false,
+        v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => true,
+        _ => return,
+    };
+    let promise = message.get_promise();
+    let value = message.get_value();
+    v8::callback_scope!(unsafe scope, &message);
+    v8::scope!(let scope, scope);
+    let value = value.unwrap_or_else(|| if handled { promise.result(scope) } else { v8::undefined(scope).into() });
+    tell_rejection(scope, promise, value, handled);
+}
+
+fn tell_rejection(scope: &mut v8::PinScope, promise: v8::Local<v8::Promise>, value: v8::Local<v8::Value>, handled: bool) {
+    let Some(f) = global_function(scope, "__lily_rejection") else { return };
+    v8::tc_scope!(let tc, scope);
+    let this = v8::undefined(tc);
+    let handled = v8::Boolean::new(tc, handled);
+    let _ = f.call(tc, this.into(), &[promise.into(), value, handled.into()]);
 }
 
 fn microtasks_call(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
@@ -1342,6 +1425,16 @@ pub(crate) fn parked_modules(js: *mut Lfjs) -> (usize, usize) {
     (mine.clone().count(), mine.map(|(_, p)| p.cost).sum())
 }
 
+/// The bytes a world may still take, as its limit is judged: with its family's (tests).
+#[cfg(test)]
+pub(crate) fn room(js: *mut Lfjs) -> usize {
+    let w = unsafe { &mut *(js as *mut World) };
+    let isolate = isolate_of(w);
+    let room = room_of(isolate, w).expect("a world with a limit");
+    w.locker = None;
+    room
+}
+
 /// The tokens of the modules waiting to be claimed (tests).
 #[cfg(test)]
 pub(crate) fn parked_tokens(js: *mut Lfjs) -> Vec<String> {
@@ -1651,7 +1744,7 @@ fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String
         let script = compile_script(scope, code, name)?;
         return script.run(scope);
     }
-    let m = compile_module(scope, code, name, None)?;
+    let m = compile_module(scope, code, name, None, None)?;
     ask_ahead(scope, m, name);
     m.instantiate_module(scope, resolve_module)?;
     m.evaluate(scope)
@@ -1743,13 +1836,19 @@ fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
 }
 
 /// A module compiled, from its code cache when it has one V8 takes (`bytes`: its source's, when the caller has them).
-fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>) -> Option<v8::Local<'s, v8::Module>> {
+fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>, ready: Option<preload::Ready>) -> Option<v8::Local<'s, v8::Module>> {
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, true);
     let mut times = SourceTimes::start();
-    let path = cache_file(scope, code, bytes, true, name);
-    times.lap(0);
-    let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), true, id));
+    let (path, cached) = if let Some(prepared) = ready {
+        times.lap(0);
+        (Some(prepared.file), prepared.cached)
+    } else {
+        let path = cache_file(scope, code, bytes, true, name);
+        times.lap(0);
+        let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), true, id));
+        (path, cached)
+    };
     times.lap(1);
     let had = cached.as_ref().map(Vec::len);
     let (m, used) = match &cached {
@@ -1780,6 +1879,9 @@ fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
 /// `wait` (the world ends).
 fn write_code_caches(scope: &v8::PinScope, all: bool, wait: bool) {
     let w = world(scope);
+    if w.preload.as_ref().is_some_and(preload::Pending::expired) {
+        w.preload = None;
+    }
     if w.uncached.is_empty() {
         return;
     }
@@ -1870,12 +1972,13 @@ fn load_module<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::L
         return None;
     };
     times.lap(1);
-    let (code, latin1) = source_text(scope, source.as_bytes());
+    let ready = preload::Pending::take(&mut world(scope).preload, name, source.as_bytes());
+    let (code, latin1) = source_with_hint(scope, source.as_bytes(), ready.as_ref().map(|p| p.hash));
     times.lap(2);
     if source.len() >= crate::code_cache::MIN_SOURCE {
         times.report(name, ["fetched", "made UTF-8", "made V8's text"]);
     }
-    let m = compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())))?;
+    let m = compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())), ready)?;
     ask_ahead(scope, m, name);
     Some(m)
 }
@@ -2540,6 +2643,25 @@ fn set_shadow(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: 
     unsafe { dom::lfdom_set_shadow(dom_of(scope), host, root) };
 }
 
+fn resend(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let id = u(scope, &args, 0);
+    unsafe { dom::lfdom_resend(dom_of(scope), id) };
+}
+
+/// adoptSheets(root, ...numbers).
+fn adopt_sheets(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let root = u(scope, &args, 0);
+    let sheets: Vec<u32> = (1..args.length()).map(|i| u(scope, &args, i)).collect();
+    unsafe { dom::lfdom_adopt_sheets(dom_of(scope), root, sheets.as_ptr(), sheets.len()) };
+}
+
+fn sheet_text(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let Ok(t) = s(scope, &args, 1) else { return };
+    let sheet = u(scope, &args, 0);
+    let (p, n) = pn(&t);
+    unsafe { dom::lfdom_set_sheet_text(dom_of(scope), sheet, p, n) };
+}
+
 /// IndexedDB (src/idb): idb(op, ArrayBuffer) -> ArrayBuffer, the request's and the response's bytes.
 fn idb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let op = u(scope, &args, 0);
@@ -2666,7 +2788,8 @@ fn install_dom(scope: &mut v8::PinScope) {
     let object = v8::Object::new(scope);
     put_functions!(scope, object,
         "query" => query, "matches" => matches, "closest" => closest, "setState" => set_state,
-        "setHtmlDocument" => set_html_document, "setShadow" => set_shadow, "parent" => parent, "first" => first,
+        "setHtmlDocument" => set_html_document, "setShadow" => set_shadow, "adoptSheets" => adopt_sheets, "resend" => resend,
+        "sheetText" => sheet_text, "parent" => parent, "first" => first,
         "last" => last, "prev" => prev, "next" => next, "owner" => owner, "kind" => kind, "ns" => ns, "root" => root,
         "index" => index, "childCount" => child_count, "templateContent" => template_content, "quirks" => quirks,
         "main" => main_fn, "contains" => contains, "compare" => compare, "childAt" => child_at, "string" => string,
@@ -2750,6 +2873,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         return std::ptr::null_mut();
     }
     initialize();
+    let preload = preload::Pending::start(engine_tag());
     let mut params = v8::CreateParams::default();
     let mut buffers = None;
     // Its family's memory (memory.rs): the world holds a reference of its own (lib.rs's World holds the other).
@@ -2775,11 +2899,16 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.set_host_initialize_import_meta_object_callback(import_meta);
     isolate.set_host_import_module_dynamically_callback(dynamic_import);
-    let Ok(shared) = isolate.try_into_shared() else { return std::ptr::null_mut() };
+    isolate.set_promise_reject_callback(promise_reject);
+    // SAFETY: this new isolate is on its creating thread, with no open handles. The
+    // world keeps it on its owner thread under its Locker. Other threads use only
+    // thread-safe handles, and the allocator's state is shared through Arc.
+    let Ok(shared) = (unsafe { isolate.try_into_shared() }) else { return std::ptr::null_mut() };
     let watchdog = Watchdog::start(shared.thread_safe_handle());
     let profile = crate::jsprof::enabled().then(|| crate::jsprof::start(shared.thread_safe_handle()));
     let watchdog_handle = shared.thread_safe_handle();
     let w = Box::into_raw(Box::new(World {
+        preload,
         host,
         user,
         locker: None,
@@ -2793,6 +2922,8 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         modules: HashMap::new(),
         module_names: HashMap::new(),
         result: None,
+        result_bytes: None,
+        body: None,
         in_host: 0,
         depth: 0,
         budget: 0,
@@ -2899,6 +3030,12 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
         });
     }
     let w = unsafe { &mut *(js as *mut World) };
+    for dom in std::iter::once(w.dom).chain(w.realm_doms.iter().copied()) {
+        // SAFETY: the world's own and its workers' realms', live as long as it; no script of its is running.
+        if let Some(dom) = unsafe { dom.as_mut() } {
+            dom.trim();
+        }
+    }
     {
         let isolate = isolate_of(w);
         let before = trace_heap().then(|| isolate.get_heap_statistics().total_physical_size());
@@ -3059,6 +3196,51 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
     status
 }
 
+/// Prepare the same source and seal as eval_call. Never register or instantiate a module,
+/// resolve its imports, run a script or pump jobs during a host build.
+pub(crate) unsafe fn cache_script(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int {
+    use v8::script_compiler::{CompileOptions, NoCacheReason, Source};
+    let bytes = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
+    let name = if filename.is_null() { "<script>".into() } else { unsafe { CStr::from_ptr(filename) }.to_string_lossy() };
+    let imported = module == 2;
+    let module = module != 0;
+    entry(js, |w, tc| {
+        // Imports go through source_text even below MIN_MAPPED and are keyed
+        // by the bytes it produced. Script elements instead follow eval_call.
+        let (text, file) = if imported {
+            let (text, latin1) = source_text(tc, bytes);
+            (text, cache_file(tc, text, Some(latin1.as_deref().unwrap_or(bytes)), true, &name))
+        } else {
+            let text = utf8(tc, bytes);
+            let text = big_source(tc, text);
+            (text, cache_file(tc, text, None, module, &name))
+        };
+        let Some((path, id)) = file else {
+            set_text(&mut w.error, b"no code cache for this source");
+            return LFJS_EXCEPTION;
+        };
+        let origin = origin(tc, &name, module);
+        let mut source = Source::new(text, Some(&origin));
+        let data = if module {
+            let Some(m) = v8::script_compiler::compile_module2(tc, &mut source, CompileOptions::EagerCompile, NoCacheReason::NoReason) else {
+                return take_exception(w, tc);
+            };
+            m.get_unbound_module_script(tc).create_code_cache()
+        } else {
+            let Some(s) = v8::script_compiler::compile(tc, &mut source, CompileOptions::EagerCompile, NoCacheReason::NoReason) else {
+                return take_exception(w, tc);
+            };
+            s.get_unbound_script(tc).create_code_cache()
+        };
+        if data.is_some_and(|data| crate::code_cache::store(&path, engine_tag(), module, &id, &data)) {
+            LFJS_OK
+        } else {
+            set_text(&mut w.error, b"could not write code cache");
+            LFJS_EXCEPTION
+        }
+    })
+}
+
 pub unsafe fn lilyjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int {
     let code = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
     let name = if filename.is_null() { "<script>".to_string() } else { unsafe { CStr::from_ptr(filename) }.to_string_lossy().into_owned() };
@@ -3072,6 +3254,9 @@ pub unsafe fn lilyjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, fil
                 match v8::Local::<v8::Promise>::try_from(value) {
                     Ok(p) if p.state() == v8::PromiseState::Rejected => {
                         let e = p.result(tc);
+                        // (Given to the host as the error: not a rejection left unhandled too.)
+                        p.mark_as_handled();
+                        tell_rejection(tc, p, e, true);
                         tc.throw_exception(e);
                         take_exception(w, tc)
                     }
@@ -3142,6 +3327,20 @@ pub unsafe fn lilyjs_result(js: *mut Lfjs, text: *const c_char, length: usize) {
     }
     let bytes = if text.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(text.cast::<u8>(), length) } };
     w.result = Some(String::from_utf8_lossy(bytes).into_owned());
+}
+
+/// Inside a host call: `__lily_host` returns an ArrayBuffer of these bytes, taken as they are, not copied.
+pub unsafe fn lilyjs_result_bytes(js: *mut Lfjs, bytes: Vec<u8>) {
+    let w = unsafe { &mut *(js as *mut World) };
+    if w.in_host > 0 {
+        w.result_bytes = Some(bytes);
+    }
+}
+
+/// Inside a host call: its third argument's pieces, when it was an array of typed arrays; taken.
+pub unsafe fn lilyjs_body(js: *mut Lfjs) -> Option<crate::net::Body> {
+    let w = unsafe { &mut *(js as *mut World) };
+    w.body.take()
 }
 
 /// The bytes a world's heap uses (`lfjs_heap_stats`'s `heap.used`), from the isolate's totals only: no walk of the heap.

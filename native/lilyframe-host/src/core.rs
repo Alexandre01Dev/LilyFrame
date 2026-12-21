@@ -23,7 +23,7 @@ use crate::style::Style;
 /// 50: text-orientation, text-combine-upright, column-height (`lf_ui_multicol` 40 bytes, `lf_ui_op` 1168),
 /// column-wrap and avoid-break flags, scrollbar-gutter, overflow-clip-margin, hidden borders; text ABI 3. The host
 /// sends their initial values until the compilers write them.
-pub const DOCUMENT_ABI: u32 = 50;
+pub const DOCUMENT_ABI: u32 = 51;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.
@@ -596,6 +596,7 @@ unsafe extern "C" {
         out: *mut PaintInfo,
     ) -> u32;
     pub fn lf_ui_document_set_paint_window(document: *mut Document, enabled: u32, top: f64, bottom: f64) -> u32;
+    pub fn lf_ui_document_hold_layout(document: *mut Document, held: u32) -> u32;
     pub fn lf_ui_document_add_font(document: *mut Document, font: *const TextFont, out: *mut u32) -> u32;
     pub fn lf_ui_document_key_events(
         document: *mut Document,

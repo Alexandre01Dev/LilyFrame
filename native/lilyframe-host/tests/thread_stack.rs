@@ -108,9 +108,11 @@ fn scripts_get_half_of_what_the_thread_has_left_32_mib_at_most() {
     assert_eq!(on(128 << 20), Some(32 << 20));
     // Small ones, FrogLight's main thread (64 MiB) among them: half of what is left (a little under half of the thread:
     // the thread's start took some).
+    // (macOS gives a thread 12 KiB more than it is asked for, and says so: measured from 128 KiB to 128 MiB.)
+    let more = if cfg!(target_os = "macos") { 12 << 10 } else { 0 };
     for stack in [512usize << 10, 1 << 20, 3 << 19, 8 << 20, 64 << 20] {
         let given = on(stack).unwrap_or_else(|| panic!("no script on a thread of {} KiB", stack >> 10));
-        assert!(given <= stack / 2 && given >= stack / 2 - (64 << 10), "{} KiB of a thread of {} KiB", given >> 10, stack >> 10);
+        assert!(given <= (stack + more) / 2 && given >= stack / 2 - (64 << 10), "{} KiB of a thread of {} KiB", given >> 10, stack >> 10);
     }
     // Too little left to run any script: none (the page then runs without).
     assert_eq!(on(128 << 10), None);

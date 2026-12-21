@@ -248,6 +248,9 @@ pub(crate) fn font(path: &str) -> Option<Arc<Font>> {
     map.entry(path.to_string()).or_insert_with(|| std::fs::read(path).ok().and_then(|d| Font::parse(path, d)).map(Arc::new)).clone()
 }
 
+/// How many times the registered faces changed (`face_file`'s table is made of them as they were then).
+static CHANGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The faces a host registered (a site's @font-face files), by name: they come before the platform's.
 fn registered() -> &'static Mutex<HashMap<String, String>> {
     static FACES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -262,7 +265,10 @@ pub fn register_face(face: &str, file: &str) {
         return;
     }
     if let Ok(mut faces) = registered().lock() {
-        faces.insert(face.trim().to_lowercase(), file.to_string());
+        // (Another page's face of the same name: another file.)
+        if faces.insert(face.trim().to_lowercase(), file.to_string()).as_deref() != Some(file) {
+            CHANGES.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
     }
 }
 
@@ -343,9 +349,9 @@ pub(crate) fn face_file(family: &str, weight: u32, italic: bool) -> Option<Strin
     static TABLE: OnceLock<Mutex<(usize, Families)>> = OnceLock::new();
     let table = TABLE.get_or_init(|| Mutex::new((usize::MAX, HashMap::new())));
     let mut table = table.lock().ok()?;
-    let count = registered().lock().map(|r| r.len()).unwrap_or(0);
-    if table.0 != count {
-        *table = (count, families());
+    let changes = CHANGES.load(std::sync::atomic::Ordering::Acquire);
+    if table.0 != changes {
+        *table = (changes, families());
     }
     let faces = table.1.get(family)?;
     let styled: Vec<&(u32, bool, String)> = {
@@ -543,8 +549,14 @@ mod tests {
         let a = font.metrics.glyph('A' as u32).unwrap();
         let outline = font.outline(a);
         assert_eq!(outline.len(), 2, "A has its outer contour and its counter");
-        assert!(face_file("arial", 700, false).is_some_and(|p| p.to_lowercase().ends_with("arialbd.ttf")));
-        assert!(face_file("arial", 600, true).is_some_and(|p| p.to_lowercase().ends_with("arialbi.ttf")));
+        // The same faces have long names in macOS's Supplemental folder.
+        let (bold, italic) = if cfg!(target_os = "macos") {
+            ("arial bold.ttf", "arial bold italic.ttf")
+        } else {
+            ("arialbd.ttf", "arialbi.ttf")
+        };
+        assert!(face_file("arial", 700, false).is_some_and(|p| p.to_lowercase().ends_with(bold)));
+        assert!(face_file("arial", 600, true).is_some_and(|p| p.to_lowercase().ends_with(italic)));
         // A composite glyph (é: e and an acute).
         let e = font.metrics.glyph('é' as u32).unwrap();
         assert!(font.outline(e).len() >= 2);

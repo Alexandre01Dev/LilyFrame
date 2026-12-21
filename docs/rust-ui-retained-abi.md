@@ -1408,3 +1408,20 @@ from one limit to the other (audit of 2026-11-25, F4; `every_step_of_the_drawn_b
 holds each step's bound and NaN as 0). A fixed box is read through its own transformation and nothing above it, where
 the core paints and hit-tests it (`a_fixed_box_is_read_through_its_own_transformation_and_nothing_above_it`; inside a
 transformed box Edge draws it through that box: not done). Document ABIs 1 to 45 are refused (45: orphans, widows, baselines, the stacking-context marker and elliptical corners). The C# interop stays at 44 until the hosts' side of 45 and 46 (it refuses both cores).
+
+## Document ABI 51: min(), max() and clamp()
+
+A length may be a math function of a percentage and lengths, taken wherever `LF_UI_LENGTH_CALC` is: `LF_UI_LENGTH_MIN`
+(8), `min(a + P%, b)`; `LF_UI_LENGTH_MAX` (9), `max(a + P%, b)`; `LF_UI_LENGTH_CLAMP` (10), `clamp(a, P%, b)`, the least
+winning over the most. P is in `reserved` as `LF_UI_LENGTH_CALC`'s; `value`'s 64 bits are two IEEE singles of px, a in the
+low half and b in the high one (finite, else malformed). They resolve as `calc()` does: in floats against the reference
+when the box is laid out, then to the 1/64 px layout unit, never below 0 where the property is not; without the
+reference they are indefinite, and a table column or cell takes one as auto. `text_indent`, the vertical-align value and
+`contain-intrinsic-size` take none.
+
+A grid's track lists and auto tracks take the four functions as breadths (`rust-ui-grid.md`), a percentage part making
+the track depend on the container's size as a percentage does.
+
+The compiler reports what the three units do not hold: `clamp()` with both bounds around a sum of px and a percentage,
+and a comparison of two percentages which the container's size decides (`min(90%, 100% - 20px)`). No structure changes.
+Document ABIs 1 to 50 are refused.

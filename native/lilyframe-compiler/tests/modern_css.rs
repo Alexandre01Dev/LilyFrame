@@ -2,7 +2,7 @@
 //! in declarations, and border-shape (CSS Borders 4 §7) with a rounded polygon (CSS Shapes 1 §3.1), as a page sets them.
 use lilyframe_compiler::clip_path::{corner_shapes, rounded_polygon_path, CORNERS, SHAPE, shape_box, split_shapes, BorderShape, ClipLength, ClipPath, POLYGON, ROUND_POLYGON};
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
-use lilyframe_compiler::node::Node;
+use lilyframe_compiler::node::{Control, Node};
 use lilyframe_compiler::ui::*;
 
 fn page(css: &str, body: &str) -> CompiledPage {
@@ -318,6 +318,75 @@ fn text_with_no_colour_given_follows_the_used_colour_scheme() {
     assert_eq!(canvas(true, ":root { color-scheme: light dark }", 0), 0);
     assert_eq!(canvas(true, "", 0xFFFF_FFFF), 0xFFFF_FFFF);
     assert_eq!(canvas(true, ":root { color-scheme: dark; background: rgb(1, 2, 3) }", 0xFFFF_FFFF), 0x0102_03FF);
+}
+
+/// The system colours, a link and the browser's own controls in a dark used colour scheme, as Chromium has them.
+#[test]
+fn system_colours_links_and_controls_follow_the_used_colour_scheme() {
+    let css = ":root { color-scheme: light dark; }
+        #sys { background: Canvas; border: 1px solid ButtonText; outline: 2px solid LinkText; }
+        #mix { background-color: color-mix(in srgb, CanvasText 50%, transparent); }
+        #image { background: url(Canvas.png) Field; }
+        .light { color-scheme: only light; background-color: Canvas; }";
+    let body = "<div id=sys></div><div id=mix></div><div id=image></div><div id=light class=light></div><a id=a href=x>link</a>
+        <button id=b>b</button><input id=f value=v><textarea id=t>t</textarea><select id=s><option>o</select><input id=c type=color>
+        <input id=date type=date><input id=off type=date disabled><button id=own style='background: red'>b</button>";
+    // (A select is the browser's own once its text can be measured.)
+    let page = |dark: bool| {
+        let html = format!("<!doctype html><html><head><style>body {{ margin: 0 }} {css}</style></head><body>{body}</body></html>");
+        compile(&html, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, color_scheme_dark: Some(dark), best_effort: true, text_width: Some(std::rc::Rc::new(|_, _, text| Some(text.len() as f64 * 8.0))), ..CompileOptions::default() })
+    };
+    let (light, dark) = (page(false), page(true));
+    let rgba = |p: &CompiledPage, id: &str| node(p, id).style.rgba;
+    let border = |p: &CompiledPage, id: &str| node(p, id).style.border_rgba;
+    assert_eq!((rgba(&light, "sys"), border(&light, "sys")), (0xFFFF_FFFF, 0x0000_00FF));
+    assert_eq!((rgba(&dark, "sys"), border(&dark, "sys")), (0x1212_12FF, 0xFFFF_FFFF));
+    assert_eq!(node(&dark, "sys").outline.as_ref().map(|o| o.rgba), Some(0x9E9E_FFFF));
+    assert_eq!((rgba(&light, "mix"), rgba(&dark, "mix")), (0x0000_0080, 0xFFFF_FF80));
+    assert_eq!(rgba(&dark, "image"), 0x3B3B_3BFF);
+    assert_eq!(rgba(&dark, "light"), 0xFFFF_FFFF);
+    let ink = |p: &CompiledPage, id: &str| {
+        let n = p.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        p.tree.descendants_and_self(n).into_iter().find_map(|c| p.tree[c].text.is_some().then(|| p.tree[c].text_style.rgba)).unwrap()
+    };
+    assert_eq!((ink(&light, "a"), ink(&dark, "a")), (0x0000_EEFF, 0x9E9E_FFFF));
+    assert_eq!((ink(&light, "b"), ink(&dark, "b")), (0x0000_00FF, 0xFFFF_FFFF));
+    for (id, control, fill, edge) in [
+        ("b", Control::Button, 0x6B6B_6BFF, 0xFFFF_FFFF),
+        ("f", Control::TextField, 0x3B3B_3BFF, 0x8585_85FF),
+        ("t", Control::TextArea, 0x3B3B_3BFF, 0x8585_85FF),
+        ("s", Control::Select, 0x3B3B_3BFF, 0x8585_85FF),
+        ("c", Control::ColorWell, 0x6B6B_6BFF, 0x8585_85FF),
+        ("date", Control::TextField, 0x3B3B_3BFF, 0x8585_85FF),
+        ("off", Control::TextField, 0x3B3B_3BFF, 0x8585_85FF),
+    ] {
+        for page in [&light, &dark] {
+            assert_eq!(node(page, id).control, control, "{id}");
+        }
+        assert_eq!((node(&light, id).control_dark, node(&dark, id).control_dark), (false, true), "{id}");
+        assert_eq!((rgba(&dark, id), border(&dark, id)), (fill, edge), "{id}");
+    }
+    assert_eq!(node(&dark, "f").field.as_ref().unwrap().value_rgba, 0xFFFF_FFFF);
+    // One the page paints is the page's box.
+    assert_eq!((node(&dark, "own").control, rgba(&dark, "own")), (Control::None, 0xFF00_00FF));
+}
+
+/// `<meta name=color-scheme>` is what `color-scheme: normal` is; a page's own color-scheme wins over it.
+#[test]
+fn the_meta_color_scheme_is_the_page_s_normal() {
+    let page = |meta: &str, css: &str| {
+        let html = format!("<!doctype html><html><head>{meta}<style>#a {{ background: Canvas }} {css}</style></head><body><div id=a></div></body></html>");
+        let p = compile(&html, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, color_scheme_dark: Some(true), best_effort: true, ..CompileOptions::default() });
+        node(&p, "a").style.rgba
+    };
+    let (canvas, white) = (0x1212_12FF, 0xFFFF_FFFF);
+    assert_eq!(page("", ""), white);
+    assert_eq!(page("<meta name=color-scheme content='light dark'>", ""), canvas);
+    assert_eq!(page("<meta name=Color-Scheme content=dark>", "#a { color-scheme: normal }"), canvas);
+    assert_eq!(page("<meta name=color-scheme content='only only'><meta name=color-scheme content='light dark'>", ""), canvas);
+    assert_eq!(page("<meta name=color-scheme content='light dark'>", ":root { color-scheme: light }"), white);
+    // color-scheme is inherited: unset is the parent's.
+    assert_eq!(page("", ":root { color-scheme: dark } #a { color-scheme: unset }"), canvas);
 }
 
 #[test]

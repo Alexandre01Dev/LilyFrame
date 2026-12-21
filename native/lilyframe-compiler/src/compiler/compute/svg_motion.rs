@@ -3,9 +3,8 @@
 //! written in the element's style (lilyframe-host's svg_motion.rs). Kassina's mascot sticks its tongue out so
 //! (`stroke-dashoffset` and `opacity` in `@keyframes ktongue`).
 
-use super::{replace_current_color, resolved, SVG_PAGE_PROPERTIES};
+use super::{replace_current_color, resolved, PageValues, SVG_PAGE_PROPERTIES};
 use crate::cascade::Cascaded;
-use crate::computed::CustomProperties;
 use crate::html::ElementId;
 use crate::motion::{AnimationLists, Direction, Easing, Fill};
 use std::collections::HashMap;
@@ -22,7 +21,7 @@ impl super::super::Compilation {
         &self,
         e: ElementId,
         cascaded: &[Cascaded],
-        custom: &CustomProperties,
+        custom: PageValues,
         color: &str,
         page_styles: &HashMap<ElementId, String>,
         svg: ElementId,
@@ -102,7 +101,7 @@ impl super::super::Compilation {
         page_styles: &HashMap<ElementId, String>,
         svg: ElementId,
         root_page: &str,
-        custom: &CustomProperties,
+        custom: PageValues,
         color: &str,
     ) -> String {
         let inherited = !matches!(property, "opacity" | "stop-color" | "stop-opacity" | "display");
@@ -187,8 +186,8 @@ fn initial(property: &str) -> &'static str {
 
 /// An SVG property's value as an inline svg's markup writes it: the page's custom properties and math resolved,
 /// currentColor the element's colour.
-fn svg_value(value: &str, custom: &CustomProperties, color: &str) -> String {
-    replace_current_color(&crate::values::resolve_math(&resolved(value.trim(), custom)), color)
+fn svg_value(value: &str, custom: PageValues, color: &str) -> String {
+    replace_current_color(&crate::values::resolve_math(&resolved(value.trim(), custom)), color).into_owned()
 }
 
 /// The last value of `property` among a style attribute's declarations.

@@ -107,15 +107,15 @@ fn the_opaque_word_is_the_hosts_first_loads() {
     w.call("__lily_run", "");
     assert_eq!(w.eval("try { localStorage.length; 'read' } catch (e) { e.name }"), "SecurityError");
     assert!(w.eval("try { indexedDB.open('db'); 'opened' } catch (e) { e.name }").starts_with("SecurityError"));
-    assert!(crate::idb::load_opaque(r#"{"href":"https://a.example/","opaque":true}"#));
-    assert!(!crate::idb::load_opaque(r#"{"href":"https://a.example/","opaque":true,"opaque":false}"#), "said twice");
-    assert!(!crate::idb::load_opaque(r#"{"href":"https://a.example/","html":"\"opaque\":true"}"#), "not its first level");
-    assert!(!crate::idb::load_opaque(r#"{"href":"https://a.example/"}"#));
-    assert!(crate::idb::load_opaque(" \n{ \"opaque\" : true ,\t\"href\" : \"https://a.example/\" }"), "JSON's white space");
-    assert!(!crate::idb::load_opaque(r#"{"opaque":false}"#));
-    assert!(!crate::idb::load_opaque(r#"{"opaque":"true"}"#), "a string is not true");
+    assert!(crate::idb::load_said(r#"{"href":"https://a.example/","opaque":true}"#).opaque);
+    assert!(!crate::idb::load_said(r#"{"href":"https://a.example/","opaque":true,"opaque":false}"#).opaque, "said twice");
+    assert!(!crate::idb::load_said(r#"{"href":"https://a.example/","html":"\"opaque\":true"}"#).opaque, "not its first level");
+    assert!(!crate::idb::load_said(r#"{"href":"https://a.example/"}"#).opaque);
+    assert!(crate::idb::load_said(" \n{ \"opaque\" : true ,\t\"href\" : \"https://a.example/\" }").opaque, "JSON's white space");
+    assert!(!crate::idb::load_said(r#"{"opaque":false}"#).opaque);
+    assert!(!crate::idb::load_said(r#"{"opaque":"true"}"#).opaque, "a string is not true");
     for nothing in ["", "   ", "{}", " { } ", "[]", r#"{"opaque":true"#, r#"{"opaque" true}"#] {
-        assert!(!crate::idb::load_opaque(nothing), "{nothing:?}");
+        assert!(!crate::idb::load_said(nothing).opaque, "{nothing:?}");
     }
 }
 

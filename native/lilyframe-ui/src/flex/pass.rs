@@ -374,6 +374,16 @@ impl<T: Copy> Pool<T> {
         self.len = 0;
     }
 
+    /// The elements past `len` dropped, their chunks kept (`trim`).
+    fn truncate(&mut self, len: usize) {
+        if len < self.len {
+            for (index, chunk) in self.chunks.iter_mut().enumerate() {
+                chunk.truncate(len.saturating_sub(index << CHUNK_SHIFT));
+            }
+            self.len = len;
+        }
+    }
+
     /// The whole chunks past room for `total` elements (and those held) given back: an era that grew past the
     /// next one's room (a drag, a page that shrank) does not keep its chunks for good.
     fn trim(&mut self, total: usize) {
@@ -432,6 +442,10 @@ struct SourceSlots {
     /// `reads_percent_height`, once known: 0 not yet, 1 no, 2 yes (it depends on the node's and its children's
     /// styles, so invalidating the node forgets it).
     percent_height: u8,
+    /// `holds_floats`, once known, as above (invalidating a node invalidates what it is in).
+    floats: u8,
+    /// `margins_in`, once known, as above: one more than what it says.
+    margins: u8,
 }
 
 impl SourceSlots {
@@ -442,6 +456,8 @@ impl SourceSlots {
         measures: NONE,
         measure_count: 0,
         percent_height: 0,
+        floats: 0,
+        margins: 0,
     };
 }
 
@@ -858,6 +874,158 @@ impl Workspace {
         std::mem::swap(&mut self.measures, &mut self.spare_measures);
         self.spare_measures.clear();
         true
+    }
+
+    /// Between layouts: the records nothing reaches any more taken out, the others moved down in their order. A
+    /// relayout leaves the records of the layout before it, and an era holds three times what its first layout made
+    /// before it ends (`prepare`): two thirds of a page's records at rest, 128 bytes each. Reached: those of the
+    /// cached layouts (`SourceSlots::heads`, the variants' too), those of the committed boxes (`committed`: the
+    /// children of each, by its layout identity in this era), and the children of all these. Only the records' own
+    /// indices change, here in every list that holds them: a box's layout identity is where its children's list is,
+    /// which stays. The era goes on, its next layouts what they would have been.
+    pub(crate) fn compact_records(&mut self, committed: impl Iterator<Item = (u32, u32)>) {
+        const DEAD: u32 = NONE;
+        const REACHED: u32 = 0;
+        let used = self.records.len();
+        // By record: whether it is reached, then its new index.
+        let mut moved: Vec<u32> = Vec::new();
+        let mut walk: Vec<u32> = Vec::new();
+        if used == 0 || moved.try_reserve_exact(used).is_err() {
+            return;
+        }
+        moved.resize(used, DEAD);
+        let mut reached = 0usize;
+        let mut reach = |record: u32, moved: &mut [u32], walk: &mut Vec<u32>| {
+            if let Some(mark) = moved.get_mut(record as usize).filter(|mark| **mark == DEAD) {
+                *mark = REACHED;
+                reached += 1;
+                walk.push(record);
+            }
+        };
+        let heads = self.sources.iter().map(|slots| slots.heads.layout).chain(self.variants.iter().map(|variant| variant.heads.layout));
+        for head in heads {
+            let mut entry = head;
+            while entry != NONE {
+                let cached = &self.layout_entries[entry as usize];
+                reach(cached.record, &mut moved, &mut walk);
+                entry = cached.next;
+            }
+        }
+        for (children, count) in committed {
+            let start = children as usize;
+            for &child in self.record_children.get(start..start + count as usize).unwrap_or_default() {
+                reach(child, &mut moved, &mut walk);
+            }
+        }
+        while let Some(record) = walk.pop() {
+            let BoxRecord { children, child_count, .. } = self.records[record as usize];
+            let start = children as usize;
+            for &child in self.record_children.get(start..start + child_count as usize).unwrap_or_default() {
+                reach(child, &mut moved, &mut walk);
+            }
+        }
+        // (Worth it for an eighth of them, a chunk at least.)
+        if used - reached < CHUNK.max(used / 8) && !cfg!(test) {
+            return;
+        }
+        // Moved down in place: a record never goes past one not read yet.
+        let mut next = 0u32;
+        for from in 0..used {
+            if moved[from] != DEAD {
+                self.records[next as usize] = self.records[from];
+                moved[from] = next;
+                next += 1;
+            }
+        }
+        self.records.truncate(next as usize);
+        // (A list no one reaches keeps no index at all: `child_record` finds nothing there.)
+        for child in &mut self.record_children {
+            if let Some(&to) = moved.get(*child as usize) {
+                *child = to;
+            }
+        }
+        for entry in 0..self.layout_entries.len() {
+            let entry = &mut self.layout_entries[entry];
+            if let Some(&to) = moved.get(entry.record as usize) {
+                entry.record = to;
+            }
+        }
+    }
+
+    /// At rest (between layouts): what only a layout under way works in is given back, with the room reserved for the
+    /// era's next ones. Everything the era computed stays, so the next layout computes what it would have; it takes
+    /// again the room it works in, once.
+    pub(crate) fn trim_idle(&mut self) {
+        fn drop_all<T>(vec: &mut Vec<T>) {
+            debug_assert!(vec.is_empty(), "scratch of a layout under way");
+            if vec.is_empty() {
+                *vec = Vec::new();
+            }
+        }
+        self.items = Vec::new();
+        self.lines = Vec::new();
+        self.line_items = Vec::new();
+        self.flow = Vec::new();
+        self.children = Vec::new();
+        self.results = Vec::new();
+        self.statics = Vec::new();
+        self.static_xs = Vec::new();
+        self.unfrozen = Vec::new();
+        // (Made again whole by the next layout: no node is computed in its pass yet.)
+        self.computed_stamp = Vec::new();
+        self.computed = Vec::new();
+        if self.inline_entries.is_empty() {
+            self.inline_entries = Vec::new();
+            self.inline_extents = Vec::new();
+            self.inline_rects = Vec::new();
+        }
+        drop_all(&mut self.table_groups);
+        drop_all(&mut self.table_rows);
+        drop_all(&mut self.table_cells);
+        drop_all(&mut self.table_columns);
+        drop_all(&mut self.table_spans);
+        drop_all(&mut self.table_slots);
+        drop_all(&mut self.grid_templates);
+        drop_all(&mut self.grid_repeats);
+        drop_all(&mut self.grid_tracks);
+        drop_all(&mut self.grid_ranges);
+        drop_all(&mut self.grid_items);
+        drop_all(&mut self.grid_names);
+        drop_all(&mut self.grid_areas);
+        drop_all(&mut self.grid_cells);
+        drop_all(&mut self.grid_order);
+        drop_all(&mut self.grid_subgrids);
+        drop_all(&mut self.grid_subgrid_lines);
+        drop_all(&mut self.grid_carried);
+        drop_all(&mut self.grid_carried_scratch);
+        self.spare_measures = Vec::new();
+        self.records.trim(0);
+        self.layout_entries.trim(0);
+        self.intrinsic_entries.trim(0);
+        self.collapses.trim(0);
+        self.last_baselines.trim(0);
+        fn fit<T>(vec: &mut Vec<T>) {
+            let kept = vec.len() + vec.len() / 8 + 16;
+            if vec.capacity() > kept + kept / 8 {
+                vec.shrink_to(kept);
+            }
+        }
+        fit(&mut self.record_children);
+        fit(&mut self.sources);
+        fit(&mut self.variants);
+        fit(&mut self.measures);
+        fit(&mut self.float_lines);
+        fit(&mut self.float_rooms);
+        fit(&mut self.line_sets);
+        fit(&mut self.line_boxes);
+        fit(&mut self.run_extents);
+        fit(&mut self.column_lines);
+        fit(&mut self.column_shifts);
+        fit(&mut self.column_runs);
+        fit(&mut self.column_rows);
+        fit(&mut self.row_boxes);
+        fit(&mut self.box_fragments);
+        fit(&mut self.fragment_runs);
     }
 
     /// Changes whenever records are dropped: a record index means something only within one era.
@@ -1907,6 +2075,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let source = self.source;
         let style = self.style(slot as u32);
         let mut reads = percent(style.row_gap) || percent(style.column_gap);
+        // (What an anonymous block holds reads the height it is given: `Style::anonymous`.)
+        let mut anonymous = None;
         let mut child = source.first_child(slot as u32);
         while let (false, Some(index)) = (reads, child) {
             let child_style = self.style(index);
@@ -1916,10 +2086,78 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 || percent(child_style.basis)
                 || percent(child_style.inset.top)
                 || percent(child_style.inset.bottom);
+            if child_style.anonymous {
+                anonymous = Some(index);
+            }
             child = source.next_sibling(index);
+        }
+        // (One at most in a box, its only child, and none in another: no deeper than this.)
+        if let (false, Some(inner)) = (reads, anonymous) {
+            reads = self.reads_percent_height(inner);
         }
         self.ws.sources[slot].percent_height = if reads { 2 } else { 1 };
         reads
+    }
+
+    /// Whether the block formatting context that `node`, a block container, would be the root of holds floats: its
+    /// height is then its layout's, not a sum of its children's (a float goes beside them, and can end below them).
+    fn holds_floats(&mut self, node: u32, depth: usize) -> bool {
+        let slot = self.source_of(node) as usize;
+        match self.ws.sources[slot].floats {
+            1 => return false,
+            2 => return true,
+            _ => {}
+        }
+        let source = self.source;
+        let mut holds = false;
+        let mut child = source.first_child(slot as u32);
+        while let (false, Some(index)) = (holds, child) {
+            holds = self.floating(index)
+                || (depth < MAX_FLEX_DEPTH
+                    && self.in_flow(index)
+                    && self.own_style(index).display.is_block()
+                    && (self.inline_box(index) || !(self.inline_level(index) || self.avoids_floats(index)))
+                    && self.holds_floats(index, depth + 1));
+            child = source.next_sibling(index);
+        }
+        self.ws.sources[slot].floats = if holds { 2 } else { 1 };
+        holds
+    }
+
+    /// Whether the height of `node`, a block container, is its layout's and not a sum of its children's: it holds floats,
+    /// or blocks whose margins can meet (two list items `margin: 12px 0` are 12 apart, not 24).
+    fn sums_wrong(&mut self, node: u32, depth: usize) -> bool {
+        self.holds_floats(node, depth) || self.margins_in(node, depth) > 1
+    }
+
+    /// How many boxes with a margin above or below there are in the block formatting context that `node`, a block
+    /// container, would be the root of, at most 2: one box's meet no other's, but through itself where it is empty (2).
+    fn margins_in(&mut self, node: u32, depth: usize) -> u8 {
+        let slot = self.source_of(node) as usize;
+        if self.ws.sources[slot].margins > 0 {
+            return self.ws.sources[slot].margins - 1;
+        }
+        let source = self.source;
+        let mut count = 0u8;
+        let mut child = source.first_child(slot as u32);
+        while let (0 | 1, Some(index)) = (count, child) {
+            if self.in_flow(index) && !self.floating(index) && !self.inline_level(index) {
+                let style = self.own_style(index);
+                let none = |length: Length| length.is_auto() || length == Length::ZERO;
+                let own = !none(style.margin.top) || !none(style.margin.bottom);
+                let (block, avoids) = (style.display.is_block(), self.avoids_floats(index));
+                if own {
+                    count += if source.first_child(self.source_of(index)).is_none() && !self.is_measured(index) { 2 } else { 1 };
+                }
+                if block && !avoids && depth < MAX_FLEX_DEPTH {
+                    count += self.margins_in(index, depth + 1);
+                }
+            }
+            child = source.next_sibling(index);
+        }
+        let count = count.min(2);
+        self.ws.sources[slot].margins = count + 1;
+        count
     }
 
     /// Whether `node` is the containing block of its absolute descendants: a positioned box, the root, or a box with
@@ -4126,7 +4364,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             None
         };
-        let inner_width = dimension(style.width, cb_width, extra_width, &style)
+        // Its content's own width is not measured in its width, which would only find it again: its children's
+        // percentages are of a width not known yet, as `auto` (CSS Sizing 3 §5.2.1; Chromium 158, react.dev's search
+        // field: a `width: 100%` button in a `flex: 1 1 0%; width: 100%` item makes no minimum of the whole row).
+        let inner_width = (!row)
+            .then(|| dimension(style.width, cb_width, extra_width, &style))
+            .flatten()
             .or(keyword_width)
             .or_else(|| {
                 (!row).then_some(cb_width).flatten().map(|width| {
@@ -4143,6 +4386,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let inner_height = match known_height {
             Some(known) if known.is_nan() => None,
             Some(known) => Some(known),
+            None if style.anonymous => cb_height,
             None => dimension(style.height, cb_height, extra_height, &style)
                 .map(|height| (height - extra_height - scroll_gutter_block(&style)).max(0.0)),
         };
@@ -4185,6 +4429,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let width = inner_width.unwrap_or(0.0) + extra_width + scroll_gutter(&style);
             let record =
                 self.compute(node, depth, cb_width, None, Some(width), None, None, None, false, true)?;
+            let laid = self.ws.records[record as usize].height;
+            let value = (laid - extra_height - scroll_gutter_block(&style)).max(0.0);
+            self.store_intrinsic(node, flags, bits, present, value)?;
+            return Ok(value);
+        }
+        // A block container that holds floats is as high as its layout is: the floats go beside its blocks and lines,
+        // and end below them or not (lobste.rs: a list with a float in each item, in a column). So is one whose blocks'
+        // margins meet.
+        if !row && style.display.is_block() && let Some(width) = inner_width && self.sums_wrong(node, depth) {
+            let base = self.basis_node(self.source_of(node), false, true)?;
+            let width = width + extra_width + scroll_gutter(&style);
+            let record =
+                self.compute(base, depth, cb_width, None, Some(width), None, None, None, false, true)?;
             let laid = self.ws.records[record as usize].height;
             let value = (laid - extra_height - scroll_gutter_block(&style)).max(0.0);
             self.store_intrinsic(node, flags, bits, present, value)?;
@@ -4246,7 +4503,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut in_flow = 0usize;
         let mut run_end = 0usize;
         // A block container's floats side by side add up in its max-content width (until a `clear`), and a run of
-        // lines or a box that avoids floats goes beside them; a block does not (as Edge 158).
+        // lines or a box that avoids floats goes beside them; a block does not (as Edge 158). A float after any of those
+        // is counted from nothing again (Chromium, `BlockLayoutAlgorithm::ComputeMinMaxSizes`: a child that is no float
+        // forgets both sides).
         let beside = style.display.is_block() && row && !minimum;
         let (mut lefts, mut rights) = (0.0f64, 0.0f64);
         // A flex container's items along its main axis: white space alone makes none (as it lays them out).
@@ -4341,6 +4600,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     contribution
                 };
+                (lefts, rights) = (0.0, 0.0);
                 value = if sum_up {
                     value + contribution
                 } else {
@@ -4359,6 +4619,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     } else {
                         0.0
                     };
+            (lefts, rights) = (0.0, 0.0);
             if flex_main {
                 // A wrapping column of indefinite height is one line (above).
                 let multi_line = style.wrap != FlexWrap::NoWrap && (row || inner_height.is_some());
@@ -4738,8 +4999,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok((widths[0], widths[1]))
     }
 
-    /// The block size of a multicolumn flex item for its content-based limits (§4.5).
-    /// Measuring it as one column would undo the balancing. Use the same available
+    /// The block size of a multicolumn flex item, or of one that holds floats or margins that meet, for its content-based
+    /// limits (§4.5). Measuring it as one column would undo the balancing, or add the floats or the margins up. Use the same available
     /// inline size as for its flex base and leave the block size to fragmentation.
     fn multicol_flex_height(
         &mut self,
@@ -4847,7 +5108,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let mut content = match stretched {
             Some(stretched) => stretched,
-            None if !row && style.aspect_ratio.is_none() && self.multicol_of(child).is_some() => {
+            None if !row
+                && style.aspect_ratio.is_none()
+                && (self.multicol_of(child).is_some() || (style.display.is_block() && self.sums_wrong(child, depth))) =>
+            {
                 self.multicol_flex_height(child, depth, cb_width, cb_height, cross)?
             }
             // A stretched grid in a column must count automatic tracks in the same inline space
@@ -6558,7 +6822,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let placed = self.place(record, x, y, margins, frame.cb_width, frame.cb_height)?;
             self.ws.results[result_base + item.index as usize] = placed;
             let placed = &self.ws.records[placed as usize];
-            let baseline = placed.y + placed.first_baseline().unwrap_or(placed.height);
+            let baseline = match placed.first_baseline() {
+                Some(own) => placed.y + own,
+                // A button whose content has no line is on its line by its content box's bottom, wherever its content
+                // is in it (Blink's `HTMLButtonElement::AdjustStyle`, `InlineBlockBaselineEdge::kContentBox`).
+                None if style.anonymous && !row => frame.origin_y + main_size,
+                None => placed.y + placed.height,
+            };
             if row && align == Align::Baseline && !auto_cross && shared_baseline.is_none() {
                 shared_baseline = Some(baseline);
             }
@@ -6586,7 +6856,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 first,
                 last: last_item.map_or(first, |(_, record)| {
                     let placed = &self.ws.records[record as usize];
-                    placed.y + self.ws.last_baseline(placed).unwrap_or(placed.height)
+                    match self.ws.last_baseline(placed) {
+                        Some(own) => placed.y + own,
+                        None if !row && self.style(placed.node).anonymous => first,
+                        None => placed.y + placed.height,
+                    }
                 }),
             }))
     }
@@ -6624,6 +6898,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // against this box's height when it is definite (a stretched flex item's, say), so that a child's
                 // ratio can transfer it.
                 let known_height = match height {
+                    _ if style.anonymous => None,
                     Some(height) if !indefinite_height && self.reads_percent_height(node) => {
                         Some((height - extra_height - gutter_height).max(0.0))
                     }
@@ -6672,9 +6947,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let inner_width = (width - extra_width - gutter_width).max(0.0);
         // Children resolve their percentages against it, unless it is indefinite for them (§9.8).
-        let inner_height = height
-            .filter(|_| !indefinite_height)
-            .map(|height| (height - extra_height - gutter_height).max(0.0));
+        let inner_height = if style.anonymous {
+            cb_height
+        } else {
+            height.filter(|_| !indefinite_height).map(|height| (height - extra_height - gutter_height).max(0.0))
+        };
         let (child_base, child_count) = self.push_children(node)?;
         // A multi-column container lays its children out at the width of a column, then shares them out between
         // its columns (`multicol.rs`, document ABI 44).
@@ -7971,14 +8248,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let free = cb_height - top - bottom - laid_out.height - margins.vertical();
             margins = absolute_margins(margins, &style.margin, false, free);
         }
-        let rtl = parent_style.text_direction == crate::flex::Direction::Rtl;
         let x = match (left, right) {
-            // Aligned between its insets: from the inline start, the containing block's right edge right to left.
+            // Aligned between its insets, from the inline start (its frame's left, right to left too: `frame`).
             (Some(left), Some(right)) if inline_alignment.0 != AbsAlign::Fill => {
                 let outer = laid_out.width + margins.horizontal();
-                let (start, end) = if rtl { (right, left) } else { (left, right) };
-                let from = abspos_aligned_start(inline_alignment, (start, end), outer, cb_width);
-                (if rtl { cb_width - from - outer } else { from }) + margins.left
+                abspos_aligned_start(inline_alignment, (left, right), outer, cb_width) + margins.left
             }
             (Some(left), _) => left + margins.left,
             (None, Some(right)) => cb_width - right - laid_out.width - margins.right,
@@ -9115,7 +9389,7 @@ fn intrinsic_key(
     cb_height: Option<f64>,
 ) -> ([u64; 2], u8) {
     let fixed = |length: Length| {
-        matches!(length, Length::Points(_)) || matches!(length, Length::Calc { .. }) && !length.has_percent()
+        matches!(length, Length::Points(_) | Length::Calc { .. } | Length::Bounded { .. }) && !length.has_percent()
     };
     let width = percent_of_width(style)
         || (!row && !fixed(style.width) && !(contribution && fixed(style.height)));
@@ -9125,10 +9399,11 @@ fn intrinsic_key(
     ])
 }
 
-/// Whether a box's layout reads its containing block's height: a percentage height or height limit.
+/// Whether a box's layout reads its containing block's height: a percentage height or height limit, or those in an
+/// anonymous block.
 fn percent_of_height(style: &Style) -> bool {
     let percent = |length: Length| length.has_percent();
-    percent(style.height) || percent(style.min_height) || percent(style.max_height)
+    style.anonymous || percent(style.height) || percent(style.min_height) || percent(style.max_height)
 }
 
 /// What `clear` does to the floats a max-content width counts beside the next box.
@@ -9554,7 +9829,6 @@ const _: () = assert!(std::mem::size_of::<BoxRecord>() == 128);
 
 impl<T> Pool<T> {
     /// Bytes its chunks hold (a memory audit).
-    #[cfg(test)]
     fn heap_bytes(&self) -> usize {
         self.chunks
             .iter()
@@ -9609,7 +9883,6 @@ impl Workspace {
     }
 
     /// Bytes each of its stores holds (a memory audit).
-    #[cfg(test)]
     pub(crate) fn heap_report(&self) -> Vec<(&'static str, usize)> {
         fn vec<T>(vec: &Vec<T>) -> usize {
             vec.capacity() * std::mem::size_of::<T>()

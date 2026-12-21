@@ -125,6 +125,11 @@ fn site_file(address: &str, root: &str) -> Result<PathBuf, &'static str> {
     if !base.components().any(|c| matches!(c, std::path::Component::Normal(_))) {
         return Err("a drive's root");
     }
+    // One the authority on addresses named (an Electron app's main process, for a page of the web: its media of any
+    // origin, each in that origin's folder), as its images are read.
+    if lilyframe_compiler::site::scheme_answer(&lilyframe_compiler::site::full_path(a)) {
+        return Ok(file);
+    }
     // Inside the root by component and as the system resolves it: the rule the site's files are read by (trust's
     // within_root, on the native paths: `/tmp/site/clip.mp4` off Windows, where within_root's own form is
     // `\tmp\site\clip.mp4` and every file was outside), not one of the video's own; the root itself is no file.

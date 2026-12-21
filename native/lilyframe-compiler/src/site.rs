@@ -9,6 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
+#[path = "site_checked.rs"]
+mod checked;
+pub(crate) use checked::checking;
+
 /// `Path.GetFullPath` on Windows for an absolute path: separators as `\`, `.` and `..` resolved, repeats collapsed.
 pub fn full_path(path: &str) -> String {
     let p = path.replace('/', "\\");
@@ -279,6 +283,10 @@ pub fn native_within_root(root: &std::path::Path, path: &std::path::Path) -> boo
 /// The part of `within_root` that asks the system, on native paths: no link on `full` leading off the drive's files,
 /// the root resolved, `full` (or its nearest folder that is there, when it is not) resolved below it by component.
 fn resolved_within(root: &std::path::Path, full: &std::path::Path) -> bool {
+    checked::once(root, full, || resolved_within_now(root, full))
+}
+
+fn resolved_within_now(root: &std::path::Path, full: &std::path::Path) -> bool {
     if no_link_off_the_drive(full).is_err() {
         return false;
     }
@@ -524,6 +532,11 @@ pub fn set_scheme_files_ahead(ahead: fn(&str)) {
     let _ = SCHEME_AHEAD.set(ahead);
 }
 
+/// Whether an authority on addresses fetches ahead (`resolve_ahead`): a page's files are then asked for together.
+pub fn asks_ahead() -> bool {
+    SCHEME_AHEAD.get().is_some()
+}
+
 /// Asks the authority now for the file `href` names, when `resolve` would ask it (an address of an application's
 /// scheme, a page from the web's), its answer taken when `resolve` asks: the page's files it will read one after the
 /// other (its @font-face fonts) fetched at the same time, as a browser fetches them. Before, each waited for the one
@@ -531,11 +544,89 @@ pub fn set_scheme_files_ahead(ahead: fn(&str)) {
 /// this disk, and without such an authority.
 pub fn resolve_ahead(root: &str, directory: &str, href: &str) {
     let Some(ahead) = SCHEME_AHEAD.get() else { return };
-    if file_url_path(href).is_some() {
+    if is_data(href) || file_url_path(href).is_some() {
         return;
     }
     if let Some(Resolved::Address(address)) = resolve_to(root, directory, href) {
         ahead(address.trim());
+    }
+}
+
+/// What the authority on addresses says of a picture's address now (`set_scheme_pictures`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PictureAnswer {
+    /// The file it is, None for none (not found, refused).
+    Known(Option<String>),
+    /// Asked, its answer not come yet.
+    Coming,
+}
+
+/// The way to ask the authority for a picture without waiting for its answer, when the host installs one.
+static SCHEME_PICTURES: std::sync::OnceLock<fn(&str) -> PictureAnswer> = std::sync::OnceLock::new();
+
+/// Installs the way to ask the authority for a picture without waiting (`LatePictures`); a second one is ignored.
+pub fn set_scheme_pictures(pictures: fn(&str) -> PictureAnswer) {
+    let _ = SCHEME_PICTURES.set(pictures);
+}
+
+thread_local! {
+    /// The addresses of the pictures asked while a page is built whose answers are to come (`LatePictures`); None
+    /// outside a build that can take them later, where a picture is waited for.
+    static COMING: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    /// Whether the last picture asked is to come (`picture_coming`).
+    static LAST_COMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, a page built on this thread does not wait for its pictures: one whose answer is to come is none for
+/// now, its address noted (`take_coming`) for the elements it is in to be built again once it has come
+/// (`CompiledPage::pictures_come`), as a browser shows a page before its pictures. Before, the first layout waited for
+/// the last of them: Wikipedia's page on frogs stayed white for 5.7 s, 97 % of it waiting.
+pub struct LatePictures(Option<Vec<String>>);
+
+impl LatePictures {
+    /// (With `take_later` false, a page nothing brings its pictures to later: each is waited for.)
+    pub fn during(take_later: bool) -> LatePictures {
+        LatePictures(COMING.with(|c| c.replace(take_later.then(Vec::new))))
+    }
+}
+
+impl Drop for LatePictures {
+    fn drop(&mut self) {
+        COMING.with(|c| c.replace(self.0.take()));
+    }
+}
+
+/// The addresses noted since the last call (`LatePictures`).
+pub(crate) fn take_coming() -> Vec<String> {
+    COMING.with(|c| c.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+/// Whether the last picture this thread asked for (`image_address`) is to come: none for now, not a broken one.
+pub fn picture_coming() -> bool {
+    LAST_COMING.with(std::cell::Cell::get)
+}
+
+/// The file a picture's address is (`scheme_file`), not waited for while a page is built (`LatePictures`).
+fn scheme_picture(address: &str) -> Option<String> {
+    let late = COMING.with(|c| c.borrow().is_some());
+    let Some(pictures) = SCHEME_PICTURES.get().filter(|_| late) else { return scheme_file(address) };
+    let address = address.trim();
+    if !has_scheme(address) {
+        return None;
+    }
+    match pictures(address) {
+        PictureAnswer::Known(file) => file.map(|f| answered(&f)),
+        PictureAnswer::Coming => {
+            LAST_COMING.with(|l| l.set(true));
+            COMING.with(|c| {
+                if let Some(list) = c.borrow_mut().as_mut()
+                    && list.last().is_none_or(|last| last != address)
+                {
+                    list.push(address.to_string());
+                }
+            });
+            None
+        }
     }
 }
 
@@ -548,13 +639,18 @@ pub fn scheme_file(address: &str) -> Option<String> {
     if !has_scheme(address) {
         return None;
     }
-    let file = full_path(&files(address)?);
+    Some(answered(&files(address)?))
+}
+
+/// A file the authority named, as `full_path`, kept among those it named (`scheme_answer`).
+fn answered(file: &str) -> String {
+    let file = full_path(file);
     let mut answers = SCHEME_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
     if answers.len() >= 65536 {
         answers.clear();
     }
     answers.insert(file.clone());
-    Some(file)
+    file
 }
 
 /// The files the authority on addresses named (`scheme_file`'s answers, as `full_path`): its own to give a page, as
@@ -685,9 +781,16 @@ pub fn file_url_path(address: &str) -> Option<String> {
 }
 
 /// The font file an `@font-face` source names in the site (a path from its root or the page's folder, or a `file:`
-/// URL into it), as the host reads it (`woff::font_file`: a WOFF 1.0 decoded to its sfnt in the cache); None for a
-/// source outside the site, missing, or that the host cannot read.
+/// URL into it), as the host reads it (`woff::font_file`: a WOFF 1.0 decoded to its sfnt in the cache); a data: URL's
+/// font, written in that cache (`woff::font_bytes`); None for a source outside the site, missing, or that the host cannot
+/// read.
 pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String> {
+    if is_data(address) {
+        return data_font(address);
+    }
+    if let Some(name) = address.strip_prefix("local(").and_then(|n| n.strip_suffix(')')) {
+        return local_face(name);
+    }
     let file = match file_url_path(address) {
         Some(path) => Some(full_path(&path)).filter(|f| within_root(root, f)),
         None => resolve(root, directory, address),
@@ -701,11 +804,48 @@ pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String>
     crate::woff::font_file(&file)
 }
 
+/// The file of a face of the machine by its full or its PostScript name ("Arial Bold", "Arial-BoldMT", "Roboto-Regular"),
+/// as `src: local()` names it.
+fn local_face(name: &str) -> Option<String> {
+    let name = name.trim().to_ascii_lowercase();
+    let faces = platform_faces();
+    // (The faces are named "arial", "arial bold": a PostScript name says the style after a hyphen, Monotype's an MT.)
+    let plain = name.replace('-', " ").replace("bolditalic", "bold italic");
+    let plain = plain.strip_suffix("mt").unwrap_or(&plain).trim();
+    let regular = plain.strip_suffix(" regular").unwrap_or(plain);
+    [name.as_str(), plain, regular].iter().find_map(|n| faces.get(*n)).map(|file| os_path(file).into_owned())
+}
+
+/// Whether an address is a data: URL.
+fn is_data(address: &str) -> bool {
+    address.trim_start().get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
+/// The font a data: URL holds, as a file (`woff::font_bytes`), decoded once an address (kept by its length and hash: an
+/// address is the whole font).
+fn data_font(address: &str) -> Option<String> {
+    type Seen = std::collections::HashMap<(usize, u64), Option<String>>;
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
+    let address = address.trim();
+    let id = (address.len(), crate::woff::fnv1a(address.as_bytes()));
+    let seen = SEEN.get_or_init(Default::default);
+    let known = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+    if let Some(file) = known
+        && file.as_ref().is_none_or(|f| std::path::Path::new(f).is_file())
+    {
+        return file;
+    }
+    let file = read_image(address).and_then(|bytes| crate::woff::font_bytes(&bytes));
+    seen.lock().unwrap_or_else(|e| e.into_inner()).insert(id, file.clone());
+    file
+}
+
 /// An image's address: a data: URL as it is, a file of the site (by a path, or by a `file:` URL into it, as a script
 /// names it: VS Code's extensions' icons, `file:///d:/…/extensions/ipynb/media/icon.png`); for the web, the file the
 /// authority on addresses answers (`scheme_file`: an Electron app's main process, for a page from the web), else None
-/// (offline).
+/// (offline, or to come: `picture_coming`).
 pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
+    LAST_COMING.with(|l| l.set(false));
     let mut address = src.trim().to_string();
     if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
         return Some(address);
@@ -719,9 +859,31 @@ pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
     }
     let lower = address.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        return scheme_file(&address);
+        return scheme_picture(&address);
     }
-    resolve(root, directory, &address)
+    match resolve_to(root, directory, &address)? {
+        Resolved::Address(address) => scheme_picture(&address),
+        Resolved::File(file) => Some(file),
+    }
+}
+
+/// What an `<audio>` or a `<video>` plays: a file of the site (`resolve`), or, in a page built without waiting for the
+/// web (`LatePictures`), the address itself (true): the host asks for it when the element is to show or play it. Before,
+/// it was read whole before the page's first layout, one after the other, `preload="none"` too: an article with three
+/// sounds and two videos stayed white while they were downloaded.
+pub fn media_address(root: &str, directory: &str, src: &str) -> Option<(String, bool)> {
+    match resolve_to(root, directory, src)? {
+        Resolved::File(file) => Some((file, false)),
+        Resolved::Address(address) => {
+            let address = address.trim();
+            let lower = address.get(..8).unwrap_or(address).to_ascii_lowercase();
+            let late = SCHEME_PICTURES.get().is_some() && COMING.with(|c| c.borrow().is_some());
+            if late && (lower.starts_with("http://") || lower.starts_with("https://")) {
+                return Some((address.to_string(), true));
+            }
+            Some((scheme_file(address)?, false))
+        }
+    }
 }
 
 /// The address `relative` names from the address `base` (a style sheet's `url()` from the sheet's own address): a
@@ -1041,15 +1203,28 @@ pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> 
     Some(part)
 }
 
-/// An image's natural size: a PNG's, GIF's, JPEG's, WebP's or SVG's.
+/// An image's natural size: a PNG's, GIF's, JPEG's, WebP's, AVIF's or SVG's.
+///
+/// Read from the file's first bytes, the whole of it only when they do not tell (a JPEG with a long profile before its
+/// frame, an SVG with a long comment before its root): a page asks each of its pictures' sizes, some of megabytes.
 pub fn image_size(address: &str) -> Option<(f64, f64)> {
-    let data = read_image(address)?;
+    const HEAD: usize = 32 * 1024;
+    let (head, length) = read_image_head(address, HEAD)?;
+    let size = image_size_of(&head);
+    if size.is_some() || length <= head.len() as u64 {
+        return size;
+    }
+    image_size_of(&read_image(address)?)
+}
+
+/// The natural size a picture's bytes tell, whole or their beginning.
+fn image_size_of(data: &[u8]) -> Option<(f64, f64)> {
     let head_bytes = &data[..data.len().min(512)];
     let head = String::from_utf8_lossy(head_bytes);
     let head = head.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_string();
     let lower = head.lower_invariant();
     let svg = lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"));
-    if svg { svg_size(&String::from_utf8_lossy(&data)) } else { raster_size(&data) }
+    if svg { svg_size(&String::from_utf8_lossy(data)) } else { raster_size(data) }
 }
 
 fn be32(d: &[u8], at: usize) -> u32 {
@@ -1107,6 +1282,9 @@ fn raster_size(d: &[u8]) -> Option<(f64, f64)> {
             )),
             _ => None,
         };
+    }
+    if crate::avif::named(d) {
+        return crate::avif::size(d).filter(|&(w, h)| w > 0 && h > 0).map(|(w, h)| (f64::from(w), f64::from(h)));
     }
     None
 }
@@ -1306,6 +1484,11 @@ pub fn site_faces() -> Vec<(String, String)> {
     site_face_table().lock().unwrap().iter().map(|(f, p)| (f.clone(), p.clone())).collect()
 }
 
+/// The file of a site's own face.
+pub fn site_face_file(face: &str) -> Option<String> {
+    site_face_table().lock().unwrap().get(face).cloned()
+}
+
 /// The file of a face: a site's own, else the platform's.
 pub fn face_file(face: &str) -> Option<String> {
     if let Some(file) = site_face_table().lock().unwrap().get(face) {
@@ -1314,9 +1497,36 @@ pub fn face_file(face: &str) -> Option<String> {
     platform_faces().get(face).cloned()
 }
 
-/// The families of the platform's faces (" bold", " italic" taken off).
+/// The families of the platform's faces (" bold", " italic" taken off). Those another family stands in for
+/// (`add_stand_ins`) are not among them for a page of the web: its author wrote the next name of the list for a machine
+/// without them (python.org's code is in Courier New on a Mac, after Consolas), and a browser takes it.
 pub fn platform_families() -> HashSet<String> {
-    platform_faces().keys().map(|f| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")).collect()
+    let faces = platform_faces();
+    let mut families: HashSet<String> = faces.keys().map(|f| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")).collect();
+    if !stand_ins_wanted() {
+        for (family, stand_ins) in [("segoe ui", &["system-ui", "arial"]), ("consolas", &["menlo", "courier new"])] {
+            if faces.get(family).is_some_and(|file| stand_ins.iter().any(|s| faces.get(*s) == Some(file))) {
+                families.remove(family);
+            }
+        }
+    }
+    families
+}
+
+/// Whether this process's page is one of the web (`web_page`).
+static WEB_PAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process's page comes from the web: it is given the machine's own fonts alone (`platform_families`).
+pub fn web_page() {
+    WEB_PAGE.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether Windows' faces that macOS lacks are stood in for: not for a page of the web, nor with
+/// `LILYFRAME_STAND_IN_FONTS=0` (a copy of one, packaged as an application).
+fn stand_ins_wanted() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    !WEB_PAGE.load(std::sync::atomic::Ordering::Acquire)
+        && !*OFF.get_or_init(|| std::env::var("LILYFRAME_STAND_IN_FONTS").is_ok_and(|v| v == "0"))
 }
 
 fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
@@ -1326,23 +1536,31 @@ fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
     map.entry(path.to_string()).or_insert_with(|| TrueType::load(path).map(std::sync::Arc::new)).clone()
 }
 
+/// A face's font, with the line metrics of the font it stands in for (`fallback::stand_in_lines`).
+fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
+    let file = face_file(face)?;
+    let Some((ascent, descent, gap)) = crate::fallback::stand_in_lines(face) else { return loaded_font(&file) };
+    static STAND_INS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
+    let mut fonts = STAND_INS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    fonts.entry(file).or_insert_with_key(|file| TrueType::load(file).map(|f| std::sync::Arc::new(f.with_lines(ascent, descent, gap)))).clone()
+}
+
 /// The width of `0` and the normal line height of a face at a size.
 pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
-    let path = face_file(face)?;
-    let font = loaded_font(&path)?;
+    let font = face_font(face)?;
     let (ascent, descent, gap) = font.line_metrics(size);
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
 }
 
 /// The x-height of a face, in ems: None for a face the host does not have or whose file does not say it.
 pub fn x_height(face: &str) -> Option<f64> {
-    let font = loaded_font(&face_file(face)?)?;
+    let font = face_font(face)?;
     (font.x_height > 0).then(|| f64::from(font.x_height) / f64::from(font.units_per_em))
 }
 
 /// A menu caption's intrinsic block size excludes the font's external leading.
 pub(crate) fn caption_height(face: &str, size: f64) -> Option<f64> {
-    let font = loaded_font(&face_file(face)?)?;
+    let font = face_font(face)?;
     let (ascent, descent, gap) = font.line_metrics(size);
     (gap > 0.0).then_some(ascent + descent)
 }
@@ -1389,22 +1607,19 @@ pub fn platform_math_font(face: &str) -> Option<std::sync::Arc<crate::math_font:
 /// A face's ascent at a size, read from its file (what `CompileOptions::font_ascent` takes).
 /// The width of the box every glyph of a face fits in at a size (its head table's xMax - xMin), unrounded.
 pub fn font_box_width(face: &str, size: f64) -> Option<f64> {
-    let path = face_file(face)?;
-    let font = loaded_font(&path)?;
+    let font = face_font(face)?;
     Some(font.box_width as f64 * size / font.units_per_em as f64)
 }
 
 pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
-    let path = face_file(face)?;
-    let font = loaded_font(&path)?;
+    let font = face_font(face)?;
     Some(font.line_metrics(size).0)
 }
 
 /// A text's width in a face at a size: its characters' advances (by code point: an emoji or a Han character of plane 2
 /// is one glyph) and kerning.
 pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
-    let path = face_file(face)?;
-    let font = loaded_font(&path)?;
+    let font = face_font(face)?;
     let units: Vec<u32> = text.encode_utf16().map(u32::from).collect();
     let mut width = 0.0;
     // By code point: an emoji, a Han character of plane 2 or a mathematical italic letter is one glyph, and a glyph
@@ -1653,6 +1868,11 @@ fn read_faces() -> HashMap<String, String> {
         read_font_folder(&folder, &mut faces, 0);
     }
     add_stand_ins(&mut faces);
+    #[cfg(target_os = "macos")]
+    {
+        crate::fallback::add_pingfang(&mut faces);
+        crate::fallback::add_hiragino(&mut faces);
+    }
     faces
 }
 
@@ -1836,7 +2056,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     let (r3, d3) = (root.clone(), directory.clone());
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
-            Some(match resolve(&r1, &d1, href) {
+            crate::prepared::linked(d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match resolve(&r1, &d1, href) {
                 Some(css) => match std::fs::read(&*os_path(&css)).map(|b| decode_text(&b)) {
                     // (A sheet of another origin, named by its address and kept outside the site (a page from the web's
                     // CDN): its relative names are its own address's, made whole.)
@@ -1847,7 +2067,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
                     Err(_) => String::new(),
                 },
                 None => String::new(),
-            })
+            }))
         })),
         image_size: Some(Rc::new(move |src: &str| image_address(&r2, &d2, src).and_then(|a| image_size(&a)))),
         font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
@@ -1896,10 +2116,21 @@ pub fn set_color_scheme(dark: Option<bool>) {
     }, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether the pages the process compiles are shown as with their scripts running (`set_scripting`).
+static SCRIPTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether a host runs the pages' scripts (FrogLight's --scripts off: false), for every page the process opens from now
+/// on: without them a noscript is read and shown, its style sheets with the others, and `(scripting: none)` holds, as in
+/// Chromium with JavaScript off. A page was compiled as if its scripts ran: what it has for a reader without them, text
+/// and styles, never showed.
+pub fn set_scripting(on: bool) {
+    SCRIPTING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The options LilyFrameDesktop compiles a site with on this machine (Windows 11: its 15 px scrollbar, 10 px thin).
 /// The platform's colour scheme as Edge reads it (or the one `set_color_scheme` chose): the apps' theme on Windows
-/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`, 0 for dark); light
-/// when unknown. Android follows the activity's night mode.
+/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`, 0 for dark), the user's
+/// appearance on macOS; light when unknown. Android follows the activity's night mode.
 pub fn platform_dark() -> bool {
     match COLOR_SCHEME.load(std::sync::atomic::Ordering::Relaxed) {
         1 => return false,
@@ -1952,8 +2183,44 @@ fn read_platform_dark() -> bool {
         {
             crate::device::ANDROID_NIGHT.load(std::sync::atomic::Ordering::Relaxed)
         }
-        #[cfg(not(any(windows, target_os = "android")))]
+        #[cfg(target_os = "macos")]
+        {
+            macos_dark()
+        }
+        #[cfg(not(any(windows, target_os = "android", target_os = "macos")))]
         false
+    }
+}
+
+/// macOS's appearance as an app that follows it reads it: the user's `AppleInterfaceStyle`, `Dark` while it is dark
+/// (chosen, or by the hour when the user lets the system choose) and absent while it is light.
+#[cfg(target_os = "macos")]
+fn macos_dark() -> bool {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFPreferencesAnyApplication: *const c_void;
+        fn CFStringCreateWithCString(allocator: *const c_void, text: *const c_char, encoding: u32) -> *const c_void;
+        fn CFPreferencesAppSynchronize(application: *const c_void) -> u8;
+        fn CFPreferencesCopyAppValue(key: *const c_void, application: *const c_void) -> *const c_void;
+        fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
+        fn CFRelease(object: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    // SAFETY: NUL-terminated names; what is created or copied here is released here, the value compared only when there
+    // is one (CFEqual takes objects of any kind).
+    unsafe {
+        let key = CFStringCreateWithCString(std::ptr::null(), c"AppleInterfaceStyle".as_ptr(), UTF8);
+        let dark = CFStringCreateWithCString(std::ptr::null(), c"Dark".as_ptr(), UTF8);
+        CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
+        let value = CFPreferencesCopyAppValue(key, kCFPreferencesAnyApplication);
+        let is_dark = !value.is_null() && CFEqual(value, dark) != 0;
+        for object in [key, dark, value] {
+            if !object.is_null() {
+                CFRelease(object);
+            }
+        }
+        is_dark
     }
 }
 
@@ -1982,6 +2249,7 @@ pub fn desktop_options(width: f64, height: f64) -> CompileOptions {
         font_fallback: crate::fallback::platform(),
         best_effort: true,
         states: true,
+        scripting: SCRIPTING.load(std::sync::atomic::Ordering::Relaxed),
         ..Default::default()
     }
 }
@@ -2132,6 +2400,37 @@ mod tests {
                 assert_eq!(site_root(no), None, "{no}");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_images_size_is_read_past_its_first_bytes_when_they_do_not_tell() {
+        let dir = std::env::temp_dir().join(format!("lf-site-image-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let size = |name: &str, bytes: &[u8]| {
+            let file = dir.join(name);
+            std::fs::write(&file, bytes).unwrap();
+            image_size(&file.to_string_lossy())
+        };
+        // A JPEG of 300 by 200 whose frame comes at once, then after an application segment of `long` bytes (an ICC
+        // profile, a thumbnail), followed by the picture's data.
+        let jpeg = |long: u16| {
+            let mut b = vec![0xFF, 0xD8, 0xFF, 0xE2];
+            b.extend(long.to_be_bytes());
+            b.resize(b.len() + long as usize - 2, 7);
+            b.extend([0xFF, 0xC0, 0, 17, 8, 0, 200, 1, 44, 3]);
+            b.resize(b.len() + 100_000, 9);
+            b
+        };
+        assert_eq!(size("near.jpg", &jpeg(20)), Some((300.0, 200.0)));
+        assert_eq!(size("far.jpg", &jpeg(60_000)), Some((300.0, 200.0)));
+        assert_eq!(size("cut.jpg", &jpeg(60_000)[..50_000]), None);
+        let svg = |comment: usize| format!("<?xml version='1.0'?><!--{}<svg--><svg width='12' height='7'/>{}", " ".repeat(comment), " ".repeat(50_000));
+        assert_eq!(size("near.svg", svg(3).as_bytes()), image_size_of(svg(3).as_bytes()));
+        let plain = format!("<svg{}width='12' height='7'></svg>", " ".repeat(40_000));
+        assert_eq!(size("far.svg", plain.as_bytes()), Some((12.0, 7.0)));
+        assert_eq!(size("empty.png", b""), None);
+        assert_eq!(image_size("data:image/svg+xml,<svg width='3' height='4'/>"), Some((3.0, 4.0)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

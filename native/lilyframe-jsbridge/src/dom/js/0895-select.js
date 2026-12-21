@@ -135,6 +135,8 @@
     if (focused !== id || !canPick(id)) return;
     selectPopup = p;
     documentObject.body.append(panel);
+    // (Over a modal dialog or a popover its select is in.)
+    hostProperty(idOf(panel), 'topLayer', true);
     setA(id, 'aria-expanded', 'true');
     setA(id, 'aria-controls', panel.id);
     markChoice(p, entries.find(e => e.enabled && idOf(e.source) === selected) || entries.find(e => e.enabled), true);

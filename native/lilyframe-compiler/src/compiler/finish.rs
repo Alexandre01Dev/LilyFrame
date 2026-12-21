@@ -1,7 +1,7 @@
 //! The style the core lays out, once every declaration is in (the C# `Finish` and `LogicalAlignment`).
 
 use super::Compilation;
-use crate::computed::{Computed, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
+use crate::computed::{ALIGN_SELF_SIDE, JUSTIFY_SELF_SIDE, Computed, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
 use crate::ui::*;
 use std::collections::HashSet;
 
@@ -73,9 +73,9 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         "block-math" => UiDisplay::Math,
         "inline-math" => UiDisplay::InlineMath,
         // The root element starts the page's formatting context (Chromium): its children's margins do not collapse
-        // through it.
+        // through it. So does a fieldset, which holds its floats (Arch Linux's search box).
         "block" | "list-item" => {
-            if tag == "html" {
+            if matches!(tag, "html" | "fieldset") {
                 UiDisplay::FlowRoot
             } else {
                 UiDisplay::Block
@@ -276,6 +276,18 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     s
 }
 
+/// The insets of a box of the top layer: an axis with none of its own (nor any its `anchor` gives it) at the page's
+/// start, where Blink's static position of such a box is, not after the page's last box.
+pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::AnchorSpec>) {
+    let anchored = |axis: [u8; 2]| anchor.is_some_and(|a| a.rules.iter().any(|r| axis.contains(&r.property)));
+    if s.inset.left == UiLength::Auto && s.inset.right == UiLength::Auto && !anchored([0, 2]) {
+        s.inset.left = UiLength::Zero;
+    }
+    if s.inset.top == UiLength::Auto && s.inset.bottom == UiLength::Auto && !anchored([1, 3]) {
+        s.inset.top = UiLength::Zero;
+    }
+}
+
 /// Whether a box is a stacking context for a reason the core does not see (document ABI 45,
 /// `LF_UI_PAINT_FLAG_STACKING_CONTEXT`): an opacity below 1 (`below_one`: its own, a filter's opacity() or an animation
 /// of it), a filter, a backdrop-filter, a mix-blend-mode, a mask, and `context_reasons`, as Blink 158's
@@ -402,16 +414,17 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
     if c.has(LOGICAL_ITEMS) && s.wrap == UiFlexWrap::WrapReverse {
         s.align_items = flipped(s.align_items);
     }
-    // left or right on the inline axis of the alignment container (its writing mode and direction), safe kept.
-    let physical = |justify: UiJustify, side: &str, writing_mode: &str, direction: &str| {
-        let start = writing_mode != "horizontal-tb" || (side == "left") != (direction == "rtl");
+    // left or right on the inline axis of the alignment container, line-relative in a vertical writing mode too
+    // (Chromium 152, WPT css-grid `grid-self-alignment-non-static-positioned-items-001`), safe kept.
+    let physical = |justify: UiJustify, side: &str, direction: &str| {
+        let start = (side == "left") != (direction == "rtl");
         UiJustify((if start { UiJustify::Start } else { UiJustify::End }).0 | (justify.0 & UiJustify::Safe.0))
     };
     if let Some(items) = c.justify_items_side {
-        s.justify_items = physical(s.justify_items, items, &c.writing_mode, &c.direction);
+        s.justify_items = physical(s.justify_items, items, &c.direction);
     }
     if let Some(side) = c.justify_self_side {
-        s.justify_self = physical(s.justify_self, side, &parent.writing_mode, &parent.direction);
+        s.justify_self = physical(s.justify_self, side, &parent.direction);
     }
     if c.has(LOGICAL_CONTENT) && s.wrap == UiFlexWrap::WrapReverse {
         s.align_content = if s.align_content == UiAlignContent::FlexStart {
@@ -424,6 +437,30 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
     }
     if c.has(LOGICAL_SELF) && UiFlexWrap(parent.style.wrap.0 & 0xff) == UiFlexWrap::WrapReverse {
         s.align_self = flipped(s.align_self);
+    }
+    // self-start and self-end are the box's own sides (CSS Box Alignment 3 §4.1): its container's other one where their
+    // writing modes start that axis on opposite sides.
+    if c.self_sides != 0 && (c.writing_mode != parent.writing_mode || c.direction != parent.direction) {
+        let block_axis_vertical = parent.writing_mode == "horizontal-tb";
+        let opposite = |vertical: bool| starts_low(c, vertical) != starts_low(parent, vertical);
+        if c.self_sides & ALIGN_SELF_SIDE != 0 && opposite(block_axis_vertical) {
+            s.align_self = flipped(s.align_self);
+        }
+        if c.self_sides & JUSTIFY_SELF_SIDE != 0 && opposite(!block_axis_vertical) {
+            let end = s.justify_self.0 & !UiJustify::Safe.0 == UiJustify::End.0;
+            s.justify_self = UiJustify((if end { UiJustify::Start } else { UiJustify::End }).0 | (s.justify_self.0 & UiJustify::Safe.0));
+        }
+    }
+}
+
+/// Whether a box's writing mode starts the vertical (or horizontal) axis at its top (or left).
+fn starts_low(c: &Computed, vertical: bool) -> bool {
+    let ltr = c.direction != "rtl";
+    match (writing_mode_of(&c.writing_mode), vertical) {
+        (UiWritingMode::HorizontalTb, true) => true,
+        (UiWritingMode::HorizontalTb, false) => ltr,
+        (mode, true) => ltr != (mode == UiWritingMode::SidewaysLr),
+        (mode, false) => mode == UiWritingMode::VerticalLr || mode == UiWritingMode::SidewaysLr,
     }
 }
 

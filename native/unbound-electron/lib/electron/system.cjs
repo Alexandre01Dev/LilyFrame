@@ -44,6 +44,14 @@ function readDisplays() {
     if (m) list.push({ width: +m[1], height: +m[2], scale: +(m[3] || 1), hz: 60 });
   }
   if (!list.length && MAC) {
+    try {
+      const screens = require('../cocoa.cjs').displays();
+      if (Array.isArray(screens) && screens[0]?.main && screens.every((s) => s.width > 0 && s.height > 0 && s.scale > 0 && s.hz > 0)) {
+        list = screens;
+      }
+    } catch {}
+  }
+  if (!list.length && MAC) {
     const out = run('/usr/sbin/system_profiler', ['SPDisplaysDataType', '-json']);
     try {
       const gpus = JSON.parse(out).SPDisplaysDataType || [];
@@ -189,7 +197,13 @@ const shell = {
 
 function systemDark() {
   if (process.env.UNBOUND_ELECTRON_DARK !== undefined) return process.env.UNBOUND_ELECTRON_DARK === '1';
-  if (MAC) return (run('/usr/bin/defaults', ['read', '-g', 'AppleInterfaceStyle']) || '').trim() === 'Dark';
+  if (MAC) {
+    try {
+      const current = require('../cocoa.cjs').systemDark();
+      if (typeof current === 'boolean') return current;
+    } catch {}
+    return (run('/usr/bin/defaults', ['read', '-g', 'AppleInterfaceStyle']) || '').trim() === 'Dark';
+  }
   if (WIN) {
     const out = run('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'AppsUseLightTheme']) || '';
     return /0x0\b/.test(out);
@@ -200,7 +214,9 @@ function systemDark() {
 
 let themeSource = 'system';
 let dark = null;
-const nativeTheme = Object.assign(new EventEmitter(), {
+// Object.assign evaluates getters once at module load and loses setters. Keep
+// both accessors so only the first system colour query reads the OS setting.
+const nativeTheme = Object.defineProperties(new EventEmitter(), Object.getOwnPropertyDescriptors({
   get shouldUseDarkColors() {
     if (themeSource === 'dark') return true;
     if (themeSource === 'light') return false;
@@ -211,7 +227,12 @@ const nativeTheme = Object.assign(new EventEmitter(), {
     return themeSource;
   },
   set themeSource(v) {
-    themeSource = ['dark', 'light'].includes(v) ? v : 'system';
+    const next = ['dark', 'light'].includes(v) ? v : 'system';
+    if (next === themeSource) return;
+    themeSource = next;
+    if (next === 'system') dark = null;
+    // (Chromium's too: the pages' prefers-color-scheme, in every window.)
+    require('./windows.cjs').setColorScheme(next);
     nativeTheme.emit('updated');
   },
   shouldUseHighContrastColors: false,
@@ -219,7 +240,14 @@ const nativeTheme = Object.assign(new EventEmitter(), {
   shouldUseInvertedColorScheme: false,
   inForcedColorsMode: false,
   prefersReducedTransparency: false,
-});
+}));
+
+/** The system's theme as a window saw it change. */
+function themeChanged(now) {
+  if (themeSource !== 'system' || dark === now) return;
+  dark = now;
+  nativeTheme.emit('updated');
+}
 
 const systemPreferences = Object.assign(new EventEmitter(), {
   getUserDefault(key, type) {
@@ -1125,6 +1153,7 @@ const pushNotifications = Object.assign(new EventEmitter(), {
 });
 
 module.exports = {
+  _themeChanged: themeChanged,
   screen,
   shell,
   nativeTheme,

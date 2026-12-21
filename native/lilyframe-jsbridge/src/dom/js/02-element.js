@@ -376,12 +376,12 @@
       const r = boxOf(this[ID]);
       return r.width === 0 && r.height === 0 && !N.hostId(this[ID]) ? [] : [r];
     }
-    get clientWidth() { const l = layoutOf(this[ID]); return Math.round(l ? l.clientWidth : boxOf(this[ID]).width); }
-    get clientHeight() { const l = layoutOf(this[ID]); return Math.round(l ? l.clientHeight : boxOf(this[ID]).height); }
+    get clientWidth() { const w = windowSize(this[ID], 0); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientWidth : boxOf(this[ID]).width); }
+    get clientHeight() { const w = windowSize(this[ID], 1); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientHeight : boxOf(this[ID]).height); }
     get clientTop() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[1]) : 0; }
     get clientLeft() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[0]) : 0; }
-    get scrollWidth() { const l = layoutOf(this[ID]); return l ? Math.round(l.scrollWidth) : this.clientWidth; }
-    get scrollHeight() { const l = layoutOf(this[ID]); return l ? Math.round(l.scrollHeight) : this.clientHeight; }
+    get scrollWidth() { const w = windowSize(this[ID], 2); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollWidth) : this.clientWidth; }
+    get scrollHeight() { const w = windowSize(this[ID], 3); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollHeight) : this.clientHeight; }
     // Where a script or the user scrolled it last (the host answers and reports both); else where the layout has it.
     // The scrolling element (the root element, the body in quirks mode) gives the window's (CSSOM View).
     get scrollTop() {
@@ -515,6 +515,19 @@
     if (N.owner(id) !== d || documents.get(d)?.kind === 'xml') return false;
     return id === (N.quirks(d) === 1 ? bodyOf(d) : documentElementOf(d));
   }
+  // The window's own sizes, for the element that stands for it (its client width and height, its content's; `which` of
+  // them): the root's box says nothing of them (Wikipedia's html is as high as its window, its page 90 times that).
+  // undefined for another element, or a host that does not say.
+  function windowSize(id, which) {
+    if (!scrollsViewport(id) || !N.hostId(id)) return undefined;
+    forceLayout();
+    let r = layoutCacheOn ? layoutCache.get('window') : undefined;
+    if (r === undefined) {
+      r = hostJson('window.size', '');
+      if (layoutCacheOn) layoutCache.set('window', Array.isArray(r) ? r : null);
+    }
+    return Array.isArray(r) && r.length === 4 ? Math.round(r[which]) : undefined;
+  }
   // Element.scrollIntoView (CSSOM View, "scroll an element into view"): each box that scrolls around the element,
   // innermost first, then the window, scrolled so that it shows it as block and inline ask ('start', 'center', 'end',
   // 'nearest'). The host's boxes are where they show, the window's and the boxes' scroll counted (as `box` and `layout`
@@ -607,7 +620,7 @@
     const fragment = N.parseFragment(context, owner, html, noScripting(owner));
     for (const s of N.elements(fragment, 1, 'script')) alreadyStarted.add(s);
     for (const img of N.elements(fragment, 1, 'img')) updateImageData(img);
-    for (const e of N.elements(fragment, 0, '')) loadStyleImages(e);
+    for (const e of N.elements(fragment, 0, '')) { loadStyleImages(e); loadSvgImage(e); }
     return fragment;
   }
   const alreadyStarted = new Set();
@@ -776,25 +789,27 @@
   // Declarative shadow roots (<template shadowrootmode>), for a parse that allows them (the HTML methods, parseHTML,
   // the page): such a template becomes its parent element's shadow root, its contents moved in (theirs first), unless
   // the parent hosts one already or cannot.
+  // The shadow root a template declares (`shadowrootmode`) for the element it is in, 0 without one.
+  function declaredShadow(t, host) {
+    const mode = asciiLower(N.getAttr(t, 'shadowrootmode') ?? '');
+    if (mode !== 'open' && mode !== 'closed') return 0;
+    if (!host || N.kind(host) !== 1 || shadowOf.has(host)) return 0;
+    try {
+      const sr = idOf(attachShadow(host, { mode, clonable: N.getAttr(t, 'shadowrootclonable') !== null,
+        serializable: N.getAttr(t, 'shadowrootserializable') !== null, delegatesFocus: N.getAttr(t, 'shadowrootdelegatesfocus') !== null }));
+      shadowRoots.get(sr).declarative = true;
+      return sr;
+    } catch {
+      return 0;
+    }
+  }
   function attachDeclarativeShadows(root) {
     for (const t of N.elements(root, 1, 'template')) {
       if (!isHtml(t, 'template')) continue;
       const content = N.templateContent(t);
       if (content) attachDeclarativeShadows(content);
-      const modeAttr = N.getAttr(t, 'shadowrootmode');
-      if (modeAttr === null) continue;
-      const mode = asciiLower(modeAttr);
-      if (mode !== 'open' && mode !== 'closed') continue;
-      const host = N.parent(t);
-      if (!host || N.kind(host) !== 1 || shadowOf.has(host)) continue;
-      let sr;
-      try {
-        sr = idOf(attachShadow(host, { mode, clonable: N.getAttr(t, 'shadowrootclonable') !== null,
-          serializable: N.getAttr(t, 'shadowrootserializable') !== null, delegatesFocus: N.getAttr(t, 'shadowrootdelegatesfocus') !== null }));
-      } catch {
-        continue;
-      }
-      shadowRoots.get(sr).declarative = true;
+      const sr = declaredShadow(t, N.parent(t));
+      if (!sr) continue;
       removeNode(t, false);
       if (content) for (const c of childIds(content)) insertNode(c, sr, 0, false);
     }
@@ -814,13 +829,15 @@
     getHTML() { return serializeChildren(this[ID]); }
     setHTMLUnsafe(html) { this.innerHTML = html; }
     get activeElement() { return retargetedActive(this[ID]); }
-    get adoptedStyleSheets() { return shadowRoots.get(this[ID]).sheets || []; }
-    set adoptedStyleSheets(v) { shadowRoots.get(this[ID]).sheets = Array.from(v); adoptedSheetsChanged(this[ID]); }
+    get adoptedStyleSheets() { return adoptedSheetsOf(this[ID], shadowRoots.get(this[ID])); }
+    set adoptedStyleSheets(v) { adoptSheets(this[ID], shadowRoots.get(this[ID]), v); }
     get styleSheets() { return []; }
     getElementById(id) { return DocumentFragment.prototype.getElementById.call(this, id); }
   }
   let retargetedActive = (_root) => null;
-  let adoptedSheetsChanged = () => {};
+  // A tree's adopted style sheets (07-window.js): the list, `tree` what is known of the root or document.
+  let adoptedSheetsOf = (_root, _tree) => [];
+  let adoptSheets = (_root, _tree, _list) => {};
 
   // Slots (named assignment; manual assignment through slot.assign()).
   const manualAssigned = new Map(); // slot -> [nodes]

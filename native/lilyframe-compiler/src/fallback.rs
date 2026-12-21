@@ -78,13 +78,22 @@ pub fn generic(name: &str, script: &str) -> Option<&'static str> {
     })
 }
 
-/// A generic family's font on macOS for the Latin scripts, as Chromium has its default font settings there (serif
+/// A generic family's font on macOS, as Chromium has its default font settings there (serif
 /// Times, sans-serif Helvetica, monospace Courier) and the system font (San Francisco, which the platform's faces name
-/// `system-ui`, see `site::add_font_file`); None for another name or script, [`generic`]'s families then standing.
+/// `system-ui`, see `site::add_font_file`); None for another name, [`generic`]'s families then standing.
 /// The compiler asks it for a page compiled for macOS (`Platform::platforms` holding `macos`).
 pub fn mac_generic(name: &str, script: &str) -> Option<&'static str> {
-    if !script.is_empty() {
-        return None;
+    // Japanese, Korean and Chinese pages' own, of Chrome's settings there (`locale_settings_mac.grd`).
+    match (name, script) {
+        ("serif", "Jpan") => return Some("hiragino mincho pron"),
+        ("sans-serif", "Jpan") => return Some("hiragino kaku gothic pron"),
+        ("serif", "Kore") => return Some("applemyungjo"),
+        ("sans-serif", "Kore") => return Some("apple sd gothic neo"),
+        ("serif", "Hans") => return Some("songti sc"),
+        ("serif", "Hant") => return Some("songti tc"),
+        ("sans-serif", "Hans") => return Some("pingfang sc stand-in"),
+        ("sans-serif", "Hant") => return Some("pingfang tc stand-in"),
+        _ => {}
     }
     Some(match name {
         "serif" => "times",
@@ -96,8 +105,33 @@ pub fn mac_generic(name: &str, script: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether pages take the font settings a Chromium without its browser has (`set_embedder_defaults`).
+static EMBEDDER_DEFAULTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The generic families as Blink itself has them (`blink::web_pref::WebPreferences`), not as Chrome sets them from its
+/// resources: what headless Chromium lays a page out with. For a bench whose references come from it.
+pub fn set_embedder_defaults(on: bool) {
+    EMBEDDER_DEFAULTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `name`'s family under `set_embedder_defaults` (the same for every script), None when they are not on; the inner None
+/// is a name that is no generic family there, or one whose family this machine lacks.
+pub fn embedder_generic(name: &str) -> Option<Option<&'static str>> {
+    EMBEDDER_DEFAULTS.load(std::sync::atomic::Ordering::Relaxed).then(|| match name {
+        "serif" => Some("times new roman"),
+        "sans-serif" => Some("arial"),
+        "monospace" => Some(if cfg!(target_os = "macos") { "menlo" } else { "courier new" }),
+        "fantasy" => Some("impact"),
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" => Some("system-ui"),
+        _ => None,
+    })
+}
+
 /// The standard font of a language's script (what a list none of whose families is installed falls to).
 pub fn standard(script: &str) -> &'static str {
+    if EMBEDDER_DEFAULTS.load(std::sync::atomic::Ordering::Relaxed) {
+        return "times new roman";
+    }
     match script {
         "Jpan" => "yu gothic",
         "Hans" => "microsoft yahei",
@@ -105,6 +139,89 @@ pub fn standard(script: &str) -> &'static str {
         "Kore" => "malgun gothic",
         _ => "times new roman",
     }
+}
+
+/// What the faces standing for PingFang are named with (`stand_in_of`): no page names one.
+const STAND_IN: &str = " stand-in";
+
+/// PingFang, macOS's font of Chinese, lies in a private framework and has outlines only CoreText draws: the engine
+/// draws Hiragino Sans GB in its place (Heiti TC for the traditional forms), whose lines are taller (24 px for 22 at
+/// 16 px) and which has no tracking. The faces of those files that keep PingFang's own measures: the family the engine
+/// answers, the face, and the file's face.
+#[cfg(target_os = "macos")]
+const PINGFANG: &[(&str, &str)] = &[
+    ("hiragino sans gb w3", "pingfang sc stand-in"),
+    ("hiragino sans gb w6", "pingfang sc stand-in semibold"),
+    ("heiti tc light", "pingfang tc stand-in"),
+    ("heiti tc medium", "pingfang tc stand-in semibold"),
+];
+
+/// Adds the faces that stand for PingFang to the platform's (`PINGFANG`).
+#[cfg(target_os = "macos")]
+pub(crate) fn add_pingfang(faces: &mut std::collections::HashMap<String, String>) {
+    for (drawn, face) in PINGFANG {
+        if let Some(file) = faces.get(*drawn).cloned() {
+            faces.insert(face.to_string(), file);
+        }
+    }
+}
+
+/// Hiragino's families have faces named by their stroke alone ("Hiragino Kaku Gothic ProN W3", "W6"), none regular:
+/// each is its family's face of the weight Chromium has for that stroke (`weighted_face`'s names), W3 a light one that
+/// stands for the regular in a family without W4.
+#[cfg(target_os = "macos")]
+pub(crate) fn add_hiragino(faces: &mut std::collections::HashMap<String, String>) {
+    const STROKES: [&str; 10] = ["thin", "extralight", "", "light", "", "medium", "semibold", "bold", "extrabold", "black"];
+    let named: Vec<(String, String)> = faces
+        .iter()
+        .filter(|(face, _)| face.starts_with("hiragino "))
+        .filter_map(|(face, file)| {
+            let (family, stroke) = face.rsplit_once(" w")?;
+            let stroke: usize = stroke.parse().ok()?;
+            let weight = STROKES.get(stroke)?;
+            if stroke == 2 {
+                return None;
+            }
+            Some((if weight.is_empty() { family.to_string() } else { format!("{family} {weight}") }, file.clone()))
+        })
+        .collect();
+    for (face, file) in named {
+        faces.entry(face).or_insert(file);
+    }
+}
+
+/// The line metrics of the font `face` stands in for (PingFang's ascent, descent and gap, in ems); None for a face that
+/// is itself.
+pub fn stand_in_lines(face: &str) -> Option<(f64, f64, f64)> {
+    face.contains(STAND_IN).then_some((1.06, 0.34, 0.0))
+}
+
+/// The tracking of the font `face` stands in for, in ems at each size (PingFang's `trak`, which CoreText adds to every
+/// advance); None for a face that is itself.
+pub(crate) fn stand_in_track(face: &str) -> Option<&'static [(f64, f64)]> {
+    const TRACK: &[(f64, f64)] = &[
+        (10.0, 0.022), (11.0, 0.022), (12.0, 0.021), (13.0, 0.020), (16.0, 0.020), (17.0, 0.019), (20.0, 0.019), (22.0, 0.013),
+        (28.0, 0.013), (32.0, 0.009), (36.0, 0.008), (50.0, 0.004),
+    ];
+    face.contains(STAND_IN).then_some(TRACK)
+}
+
+/// The family of a run the engine answered: PingFang's stand-in for the fonts it draws in its place, unless the page
+/// names them itself.
+fn answered(family: &str, request: &FallbackRequest) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let name = crate::compiler::lower_invariant(family);
+        let own = |f: &str| name.starts_with(&crate::compiler::lower_invariant(f));
+        if let Some((_, face)) = PINGFANG.iter().find(|(drawn, _)| *drawn == name)
+            && !request.families.iter().any(|f| own(f))
+            && !own(&request.first_family)
+        {
+            return face.to_string();
+        }
+    }
+    let _ = request;
+    family.to_string()
 }
 
 /// The engine's `font_fallback_runs` (FrogEngine-CPP `lf-font-fallback` on).
@@ -132,8 +249,8 @@ pub fn install(runs: Option<RunsFn>) -> bool {
     ENGINE.set(runs).is_ok()
 }
 
-/// The engine's function: the one installed, else `font_fallback_runs` of the Engine.dll `FROG_ENGINE` names (on
-/// Windows); None without either.
+/// The engine's function: the one installed, else `font_fallback_runs` of the engine `FROG_ENGINE` names; None without
+/// either.
 fn engine() -> Option<RunsFn> {
     *ENGINE.get_or_init(|| {
         #[cfg(windows)]
@@ -168,8 +285,28 @@ fn engine() -> Option<RunsFn> {
             let f = unsafe { GetProcAddress(module, b"font_fallback_runs\0".as_ptr()) };
             if f.is_null() { None } else { Some(unsafe { std::mem::transmute::<*const std::ffi::c_void, RunsFn>(f) }) }
         }
+        // Elsewhere the same library by its path, for a program that does not load the engine itself (the CPU renderer,
+        // the web-platform-tests bench).
         #[cfg(not(windows))]
-        None
+        {
+            use std::os::unix::ffi::OsStrExt;
+            unsafe extern "C" {
+                fn dlopen(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> *mut std::ffi::c_void;
+                fn dlsym(library: *mut std::ffi::c_void, name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+            }
+            const RTLD_NOW: std::ffi::c_int = 2;
+            let path = std::env::var_os("FROG_ENGINE").filter(|p| !p.is_empty())?;
+            let name = std::ffi::CString::new(path.as_bytes()).ok()?;
+            // SAFETY: a NUL-terminated path; the library stays loaded for the process (never closed).
+            let library = unsafe { dlopen(name.as_ptr(), RTLD_NOW) };
+            if library.is_null() {
+                eprintln!("font fallback: {} does not load: no fallback by character", path.to_string_lossy());
+                return None;
+            }
+            // SAFETY: a NUL-terminated export name; the signature is the engine's (engine_font.h).
+            let f = unsafe { dlsym(library, c"font_fallback_runs".as_ptr()) };
+            if f.is_null() { None } else { Some(unsafe { std::mem::transmute::<*mut std::ffi::c_void, RunsFn>(f) }) }
+        }
     })
 }
 
@@ -208,7 +345,7 @@ fn ask(runs: RunsFn, request: &FallbackRequest) -> Vec<FallbackRun> {
     (0..count as usize)
         .map(|i| FallbackRun {
             length: lengths[i].max(0) as usize,
-            family: families.get(i).filter(|f| !f.is_empty()).map(|f| f.to_string()),
+            family: families.get(i).filter(|f| !f.is_empty()).map(|f| answered(f, request)),
         })
         .collect()
 }

@@ -4,7 +4,9 @@
 
 pub mod arabic;
 pub mod atom;
+pub mod avif;
 pub mod brotli;
+pub mod by_element;
 pub mod cascade;
 pub mod casing;
 pub mod clip_path;
@@ -19,6 +21,7 @@ pub mod device;
 #[path = "../../lilyframe-jsbridge/src/dom/entities.rs"]
 pub mod entities;
 pub mod fallback;
+mod hyphenate;
 pub mod filter;
 pub mod ffi;
 pub mod gradient;
@@ -30,6 +33,7 @@ pub mod motion;
 pub mod node;
 pub mod number;
 pub mod picker;
+pub mod prepared;
 pub mod record;
 pub mod registered;
 pub mod anchor;
@@ -41,6 +45,7 @@ pub mod ua;
 pub mod ui;
 pub mod unicode_classes;
 mod ui_gen;
+mod supported;
 pub mod validity;
 pub mod values;
 pub mod var_instance;

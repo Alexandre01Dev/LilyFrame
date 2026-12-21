@@ -1673,10 +1673,11 @@ impl FrogletWorld {
             86 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 21)),
             85 | 87 => {
                 let e = self.element_handle(c.node)?;
-                let (x, y) = (self.layout_value(e, 21), self.layout_value(e, 22));
                 let v = c.other.clamp(0, 1 << 24);
                 if self.in_page(e) {
-                    self.later.push(if c.op == 85 { Later::Scroll(e, x, v) } else { Later::Scroll(e, v, y) });
+                    // Writing one scroll offset should not force a full layout
+                    // in the middle of a batch of style and size changes.
+                    self.later.push(Later::ScrollAxis { element: e, horizontal: c.op == 87, value: v });
                 }
                 Answer::Nothing
             }
@@ -2340,7 +2341,9 @@ impl FrogletWorld {
                         self.fire(Some(t), with("mousemove", Some(0)), true);
                     }
                 }
-                "wheel" => {
+                // Input::Pinch already supplies Ctrl and the logarithmic wheel delta.
+                // Dispatch to the element under the fingers before the viewport zooms.
+                "wheel" | "pinch" => {
                     if let Some(t) = target {
                         self.fire(Some(t), with("wheel", None), true);
                     }
@@ -3853,6 +3856,19 @@ mod tests {
         assert!(ask(&mut w, 12, DOCUMENT, -1, -1, t("li"), None).3.is_empty(), "querySelectorAll");
         assert_eq!(ask(&mut w, 60, handle(6), -1, -1, t("li.item"), None).1 == handle(10), false, "from the body");
         assert_eq!(ask(&mut w, 60, handle(9), -1, -1, t(".item"), None).1, handle(10), "from the template");
+    }
+
+    #[test]
+    fn scroll_offsets_follow_the_layout_that_changed_in_this_batch() {
+        let mut w = world(PAGE);
+        assert_eq!(ask(&mut w, 85, handle(7), 120, -1, None, None).0, 0);
+        assert_eq!(ask(&mut w, 87, handle(7), 31, -1, None, None).0, 0);
+        assert_eq!(w.take_scroll_axes(), [(7, false, 120.0), (7, true, 31.0)]);
+        assert!(w.take_scroll_axes().is_empty());
+        w.later.push(Later::Reveal(7));
+        assert_eq!(ask(&mut w, 85, handle(7), 25, -1, None, None).0, 0);
+        assert!(w.take_scroll_axes().is_empty());
+        assert_eq!(w.later.len(), 2);
     }
 
     /// A box the user scrolled tells its own scroll listeners (as a browser's, at the next frame), not its parents': the

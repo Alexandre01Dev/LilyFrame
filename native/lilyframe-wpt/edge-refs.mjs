@@ -116,7 +116,7 @@ for (const item of list) {
 console.log(`${list.length} pages, ${list.length - todo.length} already in the cache, ${todo.length} to take with ${JOBS} Edge processes.`);
 const version = (() => { try { return fs.readdirSync(path.dirname(EDGE)).find(d => /^\d+\.\d+\.\d+\.\d+$/.test(d)) || ''; } catch { return ''; } })();
 let wptCommit = ''; try { wptCommit = execFileSync(systemCommand('git'), ['-C', WPT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { }
-fs.writeFileSync(path.join(CACHE, 'INFO.json'), JSON.stringify({ browser: EDGE, version, wpt: wptCommit, ahem: ahemFrom, viewport: 1000, colorScheme: 'light', taken: new Date().toISOString() }, null, 1));
+fs.writeFileSync(path.join(CACHE, 'INFO.json'), JSON.stringify({ browser: EDGE, version, wpt: wptCommit, ahem: ahemFrom, viewport: 1000, scrollbar: /headless[-_]shell/i.test(EDGE) ? 0 : 15, colorScheme: 'light', taken: new Date().toISOString() }, null, 1));
 
 let next = 0, done = 0, errors = 0;
 const started = Date.now();
@@ -162,7 +162,8 @@ async function job(n) {
     fs.appendFileSync(fileOf(item.domain), JSON.stringify(record) + '\n');
     if (++done % 250 === 0) console.log(`  ${done}/${todo.length} (${errors} errors) in ${((Date.now() - started) / 1000).toFixed(0)} s`);
   }
-  try { await cdp.send('Browser.close'); } catch { }
+  // (A browser that closes first answers nothing: not waited for.)
+  try { await Promise.race([cdp.send('Browser.close'), sleep(2000)]); } catch { }
   await sleep(1000);
   if (edge.exitCode === null) edge.kill();
   await sleep(300);

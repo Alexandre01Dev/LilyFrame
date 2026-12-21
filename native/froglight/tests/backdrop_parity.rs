@@ -1,7 +1,8 @@
 //! backdrop-filter against Edge (parite-web): a backdrop moved by `transform: translate` blurs what lies under the box it
 //! is drawn at, not under its layout box; an elliptical backdrop (`border-radius: 50%`) leaves what lies outside its
-//! ellipse sharp. Edge's pixels on this page are the reference. The CPU renderer always (it draws backdrops since
-//! parite-web); the engine's window too when FROG_ENGINE names one (its corners are not cut yet: only the translate).
+//! ellipse sharp. Edge's pixels on this page are the reference. The CPU renderer on Windows (it draws backdrops since
+//! parite-web); the engine's window too when FROG_ENGINE names one (an engine whose UI shader clears a mask outside a
+//! shape: before it, the blur showed square under the round corners).
 use std::process::Command;
 
 const PAGE: &str = "<!DOCTYPE html><html><body style=\"margin:0\">\
@@ -58,6 +59,7 @@ fn translated(at: &dyn Fn(f64, f64) -> (i32, i32, i32), who: &str) {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the CPU renderer is Windows' own (cpu.rs)")]
 fn the_cpu_renderer_draws_backdrops_as_edge_does() {
     let at = capture(Some("cpu"), None);
     translated(&at, "cpu");
@@ -73,4 +75,6 @@ fn the_engine_draws_a_translated_backdrop_where_it_is() {
     };
     let at = capture(None, Some(engine));
     translated(&at, "gpu");
+    assert_eq!(at(24.0, 24.0), (255, 0, 0), "outside the ellipse, sharp");
+    assert_eq!(at(34.0, 32.0), (0, 0, 255), "outside the ellipse, sharp");
 }

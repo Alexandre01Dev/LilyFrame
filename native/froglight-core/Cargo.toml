@@ -13,12 +13,14 @@ path = "../froglight/src/main.rs"
 crate-type = ["cdylib"]
 
 [features]
-default = ["hot-core"]
+default = ["hot-core", "inspector"]
+# As FrogLight's own.
+inspector = ["lilyframe_host/inspector"]
 # Built as the DLL `froglight --hot` loads: exports froglight_hot_main (hot.rs).
 hot-core = []
 
 [dependencies]
-lilyframe_host = { path = "../lilyframe-host" }
+lilyframe_host = { path = "../lilyframe-host", default-features = false }
 lilyframe_ui = { path = "../lilyframe-ui" }
 lilyframe_svg = { path = "../lilyframe-svg" }
 

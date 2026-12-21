@@ -114,6 +114,8 @@ pub struct Api {
     heap_used: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     /// `lfjs_eval` (every bridge has it; optional so that a host's script is the only thing it is needed for).
     eval: Option<EvalFn>,
+    cache_script: Option<EvalFn>,
+    cache_dom: Option<CacheDomFn>,
     /// `lfjs_port_hub` and `lfjs_new_in_port_hub`, in bridges since a page and its iframes pass MessagePorts to each
     /// other (optional: an older bridge's iframes have ports of their own, and a port posted to one is not delivered).
     port_hub: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
@@ -125,6 +127,7 @@ pub struct Api {
 type NewInHubFn = unsafe extern "C" fn(Option<HostFn>, *mut c_void, usize, usize, u32, u64) -> *mut c_void;
 
 type EvalFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_char, i32) -> i32;
+type CacheDomFn = unsafe extern "C" fn(*mut c_void) -> i32;
 type HeapStatsFn = unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char;
 
 /// A wake the bridge calls from a worker's thread when it has news for the page (`lfjs_set_wake`).
@@ -298,6 +301,8 @@ fn open(path: &Path) -> Result<Api, String> {
         heap_used: sym(b"lfjs_heap_used\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
         heap_stats: sym(b"lfjs_heap_stats\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, HeapStatsFn>(p) }),
         eval: sym(b"lfjs_eval\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, EvalFn>(p) }),
+        cache_script: sym(b"lfjs_cache_script\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, EvalFn>(p) }),
+        cache_dom: sym(b"lfjs_cache_dom\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, CacheDomFn>(p) }),
         port_hub: sym(b"lfjs_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
         new_in_port_hub: sym(b"lfjs_new_in_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, NewInHubFn>(p) }),
         pending: sym(b"lfjs_pending\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
@@ -416,6 +421,53 @@ pub struct World {
     _context: Box<Context>,
     /// The bridge refused the capabilities it was declared (malformed): the world has none of them.
     pub capabilities_refused: bool,
+}
+
+/// The script's route through the bridge. Imports may use different source encoding in V8.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(i32)]
+pub enum ScriptKind {
+    Classic = 0,
+    Module = 1,
+    Import = 2,
+}
+
+impl Api {
+    /// Compile external (name, source, kind) scripts into the bridge's own sealed cache.
+    /// This transient world has no DOM, host callback or capabilities. Never fall back to eval.
+    pub fn cache_scripts(&'static self, scripts: &[(&str, &str, ScriptKind)]) -> Result<usize, String> {
+        if scripts.is_empty() {
+            return Ok(0);
+        }
+        let compile = self.cache_script.ok_or("JS bridge has no script compiler")?;
+        let stack = script_stack().ok_or("too little stack to compile scripts")?;
+        // SAFETY: no callback or context is registered. World owns the handle on all exit paths.
+        let js = unsafe { (self.new)(None, std::ptr::null_mut(), MEMORY_LIMIT, stack, 0) };
+        if js.is_null() {
+            return Err("could not create JS compiler world".into());
+        }
+        let context = Box::new(Context { api: self, clipboard: None });
+        let mut world = World { api: self, js, _context: context, capabilities_refused: false };
+        world.set_budget(5000);
+        if let Some(bootstrap) = self.cache_dom {
+            // SAFETY: this is the same empty, live world that owns the script compiler.
+            if unsafe { bootstrap(js) } != 0 {
+                eprintln!("scripts: cannot precompile the DOM bootstrap, using the normal startup path");
+            }
+        }
+        for &(name, source, kind) in scripts {
+            let filename = CString::new(name).map_err(|_| "NUL in script name")?;
+            // SAFETY: the world and both buffers live through the synchronous compile.
+            let status = unsafe { compile(js, source.as_ptr().cast(), source.len(), filename.as_ptr(), kind as i32) };
+            if status < 0 {
+                return Err("JS engine does not support script preparation".into());
+            }
+            if status != 0 {
+                return Err(format!("{}: {}", crate::files::printable(name), crate::files::printable(&world.string(self.error))));
+            }
+        }
+        Ok(scripts.len())
+    }
 }
 
 impl World {

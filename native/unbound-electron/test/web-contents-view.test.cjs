@@ -154,7 +154,8 @@ const settle = () => new Promise((r) => setTimeout(r, 60));
     assert.ok(out, `no output (exit ${code})\n${err}`);
     return JSON.parse(out);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    // (The fake FrogLights it started may still be writing their logs there as they end.)
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   }
 }
 

@@ -5,7 +5,7 @@
 //! a flex or grid item stays the container's item (blockified). The C# host's UserAgentInlineBlockContainerTests.
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::Node;
-use lilyframe_compiler::ui::{UiDisplay, UiLength};
+use lilyframe_compiler::ui::{UiContain, UiDisplay, UiLength, UiPosition};
 
 fn page(body: &str) -> CompiledPage {
     compile(
@@ -66,4 +66,15 @@ fn an_empty_buttons_content_fills_it_for_its_baseline() {
     assert_eq!(content_of(&p, "b").style.grow, 1.0);
     let p = page("<div><button id=\"b\">OK</button></div>");
     assert_eq!(content_of(&p, "b").style.grow, 0.0);
+}
+
+/// A button's anonymous content is no containing block of what is absolute in it: a badge in a `position: relative`
+/// button refers to the button (Chromium 158), and percentage heights pass through it.
+#[test]
+fn a_buttons_content_is_an_anonymous_box() {
+    let p = page("<button id=\"b\" style=\"position: relative\"><i style=\"position: absolute; inset: 4px\"></i></button>");
+    let content = &content_of(&p, "b").style;
+    assert_eq!((content.position, content.contain), (UiPosition::Static, UiContain::Anonymous));
+    assert_eq!(content.inset.top, UiLength::Auto);
+    assert_eq!(node(&p, "b").style.position, UiPosition::Relative);
 }

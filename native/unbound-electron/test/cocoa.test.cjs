@@ -34,6 +34,57 @@ function fixture() {
   return cocoa.build({ source: FIXTURE, include: cocoa.SOURCE_DIR, frameworks: ['AppKit', 'AuthenticationServices'] });
 }
 
+test('a loaded Cocoa addon reports the same system version and global theme as macOS', { skip }, () => {
+  const out = probe(`
+    cocoa.load();
+    return { version: cocoa.systemVersion(), dark: cocoa.systemDark(), running: cocoa.running() };`, {
+    UNBOUND_ELECTRON_COCOA: cocoa.build(),
+  });
+  const version = execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim();
+  const style = require('node:child_process').spawnSync('/usr/bin/defaults', ['read', '-g', 'AppleInterfaceStyle'], { encoding: 'utf8' });
+  assert.deepEqual(out, { version, dark: style.stdout.trim() === 'Dark', running: false });
+});
+
+test('screen uses NSScreen logical points, scale and maximum refresh without starting the run loop', { skip }, () => {
+  const out = probe(`
+    const { screen } = require('electron');
+    const displays = screen.getAllDisplays();
+    const native = cocoa.displays();
+    await new Promise(setImmediate);
+    return { displays, native, running: cocoa.running() };`, { UNBOUND_ELECTRON_SCREEN: '', UNBOUND_ELECTRON_COCOA: cocoa.build() });
+  assert.equal(out.error, undefined, out.error);
+  assert.equal(out.running, false);
+  assert.ok(out.native.length > 0);
+  assert.equal(out.displays.length, out.native.length);
+  for (const [i, d] of out.native.entries()) {
+    assert.equal(d.main, i === 0);
+    assert.ok(d.width > 0 && d.height > 0 && d.scale > 0 && d.hz > 0);
+    const display = out.displays[i];
+    assert.deepEqual(display.size, { width: d.width, height: d.height });
+    assert.deepEqual([display.scaleFactor, display.displayFrequency, display.label], [d.scale, d.hz, d.name]);
+  }
+});
+
+test('screen respects an explicit size and falls back to system_profiler without Cocoa', { skip: !mac }, () => {
+  const read = (override) => probe(`
+    let queries = 0;
+    require('node:child_process').spawnSync = (file) => {
+      if (file !== '/usr/sbin/system_profiler') throw Error(file);
+      queries++;
+      const spdisplays_ndrvs = [
+        { _name: 'Other', _spdisplays_resolution: '1024 x 768' },
+        { _name: 'Main', spdisplays_main: 'spdisplays_yes', _spdisplays_resolution: '1440 x 900 @ 120Hz', _spdisplays_pixels: '2880 x 1800' },
+      ];
+      return { status: 0, stdout: JSON.stringify({ SPDisplaysDataType: [{ spdisplays_ndrvs }] }) };
+    };
+    const { screen } = require('electron');
+    const all = screen.getAllDisplays().map(d => [d.label, d.size.width, d.size.height, d.scaleFactor, d.displayFrequency]);
+    screen.getPrimaryDisplay();
+    return { all, queries };`, { UNBOUND_ELECTRON_SCREEN: override, UNBOUND_ELECTRON_COCOA: '0' });
+  assert.deepEqual(read('1234x900@1.5'), { all: [['', 1234, 900, 1.5, 60]], queries: 0 });
+  assert.deepEqual(read(''), { all: [['Main', 1440, 900, 2, 120], ['Other', 1024, 768, 1, 60]], queries: 1 });
+});
+
 test('getNativeWindowHandle() is an NSView of the main process, in a window over the window’s bounds, as Electron’s', { skip }, () => {
   const out = probe(`
     const { BrowserWindow } = require('electron');

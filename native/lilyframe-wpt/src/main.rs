@@ -153,14 +153,17 @@ fn main() {
             let cache = run::read_cache(cache_folder);
             // Ahem's stand-in while the checkout has no /fonts (edge-refs.mjs wrote it beside the references).
             let ahem = cache_folder.join("ahem.woff");
+            let info = std::fs::read_to_string(cache_folder.join("INFO.json")).ok().and_then(|t| lilyframe_host::json::parse(&t));
+            // How wide the references' scrollbars are: 0 (chrome-headless-shell, which has none), else Edge's.
+            let bar = info.as_ref().and_then(|i| i.get("scrollbar")).and_then(|v| v.num()).map(|w| w.to_string());
             let settings = run::Settings {
+                bar,
                 wpt: wpt.to_string_lossy().into_owned(),
                 ahem: ahem.is_file().then(|| ahem.to_string_lossy().into_owned()),
                 jobs,
                 timeout,
             };
             let outcomes = run::pass(&pages, &cache, settings);
-            let info = std::fs::read_to_string(cache_folder.join("INFO.json")).ok().and_then(|t| lilyframe_host::json::parse(&t));
             let edge = info.as_ref().and_then(|i| i.get("version")).and_then(|v| v.str()).unwrap_or("?").to_string();
             let exe = std::env::current_exe().unwrap_or_default();
             let meta = [

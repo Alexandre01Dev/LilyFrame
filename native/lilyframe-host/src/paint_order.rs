@@ -10,6 +10,34 @@ use crate::core;
 use crate::page::Page;
 use crate::style::{POSITION_ABSOLUTE, POSITION_RELATIVE, POSITION_STICKY};
 
+mod prepared;
+
+/// Only used for a view's first plan. Layout, glyphs and textures remain live. A different
+/// command stream or stacking tree (including changes made by scripts) builds a fresh plan.
+pub(crate) fn first_plan(
+    store: &crate::prepared::Cache,
+    page: &Page,
+    owners: &[Option<usize>],
+    kinds: &[u32],
+    transformed: &HashMap<usize, bool>,
+    steps: &mut Vec<Step>,
+) {
+    use crate::prepared::Part::Render;
+    let Some(input) = prepared::key(page, owners, kinds, transformed) else {
+        store.skipped(Render);
+        return plan_into(page, owners, kinds, transformed, steps);
+    };
+    if let Some(bytes) = store.load(Render, &input)
+        && let Some(cached) = prepared::decode(&bytes, page.nodes.len(), owners.len())
+        && cached.iter().all(|s| !s.clip || kinds[s.command] == core::PAINT_PUSH_CLIP)
+    {
+        *steps = cached;
+        return;
+    }
+    plan_into(page, owners, kinds, transformed, steps);
+    store.save(Render, &input, &prepared::encode(steps));
+}
+
 /// Draw command `command`; or with `clip`, push that command's clip again; or with `pop`, pop one; or with `layer`,
 /// open the layer of that node faded as a whole (its group opacity), or close it with `layer_end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,8 +426,11 @@ fn context(
             layer = None;
             lifted = None;
         }
-        // In a fixed box painted from the context it is hoisted to (the root, or a positioned box it is in): not here.
+        // In a fixed box painted from the context it is hoisted to (the root, or a positioned box it is in): not here. That
+        // box inside this context may draw nothing itself (empty, transparent): deferred below all the same, or nothing
+        // would paint what is hoisted to it.
         if let Some(h) = lifted
+            && !tables.hoist_host[h].is_some_and(|host| host != ctx && tables.inside(host, ctx))
             && let Some(span) = tables.spans[h]
             && span.last >= i
         {

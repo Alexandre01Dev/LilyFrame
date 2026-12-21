@@ -109,6 +109,7 @@ test("FrogLight's refusal found in a run's log: what it said before the usage of
   assert.equal(settings.refusal(['[window 1] froglight: --renderer gles: opengl, vulkan, metal, d3d11 or d3d12', `[window 1] ${usage}`]), '--renderer gles: opengl, vulkan, metal, d3d11 or d3d12');
   assert.equal(settings.refusal([usage]), 'its arguments');
   assert.equal(settings.refusal(['froglight: folder access user', 'usage: froglight <page.lfb> [options]; make a bundle with: LilyFrameDesktop --site <folder> --bundle page.lfb']), null);
+  assert.equal(settings.refusal(['froglight: folder access user', 'usage: froglight --site <folder> [--page index.html] [options], or froglight <page.lfb> [options]']), null);
   assert.equal(settings.refusal(['all is well']), null);
 });
 
@@ -132,7 +133,7 @@ test("every option of every window setting: one the real FrogLight accepts; a ba
     const { code, lines } = answer(args);
     assert.equal(settings.refusal(lines), null, `${args.join(' ')}\n${lines.join('\n')}`);
     assert.equal(code, 64, lines.join('\n'));
-    assert.ok(lines.some((l) => /make a bundle with/.test(l)), `read to the end, no page: ${lines.join('\n')}`);
+    assert.ok(lines.some((l) => /^usage: froglight --site <folder>/.test(l)), `read to the end, no page: ${lines.join('\n')}`);
   }
   const refused = answer(['--zoom', '125', '--wheel', 'sideways']);
   assert.equal(refused.code, 64);

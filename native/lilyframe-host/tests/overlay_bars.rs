@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scrollbar::ScrollbarStyle;
 use lilyframe_host::view::{View, ViewOptions};
+use lilyframe_host::{Pointer, PointerKind};
 
 #[path = "support/glyphless_host.rs"]
 mod glyphless_host;
@@ -61,4 +62,27 @@ fn a_page_with_nothing_to_scroll_draws_no_bar_and_does_not_animate_for_it() {
     } else {
         println!("too slow to tell: {:?} to open the page", at.elapsed());
     }
+}
+
+/// The pointer resting over the bar holds it as it is: nothing moves, no frame to draw; gone from the view (out by the
+/// window's right edge, the bar's side), the bar has its second, fades, and the page is still again. The bar stayed
+/// "hot" after that, and the page drew the same picture 120 times a second for as long as the pointer was away.
+#[test]
+fn a_bar_the_pointer_was_over_when_it_left_the_view_fades_and_the_page_rests() {
+    let (mut view, _) = opened("left", 2000);
+    let bounds = Rect::new(0.0, 0.0, 300.0, 200.0);
+    let mut frame = |view: &mut View| {
+        view.frame(&mut FakeHost, &mut DrawList::new(), bounds, 1.0).expect("a frame");
+    };
+    view.pointer(&mut FakeHost, Pointer { kind: PointerKind::Move, x: 297.0, y: 100.0, button: 0, notches: 0.0, shift: false });
+    frame(&mut view);
+    std::thread::sleep(Duration::from_millis(1400));
+    frame(&mut view);
+    assert!(!view.animating(), "held by the pointer: {}", view.animating_why());
+    view.pointer_left();
+    frame(&mut view);
+    let wake = view.wake_at().expect("woken when the bar starts to fade");
+    std::thread::sleep(wake.saturating_duration_since(Instant::now()) + Duration::from_millis(400));
+    frame(&mut view);
+    assert!(!view.animating() && view.wake_at().is_none(), "faded: {}", view.animating_why());
 }

@@ -182,7 +182,7 @@ impl Compilation {
         // color-scheme before any colour: light-dark() reads it (CSS Color 5 §6.1).
         for d in list.iter().filter(|d| d.property == "color-scheme") {
             let value = if has_substitution(&d.value) { self.substitute(&d.value, &c.custom, 0) } else { Some(d.value.clone()) };
-            if let Some(scheme) = value.and_then(|v| color_scheme_of(&lower_invariant(v.trim()), parent)) {
+            if let Some(scheme) = value.and_then(|v| color_scheme_of(&lower_invariant(v.trim()), parent, self.page_scheme)) {
                 c.color_scheme = scheme;
             }
         }
@@ -243,6 +243,11 @@ impl Compilation {
             };
             return;
         }
+        // (The user agent sheet's own.)
+        if property == "-lilyframe-inert" {
+            c.inert = d.value.trim() == "inert";
+            return;
+        }
         if property == "pointer-events" {
             c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
                 "none" => true,
@@ -260,6 +265,67 @@ impl Compilation {
             return;
         }
 
+        // Inherited: the marks of open-quote and close-quote as written (`pseudo::quote_mark`), auto not recorded.
+        if property == "quotes" {
+            let mut quotes = d.value.trim().to_string();
+            if has_substitution(&quotes) {
+                quotes = self.substitute(&quotes, &c.custom, 0).unwrap_or_else(|| "unset".into());
+            }
+            let kept = match lower_invariant(quotes.trim()).as_str() {
+                "auto" | "initial" => None,
+                "none" => Some("none".to_string()),
+                "inherit" | "unset" | "revert" | "revert-layer" | "match-parent" => parent.text_other.get("quotes").cloned(),
+                _ if quotes.trim_start().starts_with(['"', '\'']) => Some(quotes),
+                _ => return,
+            };
+            if c.text_other.get("quotes") != kept.as_ref() {
+                let map = Rc::make_mut(&mut c.text_other);
+                match kept {
+                    Some(kept) => map.insert("quotes".into(), kept),
+                    None => map.remove("quotes"),
+                };
+            }
+            return;
+        }
+        if property == super::compute::FONT_RESET {
+            let inherits = d.value != "initial";
+            for name in super::compute::FONT_RESET_PROPERTIES {
+                let kept = if inherits { parent.text_other.get(name) } else { None };
+                if c.text_other.get(name) != kept {
+                    let kept = kept.cloned();
+                    let map = Rc::make_mut(&mut c.text_other);
+                    match kept {
+                        Some(kept) => map.insert(name.to_string(), kept),
+                        None => map.remove(name),
+                    };
+                }
+            }
+            return;
+        }
+        // Inherited, kept as written: what an inline svg's pictures take from the boxes around them (`inline_svg`: an
+        // icon's `fill: currentColor` is often on the span that holds it), and which of the font's glyphs are drawn
+        // (`compute::face_of`).
+        if super::compute::SVG_INHERITED.contains(&property.as_str()) || matches!(property.as_str(), "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" | "font-variant") {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into()).trim().to_string();
+            }
+            // (Of font-variant's other words, those of its ligatures are read too: `build::unligated`.)
+            let name = if property == "font-variant" { "font-variant-numeric" } else { property.as_str() };
+            let kept = match lower_invariant(&value).as_str() {
+                "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get(name).cloned(),
+                "" | "initial" | "normal" => None,
+                _ => Some(value),
+            };
+            if c.text_other.get(name) != kept.as_ref() {
+                let map = Rc::make_mut(&mut c.text_other);
+                match kept {
+                    Some(kept) => map.insert(name.to_string(), kept),
+                    None => map.remove(name),
+                };
+            }
+            return;
+        }
         if matches!(property.as_str(), "counter-reset" | "counter-increment" | "counter-set") {
             let mut counter = d.value.trim().to_string();
             if has_substitution(&counter) {
@@ -343,13 +409,24 @@ impl Compilation {
             if let Some(picked) = pick_light_dark(&value, dark) {
                 value = picked;
             }
-            if let Some(e) = self.current_element {
-                self.scheme_elements.insert(e);
-            }
-            self.uses_viewport = true;
+        }
+        // image-set(): the picture of the screen's density, in its place.
+        if value.to_ascii_lowercase().contains("image-set(") {
+            value = self.pick_image_sets(&value);
+        }
+        // The system colours of a dark element (`color: canvastext` is `color_canvas_text`'s).
+        if takes_colors(&property)
+            && self.used_dark(c)
+            && !(property == "color" && value.eq_ignore_ascii_case("canvastext"))
+            && let Some(dark) = dark_system_colors(&value)
+        {
+            value = dark;
         }
         let cased = value.clone();
         value = lower_invariant(&value);
+        if property == "font-family" && value != cased && !self.family_names.contains_key(value.as_str()) {
+            self.family_names.insert(value.as_str().into(), cased.clone());
+        }
         if paint {
             self.apply_paint(c, parent, &property, &value, &cased, not_drawn);
             return;
@@ -464,13 +541,13 @@ impl Compilation {
         if sized {
             self.uses_viewport = true;
         }
-        result
+        result.map(separate)
     }
 
     /// `substitute` for what is not restyled with the viewport (a selection's colours, scrollbars' parts).
     pub(crate) fn substitute_static(&self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        substitute_in(value, custom, depth, &mut |name| environment(name, area, width))
+        substitute_in(value, custom, depth, &mut |name| environment(name, area, width)).map(separate)
     }
 
     /// An element's custom properties: its own declarations over what it inherits, the same layer as before when they
@@ -482,7 +559,7 @@ impl Compilation {
         own.hash(&mut h);
         let key = h.finish();
         let over = |layer: &CustomProperties| match layer.inherited() {
-            Some(i) => Rc::ptr_eq(i, inherited),
+            Some(i) => Rc::ptr_eq(i, CustomProperties::base(inherited)),
             None => inherited.is_empty(),
         };
         if let Some(found) = self.custom_layers.get(&key).and_then(|v| v.iter().find(|l| *l.own() == own && over(l))) {
@@ -505,6 +582,9 @@ impl Compilation {
 
     /// Relative and absolute units in pixels: em, rem, ex and ch (in Ahem), lh, viewport units, cm, in, pt…
     pub(crate) fn resolve_units(&mut self, value: &str, font_size: f64, rem_size: f64, c: &Computed) -> String {
+        if value.strip_suffix("px").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.'))) {
+            return value.to_owned();
+        }
         let ahem = first_family(&c.font_family) == "ahem";
         let (vw, vh) = (self.viewport_width, self.viewport_height);
         let face = std::cell::OnceCell::new();
@@ -759,6 +839,7 @@ impl Compilation {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_SELF } else { c.safe & !SAFE_SELF };
                 c.set_logical(LOGICAL_SELF, matches!(value, "start" | "end" | "self-start" | "self-end"));
+                c.self_sides = c.self_sides & !crate::computed::ALIGN_SELF_SIDE | if matches!(value, "self-start" | "self-end") { crate::computed::ALIGN_SELF_SIDE } else { 0 };
                 set!(c.style.align_self, align(value, true))
             }
             "align-content" => {
@@ -807,6 +888,7 @@ impl Compilation {
             }
             "justify-self" => {
                 c.justify_self_side = side_of(value);
+                c.self_sides = c.self_sides & !crate::computed::JUSTIFY_SELF_SIDE | if value.ends_with("self-start") || value.ends_with("self-end") { crate::computed::JUSTIFY_SELF_SIDE } else { 0 };
                 set!(c.style.justify_self, justify(value, true))
             }
             "order" => set!(c.style.order, signed_int(value)),
@@ -1058,7 +1140,8 @@ impl Compilation {
                 )
             }
             "white-space" => {
-                c.white_space = value.into();
+                let Some(read) = crate::validity::white_space(value) else { return false };
+                c.white_space = read.into();
                 true
             }
             "grid-template-columns" | "grid-template-rows" => {
@@ -1218,15 +1301,31 @@ impl Compilation {
             // Inherited: a variable font's opsz at the size (auto) or not, and its axes as given (`compute::face_of`).
             "font-optical-sizing" => text(c, property, value, &["auto"]),
             "font-variation-settings" => text(c, property, value, &["normal"]),
+            // Inherited: whether a bold or an italic the family lacks is made (`compute::weighted_face_of`).
+            "font-synthesis-weight" | "font-synthesis-style" => text(c, property, value, &["auto"]),
+            "font-synthesis" => {
+                for (longhand, word) in [("font-synthesis-weight", "weight"), ("font-synthesis-style", "style")] {
+                    let kept = value.split_ascii_whitespace().any(|w| w == word);
+                    text(c, longhand, if kept { "auto" } else { "none" }, &["auto"]);
+                }
+                true
+            }
             // Inherited (document ABI 48, text_align's bits 8 to 11): the keyword as written, auto not recorded; left and
             // right are resolved with the direction where it is written (`build::text_align_of`).
             "text-align-last" => text(c, property, value, &["auto"]),
+            // Inherited: whether the system's font smoothing makes its strokes heavier (macOS), which auto and
+            // subpixel-antialiased leave on (`build::unsmoothed`).
+            "-webkit-font-smoothing" => text(c, property, value, &["auto", "subpixel-antialiased"]),
+            // Inherited: the tab stops of a text that keeps its tabs (`build::tab_size_of`), 8 not recorded.
+            "tab-size" => text(c, property, value, &["8"]),
+            // Inherited: where words are hyphenated (`build`), manual (at the soft hyphens) not recorded.
+            "hyphens" => text(c, property, value, &["manual"]),
             // Inherited: how far under the baseline an underline is drawn (`build::underline_offset_of`), auto not recorded.
             "text-underline-offset" => text(c, property, value, &["auto"]),
             // Its lines' thickness (`build::decoration_thickness_of`), auto and from-font not recorded: kept beside the
             // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads).
             "text-decoration-thickness" => text(c, property, value, &["auto", "from-font"]),
-            "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break" | "hyphens"
+            "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break"
             | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "white-space-collapse" => {
                 if property == "text-wrap" {
                     // The shorthand sets text-wrap-style too (CSS Text 4 §6.1).
@@ -1503,6 +1602,9 @@ pub fn first_family(families: &str) -> String {
 
 /// Whether a value has a `var()` or an `env()` to substitute.
 pub fn has_substitution(value: &str) -> bool {
+    if !value.contains('(') {
+        return false;
+    }
     let lower = value.to_ascii_lowercase();
     lower.contains("var(") || lower.contains("env(")
 }
@@ -1591,7 +1693,25 @@ pub(crate) fn spend(bytes: usize) -> bool {
 /// Replaces every `var(--name, fallback)` and `env(name, fallback)` (the variables of a window with no title bar
 /// overlay); None when one cannot be (no value, no fallback, a cycle, longer than `MAX_VARIABLE_BYTES`).
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
-    substitute_in(value, custom, depth, &mut |name| environment(name, None, 0.0))
+    substitute_in(value, custom, depth, &mut |name| environment(name, None, 0.0)).map(separate)
+}
+
+/// A substituted value, a space between its tokens that touch: a custom property's are as the page wrote them.
+fn separate(value: String) -> String {
+    match crate::css_parser::separated(&value) {
+        std::borrow::Cow::Borrowed(_) => value,
+        std::borrow::Cow::Owned(apart) => apart,
+    }
+}
+
+/// `text` after `result`, a space between when their tokens would make another one: a `var()`'s are its own (CSS
+/// Variables 1 §3: `var(--a)var(--b)` of `or` and `ange` is no `orange`, `var(--n)px` of `10` no `10px`).
+fn push_apart(result: &mut String, text: &str) {
+    let goes_on = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '%' | '\\') || !c.is_ascii();
+    if result.chars().next_back().is_some_and(|c| goes_on(c) && c != '%') && text.chars().next().is_some_and(goes_on) {
+        result.push(' ');
+    }
+    result.push_str(text);
 }
 
 /// The first `name` (`var(`, `env(`) in `lower` from `from` that is a function's name, not the end of another's
@@ -1659,13 +1779,13 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMu
             (None, None) => None,
         };
         let Some((at, is_env)) = found else {
-            result.push_str(&value[i..]);
+            push_apart(&mut result, &value[i..]);
             if spend(value.len() - i) {
                 return None;
             }
             break;
         };
-        result.push_str(&value[i..at]);
+        push_apart(&mut result, &value[i..at]);
         if spend(at - i) {
             return None;
         }
@@ -1724,7 +1844,7 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMu
         } else {
             Rc::from(expand(fallback?, custom, depth + 1, env, x)?)
         };
-        result.push_str(&piece);
+        push_apart(&mut result, &piece);
         if spend(piece.len()) || result.len() > MAX_VARIABLE_BYTES {
             return None;
         }
@@ -1926,6 +2046,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         }
         "zoom" => {}
         "user-select" | "-webkit-user-select" => c.selectable = source.selectable,
+        "font-synthesis" => return copy(c, source, "font-synthesis-weight") && copy(c, source, "font-synthesis-style"),
         _ => {
             if INHERITED.contains(&property) {
                 let v = source.text_other.get(property).cloned();
@@ -1967,12 +2088,13 @@ impl Compilation {
     }
 }
 
-/// color-scheme's value as `Computed::color_scheme` keeps it: normal, or light and dark in any order with only; an
-/// unknown word is kept out (a scheme of the future), a value of none of the two known ones is normal. None: invalid.
-fn color_scheme_of(value: &str, parent: &Computed) -> Option<u8> {
+/// color-scheme's value as `Computed::color_scheme` keeps it: normal (`page`, the schemes the page supports), or light
+/// and dark in any order with only; an unknown word is kept out (a scheme of the future), a value of none of the two
+/// known ones is normal. None: invalid.
+pub(crate) fn color_scheme_of(value: &str, parent: &Computed, page: u8) -> Option<u8> {
     match value {
-        "normal" | "initial" | "unset" | "revert" | "revert-layer" => return Some(0),
-        "inherit" => return Some(parent.color_scheme),
+        "normal" | "initial" => return Some(page),
+        "inherit" | "unset" | "revert" | "revert-layer" => return Some(parent.color_scheme),
         _ => {}
     }
     let mut scheme = 0u8;
@@ -1985,7 +2107,76 @@ fn color_scheme_of(value: &str, parent: &Computed) -> Option<u8> {
             _ => {}
         }
     }
-    Some(if scheme & 3 == 0 { 0 } else { scheme })
+    Some(if scheme & 3 == 0 { page } else { scheme })
+}
+
+/// Whether a property's value may hold a colour: elsewhere a system colour's word is a name (a transition's property, a
+/// font's or a counter's).
+fn takes_colors(property: &str) -> bool {
+    property.contains("color")
+        || property.starts_with("border")
+        || matches!(
+            property,
+            "background" | "background-image" | "outline" | "box-shadow" | "text-shadow" | "text-decoration" | "text-emphasis" | "column-rule"
+                | "fill" | "stroke" | "filter" | "backdrop-filter" | "mask-image"
+        )
+}
+
+/// The system colours that a dark used colour scheme changes (CSS Color 4 §6.2), as Chromium has them
+/// (`LayoutTheme::DefaultSystemColor`, measured on 152); the others keep their one value.
+fn dark_system_color(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "canvas" | "activecaption" | "appworkspace" | "background" | "inactivecaption" | "infobackground" | "menu" | "scrollbar"
+        | "window" => "#121212",
+        "canvastext" | "buttontext" | "buttonborder" | "fieldtext" | "activeborder" | "captiontext" | "inactiveborder" | "infotext"
+        | "menutext" | "threeddarkshadow" | "threedhighlight" | "threedlightshadow" | "threedshadow" | "windowframe"
+        | "windowtext" => "#ffffff",
+        "linktext" | "-webkit-link" => "#9e9eff",
+        "visitedtext" => "#d0adf0",
+        "-webkit-activelink" => "#ff9e9e",
+        "buttonface" | "buttonhighlight" | "buttonshadow" | "threedface" => "#6b6b6b",
+        "field" => "#3b3b3b",
+        "selecteditem" => "#99c8ff",
+        "selecteditemtext" => "#3b3b3b",
+        _ => return None,
+    })
+}
+
+/// `value` with its system colours as a dark element has them, those in a url() or a string left alone; None when it
+/// has none.
+fn dark_system_colors(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'#' | b'\\') || b >= 0x80;
+    let (mut out, mut kept, mut i) = (String::new(), 0, 0);
+    while i < bytes.len() {
+        if matches!(bytes[i], b'"' | b'\'') {
+            let quote = bytes[i];
+            i += 1;
+            while i < bytes.len() && bytes[i] != quote {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+        } else if word(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && word(bytes[i]) {
+                i += 1;
+            }
+            let name = value[start..i].to_ascii_lowercase();
+            if bytes.get(i) == Some(&b'(') {
+                // An unquoted url()'s address is one token.
+                if name == "url" && !value[i + 1..].trim_start().starts_with(['"', '\'']) {
+                    i = value[i..].find(')').map_or(bytes.len(), |end| i + end);
+                }
+            } else if let Some(dark) = dark_system_color(&name) {
+                out.push_str(&value[kept..start]);
+                out.push_str(dark);
+                kept = i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    (kept > 0).then(|| out + &value[kept..])
 }
 
 /// `value` with each light-dark(<light>, <dark>) replaced by the one `dark` picks (CSS Color 5 §6.1), innermost

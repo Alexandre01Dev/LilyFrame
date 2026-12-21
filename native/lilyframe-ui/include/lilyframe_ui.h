@@ -215,7 +215,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * the batch's text, LF_UI_INVALID_TEXT):
  *   track list: none (or empty), else line names ([a b]), track sizes and repeat()s separated by
  *     white space; a track size is a breadth (<n>px, <n>%, <n>fr, auto, min-content, max-content; 0
- *     is 0px), minmax(<min>, <max>) (the minimum not in fr) or fit-content(<n>px or <n>%);
+ *     is 0px), minmax(<min>, <max>) (the minimum not in fr) or fit-content(<n>px or <n>%); a breadth or
+ *     fit-content()'s argument may be (ABI 51) calc(<n>% + <n>px), min(<n>% + <n>px, <n>px), max() of the same
+ *     or clamp(<n>px, <n>%, <n>px), each of their numbers with a minus sign or none;
  *     repeat(<count>, <names and sizes>) with a positive count, auto-fill or auto-fit: at most one
  *     automatic repeat, and then every size of the list fixed (a length or a percentage at one end);
  *   a subgrid's track list (ABI 31): subgrid, then line names ([a b], one list a line) and
@@ -469,10 +471,13 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * to 31 (scrollbar-gutter, overflow-clip-margin's box and length); table_layout's bits 12 to 15 (border-style:
  * hidden sides); and text ABI 3 (lf_ui_font_metrics 48 bytes with x_height; text ABI 2 is refused). All decoded and
  * kept: the layouts read them as they land. Document ABIs 1 to 49 are refused.
+ * Document ABI 51: no size changes; min(), max() and clamp() of a percentage and lengths (LF_UI_LENGTH_MIN, _MAX,
+ * _CLAMP), wherever LF_UI_LENGTH_CALC is taken, evaluated in floats as Chromium does; a grid's track lists and auto
+ * tracks take the four functions as breadths (ABI 16's syntax above). Document ABIs 1 to 50 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 50u
+#define LF_UI_DOCUMENT_ABI_VERSION 51u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -779,6 +784,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTAIN_SIZE 3u
 /* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
 #define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)
+/* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage
+ * heights in it refer to its own containing block's height. */
+#define LF_UI_CONTAIN_ANONYMOUS (1u << 9)
 #define LF_UI_TEXT_DIRECTION_LTR 0u
 #define LF_UI_TEXT_DIRECTION_RTL 1u
 #define LF_UI_WRITING_MODE_HORIZONTAL_TB 0u
@@ -814,6 +822,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_LENGTH_FIT_CONTENT 5u     /* the max-content size within the room, never under the min-content one */
 #define LF_UI_LENGTH_STRETCH 6u         /* the room the containing block leaves (-webkit-fill-available) */
 #define LF_UI_LENGTH_CALC 7u            /* ABI 41: calc(px + %): px in value, the percentage's float bits in reserved */
+/* ABI 51, the percentage as LF_UI_LENGTH_CALC's; value's 64 bits are two floats of px: a in the low half, b in the high
+ * one. */
+#define LF_UI_LENGTH_MIN 8u             /* min(a + %, b) */
+#define LF_UI_LENGTH_MAX 9u             /* max(a + %, b) */
+#define LF_UI_LENGTH_CLAMP 10u          /* clamp(a, %, b) */
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
@@ -882,7 +895,7 @@ typedef struct lf_ui_node_ref {
  * the px part in value, the percentage part's float bits in reserved. */
 typedef struct lf_ui_length {
     uint32_t unit;          /* offset 0: LF_UI_LENGTH_* */
-    uint32_t reserved;      /* offset 4: zero */
+    uint32_t reserved;      /* offset 4: zero, but the percentage's float bits for LF_UI_LENGTH_CALC to _CLAMP */
     double value;           /* offset 8 */
 } lf_ui_length;             /* size 16 */
 
@@ -1742,8 +1755,8 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
  *   PUSH_CLIP its padding box (radii: each horizontal radius less its side's border, radii_y each
  *     vertical one less its top's or bottom's) when its overflow
  *     is not VISIBLE and it has children or content; everything up to the matching POP_CLIP is clipped
- *     to it, within the clips already pushed. An empty padding box hides everything inside, which is
- *     then not written (nor the clip);
+ *     to it, within the clips already pushed. An empty padding box hides everything inside but
+ *     the fixed boxes (which no clip but the root's holds), and is then not written (nor the clip);
  *   its content: one TEXT per line of a text leaf whose text_rgba is visible (rect: the line box;
  *     baseline: the absolute y the glyphs sit on; glyph_count glyphs from first_glyph, each drawn with
  *     its origin at (x, baseline), in font at font_size), or CONTENT for a MEASURED leaf (rect: its
@@ -1855,6 +1868,11 @@ uint32_t lf_ui_document_read_paint(lf_ui_document *document, lf_ui_paint_command
  * vertically bounds it. A band not finite, or upside down, paints everything. */
 uint32_t lf_ui_document_set_paint_window(lf_ui_document *document, uint32_t enabled, double top,
                                          double bottom);
+
+/* Leaves the layout of the next batches to the first after them that does not (held 1, then 0): a change
+ * made of several batches is laid out once, by the last one or, held back to 0, by an empty one. Until
+ * then the new nodes have no box, and the boxes and the paint are not to be read. */
+uint32_t lf_ui_document_hold_layout(lf_ui_document *document, uint32_t held);
 
 /*
  * Accessibility tree (document ABI 7): what a host hands to the platform. It holds the root, every

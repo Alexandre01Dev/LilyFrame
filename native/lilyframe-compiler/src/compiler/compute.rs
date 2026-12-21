@@ -35,7 +35,23 @@ const WEIGHT_NAMES: &[(&str, i32)] = &[
     ("ultrabold", 800),
     ("black", 900),
     ("heavy", 900),
+    // (A site's face whose name would be another of its families: `add_site_faces`.)
+    ("w100", 100),
+    ("w200", 200),
+    ("w300", 300),
+    ("w500", 500),
+    ("w600", 600),
+    ("w700", 700),
+    ("w800", 800),
+    ("w900", 900),
 ];
+
+/// Whether `face` is named as one of `family`'s: the family's own name, or with a weight's, italic or not.
+pub(super) fn is_weight_of(face: &str, family: &str) -> bool {
+    let Some(rest) = face.strip_prefix(family) else { return false };
+    let rest = rest.strip_suffix(" italic").unwrap_or(rest);
+    rest.is_empty() || rest.strip_prefix(' ').is_some_and(|name| WEIGHT_NAMES.iter().any(|w| !w.0.is_empty() && w.0 == name))
+}
 
 impl Compilation {
     /// The text a field shows: its value or placeholder, not part of the page's selection.
@@ -87,6 +103,13 @@ impl Compilation {
                 let add = |v: UiLength, extra: f64| match v.unit {
                     UiLengthUnit::Percent => UiLength::Calc(extra as f32, v.value as f32),
                     UiLengthUnit::Calc => UiLength::Calc((extra + v.value) as f32, v.calc_percent()),
+                    // (No room for the addition in a clamp(): it stays the author's.)
+                    UiLengthUnit::Clamp => v,
+                    UiLengthUnit::Min | UiLengthUnit::Max => {
+                        let ((px, limit), extra) = (v.bounds().unwrap(), extra as f32);
+                        let of = if v.unit == UiLengthUnit::Min { UiLength::Min } else { UiLength::Max };
+                        of(px + extra, v.calc_percent(), limit + extra)
+                    }
                     _ => UiLength::Points(extra + super::build::points(v)),
                 };
                 let (left, right) = if c.direction == "rtl" { (16.0, 4.0) } else { (4.0, 16.0) };
@@ -102,7 +125,9 @@ impl Compilation {
                 .fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.max(w))))
                 .unwrap_or(0.0);
             let across = if s.box_sizing == UiBoxSizing::BorderBox {
-                s.padding.left.value + s.padding.right.value + s.border.left + s.border.right
+                // (Percentages are of nothing here, as for any box's content size.)
+                let [left, right] = [s.padding.left, s.padding.right].map(|p| p.resolve(0.0).unwrap_or(0.0).max(0.0));
+                left + right + s.border.left + s.border.right
             } else {
                 0.0
             };
@@ -254,6 +279,14 @@ impl Compilation {
             image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
             return Some(image);
         }
+        // Its file to come: nothing drawn for now, and no size but the one its attributes give it, as Blink's image
+        // without its content yet.
+        if crate::site::picture_coming() {
+            if self.natural.is_none() {
+                self.natural(s, 0.0, 0.0);
+            }
+            return None;
+        }
         if s.rgba & 0xFF == 0 {
             s.rgba = 0xDDDDDDFF;
         }
@@ -292,7 +325,8 @@ impl Compilation {
             let mut ids: Vec<String> = Vec::new();
             while let Some(child) = walk.pop() {
                 ids.clear();
-                if dom[child].tag == "use" {
+                // (A gradient, a pattern or a filter names its template so too, in another svg of the page's or not.)
+                if matches!(dom[child].tag.as_str(), "use" | "lineargradient" | "radialgradient" | "pattern" | "filter") {
                     let href = dom[child].attr("href").or_else(|| dom[child].attr("xlink:href"));
                     if let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) {
                         ids.push(href[1..].to_string());
@@ -301,13 +335,13 @@ impl Compilation {
                 for (_, value) in &dom[child].attributes {
                     url_ids(value, &mut ids);
                 }
-                // Its children first, then what it points to and theirs (as the recursion went).
+                // Its children first, then what it points to, itself and its children (as the recursion went).
                 let mut next: Vec<ElementId> = Vec::new();
                 for id in ids.drain(..) {
                     if !referenced.contains(&id) {
                         referenced.push(id.clone());
                         if let Some(&target) = by_id.get(&id) {
-                            next.extend(dom[target].children.iter().copied());
+                            next.push(target);
                         }
                     }
                 }
@@ -332,6 +366,7 @@ impl Compilation {
         // A value naming the page's custom properties (fill="var(--bs-secondary-color)", Bootstrap's theme colours) takes
         // their values here, as Edge resolves them: the SVG renderer reads plain colours (the C# host's 0e5a24f9).
         let custom = c.custom.clone();
+        let custom = PageValues { custom: &custom, dark: self.used_dark(c) };
         // The page's rules on what the svg holds (and on what its uses point to elsewhere): their SVG properties, as a
         // style before the element's own, since Edge cascades the page's CSS into an inline svg and presentation
         // attributes lose to it (sb-new-age's gradient stops take their stop-color from the page).
@@ -350,26 +385,47 @@ impl Compilation {
         let root_page = root_page.join(";");
         let mut has_text = false;
         // A foreignObject holding a picture alone (an img, in boxes holding nothing else): drawn as an SVG image of that
-        // picture, as the img's object-fit places it (`foreign_picture`). Other HTML in a foreignObject is not drawn.
-        let mut pictures: std::collections::HashMap<ElementId, (String, &'static str)> = std::collections::HashMap::new();
+        // picture, as the img's object-fit places it (`foreign_picture`); one holding an empty box with a background,
+        // drawn as a rectangle of it (`foreign_box`). Other HTML in a foreignObject is not drawn.
+        let mut pictures: std::collections::HashMap<ElementId, Held> = std::collections::HashMap::new();
+        // What shows nothing, left out: a lottie animation keeps every layer of its film in its svg, all but a few
+        // `display: none` (180 elements of 263), and writes the others' attributes at each frame.
+        let mut undrawn: std::collections::HashSet<ElementId> = std::collections::HashSet::new();
         while let Some(e) = walk.pop() {
             if self.dom[e].tag == "foreignobject" {
-                if let Some(picture) = self.foreign_picture(e) {
-                    pictures.insert(e, picture);
+                if let Some(held) = self.foreign_picture(e).or_else(|| self.foreign_box(e, svg, c)) {
+                    pictures.insert(e, held);
                 }
                 continue;
             }
             if self.dom[e].is_text() || self.dom[e].tag == "script" {
                 continue;
             }
+            if self.is_undrawn(e) {
+                undrawn.insert(e);
+                continue;
+            }
+            // An image's picture, by the address the page's own images have (its href is relative to the page, which the
+            // SVG engine does not know): none was found, and the image drawn empty.
+            if self.dom[e].tag == "image" {
+                let href = self.dom[e].attr("href").or_else(|| self.dom[e].attr("xlink:href")).map(|h| h.trim().to_string());
+                let address = href.filter(|h| !h.is_empty()).and_then(|h| self.options.resolve_image.as_ref().and_then(|r| r(&h)));
+                pictures.insert(e, Held::Picture(address.unwrap_or_default(), ""));
+            }
             has_text |= self.dom[e].tag == "text";
             walk.extend(self.dom[e].children.iter().copied());
-            let cascaded = self.cascade.cascade(&self.dom, e, None, &mut Vec::new());
+            // (Its rules known and none naming what is read below: nothing to resolve.)
+            let named = |p: &str| SVG_PAGE_PROPERTIES.contains(&p) || p.starts_with("animation") || p.eq_ignore_ascii_case("all");
+            let cascaded = if self.cascade.may_declare(e, named) {
+                self.cascade.cascade(&self.dom, e, None, &mut Vec::new())
+            } else {
+                Vec::new()
+            };
             let mut parts: Vec<String> = Vec::new();
             for property in SVG_PAGE_PROPERTIES {
                 if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
                     // Its math evaluated (`min(calc(1.5px * 4), 8px)`: 6px), which the SVG engine does not read.
-                    let value = crate::values::resolve_math(&resolved(d.declaration.value.trim(), &custom));
+                    let value = crate::values::resolve_math(&resolved(d.declaration.value.trim(), custom));
                     parts.push(format!("{property}:{}", replace_current_color(&value, &color)));
                 }
             }
@@ -383,7 +439,7 @@ impl Compilation {
                 Some(own) => self.cascade.cascade(&self.dom, e, Some(&own), &mut Vec::new()),
                 None => cascaded,
             };
-            if let Some(motion) = self.svg_motion(e, &animated, &custom, &color, &page_styles, svg, &root_page) {
+            if let Some(motion) = self.svg_motion(e, &animated, custom, &color, &page_styles, svg, &root_page) {
                 // (A style written right before it, where the host puts the values of each moment.)
                 page_styles.entry(e).or_default();
                 page_motion.insert(e, motion);
@@ -395,8 +451,22 @@ impl Compilation {
         let mut root_style: Vec<String> = Vec::new();
         for property in SVG_PAGE_PROPERTIES {
             if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
-                let value = resolved(d.declaration.value.trim(), &custom);
+                // Its opacity is its box's, which fades the whole picture (`group_opacity`): once more in its markup
+                // faded it twice (example.com's icon). There it only replaces the root's own attribute.
+                if property == "opacity" {
+                    if self.dom[svg].attr("opacity").is_some() {
+                        root_style.push("opacity:1".into());
+                    }
+                    continue;
+                }
+                let value = resolved(d.declaration.value.trim(), custom);
                 root_style.push(format!("{property}:{}", replace_current_color(&value, &color)));
+            } else if SVG_INHERITED.contains(&property)
+                && self.dom[svg].attr(property).is_none()
+                && let Some(value) = c.text_other.get(property)
+            {
+                // Inherited from a box around it (its own attribute, a rule of its own, wins over that).
+                root_style.push(format!("{property}:{}", replace_current_color(&resolved(value, custom), &color)));
             }
         }
         if has_text {
@@ -422,12 +492,16 @@ impl Compilation {
             color: &str,
             root_style: &Option<String>,
             referenced: &[String],
-            custom: &crate::computed::CustomProperties,
+            custom: PageValues,
             page_styles: &std::collections::HashMap<ElementId, String>,
             page_motion: &std::collections::HashMap<ElementId, String>,
-            pictures: &std::collections::HashMap<ElementId, (String, &'static str)>,
+            pictures: &std::collections::HashMap<ElementId, Held>,
+            undrawn: &std::collections::HashSet<ElementId>,
             markup: &mut String,
         ) {
+            if undrawn.contains(&e) {
+                return;
+            }
             let el = &dom[e];
             let page_style = if root { None } else { page_styles.get(&e) };
             if el.is_text() {
@@ -436,23 +510,41 @@ impl Compilation {
             }
             if el.tag == "foreignobject" {
                 // Its picture as an image in its place, with its own attributes (its mask, clip-path, opacity).
-                if let Some((address, aspect)) = pictures.get(&e) {
-                    markup.push_str("<image href=\"");
-                    markup.push_str(&html_encode(address));
-                    markup.push_str("\" preserveAspectRatio=\"");
-                    markup.push_str(aspect);
-                    markup.push('"');
+                if let Some(held) = pictures.get(&e) {
+                    let shape = match held {
+                        Held::Picture(address, aspect) => {
+                            markup.push_str("<image href=\"");
+                            markup.push_str(&html_encode(address));
+                            markup.push_str("\" preserveAspectRatio=\"");
+                            markup.push_str(aspect);
+                            markup.push('"');
+                            None
+                        }
+                        Held::Box(shape) => {
+                            markup.push_str("<g");
+                            Some(shape)
+                        }
+                    };
                     for (name, value) in &el.attributes {
-                        if matches!(name.as_str(), "href" | "xlink:href" | "preserveaspectratio" | "requiredextensions") {
+                        if matches!(name.as_str(), "href" | "xlink:href" | "preserveaspectratio" | "requiredextensions")
+                            || shape.is_some() && matches!(name.as_str(), "x" | "y" | "width" | "height")
+                        {
                             continue;
                         }
                         markup.push(' ');
                         markup.push_str(name);
                         markup.push_str("=\"");
-                        markup.push_str(&html_encode(&replace_current_color(&resolved(value, custom), color)));
+                        push_encoded(markup, &replace_current_color(&resolved(value, custom), color));
                         markup.push('"');
                     }
-                    markup.push_str("/>");
+                    match shape {
+                        Some(shape) => {
+                            markup.push('>');
+                            markup.push_str(shape);
+                            markup.push_str("</g>");
+                        }
+                        None => markup.push_str("/>"),
+                    }
                 }
                 return;
             }
@@ -470,11 +562,25 @@ impl Compilation {
             if root {
                 markup.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
             }
+            let picture = if tag == "image" { pictures.get(&e) } else { None };
+            if let Some(address) = picture.and_then(|p| if let Held::Picture(a, _) = p { Some(a) } else { None }).filter(|a| !a.is_empty()) {
+                markup.push_str(" href=\"");
+                markup.push_str(&html_encode(address));
+                markup.push('"');
+            }
             for (name, value) in &el.attributes {
                 if root && matches!(name.as_str(), "xmlns" | "style" | "width" | "height" | "class") {
                     continue;
                 }
+                if picture.is_some() && matches!(name.as_str(), "href" | "xlink:href") {
+                    continue;
+                }
                 if page_style.is_some() && name == "style" {
+                    continue;
+                }
+                // (A paint that names a custom property the page does not have is as if it were not there: `fill="var(--x)"`
+                // is the inherited fill, black at the root.)
+                if super::apply::has_substitution(value) && SVG_PAGE_PROPERTIES.contains(&name.as_str()) && super::apply::substitute(value, custom.custom, 0).is_none() {
                     continue;
                 }
                 let attribute = match name.as_str() {
@@ -485,7 +591,7 @@ impl Compilation {
                 markup.push(' ');
                 markup.push_str(attribute);
                 markup.push_str("=\"");
-                markup.push_str(&html_encode(&replace_current_color(&resolved(value, custom), color)));
+                push_encoded(markup, &replace_current_color(&resolved(value, custom), color));
                 markup.push('"');
             }
             if root {
@@ -497,7 +603,7 @@ impl Compilation {
             }
             if let Some(page) = page_style {
                 // The page's declarations, then the element's own style (which wins over them).
-                let own = el.attr("style").map(|s| replace_current_color(&resolved(s, custom), color));
+                let own = el.attr("style").map(|s| replace_current_color(&resolved(s, custom), color).into_owned());
                 let style = match own {
                     Some(own) => format!("{page};{own}"),
                     None => page.clone(),
@@ -518,20 +624,20 @@ impl Compilation {
                 for id in referenced {
                     if let Some(&target) = by_id.get(id) {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, markup);
+                            write(dom, by_id, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, undrawn, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, markup);
+                write(dom, by_id, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, undrawn, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &root_style, &referenced, &custom, &page_styles, &page_motion, &pictures, &mut markup);
+        write(&self.dom, by_id, svg, true, svg, &color, &root_style, &referenced, custom, &page_styles, &page_motion, &pictures, &undrawn, &mut markup);
         if overflow_visible {
             // (First among its attributes: the page's rules win over its own overflow attribute.)
             const ROOT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"";
@@ -545,6 +651,35 @@ impl Compilation {
         image.repeat = "no-repeat".into();
         image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
         Some(image)
+    }
+
+    /// Whether an element of an inline svg draws nothing, nor anything in it: `display: none` in its own style, which no
+    /// rule of the page's names, with nothing in it an animation shows or something else points to.
+    fn is_undrawn(&mut self, e: ElementId) -> bool {
+        let el = &self.dom[e];
+        let shape = matches!(el.tag.as_str(), "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "image" | "text");
+        let none = |style: &str| {
+            let display = style.split(';').rev().filter_map(|d| d.split_once(':')).find(|d| d.0.trim().eq_ignore_ascii_case("display"));
+            display.is_some_and(|d| d.1.trim().eq_ignore_ascii_case("none"))
+        };
+        if !shape || !el.attr("style").is_some_and(|s| none(s) && !s.contains("animation")) {
+            return false;
+        }
+        let shows = |p: &str| p == "display" || p.starts_with("animation") || p.eq_ignore_ascii_case("all");
+        if self.cascade.may_declare(e, shows)
+            && self.cascade.cascade(&self.dom, e, None, &mut Vec::new()).iter().any(|d| shows(d.declaration.property.as_str()))
+        {
+            return false;
+        }
+        let mut walk = vec![e];
+        while let Some(e) = walk.pop() {
+            let el = &self.dom[e];
+            if el.id().is_some() || el.tag.starts_with("animate") || el.tag == "set" {
+                return false;
+            }
+            walk.extend(el.children.iter().copied());
+        }
+        true
     }
 
     /// What a broken image Blink does not treat as replaced shows instead (core/html/html_image_fallback_helper.cc
@@ -563,7 +698,8 @@ impl Compilation {
         }
         let reached = match self.image_source(element).filter(|s| !s.trim().is_empty()) {
             None => false,
-            Some(source) => self.options.resolve_image.as_ref().is_none_or(|resolve| resolve(&source).is_some()),
+            // (One to come is not broken.)
+            Some(source) => self.options.resolve_image.as_ref().is_none_or(|resolve| resolve(&source).is_some() || crate::site::picture_coming()),
         };
         if reached {
             return None;
@@ -615,7 +751,8 @@ impl Compilation {
                 }
             }
         }
-        let e = &self.dom[element];
+        let sized_by = self.sized_by(element);
+        let e = &self.dom[sized_by];
         let (Some(w), Some(h)) = (e.attr("width"), e.attr("height")) else { return None };
         match (parse_double(w), parse_double(h)) {
             (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some((aw, ah)),
@@ -628,7 +765,7 @@ impl Compilation {
     /// the preserveAspectRatio its object-fit gives (cover: slice, contain and scale-down: meet, none: no scaling is
     /// not one, fill and the rest: stretched). None when it holds anything else than boxes around one img: text, other
     /// elements, a second picture. Discord's avatars are an img in a foreignObject, masked into a disc.
-    fn foreign_picture(&mut self, foreign: ElementId) -> Option<(String, &'static str)> {
+    fn foreign_picture(&mut self, foreign: ElementId) -> Option<Held> {
         let mut found = None;
         let mut walk = self.dom[foreign].children.clone();
         while let Some(e) = walk.pop() {
@@ -656,7 +793,72 @@ impl Compilation {
             Some("contain" | "scale-down") => "xMidYMid meet",
             _ => "none",
         };
-        Some((address, aspect))
+        Some(Held::Picture(address, aspect))
+    }
+
+    /// The background a foreignObject of `svg` shows through the one empty box it holds, as SVG draws it: a rectangle of
+    /// its colour, one of each of its gradients over it. None when it holds anything else (text, another element, a
+    /// picture). SVG has no angular gradient: Figma exports one as a `conic-gradient` in such a box, clipped by the shape
+    /// it fills, which is how Google draws the ring of its G.
+    fn foreign_box(&mut self, foreign: ElementId, svg: ElementId, c: &Computed) -> Option<Held> {
+        let blank = |el: &crate::html::Element| el.is_text() && el.text.as_deref().is_none_or(|t| t.trim().is_empty());
+        let mut held = self.dom[foreign].children.iter().copied().filter(|&k| !blank(&self.dom[k]));
+        let (inner, None) = (held.next()?, held.next()) else { return None };
+        if !matches!(self.dom[inner].tag.as_str(), "div" | "span" | "body") || self.dom[inner].children.iter().any(|&k| !blank(&self.dom[k])) {
+            return None;
+        }
+        let viewport: Vec<f64> = self.dom[svg].attr("viewbox").unwrap_or("").split([' ', ',']).filter_map(parse_double).collect();
+        let place = |name: &str, side: usize| -> Option<f64> {
+            match self.dom[foreign].attr(name).map(str::trim) {
+                None => Some(0.0),
+                Some(v) => match v.strip_suffix('%') {
+                    Some(p) => Some(parse_double(p)? / 100.0 * viewport.get(2 + side)?),
+                    None => parse_double(v.strip_suffix("px").unwrap_or(v)),
+                },
+            }
+        };
+        let (x, y, room_w, room_h) = (place("x", 0)?, place("y", 1)?, place("width", 0)?, place("height", 1)?);
+        let inline = self.dom[inner].attr("style").map(str::to_string);
+        let cascaded = self.cascade.cascade(&self.dom, inner, inline.as_deref(), &mut Vec::new());
+        let page = PageValues { custom: &c.custom, dark: self.used_dark(c) };
+        // Its size: the foreignObject's width unless it says otherwise, no height unless it has one.
+        let side = |name: &str, room: f64, auto: f64| -> f64 {
+            let value = cascaded.iter().rev().find(|d| d.declaration.property == name).map(|d| d.declaration.value.trim().to_ascii_lowercase());
+            let value = value.map(|v| crate::values::resolve_math(&resolved(&v, page)).to_string());
+            match value.as_deref() {
+                Some(v) if v.ends_with('%') => parse_double(&v[..v.len() - 1]).map_or(auto, |p| p / 100.0 * room),
+                Some(v) if v.ends_with("px") => parse_double(&v[..v.len() - 2]).unwrap_or(auto),
+                Some("0") => 0.0,
+                _ => auto,
+            }
+        };
+        let (w, h) = (side("width", room_w, room_w), side("height", room_h, 0.0));
+        if !(w > 0.0 && h > 0.0) {
+            return None;
+        }
+        let own = self.compute(inner, c, &mut HashSet::new(), &mut HashSet::new());
+        let mut shape = String::new();
+        let rect = |fill: &str| format!("<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" {fill}/>");
+        if let Some(color) = own.background.filter(|color| color & 0xFF != 0) {
+            shape.push_str(&rect(&format!("fill=\"#{:06x}\" fill-opacity=\"{}\"", color >> 8, (color & 0xFF) as f64 / 255.0)));
+        }
+        let image = cascaded.iter().rev().find(|d| matches!(d.declaration.property.as_str(), "background" | "background-image"));
+        let image = image.map(|d| resolved(d.declaration.value.trim(), page).to_lowercase()).unwrap_or_default();
+        // (The first layer is on top.)
+        for (n, layer) in super::paint::split_top_level(&image, ',').iter().enumerate().rev() {
+            let Some(text) = super::paint::tokens(layer).into_iter().find(|t| t.contains("gradient(")) else { continue };
+            let text = self.gradient_text(&text, &own);
+            let id = format!("lily-held-{inner}-{n}");
+            if let Some(server) = crate::gradient::Gradient::parse(&text).and_then(|g| g.svg(&id, [x, y, w, h])) {
+                shape.push_str(&server);
+                shape.push_str(&rect(&format!("fill=\"url(#{id})\"")));
+            }
+        }
+        let alpha = own.group_opacity();
+        if shape.is_empty() || !own.visible {
+            return None;
+        }
+        Some(Held::Box(if alpha < 1.0 { format!("<g opacity=\"{alpha}\">{shape}</g>") } else { shape }))
     }
 
     pub(crate) fn image_source(&mut self, image: ElementId) -> Option<String> {
@@ -666,9 +868,27 @@ impl Compilation {
     /// An image's address and density as Chromium picks them (the C# `ImageChoice`, 324aa4bc): in a `<picture>`, the
     /// first `<source>` before it whose `media` holds and whose type this host decodes (WebP, AVIF, JPEG XL and HEIC passed
     /// over), by its srcset and sizes; else the img's own srcset (its `src` a 1x candidate when the set has no width
-    /// descriptor and no 1x), else its `src`. Among a set's candidates, Chromium's choice at a device scale of 1
-    /// (HTMLSrcsetParser's SelectionLogic). None for none.
+    /// descriptor and no 1x), else its `src`. Among a set's candidates, Chromium's choice for the screen's
+    /// density (HTMLSrcsetParser's SelectionLogic). None for none.
     pub(crate) fn image_choice(&mut self, image: ElementId) -> Option<(String, f64)> {
+        self.image_choice_from(image).0
+    }
+
+    /// The element whose width and height attributes size an image: the `<source>` its picture took, when that has either
+    /// (HTML §4.8.4.3.5, the dimension attribute source; Blink `HTMLImageElement::CollectExtraStyleForPresentationAttribute`),
+    /// else itself, as any other element.
+    pub(crate) fn sized_by(&mut self, element: ElementId) -> ElementId {
+        if self.dom[element].tag != "img" || !self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "picture") {
+            return element;
+        }
+        match self.image_choice_from(element).1 {
+            Some(source) if self.dom[source].has_attr("width") || self.dom[source].has_attr("height") => source,
+            _ => element,
+        }
+    }
+
+    /// `image_choice`, and the `<source>` it is of (none for the image's own).
+    fn image_choice_from(&mut self, image: ElementId) -> (Option<(String, f64)>, Option<ElementId>) {
         if let Some(picture) = self.dom[image].parent.filter(|&p| self.dom[p].tag == "picture") {
             let children = self.dom[picture].children.clone();
             for source in children {
@@ -688,22 +908,52 @@ impl Compilation {
                     }
                 }
                 let s = &self.dom[source];
-                if matches!(s.attr("type").unwrap_or("").trim().to_lowercase().as_str(), "image/webp" | "image/avif" | "image/jxl" | "image/heic")
-                {
+                let here = self.options.site.is_some();
+                if !self.draws(s.attr("type").unwrap_or("").trim().to_lowercase().as_str()) {
                     continue;
                 }
                 let (srcset, sizes) = (s.attr("srcset").map(str::to_string), s.attr("sizes").map(str::to_string));
                 if let Some(chosen) = self.pick(image, srcset.as_deref(), sizes.as_deref(), None)
-                    && !undecoded(&chosen.0)
+                    && !undecoded(&chosen.0, here)
                 {
-                    return Some(chosen);
+                    return (Some(chosen), Some(source));
                 }
             }
         }
         let e = &self.dom[image];
         let src = e.attr("src").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let (srcset, sizes) = (e.attr("srcset").map(str::to_string), e.attr("sizes").map(str::to_string));
-        self.pick(image, srcset.as_deref(), sizes.as_deref(), src.as_deref())
+        (self.pick(image, srcset.as_deref(), sizes.as_deref(), src.as_deref()), None)
+    }
+
+    /// Asks the authority on addresses, all at once, for the images under `root` that have no box yet
+    /// (`site::resolve_ahead`): what they are laid out with is their files' sizes, taken one after the other as their
+    /// boxes are built. Before, each image waited for the one before it: Wikipedia's page on frogs was ten seconds
+    /// asking for its pictures, one at a time. Nothing without such an authority.
+    pub(crate) fn ask_images_ahead(&mut self, roots: &[ElementId]) {
+        if !crate::site::asks_ahead() {
+            return;
+        }
+        let Some((site, directory)) = self.options.site.clone() else { return };
+        let mut images = Vec::new();
+        let mut walk: Vec<ElementId> = roots.iter().rev().copied().collect();
+        while let Some(e) = walk.pop() {
+            let element = &self.dom[e];
+            if element.tag == "img" && !self.node_of.contains_key(&e) {
+                images.push(e);
+            }
+            walk.extend(element.children.iter().rev().copied());
+        }
+        // (Looking at an image is not showing it: one that is never built does not follow the viewport.)
+        let followed = (!images.is_empty()).then(|| self.viewport_elements.clone());
+        for image in images {
+            if let Some(source) = self.image_source(image) {
+                crate::site::resolve_ahead(&site, &directory, &source);
+            }
+        }
+        if let Some(followed) = followed {
+            self.viewport_elements = followed;
+        }
     }
 
     /// An image whose choice follows the viewport (a source's media, sizes): chosen again when it is resized (its style
@@ -714,7 +964,7 @@ impl Compilation {
         }
     }
 
-    /// A srcset's candidate as Chromium picks it at a device scale of 1, its src a 1x candidate where it counts.
+    /// A srcset's candidate as Chromium picks it for the screen's density, its src a 1x candidate where it counts.
     fn pick(&mut self, image: ElementId, srcset: Option<&str>, sizes: Option<&str>, src: Option<&str>) -> Option<(String, f64)> {
         let parsed = srcset_candidates(srcset.unwrap_or(""));
         let widths = parsed.iter().any(|c| c.1 == 'w');
@@ -757,7 +1007,8 @@ impl Compilation {
                 unique.push(c);
             }
         }
-        let scale = 1.0f64;
+        // (One picture is that of every screen.)
+        let scale = if unique.len() > 1 { self.cascade.ratio() } else { 1.0 };
         let mut i = 0;
         while i + 1 < unique.len() {
             let next = unique[i + 1].1;
@@ -817,19 +1068,10 @@ impl Compilation {
         self.viewport_width
     }
 
-    /// A source size's length in CSS px: px, vw, vh, vmin, vmax, em and rem (the initial font size, 16 px).
+    /// A source size's length in CSS px, as a media query's (`Cascade::media_length`): with its math (`sizes="calc(50vw -
+    /// 20px)"`, taken for no length before, was the window's width).
     fn size_length(&mut self, length: &str) -> Option<f64> {
-        let v = super::lower_invariant(length.trim());
-        let (w, h) = (self.viewport_width, self.viewport_height);
-        for (unit, factor) in [("vmin", w.min(h) / 100.0), ("vmax", w.max(h) / 100.0), ("vw", w / 100.0), ("vh", h / 100.0), ("rem", 16.0), ("em", 16.0), ("px", 1.0)] {
-            if let Some(number) = v.strip_suffix(unit)
-                && let Some(n) = parse_double(number)
-                && n >= 0.0
-            {
-                return Some(n * factor);
-            }
-        }
-        (v == "0").then_some(0.0)
+        self.cascade.media_length(&super::lower_invariant(length.trim())).filter(|px| *px >= 0.0)
     }
 
     /// The element's background images, the top one with the lower ones chained under it (`Image::under`): every
@@ -849,7 +1091,7 @@ impl Compilation {
                 _ => fallback.to_string(),
             };
             layer.is_background = true;
-            layer.size = pick(&c.background_sizes, &c.background_size);
+            layer.size = self.size_at_density(&images[i], pick(&c.background_sizes, &c.background_size));
             layer.position = pick(&c.background_positions, &c.background_position);
             layer.repeat = pick(&c.background_repeats, &c.background_repeat);
             let boxed = |b: String| match b.as_str() {
@@ -867,27 +1109,54 @@ impl Compilation {
         below
     }
 
-    /// The mask's picture (mask-image's first layer), from its border box as CSS's mask-origin is; None for none (the C#
-    /// host's `MaskOf`, 188d523e).
+    /// The mask's picture, its top layer with the lower ones under it (`Image::under`), each from its origin box, in its
+    /// clip box (the border box, both, unless said otherwise) and put with the ones under it as its composite says; None
+    /// for none (the C# host's `MaskOf`, 188d523e, draws the first).
     pub(crate) fn mask_of(&mut self, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
-        let layer = c.mask_image.clone()?;
-        let mut image = match self.layer_image(&layer, c, paint) {
-            Some(image) => image,
-            // A picture not there, or not yet: transparent black, so nothing of the element shows (CSS Masking 1 §4.1:
-            // an icon drawn by its mask stays unseen, not a square of its colour). One of this document (`url(#id)`, an
-            // svg mask) is not read: the element is drawn whole.
-            None => Image::new(&super::paint::url(&layer, &mut HashSet::new()).filter(|url| !url.starts_with('#'))?),
+        use super::paint::split_top_level;
+        use crate::node::{self, *};
+        let pictures = split_top_level(c.mask_image.as_deref()?, ',');
+        let list = |l: &Option<String>| l.as_deref().map(|l| split_top_level(l, ',')).unwrap_or_default();
+        let (sizes, positions, repeats) = (list(&c.mask_size), list(&c.mask_position), list(&c.mask_repeat));
+        let (origins, clips, composites) = (list(&c.mask_origin), list(&c.mask_clip), list(&c.mask_composite));
+        let pick = |list: &[String], i: usize, initial: &str| if list.is_empty() { initial.to_string() } else { list[i % list.len()].trim().to_string() };
+        let boxed = |b: String| match b.as_str() {
+            "padding-box" | "padding" => BACKGROUND_CLIP_PADDING_BOX,
+            "content-box" | "content" | "fill-box" => BACKGROUND_CLIP_CONTENT_BOX,
+            _ => BACKGROUND_CLIP_BORDER_BOX,
         };
-        image.is_background = true;
-        image.size = c.mask_size.clone().unwrap_or_else(|| "auto".into());
-        image.position = c.mask_position.clone().unwrap_or_else(|| "0% 0%".into());
-        image.repeat = c.mask_repeat.clone().unwrap_or_else(|| "repeat".into());
-        image.alpha = 1.0;
-        Some(image)
+        let mut below: Option<Image> = None;
+        for (i, layer) in pictures.iter().enumerate().rev() {
+            let mut image = match self.layer_image(layer, c, paint) {
+                Some(image) => image,
+                // A picture not there, or not yet: transparent black, so nothing of the element shows (CSS Masking 1
+                // §4.1: an icon drawn by its mask stays unseen, not a square of its colour). One of this document
+                // (`url(#id)`, an svg mask) is not read: the element is drawn whole.
+                None => match super::paint::url(layer, &mut HashSet::new()).filter(|url| !url.starts_with('#')) {
+                    Some(url) => Image::new(&url),
+                    None => continue,
+                },
+            };
+            image.is_background = true;
+            image.size = pick(&sizes, i, "auto");
+            image.position = pick(&positions, i, "0% 0%");
+            image.repeat = pick(&repeats, i, "repeat");
+            image.alpha = 1.0;
+            (image.origin, image.clip) = (boxed(pick(&origins, i, "border-box")), boxed(pick(&clips, i, "border-box")));
+            image.composite = match pick(&composites, i, "add").as_str() {
+                "subtract" => node::MASK_SUBTRACT,
+                "intersect" => node::MASK_INTERSECT,
+                "exclude" => node::MASK_EXCLUDE,
+                _ => node::MASK_ADD,
+            };
+            image.under = below.take().map(Box::new);
+            below = Some(image);
+        }
+        below
     }
 
     // One layer's image: a url() the host may load, or a gradient it draws; None for none or what cannot be drawn.
-    fn layer_image(&mut self, image: &str, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
+    pub(crate) fn layer_image(&mut self, image: &str, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
         let lower = image.trim().to_lowercase();
         if lower.contains("gradient(") {
             let canonical = self.gradient_text(&lower, c);
@@ -902,7 +1171,9 @@ impl Compilation {
         }
         let url = super::paint::url(image, &mut HashSet::new())?;
         let Some(address) = self.options.resolve_image.as_ref().and_then(|r| r(&url)) else {
-            paint.insert("background image that may not load here (a grey fill where no colour is under it)".into());
+            if !crate::site::picture_coming() {
+                paint.insert("background image that may not load here (a grey fill where no colour is under it)".into());
+            }
             return None;
         };
         Some(Image::new(&address))
@@ -915,18 +1186,45 @@ impl Compilation {
         if !gradient.ends_with(')') {
             return gradient.to_string();
         }
-        let mut parts = Vec::new();
-        for argument in super::paint::split_top_level(&gradient[open + 1..gradient.len() - 1], ',') {
+        let mut arguments = super::paint::split_top_level(&gradient[open + 1..gradient.len() - 1], ',');
+        let mut name = gradient[..open].trim();
+        if name == "-webkit-gradient" {
+            return match oldest_gradient(&arguments) {
+                Some(standard) => self.gradient_text(&standard, c),
+                None => gradient.to_string(),
+            };
+        }
+        if let Some(standard) = name.strip_prefix("-webkit-") {
+            name = standard;
+            unprefix_gradient(name, &mut arguments);
+        }
+        let (mut parts, mut modern, mut spaced) = (Vec::new(), false, false);
+        for argument in arguments {
             let mut out = Vec::new();
             for token in super::paint::tokens(&argument) {
                 match super::paint::try_color(&token) {
-                    Some(rgba) => out.push(format!("#{:08x}", rgba.unwrap_or(c.color))),
-                    None => out.push(self.units(&token, c)),
+                    Some(rgba) => {
+                        modern |= ["ok", "lab(", "lch(", "color("].iter().any(|f| token.starts_with(f)) || token.starts_with("color-mix(") || token.contains("(from ");
+                        // (Its colour first, wherever the stop writes it: `10% red` is `red 10%`.)
+                        out.insert(0, format!("#{:08x}", rgba.unwrap_or(c.color)));
+                    }
+                    None => {
+                        spaced |= parts.is_empty() && token == "in";
+                        out.push(self.units(&token, c));
+                    }
                 }
             }
             parts.push(out.join(" "));
         }
-        format!("{}({})", gradient[..open].trim(), parts.join(", "))
+        // Without a space of its own, one with a colour that is not of sRGB's old syntaxes mixes in Oklab (CSS Color 4 §12.1).
+        if modern && !spaced && let Some(first) = parts.first_mut() {
+            if first.starts_with('#') {
+                parts.insert(0, "in oklab".into());
+            } else {
+                first.push_str(" in oklab");
+            }
+        }
+        format!("{name}({})", parts.join(", "))
     }
 
     /// What text can be measured in (see the C# `CheckText`).
@@ -953,8 +1251,21 @@ impl Compilation {
                 "font-kerning" => value == "none",
                 // A variable font's axes (`var_instance::optical_face`).
                 "font-optical-sizing" | "font-variation-settings" => true,
+                // Which of its glyphs (`var_instance::featured_face`).
+                "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" => true,
+                // An svg's, inherited through the text's box.
+                p if SVG_INHERITED.contains(&p) => true,
+                // Whether a missing bold or italic is made (`weighted_face_of`).
+                "font-synthesis-weight" | "font-synthesis-style" => true,
+                // Its strokes' weight on macOS (bundle: the text style's bit 8).
+                "-webkit-font-smoothing" => true,
                 // Where the last line goes (document ABI 48, text_align's bits 8 to 11).
                 "text-align-last" => true,
+                // What generated content writes (`pseudo::quote_mark`).
+                "quotes" => true,
+                // Which characters may start a line, and the tab stops (text_flags bits 21 to 31).
+                "line-break" => matches!(value.as_str(), "loose" | "normal" | "strict" | "anywhere"),
+                "tab-size" => super::build::tab_size_of(c).is_some() || !matches!(c.white_space.as_str(), "pre" | "pre-wrap" | "break-spaces"),
                 // The underline's place, drawn by the host (bundle prop UNDERLINE_OFFSET).
                 "text-underline-offset" => super::build::underline_offset_of(c).is_some(),
                 // The lines' thickness, drawn by the host (bundle prop DECORATION_THICKNESS).
@@ -978,12 +1289,36 @@ impl Compilation {
         let face = self.weighted_face_of(c);
         let auto = c.text_other.get("font-optical-sizing").map(String::as_str) != Some("none");
         let settings = c.text_other.get("font-variation-settings").map(String::as_str).unwrap_or("");
-        crate::var_instance::optical_face(&face, c.font_size, auto, settings).unwrap_or(face)
+        let face = crate::var_instance::optical_face(&face, c.font_size, auto, settings).unwrap_or(face);
+        let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
+        let (numeric, features, alternates) = (told("font-variant-numeric"), told("font-feature-settings"), told("font-variant-alternates"));
+        if numeric.is_empty() && features.is_empty() && alternates.is_empty() {
+            return face;
+        }
+        // (The alternates first: font-feature-settings wins over them. The last rule that names one is the one read.)
+        let alternates = if alternates.is_empty() {
+            String::new()
+        } else {
+            let family = self.family_of(c);
+            crate::var_instance::alternate_settings(alternates, |kind, name| {
+                let rules = self.cascade.font_faces.iter().rev().filter(|r| r.family == family);
+                rules.flat_map(|r| r.alternates.iter().rev()).find(|a| a.0 == kind && a.1 == name).map(|a| a.2.clone())
+            })
+        };
+        let settings = match (alternates.is_empty(), features.is_empty()) {
+            (true, _) => features.to_string(),
+            (false, true) => alternates,
+            _ => format!("{alternates}, {features}"),
+        };
+        crate::var_instance::featured_face(&face, numeric, &settings).unwrap_or(face)
     }
 
     /// The face of the text's family and weight.
-    fn weighted_face_of(&self, c: &Computed) -> String {
+    pub(super) fn weighted_face_of(&self, c: &Computed) -> String {
         let italic = c.font_style != "normal";
+        // What the face lacks a browser makes, unless the page says not to (`font-synthesis`).
+        let made = |what: &str| c.text_other.get(what).is_none_or(|v| v != "none");
+        let style = (italic, made("font-synthesis-weight"), made("font-synthesis-style"));
         // (Found once for each family list, language, weight and slant while the faces and families known stay those
         // counted: VS Code's long font list was walked, lowered and its faces' names formatted for each element and
         // text built, a sixth of what building an element took.)
@@ -992,42 +1327,59 @@ impl Compilation {
             let memo = self.face_memo.borrow();
             if memo.0 == known
                 && let Some(found) = memo.1.get(c.font_family.as_str()).and_then(|list| {
-                    list.iter().find(|(lang, weight, i, _)| lang.as_deref() == c.lang.as_deref() && *weight == c.font_weight && *i == italic)
+                    list.iter().find(|(lang, weight, i, _)| lang.as_deref() == c.lang.as_deref() && *weight == c.font_weight && *i == style)
                 })
             {
                 return found.3.clone();
             }
         }
         let family = self.family_of(c);
-        let face = self.weighted_face(&family, c.font_weight, italic);
+        let (face, weight, slanted) = self.matched_face(&family, c.font_weight, italic);
         // One variable file holds every weight of macOS's system font: the face named is its regular one. (A family with
         // faces of its own for its weights has them matched above.)
         let alone = !self.options.font_faces.as_ref().is_some_and(|faces| {
             WEIGHT_NAMES.iter().any(|&(suffix, _)| !suffix.is_empty() && faces.contains(&format!("{family} {suffix}")))
         });
-        let face = if alone { crate::var_instance::platform_weight(&face, c.font_weight).unwrap_or(face) } else { face };
+        let platform = if alone { crate::var_instance::platform_weight(&face, c.font_weight) } else { None };
+        let face = platform.unwrap_or_else(|| {
+            let (bold, lean) = (style.1 && c.font_weight >= 600 && weight < 600, style.2 && italic && !slanted);
+            crate::var_instance::synthetic_face(&family, &face, bold, lean).unwrap_or(face)
+        });
         let mut memo = self.face_memo.borrow_mut();
         if memo.0 != known {
             *memo = (known, HashMap::new());
         }
-        memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, italic, face.clone()));
+        memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, style, face.clone()));
         face
     }
 
-    /// The face of `family` for `weight`, as CSS Fonts 4 §5.2 matches weights, among the faces the platform has.
+    /// The face of `family` for `weight` (`matched_face`).
     fn weighted_face(&self, family: &str, weight: i32, italic: bool) -> String {
-        let name = |suffix: &str| format!("{}{}", if suffix.is_empty() { family.to_string() } else { format!("{family} {suffix}") }, if italic { " italic" } else { "" });
+        self.matched_face(family, weight, italic).0
+    }
+
+    /// The face of `family` for `weight`, as CSS Fonts 4 §5.2 matches weights, among the faces the platform has, with
+    /// its own weight and whether it is an italic: a family with none of the slant asked has its others (before, an
+    /// `<em>` in a web font without an italic was in no face at all, drawn in the standard font).
+    fn matched_face(&self, family: &str, weight: i32, italic: bool) -> (String, i32, bool) {
+        let name = |suffix: &str, italic: bool| format!("{}{}", if suffix.is_empty() { family.to_string() } else { format!("{family} {suffix}") }, if italic { " italic" } else { "" });
         let fallback = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
-        let Some(faces) = &self.options.font_faces else { return fallback };
-        let available: Vec<(String, i32)> = WEIGHT_NAMES.iter().map(|&(s, w)| (name(s), w)).filter(|(n, _)| faces.contains(n)).collect();
+        let Some(faces) = &self.options.font_faces else { return (fallback, weight, italic) };
+        // (A site's face is its family's alone: "Some Light" at 400 is not "Some" at 300.)
+        let own = |n: &str| faces.contains(n) && crate::site::site_family(n).is_none_or(|f| f == family);
+        let of = |italic: bool| -> Vec<(String, i32)> { WEIGHT_NAMES.iter().map(|&(s, w)| (name(s, italic), w)).filter(|(n, _)| own(n)).collect() };
+        let (mut available, mut slanted) = (of(italic), italic);
         if available.is_empty() {
-            return fallback;
+            (available, slanted) = (of(!italic), !italic);
+        }
+        if available.is_empty() {
+            return (fallback, weight, italic);
         }
         // On Windows, as DirectWrite matches them (Edge leaves installed fonts to it): the nearest weight, on a tie the
         // lighter below 400 and the heavier from it (the first of equals, as LINQ's stable OrderBy).
         if self.options.weight_matching == super::WeightMatching::DirectWrite {
             let nearest = available.iter().min_by_key(|w| ((w.1 - weight).abs(), if weight < 400 { w.1 } else { -w.1 }));
-            return nearest.map_or(fallback, |w| w.0.clone());
+            return nearest.map_or((fallback, weight, italic), |w| (w.0.clone(), w.1, slanted));
         }
         // Stable orderings, as LINQ's OrderBy and OrderByDescending.
         let up = |filter: &dyn Fn(i32) -> bool| {
@@ -1054,12 +1406,15 @@ impl Compilation {
             o.extend(down(&|w| w < weight));
             o
         };
-        order[0].0.clone()
+        (order[0].0.clone(), order[0].1, slanted)
     }
 
     /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`
-    /// holding `macos`), the Latin scripts' as Chromium has them there (`fallback::mac_generic`).
+    /// holding `macos`), as Chromium has them there (`fallback::mac_generic`).
     fn generic_family(&self, name: &str, script: &str) -> Option<&'static str> {
+        if let Some(family) = crate::fallback::embedder_generic(name) {
+            return family;
+        }
         let mac = self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "macos"));
         mac.then(|| crate::fallback::mac_generic(name, script)).flatten().or_else(|| crate::fallback::generic(name, script))
     }
@@ -1182,7 +1537,8 @@ impl Compilation {
         }
         let (rest, first, monospace) = self.font_group(c);
         let request = crate::fallback::FallbackRequest {
-            text: text.to_string(),
+            // (A space its face lacks is set with the face's own space glyph, `TrueType::missing_space`: asked as one.)
+            text: text.replace(['\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200A}', '\u{202F}', '\u{205F}'], " "),
             face: face.to_string(),
             families: rest,
             first_family: first,
@@ -1261,16 +1617,15 @@ impl Compilation {
         if let Some(done) = self.computed.get(&element) {
             return Computed::clone(done);
         }
-        let mut c = Computed::inherit(parent);
-        if let Some(lang) = self.dom[element].attr("lang").or_else(|| self.dom[element].attr("xml:lang")) {
-            c.lang = Some(lang.trim().into());
-        }
+        // Only the effective language is needed before looking up the computed
+        // values. A hit already includes everything inherited from this parent.
+        let lang = self.dom[element].attr("lang").or_else(|| self.dom[element].attr("xml:lang"))
+            .map(|lang| lang.trim().into()).or_else(|| parent.lang.clone());
         self.uses_viewport = false;
         self.current_element = Some(element);
-        let mut pseudo: Vec<(String, Cascaded)> = Vec::new();
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
-        let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style").map(str::to_string) };
-        let declarations = self.cascade.cascade(&self.dom, element, inline.as_deref(), &mut pseudo);
+        let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
+        let (declarations, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
         check_pseudo_elements(&pseudo, sink);
         let webkit_scrollbar = webkit_scrollbar_width(&pseudo, sink);
         // HTML's presentational attributes: after the browser's style, under the page's.
@@ -1283,24 +1638,34 @@ impl Compilation {
         // spent again from the pass's MAX_SUBSTITUTED_BYTES, so that the budget runs out where it would without the cache;
         // past it, the element is computed (its var() then invalid at computed-value time).
         let visibility = (self.holds_visibility && self.pass.is_some()) || !self.visibility_held.is_empty() || !self.visibility_set.is_empty();
-        let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element))
-            .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &c.lang, [self.root_font_size.to_bits(), self.viewport_width.to_bits(), self.viewport_height.to_bits()]));
-        if let Some(key) = &key
-            && let Some(found) = self.matched.as_mut().and_then(|m| m.find(key, parent, super::apply::MAX_SUBSTITUTED_BYTES.saturating_sub(super::apply::substituted())))
+        // (Nor for one of the top layer, whose position its declarations alone do not say.)
+        let layered = self.dom[element].top_layer != 0;
+        let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element) && !layered)
+            .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &lang, [self.root_font_size.to_bits(), self.viewport_width.to_bits(), self.viewport_height.to_bits()]));
+        // Even an element without declarations may compute registered custom
+        // properties against its font. Keep the exact parent check in that case.
+        let allow_resize = self.cascade.registered.is_empty() && !self.cascade.has_container_queries();
+        if let Some((key, top)) = &key
+            && let Some(found) = self.matched.as_mut().and_then(|m| {
+                m.find(key, parent, super::apply::MAX_SUBSTITUTED_BYTES.saturating_sub(super::apply::substituted()), allow_resize)
+            })
         {
             self.pseudo_of.insert(element, pseudo);
+            let mut found = found;
+            if let Some(top) = top {
+                Rc::make_mut(&mut found).style.inset.top = UiLength::Points(*top);
+            }
             // (Kept as the cache has it, one copy for all the elements it gave, unless drawn of its own visibility.)
-            let found = if visibility {
-                let mut own = Computed::clone(&found);
-                self.compute_visibility(element, &mut own);
-                Rc::new(own)
-            } else {
-                found
-            };
+            if visibility {
+                self.compute_visibility(element, Rc::make_mut(&mut found));
+            }
             let out = Computed::clone(&found);
             self.computed.insert(element, found);
+            self.follow_scheme(element, &out);
             return out;
         }
+        let mut c = Computed::inherit(parent);
+        c.lang = lang;
         // (What only this element's declarations say is not drawn or not compiled, kept apart: a computation that says
         // anything is not cached, nor one that reads the viewport or warns.)
         let (outer_sink, outer_not_drawn) = (sink, not_drawn);
@@ -1325,6 +1690,9 @@ impl Compilation {
         }
         let list = expand(ordered, sink, &mut self.warnings);
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
+        if layered {
+            layered_position(&mut c);
+        }
         if !self.cascade.registered.is_empty() && c.motion.as_ref().is_some_and(|m| m.animations.is_some()) {
             let dependents: Vec<crate::css_parser::Declaration> =
                 list.iter().filter(|d| !d.property.starts_with("--") && super::apply::has_substitution(&d.value)).map(|d| (**d).clone()).collect();
@@ -1391,8 +1759,9 @@ impl Compilation {
         outer_sink.extend(own_sink);
         outer_not_drawn.extend(own_not_drawn);
         // The values the cache keeps are those the element keeps: one copy for both, and for the elements it gives them.
+        c.rare.tidy();
         let shared = Rc::new(c);
-        if let Some(key) = keep
+        if let Some((key, _)) = keep
             && let Some(m) = self.matched.as_mut()
         {
             m.keep(key, parent, Rc::clone(&shared), super::apply::substituted().saturating_sub(substituted_before));
@@ -1401,13 +1770,23 @@ impl Compilation {
         let shared = if visibility {
             let mut own = Computed::clone(&shared);
             self.compute_visibility(element, &mut own);
+            own.rare.tidy();
             Rc::new(own)
         } else {
             shared
         };
         let out = Computed::clone(&shared);
         self.computed.insert(element, shared);
+        self.follow_scheme(element, &out);
         out
+    }
+
+    /// Notes an element (or its pseudo-element) whose color-scheme offers both: `set_dark` restyles it, since its
+    /// CanvasText, its system colours, its light-dark() and its controls follow the user's preference.
+    pub(crate) fn follow_scheme(&mut self, element: ElementId, c: &Computed) {
+        if self.options.states && c.color_scheme & 3 == 3 {
+            self.scheme_elements.insert(element);
+        }
     }
 
     /// Whether a query container is above the element (`Cascade::containers`, ancestors' styles computed before it).
@@ -1590,6 +1969,18 @@ fn webkit_scrollbar_width(pseudo: &[(String, Cascaded)], sink: &mut HashSet<Stri
     width.or(height)
 }
 
+/// A box of the top layer is out of flow (CSS Positioned Layout 4 §5.1): absolute where its style says neither that nor
+/// fixed, and a box of its own.
+pub(crate) fn layered_position(c: &mut Computed) {
+    if c.position != "fixed" && c.position != "absolute" {
+        c.position = "absolute".into();
+    }
+    if c.display == "contents" {
+        c.display = "block".into();
+    }
+}
+
+/// What of the pseudo-elements' styles is not compiled.
 fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<String>) {
     for (name, cascaded) in pseudo {
         let d = &cascaded.declaration;
@@ -1631,7 +2022,7 @@ pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<Str
     let with = |property: &str, value: &str| Declaration { property: property.to_string(), value: value.to_string(), important: d.important };
     let value = super::lower_invariant(text.trim());
     if WIDE_KEYWORDS.contains(&value.as_str()) {
-        return Some(["font-style", "font-weight", "font-size", "line-height", "font-family", "font-kerning"].iter().map(|p| with(p, &value)).collect());
+        return Some(["font-style", "font-weight", "font-size", "line-height", "font-family", "font-kerning", FONT_RESET].iter().map(|p| with(p, &value)).collect());
     }
     let Some(m) = font_shorthand(&value) else {
         if font_shorthand(&format!("{value} a")).is_some() {
@@ -1641,6 +2032,9 @@ pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<Str
         }
         return None;
     };
+    // (The families come last: as written, their case kept for `getComputedStyle`.)
+    let family = m.family.trim();
+    let family = text.trim_end().get(text.trim_end().len().saturating_sub(family.len())..).filter(|t| super::lower_invariant(t) == family).unwrap_or(family);
     let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());
     for word in m.pre.split(' ').filter(|w| !w.is_empty()) {
         if word == "italic" || word == "oblique" {
@@ -1654,10 +2048,23 @@ pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<Str
         with("font-weight", &weight),
         with("font-size", m.size),
         with("line-height", m.line_height.unwrap_or("normal")),
-        with("font-family", m.family.trim()),
+        with("font-family", family),
         with("font-kerning", "auto"),
+        with(FONT_RESET, "initial"),
     ])
 }
+
+/// What the font shorthand puts back to its initial value besides (CSS Fonts 4 §2.8), in one declaration of no page's:
+/// which of the font's glyphs and axes a text asks for.
+pub(crate) const FONT_RESET: &str = "-lily-font-reset";
+pub(crate) const FONT_RESET_PROPERTIES: [&str; 6] = [
+    "font-feature-settings",
+    "font-variation-settings",
+    "font-optical-sizing",
+    "font-variant-numeric",
+    "font-variant-ligatures",
+    "font-variant-alternates",
+];
 
 /// border-inline is border-left and border-right; border-block-width: 1px 3px the top's 1px and the bottom's 3px.
 fn logical_border(d: &Declaration) -> Option<Vec<Declaration>> {
@@ -1703,6 +2110,32 @@ fn view_box_ratio(view_box: Option<&str>) -> f64 {
     }
 }
 
+/// What an inline svg draws in place of an element of its own: a picture (its address, its preserveAspectRatio), or a
+/// box's background as shapes.
+enum Held {
+    Picture(String, &'static str),
+    Box(String),
+}
+
+/// Those an inline svg inherits from the boxes around it (SVG 2: fill, stroke and theirs are inherited properties, on an
+/// HTML element as on a shape).
+pub(super) const SVG_INHERITED: [&str; 14] = [
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-miterlimit",
+    "clip-rule",
+    "text-anchor",
+    "dominant-baseline",
+];
+
 /// The SVG properties an inline svg's elements take from the page's rules (`inline_svg`), in the order they are written.
 const SVG_PAGE_PROPERTIES: [&str; 24] = [
     "fill",
@@ -1742,57 +2175,107 @@ fn is_inside(dom: &crate::html::Dom, e: ElementId, ancestor: ElementId) -> bool 
     false
 }
 
+/// What the values of an inline svg's page are read with: the svg's custom properties, and whether its used colour scheme is
+/// dark (`light-dark()`).
+#[derive(Clone, Copy)]
+struct PageValues<'a> {
+    custom: &'a crate::computed::CustomProperties,
+    dark: bool,
+}
+
 /// A value with its `var()` replaced by the custom properties' values (unchanged when one is missing), as the C# InlineSvg's
-/// `Resolved`.
-fn resolved(value: &str, custom: &crate::computed::CustomProperties) -> String {
-    if super::apply::has_substitution(&value) {
-        super::apply::substitute(value, custom, 0).unwrap_or_else(|| value.to_string())
+/// `Resolved`, and each `light-dark()` by the colour of the svg's scheme (MDN's logo was not drawn).
+fn resolved<'v>(value: &'v str, page: PageValues) -> std::borrow::Cow<'v, str> {
+    let value: std::borrow::Cow<str> = if super::apply::has_substitution(value) {
+        super::apply::substitute(value, page.custom, 0).map_or(value.into(), Into::into)
     } else {
-        value.to_string()
+        value.into()
+    };
+    // (Written in small letters nearly always; a path's data is not lowered to look for it.)
+    if value.contains("ight-dark(") || value.contains("IGHT-DARK(") {
+        return super::apply::pick_light_dark(&value, page.dark).map_or(value, Into::into);
     }
+    value
 }
 
 /// `Regex.Replace(value, "currentcolor", color, RegexOptions.IgnoreCase)`.
-fn replace_current_color(value: &str, color: &str) -> String {
-    let lower = value.to_ascii_lowercase();
-    let mut out = String::new();
-    let mut i = 0;
-    while let Some(p) = lower[i..].find("currentcolor") {
-        out.push_str(&value[i..i + p]);
+fn replace_current_color<'v>(value: &'v str, color: &str) -> std::borrow::Cow<'v, str> {
+    const WORD: &[u8] = b"currentcolor";
+    let next = |from: usize| {
+        let at = value.as_bytes()[from..].windows(WORD.len()).position(|w| w[0] | 32 == b'c' && w.eq_ignore_ascii_case(WORD))?;
+        Some(from + at)
+    };
+    let Some(mut at) = next(0) else { return value.into() };
+    let (mut out, mut from) = (String::new(), 0);
+    loop {
+        out.push_str(&value[from..at]);
         out.push_str(color);
-        i += p + 12;
+        from = at + WORD.len();
+        match next(from) {
+            Some(p) => at = p,
+            None => break,
+        }
     }
-    out.push_str(&value[i..]);
-    out
+    out.push_str(&value[from..]);
+    out.into()
 }
 
 /// .NET's `WebUtility.HtmlEncode`.
 pub fn html_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            '&' => out.push_str("&amp;"),
-            c if (160..256).contains(&(c as u32)) || c as u32 > 0xFFFF => out.push_str(&format!("&#{};", c as u32)),
-            c => out.push(c),
-        }
-    }
+    push_encoded(&mut out, s);
     out
+}
+
+/// `html_encode`, at the end of `out`: what needs no encoding is copied by runs (the paths an animated svg is made of).
+fn push_encoded(out: &mut String, s: &str) {
+    let mut start = 0;
+    for (i, &b) in s.as_bytes().iter().enumerate() {
+        let entity = match b {
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            b'&' => "&amp;",
+            // (The first byte of a character of U+0080 to U+00FF, or past U+FFFF.)
+            0xC2 | 0xC3 | 0xF0.. => {
+                let c = s[i..].chars().next().unwrap();
+                if (0x80..160).contains(&(c as u32)) {
+                    continue;
+                }
+                out.push_str(&s[start..i]);
+                out.push_str(&format!("&#{};", c as u32));
+                start = i + c.len_utf8();
+                continue;
+            }
+            _ => continue,
+        };
+        out.push_str(&s[start..i]);
+        out.push_str(entity);
+        start = i + 1;
+    }
+    out.push_str(&s[start..]);
 }
 
 /// .NET's `Uri.EscapeDataString`: everything but RFC 3986's unreserved characters percent-encoded (UTF-8, upper case).
 pub fn escape_data_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() * 3);
-    for &b in s.as_bytes() {
+    // (An inline svg a script animates is escaped whole at each frame: runs copied, digits from a table.)
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len() * 2);
+    let mut start = 0;
+    for (i, &b) in s.as_bytes().iter().enumerate() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
+            continue;
         }
+        if start < i {
+            out.push_str(&s[start..i]); // (All of it ASCII: never cut inside a character.)
+        }
+        out.push('%');
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 15) as usize] as char);
+        start = i + 1;
     }
+    out.push_str(&s[start..]);
     out
 }
 
@@ -1801,10 +2284,17 @@ pub fn tokens(value: &str) -> Vec<String> {
     super::paint::tokens(value)
 }
 
-/// A picture this host does not decode by its address (WebP, AVIF, JPEG XL), the query and fragment left out.
-fn undecoded(url: &str) -> bool {
+/// Whether a site's page, whose pictures the host decodes itself (its decode.rs), shows a WebP and an AVIF on this
+/// system: a `picture`'s source of that kind is then taken, as Chromium takes it. (Windows reads an AVIF only where its
+/// AV1 extension is installed: passed over there.) A bundle's pictures are decoded by its writer, which has neither.
+pub(crate) const WEBP_HERE: bool = cfg!(any(windows, target_os = "macos"));
+pub(crate) const AVIF_HERE: bool = cfg!(target_os = "macos");
+
+/// A picture this host does not decode by its address (JPEG XL; a WebP and an AVIF but `here`, in a site's page on a
+/// system that reads them), the query and fragment left out.
+fn undecoded(url: &str, here: bool) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or("").to_lowercase();
-    path.ends_with(".webp") || path.ends_with(".avif") || path.ends_with(".jxl")
+    (path.ends_with(".webp") && !(here && WEBP_HERE)) || (path.ends_with(".avif") && !(here && AVIF_HERE)) || path.ends_with(".jxl")
 }
 
 /// A srcset's candidates (HTML §4.8.4.3.10): each URL a run of characters up to a space (a data: URL keeps its commas),
@@ -1870,6 +2360,7 @@ fn srcset_candidates(srcset: &str) -> Vec<(String, char, f64)> {
 enum KeyDeclaration {
     Rule(Rc<Declaration>),
     Own(Declaration),
+    PixelTop,
 }
 
 impl PartialEq for KeyDeclaration {
@@ -1877,6 +2368,7 @@ impl PartialEq for KeyDeclaration {
         match (self, other) {
             (KeyDeclaration::Rule(a), KeyDeclaration::Rule(b)) => Rc::ptr_eq(a, b),
             (KeyDeclaration::Own(a), KeyDeclaration::Own(b)) => a == b,
+            (KeyDeclaration::PixelTop, KeyDeclaration::PixelTop) => true,
             _ => false,
         }
     }
@@ -1889,10 +2381,22 @@ impl PartialEq for KeyDeclaration {
 pub(crate) struct MatchedKey {
     hash: u64,
     declarations: Vec<KeyDeclaration>,
-    pseudo: Vec<(String, KeyDeclaration)>,
+    pseudo: PseudoKey,
     hints: Vec<Declaration>,
     lang: Option<crate::atom::Atom>,
     globals: [u64; 3],
+}
+
+/// The declarations of an element's pseudo-elements, as a key's: the same names and the same rules' declarations.
+#[derive(Debug)]
+struct PseudoKey(crate::cascade::OfPseudo);
+
+impl PartialEq for PseudoKey {
+    fn eq(&self, other: &PseudoKey) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+            || self.0.len() == other.0.len()
+                && self.0.iter().zip(other.0.iter()).all(|(a, b)| Rc::ptr_eq(&a.1.declaration, &b.1.declaration) && a.0 == b.0)
+    }
 }
 
 /// FxHash's step (rustc's hasher): a cheap hash of words.
@@ -1932,25 +2436,107 @@ fn key_declaration(c: &Cascaded, h: &mut Fx) -> KeyDeclaration {
 }
 
 impl MatchedKey {
-    pub(crate) fn new(declarations: &[Cascaded], pseudo: &[(String, Cascaded)], hints: &[Declaration], lang: &Option<crate::atom::Atom>, globals: [u64; 3]) -> MatchedKey {
+    pub(crate) fn new(declarations: &[Cascaded], pseudo: &crate::cascade::OfPseudo, hints: &[Declaration], lang: &Option<crate::atom::Atom>, globals: [u64; 3]) -> (MatchedKey, Option<f64>) {
         use std::hash::{Hash, Hasher};
         let mut h = Fx::default();
-        let declarations: Vec<KeyDeclaration> = declarations.iter().map(|d| key_declaration(d, &mut h)).collect();
+        // Virtual lists position otherwise identical rows with a final inline
+        // top. A literal pixel offset can be restored after the cache lookup.
+        // Other units, logical insets and later overrides keep their full key.
+        let mut top = None;
+        let last = declarations.len();
+        let declarations: Vec<KeyDeclaration> = declarations.iter().enumerate().map(|(i, d)| {
+            if i + 1 == last && &*d.source == "style attribute" && d.declaration.property == "top"
+                && let Some(pixels) = d.declaration.value.trim().strip_suffix("px")
+                && let Ok(value) = pixels.parse::<i32>()
+            {
+                top = Some(f64::from(value));
+                0xFEu8.hash(&mut h);
+                KeyDeclaration::PixelTop
+            } else {
+                key_declaration(d, &mut h)
+            }
+        }).collect();
         0xFFu8.hash(&mut h);
-        let pseudo: Vec<(String, KeyDeclaration)> = pseudo
-            .iter()
-            .map(|(name, d)| {
-                name.hash(&mut h);
-                (name.clone(), key_declaration(d, &mut h))
-            })
-            .collect();
+        for (_, d) in pseudo.iter() {
+            (Rc::as_ptr(&d.declaration) as usize).hash(&mut h);
+        }
         for d in hints {
             d.property.hash(&mut h);
             d.value.hash(&mut h);
         }
         lang.hash(&mut h);
         globals.hash(&mut h);
-        MatchedKey { hash: h.finish(), declarations, pseudo, hints: hints.to_vec(), lang: lang.clone(), globals }
+        (MatchedKey { hash: h.finish(), declarations, pseudo: PseudoKey(pseudo.clone()), hints: hints.to_vec(), lang: lang.clone(), globals }, top)
+    }
+
+    fn same_parent(&self, a: &mut Computed, b: &Computed) -> bool {
+        if a.style.inset.top == b.style.inset.top {
+            return &*a == b;
+        }
+        // A child can request its parent's position explicitly, including
+        // through a shorthand or a custom property resolving to inherit.
+        let inset = |d: &Declaration| matches!(d.property.as_str(), "top" | "all") || d.property.starts_with("inset");
+        if !self.pseudo.0.is_empty() || self.hints.iter().any(inset) || self.declarations.iter().any(|d| match d {
+            KeyDeclaration::Rule(d) => inset(d),
+            KeyDeclaration::Own(d) => inset(d),
+            KeyDeclaration::PixelTop => false,
+        }) {
+            return false;
+        }
+        // The cache owns this parent snapshot. Compare with the row offset
+        // aligned, then restore it without cloning all its inherited values.
+        let top = std::mem::replace(&mut a.style.inset.top, b.style.inset.top);
+        let same = &*a == b;
+        a.style.inset.top = top;
+        same
+    }
+
+    /// Only literal declarations known to leave the five inherited metrics
+    /// untouched and to compute without reading them. In particular no font
+    /// shorthand, generic family change, substitution, relative unit or calc().
+    fn inherits_metrics(&self) -> bool {
+        self.pseudo.0.is_empty() && self.hints.is_empty() && self.declarations.iter().all(|entry| {
+            let d = match entry {
+                KeyDeclaration::Rule(d) => d.as_ref(),
+                KeyDeclaration::Own(d) => d,
+                KeyDeclaration::PixelTop => return true,
+            };
+            let v = d.value.trim();
+            match d.property.as_str() {
+                "font-size" | "line-height" => v == "inherit",
+                "unicode-bidi" => v == "isolate",
+                "display" | "position" | "box-sizing" | "white-space" | "text-align" | "overflow" | "overflow-x" | "overflow-y"
+                | "font-weight" | "font-style" | "pointer-events" | "user-select" => v.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-'),
+                "color" | "background-color" => v.bytes().all(|b| b.is_ascii_alphabetic())
+                    || v.strip_prefix('#').is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit())),
+                "border" => matches!(v, "0" | "none" | "0 none"),
+                "list-style" => v == "none",
+                "margin" | "padding" | "top" | "right" | "bottom" | "left" | "width" | "height" => v.split_ascii_whitespace()
+                    .all(|n| n == "0" || n.strip_suffix("px").is_some_and(|px| px.parse::<i32>().is_ok())),
+                _ => false,
+            }
+        })
+    }
+
+    /// Reuse a run of identical boxes under a new font size. Update the
+    /// cache's own pair together, leaving already returned values unchanged.
+    fn reuse_parent(&self, old: &mut Computed, parent: &Computed, result: &mut Rc<Computed>, allow_resize: bool) -> bool {
+        let metrics = |c: &Computed| (c.font_size, c.font_size_keyword, c.font_size_absolute, c.line_height, c.line_height_kind);
+        let (before, now) = (metrics(old), metrics(parent));
+        if before == now {
+            return self.same_parent(old, parent);
+        }
+        if !allow_resize || !self.inherits_metrics() {
+            return false;
+        }
+        (old.font_size, old.font_size_keyword, old.font_size_absolute, old.line_height, old.line_height_kind) = now;
+        if !self.same_parent(old, parent) {
+            (old.font_size, old.font_size_keyword, old.font_size_absolute, old.line_height, old.line_height_kind) = before;
+            return false;
+        }
+        let c = Rc::make_mut(result);
+        (c.font_size, c.font_size_keyword, c.font_size_absolute, c.line_height, c.line_height_kind) = now;
+        true
     }
 }
 
@@ -1994,15 +2580,17 @@ pub fn matched_hits() -> u64 {
 impl MatchedCache {
     /// The values computed for the same key under the same parent, if what their computation substituted fits in `room`
     /// (spent from the pass's budget).
-    pub(crate) fn find(&mut self, key: &MatchedKey, parent: &Computed, room: usize) -> Option<Rc<Computed>> {
+    pub(crate) fn find(&mut self, key: &MatchedKey, parent: &Computed, room: usize, allow_resize: bool) -> Option<Rc<Computed>> {
         let found = self
             .entries
-            .get(&key.hash)
-            .and_then(|list| list.iter().find(|(k, p, _, spent)| k == key && p == parent && *spent <= room))
-            .map(|(_, _, c, spent)| {
+            .get_mut(&key.hash)
+            .and_then(|list| list.iter_mut().find_map(|(k, p, c, spent)| {
+                if *spent > room || &*k != key || !key.reuse_parent(p, parent, c, allow_resize) {
+                    return None;
+                }
                 super::apply::spend(*spent);
-                Rc::clone(c)
-            });
+                Some(Rc::clone(c))
+            }));
         if found.is_some() {
             MATCHED_HITS.with(|c| c.set(c.get() + 1));
             self.hits += 1;
@@ -2026,20 +2614,12 @@ impl MatchedCache {
 /// `Compilation::query_box`. `sized`: size containment (an auto height is 0).
 fn content_box(c: &Computed, cw: f64, ch: f64, sized: bool) -> (f64, f64) {
     let s = &c.style;
-    let of = |l: UiLength, base: f64| -> Option<f64> {
-        match l.unit {
-            UiLengthUnit::Points => Some(l.value),
-            UiLengthUnit::Percent => Some(l.value / 100.0 * base),
-            UiLengthUnit::Calc => Some(l.value + f64::from(l.calc_percent()) / 100.0 * base),
-            _ => None,
-        }
-    };
-    let edge = |l: UiLength| of(l, cw).unwrap_or(0.0);
+    let edge = |l: UiLength| l.resolve(cw).unwrap_or(0.0);
     let border = |styled: bool, w: f64| if styled { w } else { 0.0 };
     let across = edge(s.padding.left) + edge(s.padding.right) + border(c.styled_left, c.border_left) + border(c.styled_right, c.border_right);
     let down = edge(s.padding.top) + edge(s.padding.bottom) + border(c.styled_top, c.border_top) + border(c.styled_bottom, c.border_bottom);
     let border_box = s.box_sizing == UiBoxSizing::BorderBox;
-    let content = |l: UiLength, base: f64, edges: f64| of(l, base).map(|v| if border_box { v - edges } else { v });
+    let content = |l: UiLength, base: f64, edges: f64| l.resolve(base).map(|v| if border_box { v - edges } else { v });
     let mut w = content(s.width, cw, across).unwrap_or_else(|| cw - edge(s.margin.left) - edge(s.margin.right) - across);
     if let Some(max) = content(s.max_width, cw, across) {
         w = w.min(max);
@@ -2075,6 +2655,156 @@ fn url_ids(value: &str, ids: &mut Vec<String>) {
         let inner = rest.split(')').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'');
         if let Some(id) = inner.strip_prefix('#').filter(|id| !id.is_empty()) {
             ids.push(id.to_string());
+        }
+    }
+}
+
+/// A -webkit- prefixed gradient's arguments as the standard function takes them (Chromium's `kCSSPrefixedLinearGradient`
+/// and `kCSSPrefixedRadialGradient`): a line's angle runs counterclockwise from the right, its side is the one it starts
+/// from; a radial one's centre stands first without `at`, `cover` and `contain` are its extents. vuejs.org's title,
+/// `-webkit-linear-gradient(315deg, ...)` under `background-clip: text`, was a grey fill.
+fn unprefix_gradient(name: &str, arguments: &mut Vec<String>) {
+    let words = |argument: &str| argument.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    if name.ends_with("linear-gradient") {
+        let first = words(arguments.first().map_or("", String::as_str));
+        if let [one] = &first[..]
+            && let Some(angle) = crate::gradient::angle(one)
+        {
+            arguments[0] = format!("{}deg", (90.0 - angle).rem_euclid(360.0));
+        } else if !first.is_empty() && first.iter().all(|w| matches!(w.as_str(), "left" | "right" | "top" | "bottom")) {
+            let to: Vec<&str> = first
+                .iter()
+                .map(|w| match w.as_str() {
+                    "left" => "right",
+                    "right" => "left",
+                    "top" => "bottom",
+                    _ => "top",
+                })
+                .collect();
+            arguments[0] = format!("to {}", to.join(" "));
+        }
+        return;
+    }
+    if !name.ends_with("radial-gradient") {
+        return;
+    }
+    // `[<position>,]? [<shape> || <size>,]? <stops>`.
+    let place = |w: &String| {
+        matches!(w.as_str(), "left" | "right" | "top" | "bottom" | "center") || w.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.'))
+    };
+    let shape = |w: &String| {
+        matches!(w.as_str(), "circle" | "ellipse" | "cover" | "contain" | "closest-side" | "closest-corner" | "farthest-side" | "farthest-corner")
+    };
+    let first = words(arguments.first().map_or("", String::as_str));
+    let at = (!first.is_empty() && first.iter().all(place)).then(|| {
+        arguments.remove(0);
+        first.join(" ")
+    });
+    let first = words(arguments.first().map_or("", String::as_str));
+    let size = (!first.is_empty() && first.iter().all(|w| shape(w) || at.is_some() && place(w))).then(|| {
+        arguments.remove(0);
+        first
+            .iter()
+            .map(|w| match w.as_str() {
+                "cover" => "farthest-corner",
+                "contain" => "closest-side",
+                other => other,
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    let head = match (size, at) {
+        (Some(size), Some(at)) => format!("{size} at {at}"),
+        (Some(size), None) => size,
+        (None, Some(at)) => format!("at {at}"),
+        (None, None) => return,
+    };
+    arguments.insert(0, head);
+}
+
+/// Whether a value calls another browser's prefixed gradient (`-moz-linear-gradient(...)`): Chromium drops the whole
+/// declaration, and the one before it stays.
+pub(super) fn foreign_gradient(value: &str) -> bool {
+    value.contains("gradient(")
+        && ["-moz-", "-ms-", "-o-", "-khtml-"].iter().any(|prefix| {
+            value.match_indices(prefix).any(|(at, _)| {
+                let name: &str = value[at + prefix.len()..].split('(').next().unwrap_or("");
+                name.ends_with("gradient") && !name.contains(|c: char| !c.is_ascii_alphabetic() && c != '-')
+            })
+        })
+}
+
+/// `-webkit-gradient(linear, <point>, <point>, from(...), color-stop(...), to(...))`, the first syntax WebKit had, which
+/// Chromium still reads, as the standard gradient's text; None for one that runs along no side or diagonal of the box, or
+/// for a radial one between two circles.
+fn oldest_gradient(arguments: &[String]) -> Option<String> {
+    let [kind, from, to, stops @ ..] = arguments else { return None };
+    if kind != "linear" {
+        return None;
+    }
+    // A point as fractions of the box.
+    let point = |p: &str| -> Option<(f64, f64)> {
+        let at = |w: &str| match w {
+            "left" | "top" | "0" => Some(0.0),
+            "center" => Some(0.5),
+            "right" | "bottom" => Some(1.0),
+            _ => w.strip_suffix('%').and_then(parse_double).map(|v| v / 100.0),
+        };
+        let mut words = p.split_whitespace();
+        Some((at(words.next()?)?, at(words.next()?)?)).filter(|_| words.next().is_none())
+    };
+    let ((x0, y0), (x1, y1)) = (point(from)?, point(to)?);
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    // Along an axis from anywhere to anywhere, its stops' positions scaled to the whole side; else corner to corner.
+    let (side, start, length) = if dx == 0.0 && dy != 0.0 {
+        if dy > 0.0 { ("bottom", y0, dy) } else { ("top", 1.0 - y0, -dy) }
+    } else if dy == 0.0 && dx != 0.0 {
+        if dx > 0.0 { ("right", x0, dx) } else { ("left", 1.0 - x0, -dx) }
+    } else if dx.abs() == 1.0 && dy.abs() == 1.0 {
+        (
+            match (dx > 0.0, dy > 0.0) {
+                (true, true) => "bottom right",
+                (true, false) => "top right",
+                (false, true) => "bottom left",
+                (false, false) => "top left",
+            },
+            0.0,
+            1.0,
+        )
+    } else {
+        return None;
+    };
+    let mut read: Vec<(f64, String)> = Vec::new();
+    for stop in stops {
+        let inner = |name: &str| stop.strip_prefix(name).and_then(|s| s.strip_suffix(')')).map(str::trim);
+        if let Some(colour) = inner("from(") {
+            read.push((0.0, colour.to_string()));
+        } else if let Some(colour) = inner("to(") {
+            read.push((1.0, colour.to_string()));
+        } else {
+            let parts = super::paint::split_top_level(inner("color-stop(")?, ',');
+            let [offset, colour] = &parts[..] else { return None };
+            let at = match offset.strip_suffix('%') {
+                Some(p) => parse_double(p)? / 100.0,
+                None => parse_double(offset)?,
+            };
+            read.push((at, colour.clone()));
+        }
+    }
+    read.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let stops: Vec<String> = read.iter().map(|(at, colour)| format!("{colour} {}%", 100.0 * (start + at * length))).collect();
+    (!stops.is_empty()).then(|| format!("linear-gradient(to {side}, {})", stops.join(", ")))
+}
+
+#[cfg(test)]
+mod escape_tests {
+    #[test]
+    fn a_text_is_escaped_byte_by_byte_whatever_its_characters() {
+        let plainly = |s: &str| -> String {
+            s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+        };
+        for text in ["", "a", "é", "aé", "éa", "é€😀x", "<svg d='M 0,0 L 1 1'/>", "plain-._~", " a ", "€€", "\0\u{7f}\u{80}"] {
+            assert_eq!(super::escape_data_string(text), plainly(text), "{text:?}");
         }
     }
 }

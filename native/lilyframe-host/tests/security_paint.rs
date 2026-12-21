@@ -248,7 +248,7 @@ fn hostile_box_shadow_and_media_records_are_refused_or_read_whole() {
     odd.extend_from_slice(&0x0000_00FFu32.to_le_bytes());
     odd.push(7);
     let node = Node::from_record(&record(prop::BOX_SHADOW, &odd)).expect("read whole");
-    let shadows = node.shadows.expect("its shadow");
+    let shadows = node.shadows.clone().expect("its shadow");
     assert_eq!(shadows.len(), 1);
     assert!(shadows[0].inset, "any byte but 0 is inset");
     // MEDIA: no second byte, a second byte and more after it, a cut address.
@@ -272,7 +272,7 @@ fn records_seeded_at_random_never_panic() {
         let body: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
         let node = Node::from_record(&record(tag, &body));
         // What was read whole is drawn without panicking and within bounds.
-        if let Some(shadows) = node.and_then(|n| n.shadows) {
+        if let Some(shadows) = node.and_then(|n| n.shadows.clone()) {
             let mut host = Sizes::default();
             paint_both(&mut Cache::default(), &mut host, Rect::new(0.0, 0.0, 300.0, 200.0), 8.0, &shadows, 1.0);
             assert!(host.largest <= LIMIT);

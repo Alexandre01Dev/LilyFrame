@@ -1,0 +1,221 @@
+transition:all .3s	transition-property	all
+transition:opacity .3s,color .2s linear 1s	transition-timing-function	ease, linear
+transition:opacity .3s,color .2s linear 1s	transition-delay	0s, 1s
+transition:opacity .3s cubic-bezier(.4,0,.2,1)	transition-timing-function	cubic-bezier(0.4, 0, 0.2, 1)
+transition:none	transition-property	none
+transition-property:a,b;transition-duration:1s	transition-duration	1s
+transition:left 1s steps(4,jump-none),top 2s step-start,right 1s step-end	transition-timing-function	steps(4, jump-none), steps(1, start), steps(1)
+animation:a 1s infinite alternate both paused,b 2s 3s 4	animation-delay	0s, 3s
+background:linear-gradient(red,blue)	background-image	linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))
+background:linear-gradient(to right,red 10%,rgba(0,0,0,.5) 100%),#abc	background-image	linear-gradient(to right, rgb(255, 0, 0) 10%, rgba(0, 0, 0, 0.5) 100%), none
+background:linear-gradient(to right,red 10%,rgba(0,0,0,.5) 100%),#abc	background-color	rgb(170, 187, 204)
+background:url(a.png) right 10px bottom 5px/20px 30% no-repeat,url("b.png") left top	background-position	calc(100% - 10px) calc(100% - 5px), 0% 0%
+background:url(a.png) right 10px bottom 5px/20px 30% no-repeat,url("b.png") left top	background-size	20px 30%, auto
+background:url(a.png) right 10px bottom 5px/20px 30% no-repeat,url("b.png") left top	background-repeat	no-repeat, repeat
+background-position:center	background-position	50% 50%
+background-position:right	background-position	100% 50%
+background-position:bottom	background-position	50% 100%
+background-position:10px	background-position	10px 50%
+background-size:50%	background-size	50% auto
+background-size:contain	background-size	contain
+background-repeat:repeat-x	background-repeat	repeat-x
+background-image:conic-gradient(from 45deg,red,blue)	background-image	conic-gradient(from 45deg, rgb(255, 0, 0), rgb(0, 0, 255))
+background-clip:text;-webkit-text-fill-color:transparent	background-clip	text
+background-clip:text;-webkit-text-fill-color:transparent	-webkit-text-fill-color	rgba(0, 0, 0, 0)
+background:fixed red	background-attachment	fixed
+font:small-caps bold condensed 20px/1.5 Arial,sans-serif	font-variant	small-caps
+font:small-caps bold condensed 20px/1.5 Arial,sans-serif	font-variant-caps	small-caps
+font:italic 12px/normal "A B"	font-family	"A B"
+font-family:'Segoe UI Emoji',A\ B,system-ui,Sans-Serif	font-family	"Segoe UI Emoji", "A B", system-ui, sans-serif
+font-family:"Arial","serif"	font-family	Arial, "serif"
+font-weight:bolder	font-weight	700
+font-weight:350	font-weight	350
+font-size:larger	font-size	19.2px
+font-size:calc(1em + 2px)	font-size	18px
+line-height:150%	line-height	24px
+line-height:0	line-height	0px
+letter-spacing:.1em	letter-spacing	1.6px
+letter-spacing:normal	letter-spacing	normal
+text-decoration:underline dotted red 2px	text-decoration-line	underline
+text-decoration:underline dotted red 2px	text-decoration-thickness	2px
+text-decoration:underline dotted red 2px	text-decoration-style	dotted
+text-underline-offset:3px	text-underline-offset	3px
+white-space:pre	white-space	pre
+white-space:pre	white-space-collapse	preserve
+white-space:pre	text-wrap-mode	nowrap
+white-space:nowrap	white-space	nowrap
+white-space:nowrap	white-space-collapse	collapse
+white-space:nowrap	text-wrap-mode	nowrap
+white-space:pre-line	white-space	pre-line
+white-space:pre-line	white-space-collapse	preserve-breaks
+text-wrap:balance	white-space	normal
+text-wrap:balance	text-wrap-style	balance
+border-image:url(a.png) 30 round	border-image-slice	30
+border-image:url(a.png) 30 round	border-image-repeat	round
+border-radius:10px/20px	border-top-left-radius	10px 20px
+border-radius:1px 2px 3px 4px/5px 6px	border-bottom-left-radius	4px 6px
+border-radius:10%	border-top-left-radius	10%
+outline:auto	outline-style	auto
+outline:auto	outline-width	3px
+outline:2px solid currentColor;outline-offset:-2px	outline-offset	-2px
+columns:3 100px	column-count	3
+columns:3 100px	column-width	100px
+column-rule:1px solid red	column-rule-width	1px
+flex:1	flex-basis	0%
+flex:0 0 50%	flex-basis	50%
+flex:1 1 content	flex-basis	content
+grid-template-columns:1fr 2fr;display:grid	display	grid
+grid-area:1/2/3/span 4	grid-column-end	span 4
+grid-area:1/2/3/span 4	grid-row-start	1
+grid-area:foo	grid-row-end	foo
+grid-auto-flow:dense column	grid-auto-flow	column dense
+grid-auto-columns:minmax(10px,1fr) 2fr	grid-auto-columns	minmax(10px, 1fr) 2fr
+grid-template-areas:"a b" 'c d'	grid-template-areas	"a b" "c d"
+place-content:center	justify-content	center
+place-content:center	align-content	center
+place-items:start end	align-items	start
+align-items:safe center	align-items	safe center
+align-items:first baseline	align-items	baseline
+justify-content:flex-start	justify-content	flex-start
+justify-items:legacy center	justify-items	legacy center
+overflow:hidden	overflow-x	hidden
+overflow:clip visible	overflow-x	clip
+overflow:clip visible	overflow-y	visible
+overflow-y:scroll	overflow-x	auto
+overscroll-behavior:contain none	overscroll-behavior-x	contain
+position:sticky;top:10px	position	sticky
+position:absolute	display	block
+display:inline;position:absolute	display	block
+display:inline-flex;float:left	display	flex
+display:inline-flex;float:left	float	left
+display:contents	display	contents
+display:none	display	none
+display:none	margin-top	0px
+display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden	display	flow-root
+display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden	-webkit-line-clamp	2
+display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden	-webkit-box-orient	vertical
+display:-webkit-box	display	-webkit-box
+display:flow-root	display	flow-root
+display:inline-grid	display	inline-grid
+display:list-item	display	list-item
+display:block flow	display	block
+width:min-content	max-width	none
+width:min-content	min-width	0px
+width:50%;max-width:calc(100% - 20px)	max-width	calc(100% - 20px)
+min-width:min-content	min-width	min-content
+min-height:10vh	min-height	80px
+max-height:none	max-height	none
+aspect-ratio:auto 1/2	aspect-ratio	auto 1 / 2
+aspect-ratio:2	aspect-ratio	2 / 1
+translate:10px 50%	translate	10px 50%
+translate:none	translate	none
+rotate:45deg	rotate	45deg
+rotate:.25turn	rotate	90deg
+scale:1.5	scale	1.5
+scale:1 2	scale	1 2
+filter:blur(2px) drop-shadow(1px 2px 3px red)	filter	blur(2px) drop-shadow(rgb(255, 0, 0) 1px 2px 3px)
+filter:brightness(50%) hue-rotate(90deg)	filter	brightness(0.5) hue-rotate(90deg)
+filter:none	filter	none
+backdrop-filter:blur(4px)	backdrop-filter	blur(4px)
+clip-path:polygon(0 0,100% 0,50% 100%)	clip-path	polygon(0px 0px, 100% 0px, 50% 100%)
+clip-path:inset(1px 2px round 3px)	clip-path	inset(1px 2px round 3px)
+clip-path:circle(50%)	clip-path	circle(50%)
+clip:rect(0,0,0,0);position:absolute	clip	rect(0px, 0px, 0px, 0px)
+box-shadow:0 0 5px red,inset 1px 2px 3px 4px #0008	box-shadow	rgb(255, 0, 0) 0px 0px 5px 0px, rgba(0, 0, 0, 0.533) 1px 2px 3px 4px inset
+box-shadow:none	box-shadow	none
+text-shadow:1px 1px red,2px 2px 2px blue	text-shadow	rgb(255, 0, 0) 1px 1px 0px, rgb(0, 0, 255) 2px 2px 2px
+color:hsl(120 100% 25%)	color	rgb(0, 128, 0)
+color:transparent	color	rgba(0, 0, 0, 0)
+color:transparent	background-color	rgba(0, 0, 0, 0)
+color:currentcolor	color	rgb(0, 0, 0)
+color:rgb(1 2 3/50%)	color	rgba(1, 2, 3, 0.5)
+color:#0004	color	rgba(0, 0, 0, 0.267)
+color:red;border-color:currentcolor;border-style:solid	border-top-color	rgb(255, 0, 0)
+color:red;border-color:currentcolor;border-style:solid	caret-color	rgb(255, 0, 0)
+color:red;border-color:currentcolor;border-style:solid	outline-color	rgb(255, 0, 0)
+color:red;border-color:currentcolor;border-style:solid	text-decoration-color	rgb(255, 0, 0)
+opacity:50%	opacity	0.5
+opacity:.333333	opacity	0.333333
+opacity:2	opacity	1
+z-index:auto	z-index	auto
+z-index:-1	z-index	-1
+vertical-align:super	vertical-align	super
+vertical-align:-3px	vertical-align	-3px
+vertical-align:10%	vertical-align	10%
+cursor:grab	cursor	grab
+cursor:-webkit-grabbing	cursor	grabbing
+list-style:none	list-style-type	none
+list-style:none	list-style-image	none
+content:"a"	content	"a"
+content:normal	content	normal
+quotes:"a" "b"	quotes	"a" "b"
+will-change:transform,opacity	will-change	transform, opacity
+contain:layout paint	contain	layout paint
+contain:strict	contain	strict
+container:foo/inline-size	container-type	inline-size
+container:foo/inline-size	container-name	foo
+touch-action:pan-x pan-y	touch-action	pan-x pan-y
+scroll-margin:10px	scroll-margin-top	10px
+scroll-padding:5px	scroll-padding-top	5px
+scroll-snap-type:x mandatory	scroll-snap-type	x mandatory
+scroll-snap-align:start	scroll-snap-align	start
+scrollbar-gutter:stable	scrollbar-gutter	stable
+scrollbar-color:red blue	scrollbar-color	rgb(255, 0, 0) rgb(0, 0, 255)
+accent-color:red	accent-color	rgb(255, 0, 0)
+appearance:none	appearance	none
+tab-size:4	tab-size	4
+tab-size:10px	tab-size	10px
+word-wrap:break-word	overflow-wrap	break-word
+word-break:break-all	word-break	break-all
+hyphens:auto	hyphens	auto
+-webkit-font-smoothing:antialiased	-webkit-font-smoothing	antialiased
+-webkit-tap-highlight-color:transparent	-webkit-tap-highlight-color	rgba(0, 0, 0, 0)
+-webkit-user-select:none	user-select	none
+-webkit-text-stroke:1px red	-webkit-text-stroke-width	1px
+-webkit-text-stroke:1px red	-webkit-text-stroke-color	rgb(255, 0, 0)
+fill:red;stroke:blue;stroke-width:2	fill	rgb(255, 0, 0)
+fill:red;stroke:blue;stroke-width:2	stroke	rgb(0, 0, 255)
+fill:red;stroke:blue;stroke-width:2	stroke-width	2px
+fill:currentColor	fill	rgb(0, 0, 0)
+mask:url(a.svg) no-repeat center/contain	mask-size	contain
+mask:url(a.svg) no-repeat center/contain	mask-position	50% 50%
+mask:url(a.svg) no-repeat center/contain	mask-repeat	no-repeat
+mask-image:linear-gradient(#000,transparent)	mask-image	linear-gradient(rgb(0, 0, 0), rgba(0, 0, 0, 0))
+perspective:100px	perspective	100px
+transform-style:preserve-3d	transform-style	preserve-3d
+backface-visibility:hidden	backface-visibility	hidden
+isolation:isolate	isolation	isolate
+mix-blend-mode:color-dodge	mix-blend-mode	color-dodge
+image-rendering:pixelated	image-rendering	pixelated
+object-fit:contain	object-fit	contain
+counter-reset:a 1 b	counter-reset	a 1 b 0
+counter-increment:a	counter-increment	a 1
+break-inside:avoid	break-inside	avoid
+direction:rtl;margin-inline-start:7px	text-align	start
+text-align:start	text-align	start
+text-align:end	text-align	end
+text-align:-webkit-center	text-align	-webkit-center
+text-align-last:center	text-align-last	center
+text-transform:capitalize	text-transform	capitalize
+text-indent:10%	text-indent	10%
+text-overflow:ellipsis	text-overflow	ellipsis
+text-rendering:optimizeLegibility	text-rendering	optimizelegibility
+unicode-bidi:isolate	unicode-bidi	isolate
+writing-mode:vertical-rl	writing-mode	vertical-rl
+visibility:collapse	visibility	collapse
+resize:both;overflow:auto	resize	both
+user-select:all	user-select	all
+speak:none	orphans	2
+speak:none	widows	2
+speak:none	float	none
+speak:none	clear	none
+view-transition-name:foo	view-transition-name	foo
+content-visibility:auto	content-visibility	auto
+font-feature-settings:"liga" 0,'kern'	font-feature-settings	"kern", "liga" 0
+font-variant-numeric:tabular-nums	font-variant-numeric	tabular-nums
+font-variant-numeric:tabular-nums	font-variant	tabular-nums
+font-variation-settings:"wght" 500	font-variation-settings	"wght" 500
+font-kerning:none	font-kerning	none
+font-optical-sizing:none	font-optical-sizing	none
+color-scheme:light dark	color-scheme	light dark
+--a:1px;width:var(--a)	--a	1px

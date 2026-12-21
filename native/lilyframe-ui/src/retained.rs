@@ -539,7 +539,7 @@ pub trait Measurer {
 struct Measuring<'a, 'h> {
     slots: &'a [Slot],
     styles: &'a StyleTable,
-    texts: &'a [String],
+    texts: &'a strings::SlotStrings,
     fonts: &'a [Option<Arc<Font>>],
     epoch: u64,
     host: Option<&'a mut (dyn Measurer + 'h)>,
@@ -618,7 +618,7 @@ fn font_at(fonts: &[Option<Arc<Font>>], number: u32) -> Option<&Arc<Font>> {
 /// A leaf's content in a line: its text run, or a forced break.
 fn inline_content<'a>(
     styles: &'a StyleTable,
-    texts: &'a [String],
+    texts: &'a strings::SlotStrings,
     fonts: &'a [Option<Arc<Font>>],
     index: usize,
 ) -> Option<flex::InlineContent<'a>> {
@@ -650,6 +650,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         } else {
             0.0
         },
+        x_height: font.map_or(0.0, |font| text::x_height(font, &strut.style)),
         indent: strut.style.indent,
         bidi: strut.style.bidi,
     })
@@ -749,6 +750,8 @@ impl StylePatch {
             to.text_direction = from.text_direction;
             // Size containment goes with the display (document ABI 29).
             to.contain = from.contain;
+            to.compressible = from.compressible;
+            to.anonymous = from.anonymous;
             to.contain_intrinsic_width = from.contain_intrinsic_width;
             to.contain_intrinsic_height = from.contain_intrinsic_height;
             // So does the line clamp (document ABI 32).
@@ -1092,6 +1095,8 @@ struct Pending {
     arena_changed: bool,
     /// The batch's layout ran: committing it commits that layout (`Workspace::note_committed`).
     laid_out: bool,
+    /// The batch, or one before it, left its layout to a later one (`UiDocument::hold_layout`).
+    owes_layout: bool,
     scene_changed: bool,
     document_revision: u64,
     scene_revision: u64,
@@ -1213,6 +1218,14 @@ fn spare<T>(vec: &mut Vec<T>, reserved: usize) {
     }
 }
 
+/// At rest: the room past the length given back, but for a sixteenth (a change that adds a few nodes copies nothing).
+fn give_back<T>(vec: &mut Vec<T>) {
+    let kept = vec.len() + vec.len() / 16 + 16;
+    if vec.capacity() > kept + kept / 16 {
+        vec.shrink_to(kept);
+    }
+}
+
 /// Room a per-batch output keeps: past 1,024 entries and four times what this batch needs, it shrinks to that need.
 fn trim<T>(vec: &mut Vec<T>, needed: usize) {
     if vec.capacity() > 1024 && vec.capacity() > 4 * needed {
@@ -1288,7 +1301,7 @@ struct Marks {
 struct StagedTree<'a> {
     slots: &'a [Slot],
     styles: &'a StyleTable,
-    grids: &'a [String],
+    grids: &'a strings::SlotStrings,
     /// Some node has had a writing mode of its own.
     writing_modes: bool,
 }
@@ -1301,8 +1314,7 @@ impl UiDocument {
         (live, self.styles.distinct())
     }
 
-    /// Bytes each of its stores holds, the layout's workspace by store (a memory audit).
-    #[cfg(test)]
+    /// Bytes each of its stores holds, the layout's workspace by store (a memory audit; `LF_TRACE_DOCUMENT_HEAP`).
     pub(crate) fn heap_report(&self) -> Vec<(&'static str, usize)> {
         fn vec<T>(vec: &Vec<T>) -> usize {
             vec.capacity() * std::mem::size_of::<T>()
@@ -1507,7 +1519,7 @@ impl LayoutSource for StagedTree<'_> {
     fn grid_text(&self, node: u32) -> Option<&str> {
         let index = node as usize;
         (self.slots[index].node.is_some() && self.styles[index].grid.is_some())
-            .then(|| self.grids[index].as_str())
+            .then(|| &self.grids[index])
     }
 
     fn math(&self, node: u32) -> Option<&flex::MathStyle> {
@@ -1625,6 +1637,10 @@ pub struct UiDocument {
     engine: Workspace,
     invalidated: Vec<u32>,
     layout_needed: bool,
+    /// The next batches leave their layout to the first after them that does not (`Self::hold_layout`).
+    held: bool,
+    /// Committed batches were held: nodes have no box yet, or an older one.
+    layout_owed: bool,
     placement: Vec<Placement>,
     walk: Vec<usize>,
 
@@ -1730,6 +1746,8 @@ impl UiDocument {
             engine: Workspace::default(),
             invalidated: Vec::new(),
             layout_needed: false,
+            held: false,
+            layout_owed: false,
             placement: Vec::new(),
             walk: Vec::new(),
             snapshot_cache: OnceCell::new(),
@@ -1863,7 +1881,8 @@ impl UiDocument {
     /// Hold `font` for text leaves; returns its number (from 1), which styles name in [`Text::font`]: the number of
     /// a removed font when there is one, else the next. At most [`MAX_FONTS`] are held at once.
     pub fn add_font(&mut self, font: Arc<Font>) -> Result<u32, RetainedError> {
-        self.run_cache.get_mut().clear();
+        // A new font has no users yet. Even a reused number was checked by
+        // unused_font when freed. The patch adopting it invalidates its runs.
         if let Some(number) = self.free_fonts.pop() {
             self.fonts[number as usize - 1] = Some(font);
             return Ok(number);
@@ -1901,7 +1920,6 @@ impl UiDocument {
     /// nodes' layout would otherwise be stale). Between batches.
     pub fn replace_font(&mut self, font: u32, replacement: Arc<Font>) -> Result<(), RetainedError> {
         self.unused_font(font)?;
-        self.run_cache.get_mut().clear();
         self.fonts[font as usize - 1] = Some(replacement);
         Ok(())
     }
@@ -2035,10 +2053,11 @@ impl UiDocument {
         if operations.len() > MAX_OPERATIONS {
             return Err(Failure::of(RetainedError::InvalidOperationCount));
         }
-        if operations.is_empty() {
+        if operations.is_empty() && (self.held || !self.layout_owed) {
             self.pending = Some(Pending {
                 arena_changed: false,
                 laid_out: false,
+                owes_layout: self.layout_owed,
                 scene_changed: false,
                 document_revision: self.document_revision,
                 scene_revision: self.scene_revision,
@@ -2102,16 +2121,18 @@ impl UiDocument {
 
         self.validate_touched()?;
         let (model_changed, structure_changed) = self.classify_touched();
-        self.forget_runs(structure_changed);
+        self.forget_runs();
         let mut scene_changed = false;
         let mut next_document_revision = self.document_revision;
         let mut next_scene_revision = self.scene_revision;
-        if model_changed {
+        // What batches held before it left to it.
+        let owed = self.layout_owed && !self.held;
+        if model_changed || owed {
             next_document_revision = self
                 .document_revision
                 .checked_add(1)
                 .ok_or(Failure::of(RetainedError::RevisionExhausted))?;
-            if self.layout_needed {
+            if owed || (self.layout_needed && !self.held) {
                 self.layout_staged(measurer)?;
             }
             let updates = self.emit_updates()?;
@@ -2140,14 +2161,10 @@ impl UiDocument {
         self.free
             .try_reserve(self.staged_free.len().saturating_sub(self.free.len()))
             .map_err(failed)?;
-        // Committed strings get, now, the room their new text or name needs.
-        let committed_len = self.committed_len;
-        self.texts.prepare_commit(committed_len).map_err(failed)?;
-        self.labels.prepare_commit(committed_len).map_err(failed)?;
-        self.grids.prepare_commit(committed_len).map_err(failed)?;
         self.pending = Some(Pending {
             arena_changed: true,
-            laid_out: model_changed && self.layout_needed,
+            laid_out: owed || (model_changed && self.layout_needed && !self.held),
+            owes_layout: self.held && (self.layout_owed || (model_changed && self.layout_needed)),
             scene_changed,
             document_revision: next_document_revision,
             scene_revision: next_scene_revision,
@@ -2247,7 +2264,7 @@ impl UiDocument {
                 }
                 let mut new_string = false;
                 if let (Some(source), Some(new)) = (source, style.text.as_mut()) {
-                    let same = old.text.is_some() && self.texts.staged(slot as usize) == source;
+                    let same = old.text.is_some() && self.texts[slot as usize] == *source;
                     // The same string keeps its serial; a new one takes the next, so the style differs.
                     new.start = match old.text {
                         Some(old) if same => old.start,
@@ -2266,7 +2283,7 @@ impl UiDocument {
                 let mut new_grid = false;
                 if grid && let Some(new) = style.grid.as_mut() {
                     let same = old.grid.is_some()
-                        && self.grids.staged(slot as usize) == self.grid_scratch.0;
+                        && self.grids[slot as usize] == *self.grid_scratch.0;
                     let serial = match old.grid {
                         Some(old) if same => old.parts[0].start,
                         Some(old) => old.parts[0].start.wrapping_add(1),
@@ -2279,7 +2296,7 @@ impl UiDocument {
                 }
                 let mut new_name = false;
                 if let (Some(name), Some(new)) = (name, style.label.as_mut()) {
-                    let same = old.label.is_some() && self.labels.staged(slot as usize) == name;
+                    let same = old.label.is_some() && self.labels[slot as usize] == *name;
                     new.start = match old.label {
                         Some(old) if same => old.start,
                         Some(old) => old.start.wrapping_add(1),
@@ -2419,6 +2436,52 @@ impl UiDocument {
         }
     }
 
+    /// Only the idle host calls this. Keep space for small interactive edits,
+    /// never reduce a buffer while a batch could still need its rollback data.
+    /// The document at rest (its page has not changed for a while): what only a batch or a layout works in is given
+    /// back, and the room its lists doubled to. Nothing it computed is: the next batch lays out what it changes, and
+    /// allocates what it works in again.
+    pub(crate) fn trim_idle(&mut self) {
+        if self.staging {
+            return;
+        }
+        self.slot_journal.shrink_to(64);
+        self.style_journal.shrink_to(64);
+        // (What the host reserved was for the batches that built the page.)
+        self.reserved = 0;
+        give_back(&mut self.slots);
+        give_back(&mut self.marks);
+        self.styles.trim_idle();
+        self.texts.trim();
+        self.labels.trim();
+        self.grids.trim();
+        self.free.shrink_to(self.free.len());
+        self.staged_free.shrink_to(self.free.len());
+        self.touched.shrink_to(64);
+        self.restyled.shrink_to(64);
+        self.invalidated.shrink_to(64);
+        self.walk.shrink_to(64);
+        self.placement.shrink_to(64);
+        // (The last batch's outputs, which its host may still read, keep what they hold.)
+        self.inserted_by_op.shrink_to(64);
+        self.inserted.shrink_to(64);
+        self.commands.shrink_to(64);
+        let era = self.engine.era();
+        self.engine.compact_records(
+            self.slots
+                .iter()
+                .filter_map(|slot| slot.node.as_ref()?.layout)
+                .filter(|identity| identity.era == era)
+                .map(|identity| (identity.children, identity.child_count)),
+        );
+        self.engine.trim_idle();
+        if std::env::var_os("LF_TRACE_DOCUMENT_HEAP").is_some() {
+            let report = self.heap_report();
+            let all: Vec<String> = report.iter().map(|(name, bytes)| format!("{} {}", name.trim(), bytes >> 10)).collect();
+            eprintln!("document: {} slots, {} live; KB: {}", self.slots.len(), self.live_count, all.join(", "));
+        }
+    }
+
     /// Forget the batch's journal, keeping the room a usual batch needs: a batch that restyled the whole document
     /// gives its room back.
     fn forget_journal(&mut self) {
@@ -2470,10 +2533,10 @@ impl UiDocument {
     }
 
     /// Set a staged text leaf's string, journaled once per batch like a style. Its storage is kept across
-    /// changes, so a string no longer than the slot's longest one allocates nothing.
+    /// changes (the one it replaces serves the next), so a string no longer than those a slot had allocates nothing.
     fn stage_text(&mut self, slot: u32, source: &str) -> Result<(), RetainedError> {
         self.texts
-            .set(slot, source, self.batch)
+            .set(slot, source)
             .map_err(|_| RetainedError::AllocationFailed)
     }
 
@@ -2525,14 +2588,14 @@ impl UiDocument {
     /// Set a staged grid's strings from `grid_scratch`, as [`Self::stage_text`] sets a string.
     fn stage_grid(&mut self, slot: u32) -> Result<(), RetainedError> {
         self.grids
-            .set(slot, &self.grid_scratch.0, self.batch)
+            .set(slot, &self.grid_scratch.0)
             .map_err(|_| RetainedError::AllocationFailed)
     }
 
     /// Set a staged accessible name, as [`Self::stage_text`] sets a string.
     fn stage_label(&mut self, slot: u32, source: &str) -> Result<(), RetainedError> {
         self.labels
-            .set(slot, source, self.batch)
+            .set(slot, source)
             .map_err(|_| RetainedError::AllocationFailed)
     }
 
@@ -2623,24 +2686,29 @@ impl UiDocument {
         Ok(())
     }
 
-    /// (model changed, structure changed), comparing touched staged slots with committed ones.
-    /// The painter's cached inline runs the batch may change (`run_cache`): all of them when the tree's shape changed,
-    /// else those of each touched or restyled node and of its ancestors (its text, style or place may be in their
-    /// lines). A batch discarded after this only costs runs set again.
-    fn forget_runs(&mut self, structure_changed: bool) {
+    /// Layout invalidation already covers each changed subtree's ancestors, including
+    /// both parents of a move. Keep unrelated blocks' tapes when rows enter or leave
+    /// a viewport. A block which moved still has to match its content box and map.
+    fn forget_runs(&mut self) {
         let cache = self.run_cache.get_mut();
         if cache.is_empty() {
             return;
         }
-        if structure_changed {
-            cache.clear();
-            return;
+        for &slot in &self.invalidated {
+            if self.slots[slot as usize].node.is_none() {
+                cache.remove(&slot);
+            } else if let Some(runs) = cache.get_mut(&slot) {
+                runs.valid = false;
+            }
         }
-        for &slot in self.touched.iter().chain(self.restyled.iter()) {
+        // A paint-only change (e.g. syntax colour) can still appear in the
+        // surrounding line. Every restyled slot is touched, once per batch.
+        for &slot in &self.touched {
             let mut at = Some(slot);
             let mut steps = 0;
             while let Some(current) = at
                 && steps <= MAX_DEPTH as usize + 1
+                && self.marks[current as usize].invalidated != self.batch
             {
                 // (Kept, its tape's room with it, to be set again.)
                 if let Some(runs) = cache.get_mut(&current) {
@@ -2652,6 +2720,7 @@ impl UiDocument {
         }
     }
 
+    /// (model changed, structure changed), comparing touched staged slots with committed ones.
     fn classify_touched(&self) -> (bool, bool) {
         let mut model = false;
         for &slot in &self.touched {
@@ -2690,13 +2759,13 @@ impl UiDocument {
         let tree = StagedTree {
             slots: &self.slots,
             styles: &self.styles,
-            grids: self.grids.staged_all(),
+            grids: &self.grids,
             writing_modes: self.writing_modes,
         };
         let mut measuring = Measuring {
             slots: &self.slots,
             styles: &self.styles,
-            texts: self.texts.staged_all(),
+            texts: &self.texts,
             fonts: &self.fonts,
             epoch: self.epoch,
             host: measurer,
@@ -3068,6 +3137,10 @@ impl UiDocument {
                 continue;
             };
             let (rect, rgba) = (node.rect, self.styles[slot as usize].rgba);
+            // (Not placed yet: its update comes with the layout it waits for.)
+            if rect.is_none() && self.held {
+                continue;
+            }
             let id = self.id_for_staged(slot);
             let rect = rect.ok_or(Failure::of(RetainedError::InvalidTree))?;
             let old = self
@@ -3149,10 +3222,21 @@ impl UiDocument {
 
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
+        let summary = self.commit_staged_batch();
+        // LF_TEST_REST: every batch followed by a rest (`trim_idle`), the whole suite run so once.
+        #[cfg(test)]
+        if std::env::var_os("LF_TEST_REST").is_some() {
+            self.trim_idle();
+        }
+        summary
+    }
+
+    fn commit_staged_batch(&mut self) -> BatchSummary {
         if let Some(pending) = self.pending.take() {
             if pending.laid_out {
                 self.engine.note_committed();
             }
+            self.layout_owed = pending.owes_layout;
             if pending.arena_changed {
                 let committed_len = self.committed_len;
                 // The arena holds the batch already: only the count of z-indexed styles follows.
@@ -3165,10 +3249,9 @@ impl UiDocument {
                 self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
                 self.recount_restyled(committed_len);
                 self.release_removed_styles();
-                // Room was reserved while staging: these copies allocate nothing.
-                self.texts.commit(committed_len);
-                self.labels.commit(committed_len);
-                self.grids.commit(committed_len);
+                self.texts.commit();
+                self.labels.commit();
+                self.grids.commit();
                 // The strings of the slots the batch took out given back.
                 for at in self.free_low_water..self.staged_free.len() {
                     let index = self.staged_free[at] as usize;
@@ -3205,6 +3288,13 @@ impl UiDocument {
             scene_revision: self.scene_revision,
             placed: self.placed,
         }
+    }
+
+    /// Whether the next batches leave their layout to the first after them that does not (an empty one does): a change
+    /// of the page made of several (nodes taken out, others put in, what stays patched) is laid out once. Until then the
+    /// document's boxes are not to be read: its new nodes have none.
+    pub fn hold_layout(&mut self, held: bool) {
+        self.held = held;
     }
 
     /// Drop a staged batch: restore the touched staged slots from the committed arena. The
@@ -3670,7 +3760,7 @@ impl UiDocument {
                     assert!(a.same_links(&b));
                     assert!(same_style(&self.styles[index], &styles[index]));
                     assert_eq!(a.depth, b.depth);
-                    assert!(a.rect.zip(b.rect).is_some_and(|(a, b)| a.same_bits(b)));
+                    assert!(self.layout_owed || a.rect.zip(b.rect).is_some_and(|(a, b)| a.same_bits(b)));
                 }
                 _ => panic!("a rollback left a slot's liveness changed"),
             }
@@ -3696,24 +3786,25 @@ impl UiDocument {
                 (Some(a), Some(b)) => {
                     assert!(a.same_links(&b));
                     if let Some(text) = self.styles[index].text {
-                        assert!(self.texts.same(index));
                         assert_eq!(self.texts[index].len(), text.length as usize);
                     }
                     if let Some(label) = self.styles[index].label {
-                        assert!(self.labels.same(index));
                         assert_eq!(self.labels[index].len(), label.length as usize);
                     }
                     if let Some(grid) = self.styles[index].grid {
-                        assert!(self.grids.same(index));
                         let joined: usize =
                             grid.parts.iter().map(|part| part.length as usize).sum();
                         assert_eq!(self.grids[index].len(), joined + grid_part::COUNT - 1);
                     }
                     assert_eq!(a.depth, b.depth);
-                    assert!(a.rect.zip(b.rect).is_some_and(|(a, b)| a.same_bits(b)));
+                    assert!(self.layout_owed || a.rect.zip(b.rect).is_some_and(|(a, b)| a.same_bits(b)));
                 }
                 _ => panic!("staged and committed liveness differ"),
             }
+        }
+        // (No boxes to compare until the layout held batches wait for.)
+        if self.layout_owed {
+            return;
         }
         assert_eq!(self.free, self.staged_free);
         assert_eq!(self.root, self.staged_root);
@@ -3865,7 +3956,7 @@ impl UiDocument {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 inline_content(
                     &self.document.styles,
-                    self.document.texts.committed_all(),
+                    &self.document.texts,
                     &self.document.fonts,
                     slot,
                 )

@@ -123,7 +123,7 @@ impl StyleTable {
     }
 
     /// Lets go of the styles only the table holds.
-    fn prune(&mut self) {
+    pub(crate) fn prune(&mut self) {
         self.by_hash.retain(|_, list| {
             list.retain(|s| std::rc::Rc::strong_count(&s.0) > 1);
             !list.is_empty()
@@ -558,6 +558,22 @@ mod tests {
         // Every byte is under one field (document ABI 43 gave the reserved word at 684 to RGBA).
         let free: Vec<usize> = (0..STYLE_SIZE).filter(|&i| owner[i] == 0).collect();
         assert_eq!(free, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn pruning_preserves_a_live_style_and_drops_unused_entries() {
+        let mut table = StyleTable::default();
+        let live = table.intern(&Style::default().into());
+        let mut other = Style::default();
+        other.set_width(Length::Points(3.0));
+        table.intern(&other.into());
+        assert_eq!(table.count, 2);
+        table.prune();
+        assert_eq!(table.count, 1);
+        assert!(std::rc::Rc::ptr_eq(&live.0, &table.intern(&Style::default().into()).0));
+        drop(live);
+        table.prune();
+        assert_eq!(table.count, 0);
     }
 
     #[test]

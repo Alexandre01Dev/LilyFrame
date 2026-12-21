@@ -15,6 +15,15 @@ use std::time::Instant;
 
 use crate::bytecode::Bytecode;
 
+/// Reuse the read buffer of an ordinary UTF-8 module. UTF-16/32 BOMs
+/// cannot be valid UTF-8. All BOMs and malformed files use the site decoder.
+fn decode_script(bytes: Vec<u8>) -> String {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return lilyframe_compiler::site::decode_text(&bytes);
+    }
+    String::from_utf8(bytes).unwrap_or_else(|e| lilyframe_compiler::site::decode_text(e.as_bytes()))
+}
+
 /// When the user last gave a page a gesture (a key other than Escape, a press), in milliseconds since the process
 /// started (0: never). What only a gesture may do (reading the clipboard, opening outside the app) is checked here too,
 /// whatever the page's scripts made of the bridge: HTML's transient activation, 5 s as Chromium's.
@@ -75,6 +84,7 @@ pub fn take_paste_gesture() -> bool {
 use crate::json::{self, Json};
 use crate::record::Record;
 use crate::view::View;
+use lilyframe_compiler::compiler::UsedBox;
 
 /// A world of the JS bridge, as a host binds it (FrogLight loads `lilyframe_jsbridge.dll`).
 pub trait JsWorld {
@@ -118,6 +128,11 @@ pub trait JsWorld {
     /// that gives them as JSON (`__lily_mutations`).
     fn take_records(&mut self) -> Option<Vec<Record>> {
         None
+    }
+
+    /// Element offsets written by the last timer batch, in order (host id, horizontal, value).
+    fn take_scroll_axes(&mut self) -> Vec<(i32, bool, f64)> {
+        Vec::new()
     }
 }
 
@@ -180,6 +195,8 @@ impl Dom {
 }
 
 struct HostData {
+    /// Optional browser-owned navigation channel. No OS opener or network grant.
+    browser: Option<std::path::PathBuf>,
     sources: HashMap<String, String>,
     /// The site's folder (a page compiled in the process): a module the scripts import is read from it.
     site_root: Option<String>,
@@ -209,6 +226,9 @@ struct HostData {
     frame: bool,
     /// What its page posted to the page around it (`frame.up`), for the frame's owner to hand on (`take_frame_outbox`).
     frame_outbox: Vec<String>,
+    /// What it posted to another iframe of the page around it (`frame.side`): that one's serial, the target origin, the
+    /// message (`take_side_outbox`).
+    side_outbox: Vec<(u64, String, String)>,
     /// The iframe of a page from the web this world runs, as the main process loaded it (`electron::load_frame`): its
     /// requests, files and cookies are asked of the main process as that frame's (`electron::in_frame`).
     web_frame: Option<crate::electron::WebFrame>,
@@ -393,6 +413,66 @@ fn show_canvas(view: &mut View, id: i32, node: Option<usize>, w: u32, h: u32, rg
     "1".into()
 }
 
+/// Whether a property's resolved value is read from the box laid out (CSSOM §9, `UsedBox`).
+fn asks_a_box(property: &str) -> bool {
+    matches!(property, "width" | "height" | "top" | "right" | "bottom" | "left" | "transform" | "transform-origin")
+        || property.starts_with("margin-")
+        || property.starts_with("padding-")
+}
+
+/// The box an element's node has in the layout (or its pseudo-element's, a child of it), as the resolved values read it.
+fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>) -> Option<UsedBox> {
+    use crate::core::{BOX_INLINE, BOX_SCROLLS};
+    let node = match pseudo {
+        None => node?,
+        Some(name) => {
+            let named = |c: &usize| view.page.nodes[*c].name.as_deref().is_some_and(|n| n.strip_prefix("::") == Some(name));
+            view.page.nodes.get(node?)?.children.iter().copied().find(named)?
+        }
+    };
+    let (b, offset_parent) = view.doc.read_box(node)?;
+    let scrollbar = |b: &crate::core::LayoutBox| {
+        if b.flags & BOX_SCROLLS == 0 {
+            return [0.0; 2];
+        }
+        [(b.width - b.border[0] - b.border[2] - b.client_width).max(0.0), (b.height - b.border[1] - b.border[3] - b.client_height).max(0.0)]
+    };
+    let position = view.page.nodes[node].style.position();
+    let fixed = position == crate::style::POSITION_FIXED;
+    let insets = (fixed || position == crate::style::POSITION_ABSOLUTE).then(|| {
+        // Its containing block: the padding box of its nearest positioned ancestor, else the window.
+        let root = view.page.root();
+        let around = offset_parent.filter(|p| *p != root && !fixed).and_then(|p| view.doc.read_box(p));
+        let (x, y, [w, h]) = match around {
+            Some((p, _)) => {
+                let bars = scrollbar(&p);
+                (b.offset_x, b.offset_y, [p.width - p.border[0] - p.border[2] - bars[0], p.height - p.border[1] - p.border[3] - bars[1]])
+            }
+            None => {
+                let window = view.doc.read_box(root).map_or(view.bounds.w as f64, |(r, _)| if r.client_width > 0.0 { r.client_width } else { r.width });
+                let (x, y) = if fixed { (b.x, b.y) } else { (b.offset_x, b.offset_y) };
+                (x, y, [window, view.bounds.h as f64])
+            }
+        };
+        let (left, top) = (x - b.margin[0], y - b.margin[1]);
+        [left, top, w - left - b.margin[0] - b.width - b.margin[2], h - top - b.margin[1] - b.height - b.margin[3]]
+    });
+    let container = view.page.nodes[node].parent.and_then(|p| view.doc.read_box(p)).map_or([0.0; 2], |(p, _)| {
+        let bars = scrollbar(&p);
+        [p.width - p.border[0] - p.border[2] - p.padding[0] - p.padding[2] - bars[0], p.height - p.border[1] - p.border[3] - p.padding[1] - p.padding[3] - bars[1]]
+    });
+    Some(UsedBox {
+        size: [b.width, b.height],
+        margin: b.margin,
+        border: b.border,
+        padding: b.padding,
+        scrollbar: scrollbar(&b),
+        inline: b.flags & BOX_INLINE != 0,
+        insets,
+        container,
+    })
+}
+
 /// Whether the page's own realm asks (not an iframe's, not a worker's).
 fn asked_by_page() -> bool {
     CALLER.with(|c| c.get()) == REALM_PAGE
@@ -510,6 +590,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             None
         }
+        // Its icons' addresses (a JSON array).
+        "icons" => {
+            if !view.nested && arg.len() <= 1 << 20 {
+                view.document_icons = Some(arg.to_owned());
+            }
+            None
+        }
         "console" => {
             let a = json::parse(arg)?;
             let (level, text) = (a.array().first()?.str().unwrap_or("log"), a.array().get(1)?.str().unwrap_or(""));
@@ -563,6 +650,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             values.extend([b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
             Some(format!("[{}]", values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")))
         }
+        "window.size" => {
+            // The window's as its scroller has it: [client width, client height (less its classic scrollbars), its
+            // content's width, height]: what the root element's (the body's in quirks mode) clientWidth and scrollHeight
+            // give, whatever their own boxes are (CSSOM View §6).
+            view.ensure_viewport_layout();
+            let ([w, h], [wide, high]) = view.scroller_size();
+            Some(format!("[{w},{h},{wide},{high}]"))
+        }
         "frame" => {
             // Where this page is shown when it is an iframe's (its view's `frame_place`, which the view around it sets):
             // [its viewport's origin x, y, the part of it left visible: left, top, right, bottom (right before left:
@@ -608,6 +703,28 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             });
             Some(format!("{{{}}}", out.join(",")))
         }
+        "computed" => {
+            // getComputedStyle's longhands as the page's compiler resolves them (`resolved_style`), `<id>\t<pseudo-element,
+            // without its colons, or nothing>\t<property, or nothing>`: one property's value as a JSON string ("" for a
+            // property that is no longhand it knows, or a pseudo-element there is none of), or an object of them all. No
+            // answer from a page that is not compiled in the process, or for an element out of its document: `style` is
+            // asked then.
+            let mut parts = arg.splitn(3, '\t');
+            let id = parts.next()?.trim().parse::<i32>().ok()?;
+            let pseudo = parts.next().filter(|p| !p.is_empty());
+            let only = parts.next().filter(|p| !p.is_empty());
+            let element = unsafe { &*scripts }.live.as_ref()?.element(id)?;
+            if let Some(name) = only.filter(|p| p.starts_with("--")) {
+                return Some(json::quote(&view.page.live_mut()?.resolved_custom(element, pseudo, name).unwrap_or_default()));
+            }
+            let used = if only.is_none_or(asks_a_box) { used_box(view, data.element_node.get(&id).copied(), pseudo) } else { None };
+            let values = view.page.live_mut()?.resolved_style(element, pseudo, used.as_ref(), only)?;
+            if only.is_some() {
+                return Some(json::quote(values.first().map_or("", |(_, v)| v)));
+            }
+            let fields: Vec<String> = values.iter().map(|(name, v)| format!("\"{name}\":{}", json::quote(v))).collect();
+            Some(format!("{{{}}}", fields.join(",")))
+        }
         "script.load" => {
             let src = arg.trim_matches('"');
             // A `<script src>` of the page by its `src` as written: read when the page was compiled, the site's own
@@ -620,7 +737,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // address: the main process, its network, answers them, as a browser fetches them.)
             if let Some(address) = crate::electron::network_address(src) {
                 let file = lilyframe_compiler::site::scheme_file(&address)?;
-                return std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(|b| lilyframe_compiler::site::decode_text(&b));
+                return std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script);
             }
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
@@ -633,7 +750,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 data.bytecode_files.push(envelope);
                 return Some(marker);
             }
-            std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
+            std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script)
         }
         "script.ahead" => {
             // Scripts the page will load soon (`["/assets/a.js", ...]`, each named as `script.load` is asked: a module's
@@ -657,6 +774,28 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 }
             }
             Some(sent.to_string())
+        }
+        "script.coming" => {
+            // Scripts a page from the web inserts (named as `script.load` is asked), sent for as `script.ahead` does:
+            // whether each is still on its way (`[1,0]`), the page going on meanwhile, as a browser's; `script.load`
+            // answers at once for one that came. Wikipedia's page stood still for 200 ms at a time for the scripts its
+            // loader inserts. An answer wakes the page (`plugins::wake`), which asks again.
+            let asked = json::parse(arg)?;
+            let coming: Vec<&str> = asked
+                .array()
+                .iter()
+                .map(|src| {
+                    let address = Json::str(src)
+                        .filter(|s| CALLER.with(|c| c.get()) != REALM_WORKER && !data.sources.contains_key(*s))
+                        .and_then(crate::electron::network_address);
+                    let coming = address.is_some_and(|a| {
+                        crate::electron::scheme_file_ahead(&a);
+                        !crate::electron::picture_come(&a)
+                    });
+                    if coming { "1" } else { "0" }
+                })
+                .collect();
+            Some(format!("[{}]", coming.join(",")))
         }
         "textrects" => {
             // A text range's boxes, one for each line it is on (`Range.getClientRects`): the element's id, and the range's
@@ -765,6 +904,55 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             data.frame_outbox.push(format!("{}\n{message}", crate::frames::serialized(&view.origin)));
             Some("1".into())
         }
+        // Where the page's window is on the screen (`screenX`, `screenY`).
+        "window.at" => {
+            let (x, y) = crate::session::screen_origin();
+            Some(format!("{x} {y}"))
+        }
+        // Another iframe of the page around this one (`parent.frames[name]`, `parent[1]`), by its name or its place there:
+        // its serial, then 'self', 'same' (an origin that is this page's) or 'other', then the address of one that is
+        // 'same'; nothing when there is none.
+        "frame.find" => {
+            if !page || !data.frame {
+                return None;
+            }
+            let (own, list) = view.siblings.as_ref()?;
+            let list = list.borrow();
+            let at = arg.parse::<usize>().ok().filter(|i| i.to_string() == arg);
+            let found = match at {
+                Some(i) => list.get(i),
+                None => list.iter().find(|s| !arg.is_empty() && s.name == arg),
+            };
+            Some(found.map_or_else(String::new, |s| {
+                let same = !s.origin.is_empty() && s.origin != "null" && s.origin == view.origin;
+                let (relation, address) = if s.serial == *own { ("self", "") } else if same { ("same", s.address.as_str()) } else { ("other", "") };
+                format!("{}\n{relation}\n{address}", s.serial)
+            }))
+        }
+        // How many iframes the page around has (`parent.length`).
+        "frame.count" => {
+            if !page || !data.frame {
+                return None;
+            }
+            Some(view.siblings.as_ref()?.1.borrow().len().to_string())
+        }
+        // A message for another iframe of the page around: its serial, the target origin, the message. As `frame.post`,
+        // given only to a page of the target origin, which is looked at again when it is handed on.
+        "frame.side" => {
+            if !page || !data.frame {
+                return None;
+            }
+            let (to, rest) = arg.split_once('\n')?;
+            let (target, message) = rest.split_once('\n')?;
+            let to = to.parse::<u64>().ok()?;
+            let list = view.siblings.as_ref()?.1.clone();
+            let reached = list.borrow().iter().any(|s| s.serial == to && crate::frames::target_matches(target, &view.origin, &s.origin));
+            if !reached || data.side_outbox.len() >= 1024 {
+                return Some("0".into());
+            }
+            data.side_outbox.push((to, target.to_owned(), message.to_owned()));
+            Some("1".into())
+        }
         "image.put" => {
             if !page {
                 return None;
@@ -787,6 +975,16 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 return None;
             }
             crate::images::web_image_bytes(arg.trim()).map(|bytes| crate::files::base64_encode(&bytes))
+        }
+        // Whether an image of the web is still to come ("1"), asked now if it was not (`electron::picture_file`): its img
+        // waits for it, not its page.
+        "image.coming" => {
+            if !page {
+                return None;
+            }
+            let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
+            let coming = crate::electron::picture_file(&address) == lilyframe_compiler::site::PictureAnswer::Coming;
+            Some(if coming { "1".into() } else { "0".into() })
         }
         // An image file's size as it shows (`images::file_image_size`: "[w,h]", turned by its EXIF orientation;
         // "[w,h,1]" for an SVG; "0" for no file or no image): its img's naturalWidth and naturalHeight, the file found
@@ -858,6 +1056,20 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let (url, line) = arg.split_once('\n')?;
             crate::electron::cookie(url, Some(line))
         }
+        // The page's localStorage and sessionStorage (`storage.load`: `local` or `session`, a line, the page's address: its
+        // items, [[key, value]]) and a change it made (`storage.set`: {kind, url, key, value}, a null value for a key taken
+        // out, a null key for all): an Electron app's main process keeps them from one page to the next, as Chromium's
+        // browser process does. None elsewhere: the page keeps its own (07-window.js). Whose they are, as for the cookies.
+        "storage.load" | "storage.set" => {
+            if cookies_refused(page, data.frame, data.web_frame.is_some(), &view.origin) {
+                return None;
+            }
+            if op == "storage.set" {
+                return crate::electron::storage_set(arg).then(|| "1".into());
+            }
+            let (kind, url) = arg.split_once('\n')?;
+            crate::electron::storage(kind, url)
+        }
         "navigate" => {
             // {url, replace} or {url, reload}: the host opens it after the call (the page is replaced). A web or mail
             // address leaves the app: to the system's browser or mail client (`external`), on the user's gesture or with
@@ -865,6 +1077,19 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let request = json::parse(arg)?;
             let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
             let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+            #[cfg(unix)]
+            if let Some(socket) = data.browser.clone() {
+                if page && !data.frame && matches!(scheme.as_str(), "http" | "https") && crate::external::allowed(&url).is_some() {
+                    let replace = request.get("replace").and_then(Json::boolean).unwrap_or(false);
+                    let kind = if data.take_activation() { "link" } else if replace { "replace" } else { "redirect" };
+                    let message = format!("{kind}\t{url}");
+                    let _ = std::os::unix::net::UnixDatagram::unbound().and_then(|sender| {
+                        sender.set_nonblocking(true)?;
+                        sender.send_to(message.as_bytes(), socket)
+                    });
+                }
+                return Some("1".into());
+            }
             // (A page from the web in an Electron app's window going to another page of the web, or reloading: the main
             // process's to load, as Electron's will-navigate and loadURL; the window is started again on it.)
             if page && !data.frame && crate::electron::network_page() && (matches!(scheme.as_str(), "http" | "https") || request.get("reload").is_some()) {
@@ -1116,7 +1341,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // An element without a box, or one that does not scroll: where it is, at 0.
             let Some(&node) = v.first()?.int().and_then(|id| data.element_node.get(&(id as i32))) else { return Some("[0,0]".into()) };
             if !laid_out {
-                view.script_box_scrolls.push((node, x, y));
+                view.script_box_scrolls.push((node, Some(x), Some(y)));
                 return None;
             }
             let Some(state) = view.doc.scroll(node, x, y) else { return Some("[0,0]".into()) };
@@ -1124,8 +1349,15 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("[{},{}]", state.x, state.y))
         }
         "focus" => {
-            let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
-            view.focus_for_script(node);
+            // (`<id> visible`: with its ring, as the bridge's focusElement decides it.)
+            let (id, visible) = arg.trim().strip_suffix(" visible").map_or((arg.trim(), false), |id| (id, true));
+            let node = *data.element_node.get(&id.parse::<i32>().ok()?)?;
+            view.focus_for_script(node, visible);
+            None
+        }
+        // (The element that had the focus left without another taking it: a script's `blur()`.)
+        "blur" => {
+            view.blur_for_script();
             None
         }
         "active" => {
@@ -1182,7 +1414,9 @@ pub(crate) fn element_of(page: &crate::page::Page, node_element: &HashMap<usize,
         if let Some(&e) = node_element.get(&n) {
             return Some(e);
         }
-        at = page.nodes.get(n).and_then(|x| x.parent);
+        let node = page.nodes.get(n);
+        // (An element of the top layer is placed just after its `::backdrop`, `Tree::placed`.)
+        at = if node.is_some_and(|x| x.name.as_deref() == Some("::backdrop")) { Some(n + 1) } else { node.and_then(|x| x.parent) };
     }
     None
 }
@@ -1207,6 +1441,10 @@ pub struct Scripts {
     styles: std::collections::HashSet<i32>,
     started: Instant,
     next_due: Option<f64>,
+    /// What the page was last told of the screen's frames (`frame_step`).
+    told_frame_step: Option<std::time::Duration>,
+    /// The page's clock as it was last given (`__lily_clock`, `__lily_pump`), in ms.
+    told_clock: f64,
     /// The workers' news this page has pumped for (`WORKER_NEWS`).
     seen_news: std::cell::Cell<u64>,
     /// Records the page could not take without the compiler (structure, restyling attributes, style sheets).
@@ -1399,6 +1637,7 @@ impl Scripts {
         let node_element = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
         let mut scripts = Scripts {
             data: Rc::new(RefCell::new(HostData {
+                browser: None,
                 sources: dom.sources.clone(),
                 site_root: live.as_ref().map(|l| l.root().to_owned()),
                 element_node,
@@ -1414,6 +1653,7 @@ impl Scripts {
                 grants,
                 frame,
                 frame_outbox: Vec::new(),
+                side_outbox: Vec::new(),
                 web_frame,
                 paste_gesture: false,
                 copy_gesture: false,
@@ -1426,6 +1666,8 @@ impl Scripts {
             styles,
             started: Instant::now(),
             next_due: None,
+            told_frame_step: None,
+            told_clock: 0.0,
             seen_news: std::cell::Cell::new(0),
             needs_compile: 0,
             texts_in_place: 0,
@@ -1456,10 +1698,25 @@ impl Scripts {
         let window = window_state(view, viewport.0 as f32).map(|w| format!(",\"window\":{w}")).unwrap_or_default();
         // (An Electron app's privileged schemes: a standard one's addresses have an origin of their own, a secure one's page
         // is a secure context.)
-        let schemes = crate::electron::page_schemes(&dom.href);
+        let mut schemes = crate::electron::page_schemes(&dom.href);
+        let mut href = dom.href.clone();
+        // The embedding browser publishes the final public URL next to its
+        // private socket, outside the imported site. Page JS may navigate in
+        // that browser only. Ordinary applications keep their original grants.
+        #[cfg(unix)]
+        if !frame && !crate::electron::network_page()
+            && let Some(socket) = std::env::var_os("FROGLIGHT_OPEN_SOCKET").map(std::path::PathBuf::from)
+            && let Ok(url) = std::fs::read_to_string(socket.with_extension("url"))
+            && (url.starts_with("https://") || url.starts_with("http://"))
+            && crate::external::allowed(&url).is_some()
+        {
+            href = url;
+            schemes.push_str(r#","network":true"#);
+            scripts.data.borrow_mut().browser = Some(socket);
+        }
         let load = format!(
             "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\",\"language\":{}{window}{schemes}{},\"document\":{}}}",
-            json::quote(&dom.href),
+            json::quote(&href),
             json::quote(name),
             viewport.0,
             viewport.1,
@@ -1524,6 +1781,13 @@ impl Scripts {
         let me = self as *mut Scripts;
         let web_frame = self.data.borrow().web_frame.clone();
         HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
+        // The page's clock first: what a script reads (`performance.now()`, an event's time) and what it asks for (a
+        // timer, an animation's start) is counted from now, not from the last pump, seconds ago after a rest.
+        let now = self.clock(view);
+        if name != "__lily_pump" && now >= self.told_clock + 1.0 {
+            let _ = world.call("__lily_clock", &format!("{now:.3}"));
+        }
+        self.told_clock = self.told_clock.max(now);
         // (An iframe from the web's world asks the main process as its frame's, `electron::in_frame`.)
         let (result, jobs, changes) = crate::electron::in_frame(web_frame.as_ref(), || {
             let result = world.call(name, arg);
@@ -1645,6 +1909,7 @@ impl Scripts {
                 self.call(world, view, "__lily_frame_message", &format!("{id}\n{message}"));
             }
         }
+        self.report_frame_step(world, view);
         self.report_scroll(world, view);
         self.report_layout(world, view);
         let now = self.clock(view);
@@ -1659,6 +1924,13 @@ impl Scripts {
             return;
         }
         let next = self.call(world, view, "__lily_pump", &format!("{now:.3}"));
+        // Resolve ids after the batch changed the DOM. Apply offsets against
+        // the resulting layout before its first paint, even after a resize.
+        for (element, horizontal, value) in world.take_scroll_axes() {
+            if let Some(&node) = self.data.borrow().element_node.get(&element) {
+                view.script_box_scrolls.push((node, horizontal.then_some(value), (!horizontal).then_some(value)));
+            }
+        }
         self.next_due = due_time(&next, now);
     }
 
@@ -1704,6 +1976,18 @@ impl Scripts {
             self.placed = view.frame_place;
             self.call(world, view, "__lily_relaid", "");
         }
+    }
+
+    /// The time between two frames of the screen the page is shown on (`View::frame_step`): its animation frames come on
+    /// its beats (a screen of 120 Hz: every 8.3 ms). Told when it changes; never for a page on a virtual clock (a
+    /// capture), whose frames are 16 ms after they are asked for, whatever the screen.
+    fn report_frame_step(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let Some(step) = view.frame_step.filter(|_| view.script_clock().is_none()) else { return };
+        if self.told_frame_step == Some(step) {
+            return;
+        }
+        self.told_frame_step = Some(step);
+        self.call(world, view, "__lily_frame_step", &format!("{:.4}", step.as_secs_f64() * 1000.0));
     }
 
     /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
@@ -1883,8 +2167,26 @@ impl Scripts {
                 note_paste_gesture();
             }
         }
+        // If a script has moved focus into a clipped overlay, the visible
+        // editor may still own the native edit. Route its commit back to that
+        // control, including the text entered on the host side.
+        let mut target = "\"active\"".to_string();
+        if k.kind == "keydown" && k.key == "Enter" && k.mods == 0 && self.data.borrow().browser.is_some()
+            && let Some(n) = view.editing_field()
+            && let Some(field) = view.fields.get(&n)
+            && matches!(field.spec.name.to_ascii_lowercase().as_str(), "q" | "query" | "search" | "s")
+            && matches!(field.spec.kind, crate::page::FieldKind::Text | crate::page::FieldKind::TextArea | crate::page::FieldKind::Search)
+        {
+            let value = field.value_string();
+            self.sync_view_rebase(view);
+            let id = self.data.borrow().node_element.get(&n).copied();
+            if let Some(id) = id {
+                self.text_field_input(world, view, n, &value);
+                target = id.to_string();
+            }
+        }
         let event = format!(
-            "{{\"target\":\"active\",\"type\":{},\"class\":\"keyboard\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"key\":{},\"code\":{},\"keyCode\":{},\"which\":{},\"repeat\":{},\"location\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",
+            "{{\"target\":{target},\"type\":{},\"class\":\"keyboard\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"key\":{},\"code\":{},\"keyCode\":{},\"which\":{},\"repeat\":{},\"location\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",
             json::quote(k.kind),
             json::quote(k.key),
             json::quote(k.code),
@@ -1955,11 +2257,14 @@ impl Scripts {
             self.data.borrow_mut().activate();
         }
         let target = target.map(|t| t.to_string()).unwrap_or_else(|| "\"none\"".into());
+        let screen = crate::session::screen_origin();
         let event = format!(
-            "{{\"class\":\"pointer\",\"type\":{},\"target\":{target},\"init\":{{\"x\":{},\"y\":{},\"button\":{button},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{},\"deltaX\":{},\"deltaY\":{}}}}}",
+            "{{\"class\":\"pointer\",\"type\":{},\"target\":{target},\"init\":{{\"x\":{},\"y\":{},\"button\":{button},\"screenX\":{},\"screenY\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{},\"deltaX\":{},\"deltaY\":{}}}}}",
             json::quote(kind),
             at.0,
             at.1,
+            screen.0 + view.bounds.x + at.0,
+            screen.1 + view.bounds.y + at.1,
             mods & 1 != 0,
             mods & 2 != 0,
             mods & 4 != 0,
@@ -1978,6 +2283,11 @@ impl Scripts {
     /// it to the frames around the one pressed in), though the press is the frame's (`script_input`).
     pub fn activated_by_frame(&mut self) {
         self.data.borrow_mut().activate();
+    }
+
+    /// The size the page's scripts were last told of (`viewport`).
+    pub(crate) fn viewport_size(&self) -> (f64, f64) {
+        (self.viewport.0, self.viewport.1)
     }
 
     /// The window resized: the DOM's viewport (media queries and innerWidth in scripts).
@@ -2268,6 +2578,16 @@ impl Scripts {
         std::mem::take(&mut self.data.borrow_mut().frame_outbox)
     }
 
+    /// What it posted to the other iframes of the page around it since the last time (`side_outbox`).
+    pub(crate) fn take_side_outbox(&mut self) -> Vec<(u64, String, String)> {
+        std::mem::take(&mut self.data.borrow_mut().side_outbox)
+    }
+
+    /// A message from another iframe of the page around this world's (its serial `from`; its origin, then the message).
+    pub(crate) fn post_side_message(&mut self, world: &mut dyn JsWorld, view: &mut View, from: u64, message: &str) {
+        self.call(world, view, "__lily_side_message", &format!("{from}\n{message}"));
+    }
+
     /// A message from the page around this world's iframe (`contentWindow.postMessage`), as a task of the page's.
     pub fn post_message(&mut self, world: &mut dyn JsWorld, view: &mut View, message: &str) {
         self.call(world, view, "__lily_message", message);
@@ -2454,7 +2774,9 @@ impl Scripts {
                         self.needs_compile += 1;
                     }
                 }
-                Record::Insert { .. } | Record::Remove { .. } | Record::Img { .. } => self.needs_compile += 1,
+                Record::Insert { .. } | Record::Remove { .. } | Record::Shadow { .. } | Record::Sheet { .. } | Record::Adopt { .. } | Record::Img { .. } => {
+                    self.needs_compile += 1
+                }
                 _ => {}
             }
         }
@@ -2576,6 +2898,17 @@ fn cookies_refused(page: bool, frame: bool, web_frame: bool, origin: &str) -> bo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn script_buffers_keep_the_site_decoders_bom_and_replacement_rules() {
+        for bytes in [b"".as_slice(), "const a = '🐸'".as_bytes(), b"\xef\xbb\xbftext", b"\xff\xfet\x00", b"\xfe\xff\x00t",
+                      b"\xff\xfe\x00\x00t\x00\x00\x00", b"\x00\x00\xfe\xff\x00\x00\x00t", b"malformed\xff"] {
+            assert_eq!(super::decode_script(bytes.to_vec()), lilyframe_compiler::site::decode_text(bytes));
+        }
+        let bytes = vec![b'x'; 100_000];
+        let ptr = bytes.as_ptr();
+        assert_eq!(super::decode_script(bytes).as_ptr(), ptr);
+    }
+
     /// An Electron window's page from the web and its iframes: `cookie.get` and `cookie.set` are its own window's and
     /// its web frames' (their origin's cookies), and refused to a sandboxed iframe of the web (an opaque origin, `View::origin`
     /// ""), though the main process loaded it as a frame of its own; to an iframe it did not load; to a worker.

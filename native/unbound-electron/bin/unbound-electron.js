@@ -13,6 +13,7 @@
 // (only the windows' errors in the output), UNBOUND_ELECTRON_SITE (the folder the windows serve), UNBOUND_ELECTRON_MAIN (the
 // main script of an app folder, instead of its package.json's), UNBOUND_ELECTRON_JS_FLAGS (the V8 flags given to the main
 // process and the utility processes before the app's own; lib/js-flags.cjs's default when not set, none when empty),
+// UNBOUND_ELECTRON_MALLOC_DEFAULT=1 (macOS: keep the system allocator defaults in Node and FrogLight),
 // UNBOUND_ELECTRON_APP_BUNDLE=0 (macOS: the main process runs from its Node, not from an app bundle: lib/app-bundle.cjs),
 // UNBOUND_ELECTRON_BUNDLE_ID (that bundle's identifier, instead of unbound-electron.<name>), UNBOUND_ELECTRON_BRIDGE_CHECK=0
 // (no check of the JS bridge's features and build stamp: lib/bridge-check.cjs).
@@ -31,7 +32,10 @@ if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') usage(argv.le
 
 // (UNBOUND_ELECTRON_JS_FLAGS_SET marks the main process's second start, below.)
 const restarted = process.env.UNBOUND_ELECTRON_JS_FLAGS_SET === '1';
-if (restarted) delete process.env.UNBOUND_ELECTRON_JS_FLAGS_SET;
+if (restarted) {
+  delete process.env.UNBOUND_ELECTRON_JS_FLAGS_SET;
+  require('../lib/malloc.cjs').restoreNodeEnv();
+}
 const given = argv[0];
 const target = path.resolve(given);
 if (!fs.existsSync(target)) {
@@ -68,10 +72,13 @@ if (!fs.existsSync(main)) {
 if (!restarted && process.platform !== 'win32' && typeof process.execve === 'function') {
   const again = require('../lib/js-flags.cjs').mainRestartArgs({ execPath: process.execPath, execArgv: process.execArgv, script: __filename, args: argv });
   const bundled = require('../lib/app-bundle.cjs').mainExecutable({ appPath });
-  if (again || bundled) {
+  // Use the same exec for libmalloc, the bundle and the V8 flags.
+  const env = { ...process.env, UNBOUND_ELECTRON_JS_FLAGS_SET: '1' };
+  const malloc = require('../lib/malloc.cjs').configureNodeMalloc(env);
+  if (again || bundled || malloc) {
     const executable = bundled || process.execPath;
     const args = again || [process.execPath, ...process.execArgv, __filename, ...argv];
-    process.execve(executable, [executable, ...args.slice(1)], { ...process.env, UNBOUND_ELECTRON_JS_FLAGS_SET: '1' });
+    process.execve(executable, [executable, ...args.slice(1)], env);
   }
 }
 
@@ -105,6 +112,12 @@ require('../lib/heap-stats.cjs').start('main');
 require('../lib/js-flags.cjs').installForkFlags();
 const { app } = require('../lib/electron/app.cjs');
 app._setAppPath(appPath);
+if (process.platform === 'darwin' && process.env.UNBOUND_ELECTRON_PREPARE_WINDOW === '1' &&
+    require('../lib/register.cjs').packaged()) {
+  require('../lib/electron/windows.cjs').prepareWindow(appPath).catch((err) => {
+    if (process.env.FROGLIGHT_TRACE_START) process.stderr.write(String(err) + '\n');
+  });
+}
 
 // An error nobody catches is said, and the app goes on (Electron shows it in a dialog); an app with its own listener
 // handles it itself.

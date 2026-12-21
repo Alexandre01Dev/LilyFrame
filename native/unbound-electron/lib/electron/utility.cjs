@@ -144,6 +144,8 @@ class UtilityProcess extends EventEmitter {
     // (macOS: started by the main process's bundle executable when it runs from one, as Electron's run from the app's,
     // so that what needs a main bundle works in it too: lib/app-bundle.cjs.)
     const bundled = thread ? null : startedFrom();
+    // A worker already shares its parent's allocator. Only a fresh Node reads this flag.
+    if (!thread) require('../malloc.cjs').configureNodeMalloc(env, process.env);
     this._child = thread
       ? new ThreadChild(childArgs, { env, execArgv, stdio, serviceName })
       : fork(CHILD, childArgs, {

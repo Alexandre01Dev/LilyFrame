@@ -138,17 +138,24 @@ fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
 
 #[test]
 fn seeded_hit_tests_match_an_independent_scan_with_clips_and_corners() {
-    seeded_hit_tests(0x00c1_1c4e, false);
+    seeded_hit_tests(0x00c1_1c4e, false, false);
 }
 
 /// The same, with every scroll container (`overflow: hidden` here) scrolled by a random offset, which the document
 /// clamps to how far it scrolls (document ABI 18).
 #[test]
 fn seeded_hit_tests_match_an_independent_scan_while_scrolled() {
-    seeded_hit_tests(0x5c20_11ed, true);
+    seeded_hit_tests(0x5c20_11ed, true, false);
 }
 
-fn seeded_hit_tests(seed: u64, scrolled: bool) {
+/// The same, with one box in three of no height: a clip with no room, out of which only the fixed boxes are.
+#[test]
+fn seeded_hit_tests_match_an_independent_scan_around_clips_with_no_room() {
+    seeded_hit_tests(0x00e0_c11b, false, true);
+    seeded_hit_tests(0x0c01_1a45, true, true);
+}
+
+fn seeded_hit_tests(seed: u64, scrolled: bool, collapsed: bool) {
     let mut random = Seeded(seed);
     let mut hits = 0;
     let mut moved = 0;
@@ -160,6 +167,9 @@ fn seeded_hit_tests(seed: u64, scrolled: bool) {
             let mut style = sized(random.next(5, 200) as f64, random.next(5, 200) as f64);
             // Painted, so that the display list shows every box.
             style.rgba = 0x0000_00ff;
+            if collapsed && random.next(0, 3) == 0 {
+                style.layout.height = Length::Points(0.0);
+            }
             style.layout.direction =
                 [FlexDirection::Row, FlexDirection::Column][random.next(0, 2) as usize];
             let edge = random.next(0, 4) as f64;

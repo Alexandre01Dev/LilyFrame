@@ -19,8 +19,11 @@ const TOOLS = path.join(__dirname, '..', 'tools');
 const fixture = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', name), 'utf8');
 /** The files whose words are the interface's: the model, the hardware's, the window's page and its main process. */
 const SOURCES = ['scalpel-ui.cjs', 'scalpel-hardware.cjs', 'scalpel-window/index.html', 'scalpel-window/main.cjs'].map((f) => ({ file: f, text: fs.readFileSync(path.join(TOOLS, f), 'utf8') }));
-/** Where the texts translated by way of a table are written: those tables, scalpel's GROUPS, an unbound run's settings. */
-const TABLES = ['scalpel.cjs', 'scalpel-run-settings.cjs'].map((f) => fs.readFileSync(path.join(TOOLS, f), 'utf8')).join('\n');
+/** Texts translated by way of a table, including the shared Windows memory labels used by v4. */
+const TABLES = [
+  'scalpel.cjs', 'scalpel-run-settings.cjs', 'scalpel-unbound-web.cjs',
+  'scalpel-window/v4/src/model/hardware.flet', 'scalpel-window/v4/src/panes/tree.fletx', 'scalpel-window/v4/src/panes/trees.fletx',
+].map((f) => fs.readFileSync(path.join(TOOLS, f), 'utf8')).join('\n');
 
 // ---- the sources read: each call to tr() or trn(), its arguments ----
 

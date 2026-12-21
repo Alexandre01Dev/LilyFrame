@@ -16,10 +16,10 @@ pub fn logical_to_physical_in(property: &str, writing_mode: &str, direction: &st
     if direction == "rtl" && named != property {
         named = named.replace("left", "\u{E000}").replace("right", "left").replace('\u{E000}', "right");
     }
-    let named = named.as_str();
     if named == property || matches!(writing_mode, "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb") {
-        return named.to_string();
+        return named;
     }
+    let named = named.as_str();
     let side = |horizontal: &str| vertical_side(horizontal, writing_mode);
     if property == "overflow-inline" || property == "overflow-block" {
         return if named == "overflow-x" { "overflow-y" } else { "overflow-x" }.to_string();
@@ -397,8 +397,8 @@ pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
 }
 
 /// A length of a box's size, its limits, the flex basis, a gap, padding, a margin or an inset: a length, a percentage,
-/// or (document ABI 41) a `calc()` of both (`calc_length`). The core takes no calc() for text-indent, the vertical-align
-/// value nor contain-intrinsic-size: those read `length`. The C# `BoxLength`.
+/// or a math function of both (`calc_length`). The core takes none for text-indent, the vertical-align value nor
+/// contain-intrinsic-size: those read `length`.
 pub fn box_length(value: &str, allow_auto: bool) -> Option<UiLength> {
     length(value, allow_auto).or_else(|| calc_length(value))
 }
@@ -406,9 +406,10 @@ pub fn box_length(value: &str, allow_auto: bool) -> Option<UiLength> {
 /// A math function left unresolved by `resolve_math` because it adds pixels and a percentage (`calc(100% - 20px)`,
 /// after em, rem and the viewport units are pixels): the core's `LF_UI_LENGTH_CALC` (document ABI 41), its two parts as
 /// floats, as Chromium keeps them (`PixelsAndPercent`; Blink: third_party/blink/renderer/core/css/
-/// css_math_expression_node.cc @158.0.8127.100). None for anything else (a number, a min() or max() of both kinds),
-/// and for a part a float cannot hold (an overflow to an infinity, or NaN): never sent, the declaration unsupported as
-/// before. The C# `CalcLength`.
+/// css_math_expression_node.cc @158.0.8127.100); or bounds one by lengths (`min(100% - 32px, 1200px)`): its
+/// `LF_UI_LENGTH_MIN`, `_MAX` or `_CLAMP` (document ABI 51). None for anything else (a number, a clamp() around a sum
+/// of both, a comparison of two percentages that depends on what they are of), and for a part a float cannot hold (an
+/// overflow to an infinity, or NaN): never sent, the declaration unsupported.
 pub fn calc_length(value: &str) -> Option<UiLength> {
     if !["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
         return None;
@@ -417,8 +418,29 @@ pub fn calc_length(value: &str) -> Option<UiLength> {
     if v.has_number {
         return None;
     }
+    // (Plus 0: no negative zero.)
     let (px, percent) = (v.px as f32, v.percent as f32);
-    (px.is_finite() && percent.is_finite()).then(|| UiLength::Calc(px, percent))
+    let bound = |b: f64| b as f32 + 0.0;
+    if ![px, percent, v.least.map_or(0.0, bound), v.most.map_or(0.0, bound)].iter().all(|n| n.is_finite()) {
+        return None;
+    }
+    match (v.least, v.most) {
+        (None, None) => Some(UiLength::Calc(px, percent)),
+        (None, Some(most)) => Some(UiLength::Min(px + 0.0, percent, bound(most))),
+        (Some(least), None) => Some(UiLength::Max(px + 0.0, percent, bound(least))),
+        (Some(least), Some(most)) => (px == 0.0).then(|| UiLength::Clamp(bound(least), percent, bound(most))),
+    }
+}
+
+/// The pixels and the percentage of a math function of both that no length bounds (`calc(-50% + 320px)`), for a
+/// transformation: its matrix keeps the two apart, a `min()` or a `clamp()` with a percentage it cannot.
+pub fn pixels_and_percent(value: &str) -> Option<(f64, f64)> {
+    if !["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
+        return None;
+    }
+    let v = MathParser { text: value, i: 0, depth: 0 }.parse()?;
+    let sum = !v.has_number && v.least.is_none() && v.most.is_none() && v.px.is_finite() && v.percent.is_finite();
+    sum.then_some((v.px, v.percent))
 }
 
 /// A shorthand's values split at its spaces, a function's parentheses kept whole (`0 calc(50% - 10px)` is two values).
@@ -704,6 +726,10 @@ struct MathValue {
     percentage: bool,
     /// An angle (deg, rad, grad, turn; what asin(), acos(), atan() and atan2() give): `number` in radians, `has_number`.
     angle: bool,
+    /// The pixels a sum of pixels and a percentage is kept from by min(), max() and clamp(): it is
+    /// `max(least, min(most, px + percent%))`, `least` never above `most`.
+    least: Option<f64>,
+    most: Option<f64>,
 }
 
 /// What a math value is made of, for the functions that take one kind of value (CSS Values 4 §10.9: their arguments'
@@ -722,8 +748,30 @@ impl MathValue {
         self.has_number && !self.angle && self.px == 0.0 && self.percent == 0.0
     }
 
+    /// Kept from some pixels by a min(), max() or clamp() of a percentage.
+    fn is_bounded(&self) -> bool {
+        self.least.is_some() || self.most.is_some()
+    }
+
+    /// Bounded by these pixels: the least wins over the most, as in clamp().
+    fn within(self, least: Option<f64>, most: Option<f64>) -> MathValue {
+        let most = match (least, most) {
+            (Some(least), Some(most)) => Some(least.max(most)),
+            _ => most,
+        };
+        MathValue { least, most, ..self }
+    }
+
+    /// `other`'s bounds, each through `by` (a sum, a product); `flipped` when it turns the order (a negative factor).
+    fn bounded_as(self, other: &MathValue, flipped: bool, by: impl Fn(f64) -> f64) -> MathValue {
+        let (least, most) = if flipped { (other.most, other.least) } else { (other.least, other.most) };
+        MathValue { least: least.map(&by), most: most.map(&by), ..self }
+    }
+
     fn kind(&self) -> MathKind {
-        if self.angle {
+        if self.is_bounded() {
+            MathKind::Mixed
+        } else if self.angle {
             MathKind::Angle
         } else if self.is_number() {
             MathKind::Number
@@ -758,7 +806,7 @@ impl MathValue {
 
     fn to_css(&self) -> Option<String> {
         // infinity and NaN (`calc(infinity * 1px)`) are left as written, as they were before they were read.
-        if !(self.px.is_finite() && self.percent.is_finite() && self.number.is_finite()) {
+        if !(self.px.is_finite() && self.percent.is_finite() && self.number.is_finite()) || self.is_bounded() {
             return None;
         }
         if self.angle {
@@ -824,6 +872,14 @@ impl MathParser<'_> {
                 operation,
                 percentage: !operation && l.percentage,
                 angle: l.angle,
+                ..Default::default()
+            };
+            // Bounds move with pixels alone.
+            let sum = match (l.is_bounded(), r.is_bounded()) {
+                (false, false) => sum,
+                (true, false) if r.percent == 0.0 => sum.bounded_as(&l, false, |b| b + sign * r.px),
+                (false, true) if l.percent == 0.0 => sum.bounded_as(&r, sign < 0.0, |b| l.px + sign * b),
+                _ => return None,
             };
             left = Some(self.chained(sum, &mut chain)?);
         }
@@ -849,7 +905,9 @@ impl MathParser<'_> {
                         operation,
                         percentage: r.percentage,
                         angle: r.angle,
+                        ..Default::default()
                     }
+                    .bounded_as(&r, l.number < 0.0, |b| b * l.number)
                 } else if r.is_number() {
                     MathValue {
                         px: l.px * r.number,
@@ -859,7 +917,9 @@ impl MathParser<'_> {
                         operation,
                         percentage: l.percentage,
                         angle: l.angle,
+                        ..Default::default()
                     }
+                    .bounded_as(&l, r.number < 0.0, |b| b * r.number)
                 } else {
                     return None;
                 }
@@ -882,7 +942,9 @@ impl MathParser<'_> {
                     operation,
                     percentage: l.percentage,
                     angle: l.angle,
+                    ..Default::default()
                 }
+                .bounded_as(&l, r.number < 0.0, |b| b / r.number)
             };
             left = Some(self.chained(product, &mut chain)?);
         }
@@ -933,8 +995,7 @@ impl MathParser<'_> {
             "min(" => extreme(&arguments, true),
             "max(" => extreme(&arguments, false),
             "clamp(" if arguments.len() == 3 => {
-                let inner = extreme(&[arguments[1], arguments[2]], true).unwrap_or_default();
-                extreme(&[inner, arguments[0]], false)
+                extreme(&[arguments[1], arguments[2]], true).and_then(|inner| extreme(&[inner, arguments[0]], false))
             }
             "clamp(" => None,
             "calc(" | "(" => return (arguments.len() == 1).then(|| arguments[0]),
@@ -999,7 +1060,8 @@ impl MathParser<'_> {
     }
 }
 
-/// min() or max() of values of one kind (all pixels, all percentages or all numbers): the first extreme one.
+/// min() or max(): of values of one kind (all pixels, all percentages or all numbers), the first extreme one; of
+/// pixels and percentages, `bounded_extreme`.
 fn extreme(values: &[MathValue], min: bool) -> Option<MathValue> {
     if values.is_empty() {
         return None;
@@ -1017,11 +1079,19 @@ fn extreme(values: &[MathValue], min: bool) -> Option<MathValue> {
         }
         return Some(best);
     }
+    let bounded = values.iter().any(MathValue::is_bounded);
     let numbers = values.iter().all(|v| v.is_number());
-    let pxs = values.iter().all(|v| !v.is_number() && v.percent == 0.0);
-    let percents = values.iter().all(|v| !v.is_number() && v.px == 0.0);
+    let pxs = !bounded && values.iter().all(|v| !v.is_number() && v.percent == 0.0);
+    let percents = !bounded && values.iter().all(|v| !v.is_number() && v.px == 0.0);
     if !(numbers || pxs || percents) {
-        return None;
+        if values.iter().any(|v| v.is_number()) {
+            return None;
+        }
+        let mut best = values[0];
+        for v in &values[1..] {
+            best = bounded_extreme(&best, v, min)?;
+        }
+        return Some(best);
     }
     let key = |v: &MathValue| if numbers { v.number } else if pxs { v.px } else { v.percent };
     let mut best = values[0];
@@ -1031,6 +1101,39 @@ fn extreme(values: &[MathValue], min: bool) -> Option<MathValue> {
         }
     }
     Some(best)
+}
+
+/// min() or max() of two values of pixels and percentages: one bounded by the other's pixels, or the one that is the
+/// extreme one whatever the percentages are of (nothing negative); None when that depends on it (`min(90%, 100% - 20px)`).
+fn bounded_extreme(a: &MathValue, b: &MathValue, min: bool) -> Option<MathValue> {
+    let pixels = |v: &MathValue| (v.percent == 0.0 && !v.is_bounded()).then_some(v.px);
+    if let (Some(x), Some(y)) = (pixels(a), pixels(b)) {
+        return Some(if (y < x) == min && x != y { *b } else { *a });
+    }
+    let bounded_by = |v: &MathValue, px: f64| {
+        let nearest = |bound: Option<f64>| Some(bound.map_or(px, |b| if min { b.min(px) } else { b.max(px) }));
+        // min(max(least, x), px) is max(min(least, px), min(x, px)); max(max(least, x), px), max(max(least, px), x).
+        if min { v.within(v.least.map(|b| b.min(px)), nearest(v.most)) } else { v.within(nearest(v.least), v.most) }
+    };
+    if let Some(px) = pixels(b) {
+        return Some(bounded_by(a, px));
+    }
+    if let Some(px) = pixels(a) {
+        return Some(bounded_by(b, px));
+    }
+    // Two percentages, bounded on the side compared at most: that bound is the nearer of theirs.
+    let (a_bound, b_bound, others) = if min { (a.most, b.most, (a.least, b.least)) } else { (a.least, b.least, (a.most, b.most)) };
+    if others != (None, None) {
+        return None;
+    }
+    let below = |v: &MathValue, w: &MathValue| v.px <= w.px && v.percent <= w.percent;
+    let extreme = match (below(a, b), below(b, a)) {
+        (true, _) => if min { a } else { b },
+        (_, true) => if min { b } else { a },
+        _ => return None,
+    };
+    let unbounded = MathValue { least: None, most: None, ..*extreme };
+    Some([a_bound, b_bound].into_iter().flatten().fold(unbounded, |v, px| bounded_by(&v, px)))
 }
 
 /// CSS Values 4's other math functions (§10.4 to §10.9) over their arguments, already read: round() (with its
@@ -1105,10 +1208,45 @@ fn numeric_function(name: &str, strategy: &str, a: &[MathValue]) -> Option<MathV
 /// `calc((100% - 10px) / 2)` is (-5, 50). None when it is not a length, or does not parse.
 pub fn math_length(expression: &str) -> Option<(f64, f64)> {
     let v = MathParser { text: expression.trim(), i: 0, depth: 0 }.parse()?;
-    if v.angle || v.is_number() && v.number != 0.0 || !(v.px.is_finite() && v.percent.is_finite()) {
+    if v.angle || v.is_bounded() || v.is_number() && v.number != 0.0 || !(v.px.is_finite() && v.percent.is_finite()) {
         return None;
     }
     Some((v.px, v.percent))
+}
+
+/// A math expression's pixels, its percentages those of `of`: written as pixels first, for a min() or a max() to compare
+/// them with the others.
+pub fn math_pixels(expression: &str, of: f64) -> Option<f64> {
+    let mut text = String::with_capacity(expression.len() + 8);
+    let mut rest = expression;
+    while let Some(at) = rest.find('%') {
+        let start = rest[..at].rfind(|c: char| !(c.is_ascii_digit() || c == '.')).map_or(0, |i| i + 1);
+        let percent: f64 = rest[start..at].parse().ok()?;
+        text.push_str(&rest[..start]);
+        text.push_str(&format!("{}px", of * percent / 100.0));
+        rest = &rest[at + 1..];
+    }
+    text.push_str(rest);
+    math_length(&text).map(|(px, _)| px)
+}
+
+/// A value's words between its spaces, a function's (`calc(100% - 32px)`) kept whole.
+pub fn words(value: &str) -> Vec<&str> {
+    let (mut words, mut start, mut depth) = (Vec::new(), 0, 0i32);
+    for (i, c) in value.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ' ' if depth <= 0 => {
+                words.push(&value[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    words.push(&value[start..]);
+    words.retain(|w| !w.is_empty());
+    words
 }
 
 const UNIT_NUMBER_UNITS: &[&str] =
@@ -1336,6 +1474,62 @@ mod tests {
         assert_eq!(math_length("calc((100% - 10px) / 2)"), Some((-5.0, 50.0)));
         assert_eq!(math_length("calc(2 * sqrt(4) * 1px + 50%)"), Some((4.0, 50.0)));
         assert_eq!(math_length("calc(3)"), None);
+    }
+
+    /// A min(), max() or clamp() of a percentage and lengths, and what is made from one, is what CSS math makes of it
+    /// whatever its percentage is of.
+    #[test]
+    fn math_of_a_length_and_a_percentage_is_kept_exactly() {
+        type Of = fn(f64) -> f64;
+        let cases: [(&str, Of); 21] = [
+            ("min(100%, 500px)", |w| w.min(500.0)),
+            ("min(500px, 100%)", |w| w.min(500.0)),
+            ("max(10% + 8px, 90px)", |w| (w * 0.1 + 8.0).max(90.0)),
+            ("clamp(16px, 5%, 48px)", |w| (w * 0.05).min(48.0).max(16.0)),
+            ("clamp(60px, 5%, 48px)", |_| 60.0),
+            ("clamp(5%, 40px, 100px)", |w| 40.0f64.max(w * 0.05)),
+            ("max(16px, min(5%, 48px))", |w| (w * 0.05).min(48.0).max(16.0)),
+            ("min(max(5%, 16px), 48px)", |w| (w * 0.05).max(16.0).min(48.0)),
+            ("min(100%, 500px, 300px)", |w| w.min(300.0)),
+            ("min(100px, 200px, 50%)", |w| (w * 0.5).min(100.0)),
+            ("calc(min(100%, 500px) - 20px)", |w| w.min(500.0) - 20.0),
+            ("calc(20px - min(100%, 500px))", |w| 20.0 - w.min(500.0)),
+            ("calc(min(100%, 500px) / -2)", |w| w.min(500.0) / -2.0),
+            ("calc(-1 * clamp(16px, 5%, 48px))", |w| -(w * 0.05).min(48.0).max(16.0)),
+            ("calc((min(50%, 300px) + 10px) * 2)", |w| ((w * 0.5).min(300.0) + 10.0) * 2.0),
+            ("calc((100% - min(500px, 400px)) / 2)", |w| (w - 400.0) / 2.0),
+            ("min(50%, 50% - 10px)", |w| w * 0.5 - 10.0),
+            ("max(20%, 50% + 10px, 80px)", |w| (w * 0.5 + 10.0).max(80.0)),
+            ("min(min(100%, 500px), 50%)", |w| (w * 0.5).min(500.0)),
+            ("max(max(5%, 20px), max(10%, 30px))", |w| (w * 0.1).max(30.0)),
+            ("max(0px, 100% - 40px)", |w| (w - 40.0).max(0.0)),
+        ];
+        for (text, of) in cases {
+            let length = calc_length(text).unwrap_or_else(|| panic!("{text}"));
+            for base in [0.0, 1.0, 40.0, 100.0, 333.0, 640.0, 1000.0, 1920.0, 1e4] {
+                let (kept, value) = (length.resolve(base).unwrap(), of(base));
+                assert!((kept - value).abs() < 1e-9 * (1.0 + value.abs()), "{text} of {base}: {kept}, not {value} ({length:?})");
+            }
+        }
+        for text in [
+            "min(90%, 100% - 20px)",
+            "min(100%, 5)",
+            "max(0, 100% - 20px)",
+            "min(100%, 500px) + 10%",
+            "calc(min(100%, 500px) + 10%)",
+            "calc(min(100%, 500px) + max(10%, 10px))",
+            "clamp(10px, 5% + 4px, 40px)",
+            "clamp(10px, 5%)",
+            "min(max(5%, 20px), 10%)",
+            "round(min(100%, 500px))",
+            "calc(min(100%, 500px) * 1px)",
+            "calc(1px / min(100%, 500px))",
+        ] {
+            assert_eq!(calc_length(text), None, "{text}");
+        }
+        assert_eq!(resolve_math("min(100%, 500px)"), "min(100%, 500px)");
+        assert_eq!(math_length("min(100%, 500px)"), None);
+        assert_eq!(length("min(100%, 500px)", false), None);
     }
 
     #[test]

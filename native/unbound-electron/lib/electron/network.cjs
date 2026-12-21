@@ -24,7 +24,6 @@
 
 const http = require('node:http');
 const https = require('node:https');
-const http2 = require('node:http2');
 const net = require('node:net');
 const tls = require('node:tls');
 const zlib = require('node:zlib');
@@ -392,7 +391,7 @@ function adoptSession(origin, socket) {
     socket.destroy();
     return;
   }
-  const session = http2.connect(origin, { createConnection: () => socket });
+  const session = require('node:http2').connect(origin, { createConnection: () => socket });
   session.unboundActive = 0;
   const drop = () => {
     if (h2Sessions.get(origin) === session) h2Sessions.delete(origin);
@@ -438,8 +437,9 @@ class AlpnAgent extends https.Agent {
   }
 }
 
-const httpAgent = new http.Agent({ keepAlive: true });
-const httpsAgent = new AlpnAgent({ keepAlive: true });
+// (Six connections to an origin at most, as Chromium: a page asks for its images all at once.)
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 6 });
+const httpsAgent = new AlpnAgent({ keepAlive: true, maxSockets: 6 });
 
 /** The first request to an origin whose protocol is not known yet: the others wait for it (one connection, not many). */
 const probing = new Map();
@@ -700,6 +700,7 @@ function sendHttp1(u, upper, list, payload, opts = {}) {
 
 /** One request on an origin's HTTP/2 connection (`opts` as sendHttp1's). */
 function sendHttp2(session, u, upper, list, payload, opts = {}) {
+  const { constants } = require('node:http2');
   return new Promise((resolve, reject) => {
     const headers = { ':method': upper, ':authority': u.host, ':scheme': 'https', ':path': u.pathname + u.search };
     for (const [k, v] of list) if (!NOT_H2.has(k.toLowerCase())) headers[k.toLowerCase()] = v;
@@ -727,7 +728,7 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
       else resolve(value);
     };
     const timer = setTimeout(() => {
-      stream.close(http2.constants.NGHTTP2_CANCEL);
+      stream.close(constants.NGHTTP2_CANCEL);
       finish(timedOut());
     }, opts.stream ? STREAM_HEADERS_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     const done = onAbort(opts.signal, () => {
@@ -753,7 +754,7 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
       if (!session.unboundActive) session.unref();
       if (opts.stream) done();
       if (!settled && !status) {
-        const refused = stream.rstCode === http2.constants.NGHTTP2_REFUSED_STREAM;
+        const refused = stream.rstCode === constants.NGHTTP2_REFUSED_STREAM;
         finish(Object.assign(new Error(`the HTTP/2 stream was reset (${stream.rstCode})`), { code: refused ? 'UNBOUND_REFUSED_STREAM' : 'ECONNRESET', unboundStale: refused }));
       }
     });

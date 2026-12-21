@@ -9,14 +9,15 @@
 //                                  [--top <n>] [--hardware] [--categories]
 //   node tools/scalpel.cjs watch   --pid <pid> [--for <duration>] [--every <duration>] [--top <n>] [--hardware]
 //   node tools/scalpel.cjs compare <a> <b> [--top <n>]    each a pid (measured now) or a JSON file scalpel wrote
+//   node tools/scalpel.cjs unbound-web <url> --output <path.app> [--name <title>] [--width <px>] [--height <px>] [--js none|quickjs|v8] [--watch [--interval <seconds>]]
 //   node tools/scalpel.cjs help    [<command>]
 //
 // Each takes --format text|json (text by default) and --json <file> (the JSON document written there too; `-` prints
 // it on stdout, as --format json). With json, stdout holds that one document and nothing else, an error included
-// ({ schema, command, error: { code, message } }); progress and diagnostics go to stderr. Exit codes: 0 done, 1 it
-// could not be measured (no such process, one gone, not macOS, Windows or Linux, a file unreadable), 2 the command line is wrong.
+// ({ schema, command, error: { code, message } }); progress and diagnostics go to stderr. Exit codes: 0 done, 1 a
+// measurement, file access or build failed, 2 the command line is wrong.
 //
-// Scalpel reads, it never touches: ps, lsof, footprint and the hardware's reads (tools/scalpel-hardware.cjs; on Windows
+// Profiling commands only read: ps, lsof, footprint and the hardware's reads (tools/scalpel-hardware.cjs; on Windows
 // and Linux tools/scalpel-proc.cjs's, a hidden PowerShell's CIM and /proc), nothing
 // sent to the processes it measures. Parsing the command line and making each document are pure functions over plain
 // data (what ps said, collect's samples, a saved file's JSON); only `machine` reads the machine. So the command line,
@@ -54,13 +55,13 @@ class Failure extends Error {
 }
 const usage = (message) => new Failure('usage', message);
 
-const EXIT_CODES = { 0: 'done', 1: 'it could not be measured: no such process, one gone, not macOS, Windows or Linux, a file unreadable', 2: 'the command line is wrong' };
+const EXIT_CODES = { 0: 'done', 1: 'measurement, file access or app build failed', 2: 'the command line is wrong' };
 const ERROR_CODES = {
   usage: 'the command line is wrong (exit 2)',
   'no-process': 'no process with that pid, or none footprint could read (another user’s needs sudo)',
   gone: 'the process ended while it was watched',
-  unsupported: 'not on macOS, Windows or Linux: scalpel reads their own accounts of memory',
-  file: 'a file to compare could not be read, or has no such case',
+  unsupported: 'the command is unavailable on this operating system',
+  file: 'unreadable file, missing case or existing app destination',
   failed: 'anything else',
 };
 
@@ -117,6 +118,19 @@ const COMMANDS = {
       { flag: 'with', value: 'path', repeat: true, about: 'another file or folder of the same report; again for more' },
       { flag: 'against', value: 'path', repeat: true, about: "compare instead: the report of this path (again for more of it) against <path>'s, figure by figure" },
       { flag: 'rows', value: 'n', type: 'count', default: 12, about: 'the rows shown of each table (text)' },
+    ],
+  },
+  'unbound-web': {
+    about: 'Build a macOS app from a public HTTP(S) URL with the installed unbound-web tool. Use URLs without credentials or tokens.',
+    args: ['url'],
+    options: [
+      { flag: 'output', value: 'path.app', required: true, about: 'create a new app here, leaving existing destinations untouched' },
+      { flag: 'name', value: 'title', about: 'application and window title (defaults to the page title)' },
+      { flag: 'width', value: 'px', default: 1200, about: 'window width in pixels (1 to 8192)' },
+      { flag: 'height', value: 'px', default: 800, about: 'window height in pixels (1 to 8192)' },
+      { flag: 'js', value: 'none|quickjs|v8', default: 'none', about: 'only enable scripts from trusted pages. The built app runs offline' },
+      { flag: 'watch', about: 'check for changes and update the app until Ctrl-C' },
+      { flag: 'interval', value: 'seconds', about: 'with --watch, check every 10 to 86400 seconds (default 60)' },
     ],
   },
   help: { about: 'These commands, their options, units and exit codes; with --format json, the same as data.', args: ['command?'], options: [] },
@@ -191,6 +205,8 @@ function parseCommand(argv) {
   }
   for (const o of spec.options) if (o.required && (o.repeat ? options[o.flag].length === 0 : options[o.flag] === null)) throw usage(`${command} needs --${o.flag} <${o.value}>`);
   const wanted = spec.args.filter((x) => !x.endsWith('?')).length;
+  if (command === 'unbound-web' && options.interval !== null && !options.watch) throw usage('--interval requires --watch');
+  if (command === 'unbound-web' && args.length !== 1) throw usage('unbound-web takes one public URL');
   if (args.length < wanted || args.length > spec.args.length) throw usage(spec.args.length ? `${command} takes ${spec.args.map((x) => `<${x.replace('?', '')}>`).join(' ')}${wanted < spec.args.length ? ' (optional)' : ''}, not ${args.length ? args.join(' ') : 'nothing'}` : `${command} takes no ${args[0].startsWith('-') ? 'option' : 'argument'} ${args[0]}`);
   if (command === 'help' && args.length && !Object.hasOwn(COMMANDS, args[0])) throw usage(`no command ${args[0]}: ${Object.keys(COMMANDS).join(', ')}`);
   if (command === 'watch' && options.for < options.every) throw usage('--for must be at least --every: a trend needs two samples');
@@ -574,7 +590,7 @@ function helpText(doc) {
 /** read's report for a terminal (tools/scalpel-report.cjs writes it). */
 const readText = (doc) => `${require('./scalpel-report.cjs').textOf(doc.report, { rows: doc.rows })}\n`;
 
-const TEXT = { list: listText, measure: measureText, watch: watchText, compare: compareText, read: readText, help: helpText };
+const TEXT = { list: listText, measure: measureText, watch: watchText, compare: compareText, read: readText, 'unbound-web': (doc) => doc.output + '\n', help: helpText };
 
 // ---- the machine, read ----
 
@@ -587,6 +603,7 @@ const elsewhere = process.platform !== 'darwin' && proc.supported;
 
 /** What the commands read of the machine; apart from them, so the tests (and a port) can give another. */
 const machine = {
+  buildWeb: (settings, output, controls) => require('./scalpel-unbound-web.cjs').build(settings, () => output, controls),
   trees: () => require('./scalpel-ui.cjs').listTrees(0),
   // (Windows and Linux: scalpel-proc's tables, in ps's shape.)
   table: () => (elsewhere ? proc.table('rss') : runAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,rss=,command='])),
@@ -716,6 +733,26 @@ async function execute({ command, options, args }, { m = machine, log = () => {}
       const b = await side(args[1], m, log, now);
       return compareDoc(a, b, { top: options.top, now: now() });
     }
+    case 'unbound-web': {
+      const { name, width, height, js, output, watch, interval } = options;
+      const settings = { url: args[0], name: name ?? '', width, height, js, watch, interval: interval ?? 60 };
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      const notify = (event) => {
+        log(event.phase + ' ' + event.output);
+        if (event.omitted) log('Warning: a resource, script or update could not be included.');
+      };
+      if (watch) signals.on('SIGINT', stop).on('SIGTERM', stop);
+      try {
+        const result = await m.buildWeb(settings, output, { signal: controller.signal, notify });
+        if (result.error) throw new Failure(result.error, result.message);
+        if (result.canceled) throw new Failure('failed', 'App creation canceled.');
+        if (result.omitted && !watch) log('Warning: some resources or scripts were omitted.');
+        return envelope(command, now(), { output: result.output, omitted: Boolean(result.omitted), ...(watch ? { stopped: true } : {}) });
+      } finally {
+        if (watch) signals.off('SIGINT', stop).off('SIGTERM', stop);
+      }
+    }
     case 'read': {
       const reports = require('./scalpel-report.cjs');
       const paths = [args[0], ...options.with];
@@ -738,7 +775,7 @@ async function main(argv, { stdout = process.stdout, stderr = process.stderr, m 
     parsed = parseCommand(argv);
     const doc = tidy(await execute(parsed, { m, now, signals, log: (line) => stderr.write(`${line}\n`) }));
     const json = `${JSON.stringify(doc, null, 2)}\n`;
-    if (parsed.options.json && parsed.options.json !== '-') fs.writeFileSync(path.resolve(parsed.options.json), json);
+    if (parsed.options.json && parsed.options.json !== '-') fs.writeFileSync(path.resolve(parsed.options.json), json, { flag: parsed.command === 'unbound-web' ? 'wx' : 'w' });
     stdout.write(parsed.options.format === 'json' ? json : TEXT[doc.command](doc));
     return 0;
   } catch (error) {

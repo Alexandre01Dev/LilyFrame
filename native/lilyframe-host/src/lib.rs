@@ -15,12 +15,14 @@ macro_rules! println {
 }
 
 pub mod blackbox;
+mod border_image;
 
 pub mod app_window;
 pub mod approvals;
 pub mod bundle;
 pub mod bytecode;
 pub mod clusters;
+mod cold;
 pub mod core;
 pub mod desktop;
 pub mod decode;
@@ -36,7 +38,9 @@ pub mod files;
 pub mod froglet;
 pub mod froglet_fetch;
 pub mod frames;
+#[cfg(feature = "inspector")]
 pub mod inspect;
+#[cfg(feature = "inspector")]
 pub mod inspect_agent;
 pub mod grants;
 pub mod images;
@@ -46,6 +50,7 @@ pub mod json;
 pub mod jsbridge;
 pub mod language;
 pub mod live;
+mod mask;
 pub mod memory;
 pub mod motion;
 pub mod node;
@@ -81,10 +86,31 @@ pub mod view;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.
 pub use lilyframe_compiler::fallback as font_fallback;
+pub use lilyframe_compiler::prepared;
+pub use lilyframe_compiler::cascade::kept;
 /// prefers-color-scheme for every page the process compiles or restyles (FrogLight's --color-scheme).
 pub use lilyframe_compiler::site::set_color_scheme;
+/// Whether the pages opened are shown as with their scripts running (their noscripts, `@media (scripting)`).
+pub use lilyframe_compiler::site::set_scripting;
+/// The pixels a CSS pixel covers on the window's screen (2 on a Retina one), the page's zoom apart: what its lines'
+/// heights are rounded to, what its `resolution` queries answer and the density its images are chosen for. Said before
+/// the first page and at each frame; 1 until then.
+pub fn set_screen_scale(scale: f64) {
+    lilyframe_truetype::set_screen_scale(scale);
+    lilyframe_ui::text::set_screen_scale(lilyframe_truetype::screen_scale());
+    lilyframe_compiler::device::set_pixel_ratio(scale);
+}
 /// Whether pages are styled dark (`set_color_scheme`, or the platform's scheme): the host evaluates media queries with it.
 pub use lilyframe_compiler::site::platform_dark;
+/// Populate the compiler's process-wide list while a renderer waits for its
+/// window. This uses the same lookup as the first layout, without site faces.
+pub fn prepare_platform_fonts() {
+    let _ = lilyframe_compiler::site::platform_faces();
+}
+
+#[cfg(target_os = "macos")]
+pub use lilyframe_compiler::var_instance::prepare_ui_font;
+
 /// The device pages are shown on (platform, form factor, touch, safe area): what the host says, pages adapt to.
 pub use lilyframe_compiler::device;
 pub use input::{Pointer, PointerKind, keys, pinch_phase, scroll_phase};

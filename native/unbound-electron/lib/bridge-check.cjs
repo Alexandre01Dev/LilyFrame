@@ -36,7 +36,7 @@ const BRIDGE_FEATURES = [
   { what: 'blob: and data: modules', since: 'c3bcea4e', file: '09-host.js', text: '/^(blob|data):/i.test(url) ? workerScriptText(url)' },
   { what: "relList.supports() answering Chromium's rel keywords", since: '22b960e2', file: '03-html.js', text: "case 't': d = { get() { return tokenListOf(this[ID], attr, def); }" },
   { what: "the scripts an app scheme's page adds and the modules it imports", since: 'd85e4870', file: '09-host.js', text: 'const address = code === undefined || code === null ? scriptAddress(src) : null;' },
-  { what: "a style sheet link's load and error events", since: '850b85bc', file: '09-host.js', text: "if (sheetLink(id)) fireEvent(wrap(id), new Event(sheetExists(href) ? 'load' : 'error'));" },
+  { what: "a style sheet link's load and error events", since: '850b85bc', file: '09-host.js', text: "if (sheetLink(id)) fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));" },
   { what: "an http page's own files asked for by their path", since: '850b85bc', file: '09-host.js', text: 'if (u.protocol === page.protocol && u.host === page.host && /^(https?|file):$/.test(page.protocol))' },
   { what: "a standard scheme's origin", since: '6a05598c', file: '09-host.js', text: "for (const scheme of m.standardSchemes) if (typeof scheme === 'string'" },
   { what: "a web page's cookies and navigations as its main process's", since: '6b062b5c', file: '07-window.js', text: 'const ownNetwork = networkPage && /^https?:/i.test(target.href);' },

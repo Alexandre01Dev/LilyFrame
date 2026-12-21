@@ -34,7 +34,19 @@
 //! needs; `Exactly` and `AtMost` wrap at their size. The height axis is ignored: text takes the height its lines need.
 #![forbid(unsafe_code)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::flex::{MeasureMode, MeasureRequest, Size};
+
+/// How many of the screen's pixels a CSS pixel covers (a double's bits; 1 unless the host says otherwise), read by
+/// `line_metrics` alone, for the half-leading: Chromium lays a page out in the screen's pixels.
+static SCREEN_SCALE: AtomicU64 = AtomicU64::new(1f64.to_bits());
+
+/// The screen's pixels a CSS pixel covers from now on. The host's to say, with the scale it measures its fonts for
+/// (`lilyframe_host::set_screen_scale`): a document laid out before keeps its lines until it is made again.
+pub fn set_screen_scale(scale: f64) {
+    SCREEN_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+}
 
 /// A line accepts another word while it stays within this much of the available width (rounding of sums).
 const FIT_EPSILON: f64 = 1e-7;
@@ -81,7 +93,7 @@ pub struct FontMetrics {
     /// The advance of a character the font has no glyph for (0 matches FrogEngine, which skips it).
     pub missing_advance: f64,
     /// The height of its lowercase x above the baseline (text ABI 3), 0 when the host does not know it: what
-    /// `vertical-align: middle` centres on. Kept; no layout reads it yet (document ABI 50).
+    /// `vertical-align: middle` centres on (then half the font's size).
     pub x_height: f64,
 }
 
@@ -312,6 +324,8 @@ pub struct TextWrap {
     pub word_break: WordBreak,
     /// `text-wrap-style` (CSS Text 4 §6.2), read on a block container: how its lines are chosen.
     pub style: WrapStyle,
+    pub line_break: LineBreak,
+    pub tab: TabSize,
 }
 
 /// CSS `text-wrap-style`.
@@ -351,12 +365,43 @@ pub enum WordBreak {
     BreakWord,
 }
 
+/// CSS `line-break` (CSS Text 3 §5.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineBreak {
+    /// As `Normal` (Chromium's).
+    #[default]
+    Auto,
+    /// The least strict: also before iteration marks and between inseparable characters.
+    Loose,
+    Normal,
+    /// The most: not before a small kana or the prolonged sound mark.
+    Strict,
+    /// Around every character, punctuation and no-break spaces included.
+    Anywhere,
+}
+
+/// CSS `tab-size` (CSS Text 3 §4.2): how far apart the tab stops of a text that keeps its tabs are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabSize {
+    /// That many spaces, with their letter and word spacing.
+    Spaces(u8),
+    Pixels(u8),
+}
+
+impl Default for TabSize {
+    fn default() -> TabSize {
+        TabSize::Spaces(8)
+    }
+}
+
 impl TextWrap {
-    /// Both normal.
+    /// All normal.
     pub const NORMAL: TextWrap = TextWrap {
         overflow: OverflowWrap::Normal,
         word_break: WordBreak::Normal,
         style: WrapStyle::Auto,
+        line_break: LineBreak::Auto,
+        tab: TabSize::Spaces(8),
     };
 
     /// A word wider than a line of its own breaks where it overflows (CSS Text 3 §5.5).
@@ -650,13 +695,18 @@ pub fn line_metrics(font: &Font, style: &TextStyle) -> LineMetrics {
     let metrics = font.metrics;
     let scale = setter.scale();
     let content = (metrics.ascent - metrics.descent) * scale;
-    // Chromium's LayoutNG floors the half-leading above the content area to a whole pixel and gives the rest below
-    // (NGLineHeightMetrics::AddLeading): an 18 px line of 17 px text has it at the top, not 0.5 px down.
-    let half_leading = ((height - content) / 2.0).floor();
+    let screen = f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed));
     LineMetrics {
         height,
-        baseline: half_leading + metrics.ascent * scale,
+        baseline: half_leading(height - content, screen) + metrics.ascent * scale,
     }
+}
+
+/// The room above the content area of a line with `leading` more than it: Chromium's LayoutNG floors the half to a whole
+/// pixel of the screen (`screen` of them a CSS pixel) and gives the rest below (NGLineHeightMetrics::AddLeading): an
+/// 18 px line of 17 px text has it at the top, not 0.5 px down, but on a Retina screen, where that is a pixel.
+fn half_leading(leading: f64, screen: f64) -> f64 {
+    (leading / 2.0 * screen).floor() / screen
 }
 
 /// The first baseline of `text` set in `font` with `style`, from the top of its content box: its first line's, or
@@ -666,7 +716,7 @@ pub fn first_baseline(font: &Font, text: &str, style: &TextStyle) -> Option<f64>
     let lines = if style.white_space.keeps_newlines() {
         setter.paragraphs(text).next().is_some()
     } else {
-        setter.words(text).next().is_some()
+        !setter.blank(text)
     };
     lines.then(|| line_metrics(font, style).baseline)
 }
@@ -733,7 +783,7 @@ impl<'t> Iterator for Paragraphs<'_, 't> {
         let last_empty = !broken
             && !first
             && (segment.is_empty()
-                || (!white_space.keeps_spaces() && self.setter.words(segment).next().is_none()));
+                || (!white_space.keeps_spaces() && self.setter.blank(segment)));
         (!last_empty).then_some(segment)
     }
 }
@@ -788,6 +838,11 @@ pub(crate) struct Word<'t> {
     pub(crate) joiner: f64,
     /// Collapsible white space came before it (a justification opportunity).
     pub(crate) spaced: bool,
+    /// The part of the joiner that never collapses, a line's start apart: all of it when spaces are kept, else from the
+    /// first of the other space separators before the word (an ideographic space, an en space: `separator`).
+    pub(crate) kept: f64,
+    /// The kept white space before it when it holds a tab, whose advance depends on where it is (`gap_width`); else "".
+    pub(crate) tabs: &'t str,
 }
 
 /// The words of a text, in order.
@@ -798,9 +853,17 @@ pub(crate) struct Words<'a, 't> {
     characters: std::str::CharIndices<'t>,
     /// The character that ended the previous word was collapsible white space.
     spaced: bool,
-    /// The style keeps spaces: each takes a space's advance (`gap`, since the previous word).
+    /// The style keeps spaces: each takes a space's advance (`gap`, since the previous word, whose text starts at
+    /// `from`; `tabbed` when a kept tab is in it).
     keeps: bool,
     gap: f64,
+    from: usize,
+    tabbed: bool,
+    /// `gap` up to the first separator that never collapses in it, and what collapsed spaces add after the last one.
+    lead: Option<f64>,
+    tail: f64,
+    /// `white-space: break-spaces`: white space is letters a line may break after (CSS Text 3 §3).
+    letters: bool,
     space: f64,
     /// The previous word's last character, and whether it ended at a break inside a word (the next word touches it).
     last: Option<char>,
@@ -813,11 +876,16 @@ pub(crate) struct Words<'a, 't> {
     broke: bool,
 }
 
-impl Words<'_, '_> {
+impl<'t> Words<'_, 't> {
     /// Once every word is read: the collapsed spaces after the last one, one space's advance for each run of white
-    /// space (zero-width spaces part the runs); none when spaces are kept (`trailing`).
+    /// space (zero-width spaces part the runs); none when spaces are kept (`trailing`), those after the last separator
+    /// that never collapses when there is one.
     pub(crate) fn trailing_collapsed(&self) -> f64 {
-        if self.keeps { 0.0 } else { self.gap }
+        match self.lead {
+            _ if self.keeps => 0.0,
+            Some(_) => self.tail,
+            None => self.gap,
+        }
     }
 
     /// Whether a zero-width space came before the word just read, since the one before it or the text's start; once
@@ -826,9 +894,19 @@ impl Words<'_, '_> {
         self.broke
     }
 
-    /// Once every word is read: the kept spaces after the last one (none when spaces collapse).
-    pub(crate) fn trailing(&self) -> f64 {
-        if self.keeps { self.gap } else { 0.0 }
+    /// Once every word is read: the kept spaces after the last one, and the collapsed one before them (none when spaces
+    /// collapse, but for separators that never do).
+    pub(crate) fn trailing(&self) -> (f64, f64) {
+        match self.lead {
+            _ if self.keeps => (0.0, self.gap),
+            Some(lead) => (lead, self.gap - lead - self.tail),
+            None => (0.0, 0.0),
+        }
+    }
+
+    /// Once every word is read: the text of the kept spaces after the last one when it holds a tab (`Word::tabs`).
+    pub(crate) fn trailing_tabs(&self) -> &'t str {
+        if self.tabbed { &self.text[self.from..] } else { "" }
     }
 
     /// The last character of the last word read, if any.
@@ -850,6 +928,10 @@ impl<'t> Iterator for Words<'_, 't> {
         let mut gap = std::mem::take(&mut self.gap);
         let joined = std::mem::take(&mut self.joined);
         let mut zero = std::mem::take(&mut self.zero);
+        let mut tabbed = std::mem::take(&mut self.tabbed);
+        let mut lead = self.lead.take();
+        let mut tail = 0.0;
+        let keeps = self.keeps;
         // In a run of collapsible white space: only a space right after another one collapses (CSS Text 3 §4.1.1), so
         // the spaces a zero-width space parts each take room, as Chromium's
         // `InlineItemsBuilder::AppendCollapseWhitespace` keeps them (Edge 158, WPT CSS2 `white-space-normal-005`:
@@ -859,38 +941,43 @@ impl<'t> Iterator for Words<'_, 't> {
             let Some((index, character)) = self.characters.next() else {
                 // Kept spaces after the last word stay for `trailing`, collapsed ones for `trailing_collapsed`.
                 (self.spaced, self.gap, self.broke) = (spaced, gap, zero);
+                (self.tabbed, self.lead, self.tail) = (tabbed, lead, tail);
                 return None;
             };
-            let collapses = collapsible(character);
-            if !collapses && character != ZERO_WIDTH_SPACE {
-                break (index, character);
-            }
-            spaced |= collapses;
-            if collapses {
-                if self.keeps || !run {
-                    gap += self.space;
+            match self.space_of(character) {
+                None if character == ZERO_WIDTH_SPACE => (zero, run) = (true, false),
+                None => break (index, character),
+                Some(true) => {
+                    spaced = true;
+                    tabbed |= keeps && character == '\t';
+                    if keeps || !run {
+                        gap += self.space;
+                        tail += self.space;
+                    }
+                    run = true;
                 }
-                run = true;
-            } else {
-                (zero, run) = (true, false);
+                Some(false) => {
+                    lead.get_or_insert(gap);
+                    gap += self.setter.character(character);
+                    (run, tail) = (false, 0.0);
+                }
             }
         };
         self.broke = zero;
+        let tabs = if tabbed { &self.text[self.from..start] } else { "" };
         let mut width = self.setter.character(first);
         let mut end = self.text.len();
         let (mut current, mut after, mut starts_word) = (first, start + first.len_utf8(), true);
         let mut previous: Option<char> = None;
+        let wrap = self.setter.style.wrap;
         loop {
             // A break inside the word, after `current`: the word ends with it.
             if let Some(next) = self.text[after..].chars().next()
                 && (matches!(current, '-' | '/' | '?') && breaks_after(previous, current, next, starts_word)
-                    // Next to an ideograph (CJK text breaks between its letters).
-                    || breaks_ideographic(current, next, self.setter.style.wrap.keeps_all())
-                    // `word-break: break-all`: after any letter another one follows.
-                    || self.setter.style.wrap.breaks_all()
-                        && !collapsible(next)
-                        && next != ZERO_WIDTH_SPACE
-                        && !ignorable(next))
+                    // Next to an ideograph (CJK text breaks between its letters), or wherever the style has it.
+                    || breaks_between(current, next, wrap)
+                    || self.letters && white(current))
+                && !(self.letters && white(next) && !white(current) && wrap.line_break != LineBreak::Anywhere)
             {
                 end = after;
                 self.joined = true;
@@ -899,11 +986,19 @@ impl<'t> Iterator for Words<'_, 't> {
             let Some((index, character)) = self.characters.next() else {
                 break;
             };
-            let collapses = collapsible(character);
-            if collapses || character == ZERO_WIDTH_SPACE {
-                self.spaced = collapses;
-                self.zero = !collapses;
-                self.gap = if collapses { self.space } else { 0.0 };
+            let space = self.space_of(character);
+            if space.is_some() || character == ZERO_WIDTH_SPACE {
+                self.spaced = space == Some(true);
+                self.zero = space.is_none();
+                self.tabbed = keeps && character == '\t';
+                self.gap = match space {
+                    Some(true) => self.space,
+                    Some(false) => {
+                        self.lead = Some(0.0);
+                        self.setter.character(character)
+                    }
+                    None => 0.0,
+                };
                 end = index;
                 break;
             }
@@ -914,30 +1009,42 @@ impl<'t> Iterator for Words<'_, 't> {
             previous = Some(current);
             (current, after, starts_word) = (character, index + character.len_utf8(), false);
         }
+        self.from = end;
         let last = self.last.replace(current);
         // Kerning with what is before it: across the space (the pairs with a space), or with the word it touches.
-        let kerning = |setter: &Setter<'_>| match last {
-            Some(last) if spaced => setter.kern(last, ' ') + setter.kern(' ', first),
-            Some(last) if joined => setter.kern(last, first),
+        let kerning = match last {
+            Some(last) if spaced => self.setter.kern(last, ' ') + self.setter.kern(' ', first),
+            Some(last) if joined => self.setter.kern(last, first),
             _ => 0.0,
         };
+        // Kept spaces take their advances; collapsed ones one space's.
+        let joiner = if keeps && gap <= 0.0 && !joined { gap } else { gap + kerning };
         Some(Word {
             text: &self.text[start..end],
             width,
-            // Kept spaces take their advances; collapsed ones one space's.
-            joiner: if self.keeps {
-                if gap > 0.0 || joined {
-                    gap + kerning(&self.setter)
-                } else {
-                    gap
-                }
-            } else if spaced || joined {
-                (if spaced { gap } else { 0.0 }) + kerning(&self.setter)
-            } else {
-                0.0
-            },
+            joiner,
             spaced,
+            kept: match lead {
+                _ if keeps => joiner,
+                Some(lead) => joiner - lead,
+                None => 0.0,
+            },
+            tabs,
         })
+    }
+}
+
+impl Words<'_, '_> {
+    /// Whether `character` is white space that parts words: collapsible (kept when the style keeps spaces), or not (the
+    /// other space separators, which hang at a line's end as kept spaces do). None is when it is a letter.
+    fn space_of(&self, character: char) -> Option<bool> {
+        if self.letters {
+            None
+        } else if collapsible(character) {
+            Some(true)
+        } else {
+            separator(character).then_some(false)
+        }
     }
 }
 
@@ -953,6 +1060,12 @@ pub(crate) fn content_area(font: &Font, style: &TextStyle) -> (f64, f64) {
     (metrics.ascent * scale, -metrics.descent * scale)
 }
 
+/// The font's x-height with `style`: half the size where the font does not say one (CSS Values 4 §6.1.1).
+pub(crate) fn x_height(font: &Font, style: &TextStyle) -> f64 {
+    let scale = style.font_size / font.metrics.pixel_size;
+    font.x_height().map_or(style.font_size / 2.0, |height| height * scale)
+}
+
 /// The kerning after `left` when `right` follows it in `font` with `style`, scaled.
 pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f64 {
     Setter { font, style }.kern(left, right)
@@ -961,6 +1074,11 @@ pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f
 /// A collapsed space's advance in `font` with `style`.
 pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
     Setter { font, style }.character(' ')
+}
+
+/// The width of kept white space `gap` that holds a tab (`Word::tabs`), `x` from its line's start.
+pub(crate) fn gap_width(font: &Font, style: &TextStyle, gap: &str, x: f64) -> f64 {
+    Setter { font, style }.gap_width(gap, x)
 }
 
 /// The width of `text` set as one word in `font` with `style`.
@@ -976,6 +1094,8 @@ pub(crate) fn split_point(font: &Font, style: &TextStyle, text: &str, width: f64
         width,
         joiner: 0.0,
         spaced: false,
+        kept: 0.0,
+        tabs: "",
     };
     Setter { font, style }.split_word(&word, room).map(|(head, _)| head.text.len())
 }
@@ -1042,6 +1162,38 @@ fn collapsible(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
 
+/// The other space separators a line breaks after (CSS Text 3 §4.1, UAX #14 class BA; not the no-break ones, nor the
+/// ogham space mark, which is drawn): they never collapse, and hang at a line's end.
+fn separator(character: char) -> bool {
+    character >= '\u{2000}'
+        && matches!(character, '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200A}' | '\u{205F}' | '\u{3000}')
+}
+
+/// White space or another space separator: what `white-space: break-spaces` breaks lines after.
+fn white(character: char) -> bool {
+    collapsible(character) || separator(character) || character == '\u{1680}'
+}
+
+/// Whether a line may break between two letters that touch, `character` then `next`, for what they are
+/// (`breaks_ideographic`) or as the style has it: `word-break: break-all`, `line-break: anywhere`.
+pub(crate) fn breaks_between(character: char, next: char, wrap: TextWrap) -> bool {
+    // `break-all` makes letters, digits and symbols ideographs, not punctuation (Blink's
+    // `kBreakAllLineBreakClassTable`: `aa.a` breaks after its first letter only).
+    let part = |c: char| {
+        !no_break_before(c) && !no_break_after(c) && !matches!(c, '+' | '\\' | '|' | '\u{A0}' | '\u{2007}' | '\u{2011}' | '\u{202F}')
+    };
+    if character < '\u{A0}' && next < '\u{A0}' && wrap.line_break != LineBreak::Anywhere && !wrap.breaks_all() {
+        return false;
+    }
+    breaks_ideographic(character, next, wrap)
+        || breaks_dash(character, next)
+        || (wrap.line_break == LineBreak::Anywhere || wrap.breaks_all() && part(character) && part(next))
+            && !collapsible(next)
+            && next != ZERO_WIDTH_SPACE
+            && !ignorable(next)
+            && !joins(character, next)
+}
+
 /// The breaks inside a word after `character` (`previous` before it in the word, `next` after it), as Edge 158 takes
 /// them (probed 2026-11-25 in boxes 1 px wide; Blink's table for ASCII pairs, ICU's rules past it):
 /// - after a hyphen, wherever it is in the word: before a letter (`well-|known`, `e-|mail`, `a-|é`, `-|a`), before
@@ -1068,6 +1220,29 @@ fn breaks_after(previous: Option<char>, character: char, next: char, starts_word
     }
 }
 
+/// The soft hyphen: a line may break after it, a hyphen then drawn there.
+pub(crate) const SOFT_HYPHEN: char = '\u{AD}';
+
+/// Whether a line may break after a dash, a soft hyphen or an ellipsis past ASCII (UAX #14 classes BA, B2 and IN, as
+/// ICU's rules have them: `10–|20`, `word|—|word`, `wait…|what`), or before an em dash.
+fn breaks_dash(character: char, next: char) -> bool {
+    let after = matches!(character, SOFT_HYPHEN | '\u{2010}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2026}');
+    let glued = |c: char| matches!(c, '\u{A0}' | '\u{2007}' | '\u{2011}' | '\u{202F}') || collapsible(c) || separator(c) || c == ZERO_WIDTH_SPACE;
+    after && !no_break_before(next) && !glued(next)
+        || next == '\u{2014}' && character != next && !no_break_after(character) && !glued(character) && !matches!(character, '\u{2019}' | '\u{201D}')
+}
+
+/// Whether a line may break between two texts that touch, the first one ending with `character` (`breaks_between`, and
+/// after a hyphen).
+pub(crate) fn breaks_across(character: char, next: char, wrap: TextWrap) -> bool {
+    breaks_between(character, next, wrap) || matches!(character, '-' | '?') && breaks_after(None, character, next, false)
+}
+
+/// The room of the hyphen drawn where a line breaks at a soft hyphen.
+pub(crate) fn hyphen_width(font: &Font, style: &TextStyle) -> f64 {
+    Setter { font, style }.character('-')
+}
+
 /// The first character `ideographic` may answer for: below it, `breaks_ideographic` is false on both sides.
 const CJK_START: char = '\u{2E80}';
 
@@ -1081,17 +1256,33 @@ const CJK_START: char = '\u{2E80}';
 /// - not before what may not start a line nor after what may not end one (`no_break_before`, `no_break_after`):
 ///   `漢「漢 | 字」漢`, `漢字、 | 漢字。`, `漢々 | 漢々`, `漢"漢 | 字"漢'漢`, `漢⁠漢⁠漢` (word joiners) whole.
 ///
-/// With `word-break: keep-all` (`keeps_all`) no break goes between two letters, CJK or not: `漢字漢字漢字` whole,
+/// With `word-break: keep-all` no break goes between two letters, CJK or not: `漢字漢字漢字` whole,
 /// `漢字、 | 漢字。 | 漢字漢字`. Symbols of the BMP are not ideographs here: Edge keeps `⭐⭐⭐` and `★★★` whole.
 ///
 /// Within a text (`Words`), and between texts that touch, no white space between them: Edge breaks
 /// `が<a>水平線</a>が` before 水 and after 線 as it breaks `が水平線が` (the inline layout's `Cursor`).
-pub(crate) fn breaks_ideographic(character: char, next: char, keeps_all: bool) -> bool {
+pub(crate) fn breaks_ideographic(character: char, next: char, wrap: TextWrap) -> bool {
     (character >= CJK_START || next >= CJK_START)
-        && (ideographic(character) || ideographic(next))
-        && !no_break_before(next)
+        && (ideographic(character) || ideographic(next) || wrap.line_break == LineBreak::Loose && iterates(next))
+        && (!no_break_before(next) || wrap.line_break == LineBreak::Loose && iterates(next))
         && !no_break_after(character)
-        && !(keeps_all && letter(character) && letter(next))
+        && !(wrap.keeps_all() && letter(character) && letter(next))
+        && !(wrap.line_break == LineBreak::Strict && small_kana(next))
+}
+
+/// The iteration marks, which `line-break: loose` lets start a line (CSS Text 3 §5.3).
+fn iterates(c: char) -> bool {
+    matches!(c, '\u{3005}' | '\u{303B}' | '\u{309D}' | '\u{309E}' | '\u{30FD}' | '\u{30FE}')
+}
+
+/// The small kana and the prolonged sound marks (UAX #14 class CJ), which `line-break: strict` keeps from a line's start.
+fn small_kana(c: char) -> bool {
+    matches!(c as u32,
+        0x3041 | 0x3043 | 0x3045 | 0x3047 | 0x3049 | 0x3063 | 0x3083 | 0x3085 | 0x3087 | 0x308E | 0x3095 | 0x3096
+            | 0x30A1 | 0x30A3 | 0x30A5 | 0x30A7 | 0x30A9 | 0x30C3 | 0x30E3 | 0x30E5 | 0x30E7 | 0x30EE | 0x30F5 | 0x30F6
+            | 0x30FC
+            | 0x31F0..=0x31FF
+            | 0xFF67..=0xFF70)
 }
 
 /// A letter for `word-break: keep-all`: an ideograph, or a letter or digit of any script.
@@ -1171,12 +1362,53 @@ impl<'a> Setter<'a> {
         if !character.is_ascii() && ignorable(character) {
             return 0.0;
         }
-        let separator = if matches!(character, ' ' | '\u{a0}') {
-            self.style.word_spacing
-        } else {
-            0.0
+        let separator = match character {
+            ' ' | '\u{a0}' => self.style.word_spacing,
+            '\t' => return self.tab(0.0),
+            _ => 0.0,
         };
         shaped(self.font.advance(character) * self.scale()) + self.style.letter_spacing + separator
+    }
+
+    /// A tab's advance `x` from its line's start: to the next tab stop, or the one after it when that is nearer than half
+    /// a space (CSS Text 3 §4.2; Chromium's `Font::TabWidth`).
+    fn tab(&self, x: f64) -> f64 {
+        let stop = match self.style.wrap.tab {
+            TabSize::Spaces(spaces) => f64::from(spaces) * self.character(' '),
+            TabSize::Pixels(pixels) => f64::from(pixels),
+        };
+        if stop <= 0.0 {
+            return self.style.letter_spacing;
+        }
+        let left = stop - x.rem_euclid(stop);
+        if left < self.font.advance(' ') * self.scale() / 2.0 { left + stop } else { left }
+    }
+
+    /// The width of kept white space `gap` (`Word::tabs`) that starts `x` from its line's start.
+    pub(crate) fn gap_width(&self, gap: &str, x: f64) -> f64 {
+        gap.chars().fold(x, |at, character| {
+            at + if character == '\t' { self.tab(at) } else { self.character(character) }
+        }) - x
+    }
+
+    /// A word's joiner on a line `x` wide before it.
+    fn joiner(&self, word: &Word<'_>, x: f64) -> f64 {
+        if word.tabs.is_empty() { word.joiner } else { self.gap_width(word.tabs, x) }
+    }
+
+    /// The kept spaces after a paragraph's last word, on a line `x` wide before them with `room` for them: they take
+    /// what they fill of it, and hang past it but where spaces take room (`counts_trailing`).
+    fn trailing(&self, words: &Words<'_, '_>, x: f64, room: f64) -> f64 {
+        let (lead, kept) = words.trailing();
+        let tabs = words.trailing_tabs();
+        let width = if !tabs.is_empty() {
+            self.gap_width(tabs, x)
+        } else if kept > 0.0 {
+            lead + kept
+        } else {
+            return 0.0;
+        };
+        if self.style.white_space.counts_trailing() { width } else { width.min(room.max(0.0)) }
     }
 
     /// The kerning after `left` when `right` follows it, scaled.
@@ -1224,10 +1456,21 @@ impl<'a> Setter<'a> {
             space: self.character(' '),
             last: None,
             joined: false,
+            from: 0,
+            tabbed: false,
+            lead: None,
+            tail: 0.0,
+            letters: self.style.white_space == WhiteSpace::BreakSpaces,
             kerns: self.font.kerns() && self.style.kerning != FontKerning::None,
             zero: false,
             broke: false,
         }
+    }
+
+    /// Whether `text` has neither a word nor white space that never collapses.
+    fn blank(self, text: &str) -> bool {
+        let mut words = self.words(text);
+        words.next().is_none() && words.trailing().1 == 0.0
     }
 
     /// The paragraphs of `text` that make lines: the whole text when it has a word, when newlines collapse; else its
@@ -1261,26 +1504,18 @@ impl<'a> Setter<'a> {
         let wraps = white_space.wraps();
         let mut words = self.words(text);
         let Some(mut first) = words.next() else {
-            if !white_space.keeps_newlines() {
+            if !white_space.keeps_newlines() && words.trailing().1 == 0.0 {
                 // Collapsible white space only: no line.
                 return 0;
             }
             // A line of white space only: kept spaces, or nothing between two newlines.
-            let width = if white_space.counts_trailing() {
-                words.trailing().max(0.0)
-            } else {
-                0.0
-            };
+            let width = self.trailing(&words, 0.0, limit).max(0.0);
             let (offset, _) = self.align(limit - width, true, 0);
             sink.end_line(offset, width);
             return 1;
         };
         // Kept spaces before a paragraph's first word indent it; a wrapped line starts at its first word.
-        let mut indent = if white_space.keeps_spaces() {
-            first.joiner
-        } else {
-            0.0
-        };
+        let mut indent = if first.tabs.is_empty() { first.kept } else { self.gap_width(first.tabs, 0.0) };
         let mut lines = 0;
         let breaks = self.style.wrap.breaks_overflowing() && wraps;
         // A text leaf set alone (a field's value or placeholder, a flex item's text) with right-to-left text: its base
@@ -1300,16 +1535,22 @@ impl<'a> Setter<'a> {
             let rest = words.clone();
             let (mut width, mut count, mut spaces) = (indent + first.width, 0usize, 0usize);
             for word in words.by_ref().take(if next.is_some() { 0 } else { usize::MAX }) {
-                if wraps && ceil_unit(width + word.joiner + word.width) > limit + UNIT + FIT_EPSILON {
+                let joiner = self.joiner(&word, width);
+                if wraps && ceil_unit(width + joiner + word.width) > limit + UNIT + FIT_EPSILON {
                     next = Some(word);
                     break;
                 }
-                width += word.joiner + word.width;
+                width += joiner + word.width;
                 count += 1;
                 spaces += usize::from(word.spaced);
             }
-            if next.is_none() && white_space.counts_trailing() {
-                width += words.trailing();
+            if next.is_none() {
+                width += self.trailing(&words, width, limit - width);
+            }
+            // The hyphen of the soft one it breaks at, after its last word.
+            let hyphen = next.is_some() && rest.clone().take(count).last().map_or(first.text, |word| word.text).ends_with(SOFT_HYPHEN);
+            if hyphen {
+                width += self.character('-');
             }
             let width = ceil_unit(width.max(0.0));
             let (offset, share) = self.align(limit - width, next.is_none(), spaces);
@@ -1319,11 +1560,14 @@ impl<'a> Setter<'a> {
             if !(reorders && self.place_reordered(&first, rest.clone().take(count), share, level, x, sink)) {
                 self.place(first.text, &mut x, sink);
                 for word in rest.take(count) {
-                    x += word.joiner;
+                    x += self.joiner(&word, x - offset);
                     if word.spaced {
                         x += share;
                     }
                     self.place(word.text, &mut x, sink);
+                }
+                if hyphen {
+                    self.place("-", &mut x, sink);
                 }
             }
             sink.end_line(offset, if share > 0.0 { limit } else { width });
@@ -1342,14 +1586,19 @@ impl<'a> Setter<'a> {
     fn place(&self, word: &str, x: &mut f64, sink: &mut impl LineSink) {
         if !self.font.kerns() || self.style.kerning == FontKerning::None {
             for character in word.chars() {
-                sink.glyph(character, *x);
+                // (A tab is a letter in `break-spaces`, with no glyph.)
+                if character != '\t' {
+                    sink.glyph(character, *x);
+                }
                 *x += self.character(character);
             }
             return;
         }
         let mut characters = word.chars().peekable();
         while let Some(character) = characters.next() {
-            sink.glyph(character, *x);
+            if character != '\t' {
+                sink.glyph(character, *x);
+            }
             *x += self.character(character);
             if let Some(&next) = characters.peek() {
                 *x += self.kern(character, next);
@@ -1485,6 +1734,8 @@ impl<'a> Setter<'a> {
                 width: self.word_width(rest) + extra,
                 joiner: 0.0,
                 spaced: false,
+                kept: 0.0,
+                tabs: "",
             },
         ))
     }
@@ -1500,14 +1751,10 @@ impl<'a> Setter<'a> {
             let mut words = self.words(paragraph);
             let mut line = 0.0;
             for (count, word) in words.by_ref().enumerate() {
-                line = if count == 0 {
-                    if white_space.keeps_spaces() {
-                        word.joiner + word.width
-                    } else {
-                        word.width
-                    }
+                line = if count == 0 && word.tabs.is_empty() {
+                    word.kept + word.width
                 } else {
-                    line + word.joiner + word.width
+                    line + self.joiner(&word, line) + word.width
                 };
                 widest = widest.max(if anywhere {
                     word.text.chars().map(|character| self.character(character)).fold(f64::NEG_INFINITY, f64::max)
@@ -1515,10 +1762,9 @@ impl<'a> Setter<'a> {
                     word.width
                 });
             }
-            if white_space.counts_trailing() {
-                line += words.trailing();
-            }
-            if !white_space.keeps_newlines() && widest == f64::NEG_INFINITY {
+            let trailing = self.trailing(&words, line, f64::INFINITY);
+            line += trailing;
+            if !white_space.keeps_newlines() && widest == f64::NEG_INFINITY && trailing == 0.0 {
                 // Collapsible white space only: no line.
                 continue;
             }
@@ -1537,24 +1783,16 @@ impl<'a> Setter<'a> {
         for paragraph in self.paragraphs(text) {
             let mut words = self.words(paragraph);
             let Some(first) = words.next() else {
-                if !white_space.keeps_newlines() {
+                let width = self.trailing(&words, 0.0, limit);
+                if !white_space.keeps_newlines() && words.trailing().1 == 0.0 {
                     // Collapsible white space only: no line.
                     continue;
                 }
                 lines += 1;
-                let width = if white_space.counts_trailing() {
-                    words.trailing()
-                } else {
-                    0.0
-                };
                 widest = widest.max(width);
                 continue;
             };
-            let indent = if white_space.keeps_spaces() {
-                first.joiner
-            } else {
-                0.0
-            };
+            let indent = if first.tabs.is_empty() { first.kept } else { self.gap_width(first.tabs, 0.0) };
             // The line so far (`None` before its first word), and a word waiting to start a line.
             let mut line: Option<f64> = None;
             let mut start = indent;
@@ -1573,8 +1811,8 @@ impl<'a> Setter<'a> {
                         }
                     }
                     None => line = Some(start + word.width),
-                    Some(width) if ceil_unit(width + word.joiner + word.width) <= limit + UNIT + FIT_EPSILON => {
-                        line = Some(width + word.joiner + word.width);
+                    Some(width) if ceil_unit(width + self.joiner(&word, width) + word.width) <= limit + UNIT + FIT_EPSILON => {
+                        line = Some(width + self.joiner(&word, width) + word.width);
                     }
                     Some(width) => {
                         widest = widest.max(ceil_unit(width));
@@ -1584,9 +1822,7 @@ impl<'a> Setter<'a> {
                 }
             }
             let mut line = line.unwrap_or(start);
-            if white_space.counts_trailing() {
-                line += words.trailing();
-            }
+            line += self.trailing(&words, line, limit - line);
             widest = widest.max(ceil_unit(line));
         }
         if lines == 0 {

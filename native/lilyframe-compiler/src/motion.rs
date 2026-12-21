@@ -1115,13 +1115,13 @@ impl ScriptTiming {
 
 /// A number as CSS serializes it (at most six significant digits, no trailing zeros: Blink's
 /// `FormatNumber`).
-fn css_number(x: f64) -> String {
+pub(crate) fn css_number(x: f64) -> String {
     if x == 0.0 || !x.is_finite() {
         return "0".into();
     }
     let digits = 6 - 1 - x.abs().log10().floor() as i32;
     let scale = 10f64.powi(digits.clamp(0, 12));
-    let rounded = (x * scale).round() / scale;
+    let rounded = (x * scale).round_ties_even() / scale; // (As printf's %g, which Chromium writes them with.)
     format!("{rounded}")
 }
 
@@ -1137,8 +1137,19 @@ pub fn css_color(rgba: u32) -> String {
     format!("rgba({r}, {g}, {b}, {})", css_number(alpha))
 }
 
-/// A length as CSS gives a computed one: pixels, a percentage, `calc()` of both, `auto`.
-fn css_length(l: &UiLength) -> Option<String> {
+/// A length as CSS gives a computed one: pixels, a percentage, a math function of both, `auto`.
+pub(crate) fn css_length(l: &UiLength) -> Option<String> {
+    if let Some((a, b)) = l.bounds() {
+        let (a, percent, b) = (css_number(a as f64), css_number(l.calc_percent() as f64), css_number(b as f64));
+        let name = if l.unit == UiLengthUnit::Min { "min" } else { "max" };
+        return Some(if l.unit == UiLengthUnit::Clamp {
+            format!("clamp({a}px, {percent}%, {b}px)")
+        } else if a == "0" {
+            format!("{name}({percent}%, {b}px)")
+        } else {
+            format!("{name}({percent}% + {a}px, {b}px)")
+        });
+    }
     Some(match l.unit {
         UiLengthUnit::Points => format!("{}px", css_number(l.value)),
         UiLengthUnit::Percent => format!("{}%", css_number(l.value)),

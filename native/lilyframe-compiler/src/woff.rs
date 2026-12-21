@@ -270,27 +270,62 @@ fn decoded(file: &str) -> Option<String> {
     // A TrueType or OpenType face or collection as it is; anything else (an .eot, an SVG font, a page served in its
     // place) is not a font the host reads, and the engine must never be handed it (the C# host's Woff.Decoded).
     if !version2 && &magic != b"wOFF" {
-        let sfnt = magic == [0, 1, 0, 0] || &magic == b"OTTO" || &magic == b"true" || &magic == b"ttcf";
-        return sfnt.then(|| file.to_string());
+        return is_sfnt(&magic).then(|| file.to_string());
     }
-    let woff = std::fs::read(file).ok()?;
-    // A WOFF 1.0's sfnt size is in its directory; a WOFF 2.0's (its glyf rebuilt) only in the file once written.
-    let length = if version2 { None } else { Some(sfnt_length(&woff)?) };
+    cached(&std::fs::read(file).ok()?)
+}
+
+/// Whether a file that starts so is a TrueType or OpenType face, or a collection of them.
+fn is_sfnt(magic: &[u8]) -> bool {
+    magic == [0, 1, 0, 0] || magic == b"OTTO" || magic == b"true" || magic == b"ttcf"
+}
+
+/// The file of a font given by its bytes (a data: URL's), in the cache as a site's files are (`font_file`): a WOFF's
+/// sfnt, a TrueType or OpenType face or collection as it is; None for anything else.
+pub fn font_bytes(font: &[u8]) -> Option<String> {
+    let magic = font.get(..4)?;
+    if magic == b"wOFF" || magic == b"wOF2" {
+        return cached(font);
+    }
+    if !is_sfnt(magic) {
+        return None;
+    }
+    let name = format!("{:016x}.{}", fnv1a(font), if magic == b"OTTO" { "otf" } else { "ttf" });
+    let (folder, path) = cache_path(&name)?;
+    if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == font.len() as u64) {
+        touch(&path);
+        return Some(path);
+    }
+    keep(&folder, path, font)
+}
+
+/// The cache folder, and the path of the file `name` in it.
+fn cache_path(name: &str) -> Option<(String, String)> {
     let folder = cache_folder()?;
-    let path = if cfg!(windows) {
-        combine(&folder, &cache_name(&woff))
-    } else {
-        std::path::Path::new(&folder).join(cache_name(&woff)).to_string_lossy().into_owned()
-    };
+    let path = if cfg!(windows) { combine(&folder, name) } else { std::path::Path::new(&folder).join(name).to_string_lossy().into_owned() };
+    Some((folder, path))
+}
+
+/// A WOFF's sfnt in the cache, decoded unless it is there.
+fn cached(woff: &[u8]) -> Option<String> {
+    let version2 = woff.starts_with(b"wOF2");
+    // A WOFF 1.0's sfnt size is in its directory; a WOFF 2.0's (its glyf rebuilt) only in the file once written.
+    let length = if version2 { None } else { Some(sfnt_length(woff)?) };
+    let (folder, path) = cache_path(&cache_name(woff))?;
     if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && length.map_or(m.len() > 0, |l| m.len() == l)) {
         touch(&path);
         return Some(path);
     }
-    let sfnt = if version2 { crate::woff2::to_sfnt(&woff).ok()? } else { to_sfnt(&woff).ok()? };
-    std::fs::create_dir_all(&folder).ok()?;
+    let sfnt = if version2 { crate::woff2::to_sfnt(woff).ok()? } else { to_sfnt(woff).ok()? };
+    keep(&folder, path, &sfnt)
+}
+
+/// Writes a font in the cache, at `path`; None when it cannot be.
+fn keep(folder: &str, path: String, sfnt: &[u8]) -> Option<String> {
+    std::fs::create_dir_all(folder).ok()?;
     // Written aside then renamed: another process reading the cache never sees half a font.
     let temporary = format!("{path}.{}.tmp", std::process::id());
-    std::fs::write(&temporary, &sfnt).ok()?;
+    std::fs::write(&temporary, sfnt).ok()?;
     if std::fs::rename(&temporary, &path).is_err() {
         let _ = std::fs::remove_file(&temporary);
         // Another process's copy, open (a font in use cannot be replaced on Windows): the same bytes.
@@ -298,7 +333,7 @@ fn decoded(file: &str) -> Option<String> {
             return None;
         }
     }
-    trim_cache(&folder, &path);
+    trim_cache(folder, &path);
     Some(path)
 }
 

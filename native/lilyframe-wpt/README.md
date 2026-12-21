@@ -63,6 +63,15 @@ lists the pages won and lost with their first wrong box, by domain. Also: `lilyf
 `lilyframe-wpt pages results.json --failures`, and `lilyframe-wpt page --wpt <checkout> --page css/…/x.html` (one
 page's boxes as JSON, what a pass runs).
 
+## References taken on macOS
+
+References from `chrome-headless-shell` on macOS are read the same way, with two conditions the pass has to share:
+
+- `FROG_ENGINE=<path to Engine.dylib>` in the environment: the platform's font fallback comes from the engine's library.
+  Without it a text its face lacks characters of is measured in that face, and most Japanese, Arabic or symbol pages fail.
+- The font settings of a Chromium without its browser (`fallback::set_embedder_defaults`), which `page.rs` turns on: the
+  generic families are the shell's (one for every script), not those the browser's preferences give. Nothing else does.
+
 ## What counts
 
 - **Domain**: `css/<folder>`, `css/CSS2/<folder>`, else the first folder (`mathml`, `svg`).

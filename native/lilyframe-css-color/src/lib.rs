@@ -799,11 +799,20 @@ fn mix(inner: &str, named: Named, limits: Limits) -> Option<Rgb> {
     let alpha_scale = min(1.0, sum);
     let (w1, w2) = (w1 / sum, w2 / sum);
     let polar = matches!(space, "hsl" | "hwb" | "lch" | "oklch");
-    let a1 = coordinates(first, space)?;
-    let a2 = coordinates(second, space)?;
+    let mut a1 = coordinates(first, space)?;
+    let mut a2 = coordinates(second, space)?;
     let mut alpha = first.a * w1 + second.a * w2;
     let mut mixed = [0.0; 3];
     let hue_index = if matches!(space, "hsl" | "hwb") { 0 } else { 2 };
+    // A grey, white, black or transparent has no hue of its own: the mix keeps the other's (CSS Color 4 §4.4.1 and
+    // §12.2; Bootstrap 6's tints, `color-mix(in oklch, var(--bs-white) 60%, oklch(...))`, were violet for blue).
+    if polar {
+        match (hueless(a1, space), hueless(a2, space)) {
+            (true, false) => a1[hue_index] = a2[hue_index],
+            (false, true) => a2[hue_index] = a1[hue_index],
+            _ => {}
+        }
+    }
     for i in 0..3 {
         if polar && i == hue_index {
             mixed[i] = mix_hue(a1[i], a2[i], w1, w2, hue_method);
@@ -819,6 +828,17 @@ fn mix(inner: &str, named: Named, limits: Limits) -> Option<Rgb> {
         _ => from_space(space, mixed[0], mixed[1], mixed[2], alpha).unwrap_or_default(),
     };
     matches!(space, "srgb" | "hsl" | "hwb" | "srgb-linear" | "lab" | "lch" | "oklab" | "oklch" | "xyz" | "xyz-d65" | "display-p3").then_some(color)
+}
+
+/// Whether a colour's hue says nothing in a polar space (`coordinates`): no saturation, no chroma but what converting an
+/// sRGB grey leaves, or white and black that fill it.
+fn hueless(c: [f64; 3], space: &str) -> bool {
+    match space {
+        "hsl" => c[1] <= 1e-6,
+        "hwb" => c[1] + c[2] >= 1.0 - 1e-6,
+        "lch" => c[1] <= 0.02,
+        _ => c[1] <= 1e-4,
+    }
 }
 
 /// One colour of a color-mix() and its percentage, if it has one.
@@ -1010,6 +1030,23 @@ mod tests {
         assert_eq!(parse("rgb(from red r g calc(b + 255))"), Some(0xFF00FFFF));
         assert_eq!(parse("oklch(0.628 0.2577 29.23)"), Some(0xFF0000FF));
         assert_eq!(parse("nope(1 2 3)"), None);
+    }
+
+    /// Chromium 143's own pixels (a canvas filled with each).
+    #[test]
+    fn a_grey_or_transparent_takes_the_other_colours_hue_in_a_mix() {
+        let near = |v: &str, expected: [i32; 4]| {
+            let c = try_color(v, LIMITS).flatten().unwrap_or_else(|| panic!("{v}"));
+            let got = [24, 16, 8, 0].map(|s| (c >> s & 0xFF) as i32);
+            assert!(got.iter().zip(expected).all(|(g, e)| (g - e).abs() <= 2), "{v}: {got:?}, not {expected:?}");
+        };
+        near("color-mix(in oklch, white 60%, oklch(56% .24 260))", [161, 199, 255, 255]);
+        near("color-mix(in oklch, oklch(56% .24 260) 50%, transparent)", [0, 102, 253, 128]);
+        near("color-mix(in hsl, white, blue)", [159, 159, 223, 255]);
+        near("color-mix(in hwb, black 30%, rgb(0 128 255))", [0, 90, 179, 255]);
+        near("color-mix(in lch, #888, rgb(255 0 0))", [205, 101, 75, 255]);
+        near("color-mix(in oklch, #888 50%, rgb(255 0 0))", [202, 103, 89, 255]);
+        near("color-mix(in oklch, white, black)", [99, 99, 99, 255]);
     }
 
     #[test]

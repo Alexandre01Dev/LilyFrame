@@ -145,6 +145,7 @@ pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
     };
     let mut renderer = renderer::Renderer::new(e, window)?;
     let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+    lilyframe_host::set_screen_scale(f64::from(scale));
     let options = ViewOptions {
         states: args.states,
         zoom_enabled: args.page_zoom,

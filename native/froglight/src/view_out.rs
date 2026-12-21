@@ -7,23 +7,26 @@
 //! once the frame is whole. Its own window is never shown. A view moved to another window: the new window connects,
 //! and the page goes on as it was (its scripts, its timers, its state); the old window's link is closed.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lilyframe_host::view_link::{self, Channel, Input, Layout, Listener, Region, kind};
 
-use crate::view_surface::{Pool, SurfaceSender};
+use crate::view_surface::{Awake, GpuWaiter, Pool, SurfaceSender};
 
 pub struct ViewOut {
     listener: Listener,
     /// The view's webContents' id (the page host's window id): which view the surfaces sent are for.
     view: u64,
-    link: Option<Channel>,
+    link: Option<Arc<Channel>>,
     sender: Option<SurfaceSender>,
     /// The view's layout as its window last said it (None: not said yet, or no window).
     pub layout: Option<Layout>,
     /// The last window's layout, kept while no other has said its own.
     last: Option<Layout>,
     pool: Pool,
+    /// Waits for the GPU while the next frame is prepared (None: not started yet; inside, None: not to be had).
+    gpu: Option<Option<GpuWaiter>>,
     seq: u64,
     /// When the latest input given since the last frame was sent (the window's clock: view_link::now_us).
     input_sent: u64,
@@ -34,6 +37,10 @@ pub struct ViewOut {
     /// Since when, and how many times in a row: drawn again soon (`retry_at`), a surface the last window showed being
     /// freed without a word from the new one.
     retry: Option<(Instant, u32)>,
+    /// When the last frame was started: the next one of an animation is a beat of the screen later (`beat_in`).
+    beat: Option<Instant>,
+    /// The page is seen: the system does not let this process nap.
+    awake: Option<Awake>,
     /// The pointer over the page (moved over it, not left): it leaves when its window lets the view go or hides it.
     pointer_in: bool,
 }
@@ -60,12 +67,15 @@ impl ViewOut {
             layout: None,
             last: None,
             pool: Pool::default(),
+            gpu: None,
+            awake: None,
             seq: 0,
             input_sent: 0,
             cursor: None,
             regions: None,
             starved: false,
             retry: None,
+            beat: None,
             pointer_in: false,
         })
     }
@@ -85,9 +95,31 @@ impl ViewOut {
     }
 
     /// When the frame that had no surface to draw into is drawn again (None: none waits): soon, then less often while
-    /// none frees (16 ms, twice as long each time, up to the heartbeat's 500 ms).
+    /// none frees (a quarter of a beat, twice as long each time, up to the heartbeat's 500 ms): Core Animation says
+    /// nothing when it lets a surface go.
     pub fn retry_at(&self) -> Option<Instant> {
-        self.retry.map(|(at, n)| at + Duration::from_millis((16u64 << n.min(5)).min(500)))
+        self.retry.map(|(at, n)| at + (self.step() / 4 * (1u32 << n.min(10))).min(Duration::from_millis(500)))
+    }
+
+    /// The time between two frames of the screen the view's window is on (60 a second when it did not say).
+    pub fn step(&self) -> Duration {
+        let hz = self.layout.or(self.last).map_or(0.0, |l| l.hz);
+        Duration::from_secs_f32(1.0 / if hz > 0.0 { hz } else { 60.0 })
+    }
+
+    /// How long until the next frame of what moves by itself (an animation): no present of its own paces a page host, its
+    /// window's screen does. A beat after the last one; a moment while no surface is free. None: now.
+    pub fn beat_in(&self, now: Instant) -> Option<Duration> {
+        let due = self.beat.map(|b| b + self.step()).and_then(|due| due.checked_duration_since(now)).unwrap_or_default();
+        let room = if self.pool.full() { self.step() / 4 } else { Duration::ZERO };
+        // (Less than a third of a millisecond: not worth a wait.)
+        Some(due.max(room)).filter(|w| *w >= Duration::from_micros(300))
+    }
+
+    /// A frame starts: the beats go on from it, or from the time it was due when it is only a little late.
+    pub fn beaten(&mut self, now: Instant) {
+        let due = self.beat.map(|b| b + self.step());
+        self.beat = Some(due.filter(|d| *d <= now && now.duration_since(*d) < self.step() / 2).unwrap_or(now));
     }
 
     /// Whether the keys go to the page (its window focused, the view's page the focused one): None without a window.
@@ -109,7 +141,7 @@ impl ViewOut {
                     None
                 }
             };
-            self.link = Some(channel);
+            self.link = Some(Arc::new(channel));
             self.reset(&mut out);
             out.changed = true;
         }
@@ -131,8 +163,10 @@ impl ViewOut {
                         if !layout.visible && std::mem::take(&mut self.pointer_in) {
                             out.inputs.push(Input::Leave);
                         }
+                        lilyframe_host::session::set_screen_origin(layout.origin.0, layout.origin.1);
+                        // (The window moved with it: nothing of the page changes.)
+                        out.changed |= self.layout.map(|was| Layout { origin: layout.origin, ..was }) != Some(layout);
                         self.layout = Some(layout);
-                        out.changed = true;
                     }
                 }
                 kind::INPUT => {
@@ -159,6 +193,9 @@ impl ViewOut {
                 _ => {}
             }
         }
+        if self.layout.is_some_and(|l| l.visible) != self.awake.is_some() {
+            self.awake = if self.awake.is_some() { None } else { Some(Awake::start()) };
+        }
         out
     }
 
@@ -173,6 +210,25 @@ impl ViewOut {
         self.retry = None;
         if std::mem::take(&mut self.pointer_in) {
             out.inputs.push(Input::Leave);
+        }
+    }
+
+    /// The page rests: what its next frames make again is given back, the window told of it.
+    pub fn trim(&mut self) {
+        let hidden = self.layout.is_some_and(|l| !l.visible);
+        let dropped = self.pool.trim(hidden);
+        self.let_go(dropped);
+    }
+
+    /// Between two frames: the surfaces they no longer need given back.
+    pub fn rest(&mut self, now: Instant) {
+        let dropped = self.pool.rest(now);
+        self.let_go(dropped);
+    }
+
+    fn let_go(&self, dropped: Vec<u32>) {
+        if let Some(link) = self.link.as_ref().filter(|_| !dropped.is_empty()) {
+            link.send(kind::DROP, &view_link::drop_to_json(&dropped));
         }
     }
 
@@ -203,8 +259,8 @@ impl ViewOut {
         }
     }
 
-    /// The frame drawn into the surface `begin` gave: finished, its surface sent to the window if it never was, FRAME
-    /// said. False when it could not be sent.
+    /// The frame drawn into the surface `begin` gave: its surface sent to the window if it never was, FRAME said once the
+    /// GPU has drawn it. False when it could not be sent.
     pub fn end(&mut self) -> bool {
         let Some((id, w, h, announce, dropped)) = self.pool.finish() else { return false };
         let sent = !announce || match (self.sender.as_ref(), self.pool.surface(id)) {
@@ -215,7 +271,15 @@ impl ViewOut {
         let Some(link) = self.link.as_ref().filter(|_| sent) else { return false };
         self.seq += 1;
         let frame = view_link::Frame { surface: id, width: w, height: h, seq: self.seq, input: std::mem::take(&mut self.input_sent), dropped };
-        link.send(kind::FRAME, &frame.to_json());
+        let (link, frame) = (link.clone(), frame.to_json());
+        let done = move || link.send(kind::FRAME, &frame);
+        match self.gpu.get_or_insert_with(GpuWaiter::start) {
+            Some(gpu) => gpu.after(Box::new(done)),
+            None => {
+                crate::view_surface::finish();
+                done();
+            }
+        }
         true
     }
 
@@ -287,7 +351,7 @@ mod tests {
         assert!(out.showing().is_none() && out.focused().is_none(), "no window yet");
 
         let first = view_link::connect(path, "tok", 1, &first_rv.name).unwrap();
-        let layout = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: true, background: 0xFFFF_FFFF };
+        let layout = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: true, background: 0xFFFF_FFFF, hz: 120.0, origin: (0.0, 0.0) };
         first.send(kind::LAYOUT, &layout.to_json());
         first.send(kind::INPUT, &Input::Move { x: 5.0, y: 6.0 }.to_json(view_link::now_us()));
         let got = poll_until(&mut out, |p, o| o.layout.is_some() && !p.inputs.is_empty());
@@ -328,7 +392,7 @@ mod tests {
         let rv: Vec<Rendezvous> = (11..14).map(|n| Rendezvous::check_in_as(&name(n)).unwrap()).collect();
         let mut out = ViewOut::bind(path, "tok", 10).unwrap();
         let first = view_link::connect(path, "tok", 1, &rv[0].name).unwrap();
-        let layout = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: true, background: 0xFFFF_FFFF };
+        let layout = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: true, background: 0xFFFF_FFFF, hz: 120.0, origin: (0.0, 0.0) };
         first.send(kind::LAYOUT, &layout.to_json());
         poll_until(&mut out, |_, o| o.layout == Some(layout));
         // Moved to a window that says an empty layout before its own.
@@ -357,7 +421,7 @@ mod tests {
         let name = |n: u32| format!("org.lilyframe.views.test.{}.{n}", std::process::id());
         let rv: Vec<Rendezvous> = (21..23).map(|n| Rendezvous::check_in_as(&name(n)).unwrap()).collect();
         let mut out = ViewOut::bind(path, "tok", 11).unwrap();
-        let layout = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: false, background: 0xFFFF_FFFF };
+        let layout = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: false, background: 0xFFFF_FFFF, hz: 120.0, origin: (0.0, 0.0) };
         let first = view_link::connect(path, "tok", 1, &rv[0].name).unwrap();
         first.send(kind::LAYOUT, &layout.to_json());
         first.send(kind::INPUT, &Input::Move { x: 5.0, y: 6.0 }.to_json(view_link::now_us()));
@@ -394,10 +458,11 @@ mod tests {
         let before = Instant::now();
         assert_eq!(out.begin(4, 4), None);
         let first = out.retry_at().expect("drawn again");
-        assert!(first >= before + Duration::from_millis(16) && first <= Instant::now() + Duration::from_millis(16), "soon");
+        let soon = out.step() / 4;
+        assert!(first >= before + soon && first <= Instant::now() + soon, "soon");
         assert_eq!(out.begin(4, 4), None);
         let second = out.retry_at().unwrap();
-        assert!(second.duration_since(first) >= Duration::from_millis(16), "then less often");
+        assert!(second.duration_since(first) >= soon, "then less often");
         for _ in 0..8 {
             out.begin(4, 4);
         }

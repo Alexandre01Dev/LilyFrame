@@ -2,7 +2,8 @@
 //! `LilyCursor.cs`, `LilyField.cs`, `LilyImages.cs`, `LilyMedia.cs`, `LilyShadowPainter.cs`, the grid records): a
 //! tree of boxes and text leaves in an arena, each with the core's style and what the host draws or does beside it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::rc::Rc;
 
 use crate::ui::{UiCorners, UiGridLineKind, UiStyle};
@@ -15,9 +16,77 @@ pub type NodeId = usize;
 pub struct SharedStyle(Rc<UiStyle>);
 
 impl SharedStyle {
-    /// The one copy of this style in `table` (added there when it is new), keyed by its bytes.
-    pub fn interned(&self, table: &mut HashMap<Vec<u8>, SharedStyle>) -> SharedStyle {
-        table.entry(self.0.as_bytes().to_vec()).or_insert_with(|| self.clone()).clone()
+    /// The one copy of this style in `table` (added there when it is new), found by its bytes.
+    pub fn interned(&self, table: &mut Styles) -> SharedStyle {
+        let asked = ByBytes(self.clone());
+        if let Some(one) = table.0.get(&asked) {
+            return one.0.clone();
+        }
+        table.0.insert(asked);
+        self.clone()
+    }
+}
+
+/// One copy of each of a page's styles (`SharedStyle::interned`), hashed eight bytes at a time: with a copy of its 976
+/// bytes for each node asked about and SipHash over them, they were a tenth of Wikipedia's compilation.
+#[derive(Default)]
+pub struct Styles(HashSet<ByBytes, StyleHashing>);
+
+/// A style as its bytes tell it from others (0 and -0, or two NaNs, are not one style: the core is handed the bytes).
+struct ByBytes(SharedStyle);
+
+impl PartialEq for ByBytes {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0.0, &other.0.0) || self.0.0.as_bytes() == other.0.0.as_bytes()
+    }
+}
+
+impl Eq for ByBytes {}
+
+impl Hash for ByBytes {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write(self.0.0.as_bytes());
+    }
+}
+
+/// A start of its own for each table, drawn at random: no page can write styles that all fall in one place.
+struct StyleHashing(u64);
+
+impl Default for StyleHashing {
+    fn default() -> Self {
+        StyleHashing(RandomState::new().hash_one(0u8))
+    }
+}
+
+impl BuildHasher for StyleHashing {
+    type Hasher = StyleHasher;
+    fn build_hasher(&self) -> StyleHasher {
+        StyleHasher(self.0)
+    }
+}
+
+/// Each eight bytes mixed in with a 64 by 64 bit product, its halves folded together.
+struct StyleHasher(u64);
+
+impl Hasher for StyleHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut mix = |word: u64| {
+            let product = u128::from(self.0 ^ word) * 0x9E37_79B9_7F4A_7C15;
+            self.0 = (product as u64 ^ (product >> 64) as u64).wrapping_add(0xF39C_C060_5CED_C835);
+        };
+        let mut words = bytes.chunks_exact(8);
+        for word in &mut words {
+            mix(u64::from_le_bytes(word.try_into().expect("eight bytes")));
+        }
+        let rest = words.remainder();
+        if !rest.is_empty() {
+            let mut word = [0; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            mix(u64::from_le_bytes(word));
+        }
     }
 }
 
@@ -60,6 +129,10 @@ pub struct TextStyle {
     pub overline: bool,
     /// A line through each text line (text-decoration: line-through), drawn by the host over the text.
     pub line_through: bool,
+    /// Drawn without the system's font smoothing (-webkit-font-smoothing: antialiased): on macOS its strokes are lighter.
+    pub unsmoothed: bool,
+    /// Its letters are never drawn joined in one glyph (font-variant-ligatures: none).
+    pub unligated: bool,
     /// The lines' colour (the decorating box's text-decoration-color), 0 for the text's own.
     pub decoration_rgba: u32,
     /// Its text-shadow (CSS Text Decoration 3 §4): shadows of its glyphs and lines under them, the first on top (text
@@ -71,6 +144,286 @@ pub struct TextStyle {
     pub underline_offset: Option<f64>,
     /// Its lines' thickness (text-decoration-thickness, CSS pixels), None for auto.
     pub decoration_thickness: Option<f64>,
+}
+
+/// A value most of its owners have at its first value (`none`): they hold nothing then, the others a box of it.
+#[derive(Clone)]
+pub struct Apart<T>(Option<Box<T>>);
+
+/// A value whose first value is one for the whole process.
+pub trait OrNone: 'static {
+    fn none() -> &'static Self;
+}
+
+/// A static whose members are all at their first value (`Rare::NONE`, `TextStyle::PLAIN`), read from any thread.
+pub struct Always<T>(T);
+
+impl<T> Always<T> {
+    /// # Safety
+    /// `value` holds no shared count and no cell: nothing that two threads reading it would write.
+    pub const unsafe fn new(value: T) -> Always<T> {
+        Always(value)
+    }
+
+    pub fn get(&self) -> &T {
+        &self.0
+    }
+}
+
+// SAFETY: never written, and nothing in it that a read would write (`Always::new`).
+unsafe impl<T> Sync for Always<T> {}
+
+impl<T: OrNone + Clone + PartialEq> Apart<T> {
+    pub fn get(&self) -> &T {
+        self.0.as_deref().unwrap_or_else(|| T::none())
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        self.0.get_or_insert_with(|| Box::new(T::none().clone()))
+    }
+
+    /// The box of a first value let go.
+    pub fn tidy(&mut self) {
+        if self.0.as_deref().is_some_and(|v| *v == *T::none()) {
+            self.0 = None;
+        }
+    }
+
+    /// Whether it holds a box of its own.
+    pub fn is_apart(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl<T> Default for Apart<T> {
+    fn default() -> Self {
+        Apart(None)
+    }
+}
+
+impl<T: OrNone + Clone + PartialEq> PartialEq for Apart<T> {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            _ => *self.get() == *other.get(),
+        }
+    }
+}
+
+impl<T: OrNone + Clone + PartialEq + std::fmt::Debug> std::fmt::Debug for Apart<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.get().fmt(f)
+    }
+}
+
+/// A look (a text's style) the nodes that have the same share.
+pub trait Look: OrNone + Clone + PartialEq {
+    /// A quick hash of what tells most looks apart.
+    fn quick_hash(&self) -> u64;
+    /// This thread's table of them.
+    fn with_table<R>(f: impl FnOnce(&mut Looks<Self>) -> R) -> R;
+}
+
+/// A thread's looks, one copy each, found by a hash of them. Those no node has any more are let go as it grows.
+pub struct Looks<T> {
+    by_hash: HashMap<u64, Vec<Rc<T>>>,
+    held: usize,
+    kept: usize,
+}
+
+impl<T> Default for Looks<T> {
+    fn default() -> Self {
+        Looks { by_hash: HashMap::new(), held: 0, kept: 0 }
+    }
+}
+
+impl<T> Looks<T> {
+    pub fn prune(&mut self) {
+        self.by_hash.retain(|_, list| {
+            list.retain(|t| Rc::strong_count(t) > 1);
+            !list.is_empty()
+        });
+        self.held = self.by_hash.values().map(Vec::len).sum();
+        self.kept = self.held;
+    }
+}
+
+/// How a text looks, shared by the nodes of the same look (a page of 24,000 nodes has some fifty), copied when one of
+/// them changes it; a box, which has no text, holds none. Read and written as the style it is.
+pub struct SharedLook<T>(Option<Rc<T>>);
+
+pub type SharedText = SharedLook<TextStyle>;
+
+impl<T> Clone for SharedLook<T> {
+    fn clone(&self) -> Self {
+        SharedLook(self.0.clone())
+    }
+}
+
+impl<T> Default for SharedLook<T> {
+    fn default() -> Self {
+        SharedLook(None)
+    }
+}
+
+impl<T: Look> SharedLook<T> {
+    /// `look`, shared with the nodes of this thread that have the same.
+    pub fn of(look: T) -> SharedLook<T> {
+        if look == *T::none() {
+            return SharedLook(None);
+        }
+        T::with_table(|table| {
+            let list = table.by_hash.entry(look.quick_hash()).or_default();
+            if let Some(found) = list.iter().find(|t| ***t == look) {
+                return SharedLook(Some(found.clone()));
+            }
+            let look = Rc::new(look);
+            list.push(look.clone());
+            table.held += 1;
+            if table.held > 2 * table.kept + 256 {
+                table.prune();
+            }
+            SharedLook(Some(look))
+        })
+    }
+
+    /// One a change made its own shared again.
+    pub fn share(&mut self) {
+        if self.0.as_ref().is_some_and(|t| Rc::strong_count(t) == 1) {
+            *self = SharedLook::of((**self).clone());
+        }
+    }
+}
+
+impl<T: Look> From<T> for SharedLook<T> {
+    fn from(look: T) -> Self {
+        SharedLook::of(look)
+    }
+}
+
+impl<T: OrNone> std::ops::Deref for SharedLook<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_deref().unwrap_or_else(|| T::none())
+    }
+}
+
+impl<T: OrNone + Clone> std::ops::DerefMut for SharedLook<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Rc::make_mut(self.0.get_or_insert_with(|| Rc::new(T::none().clone())))
+    }
+}
+
+impl<T: OrNone + PartialEq> PartialEq for SharedLook<T> {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => true,
+            _ => **self == **other,
+        }
+    }
+}
+
+impl<T: OrNone + std::fmt::Debug> std::fmt::Debug for SharedLook<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+impl OrNone for TextStyle {
+    fn none() -> &'static TextStyle {
+        // SAFETY: every member is empty, a number or a flag.
+        static PLAIN: Always<TextStyle> = unsafe { Always::new(TextStyle::PLAIN) };
+        PLAIN.get()
+    }
+}
+
+/// The ids and tags of this thread's pages, one copy each.
+#[derive(Default)]
+struct Names {
+    all: std::collections::HashSet<Rc<str>>,
+    kept: usize,
+}
+
+impl Names {
+    fn prune(&mut self) {
+        self.all.retain(|n| Rc::strong_count(n) > 1);
+        self.kept = self.all.len();
+    }
+}
+
+thread_local! {
+    static TEXTS: std::cell::RefCell<Looks<TextStyle>> = std::cell::RefCell::default();
+    static NAMES: std::cell::RefCell<Names> = std::cell::RefCell::default();
+}
+
+impl Look for TextStyle {
+    fn quick_hash(&self) -> u64 {
+        self.hash()
+    }
+
+    fn with_table<R>(f: impl FnOnce(&mut Looks<Self>) -> R) -> R {
+        TEXTS.with_borrow_mut(f)
+    }
+}
+
+/// Lets go of the looks and names no node of this thread has any more.
+pub fn prune_shared() {
+    TEXTS.with_borrow_mut(Looks::prune);
+    NAMES.with_borrow_mut(Names::prune);
+}
+
+/// `name` (an id, a tag) as this thread's one copy of it.
+pub fn shared_name(name: &str) -> Rc<str> {
+    NAMES.with_borrow_mut(|names| {
+        if let Some(found) = names.all.get(name) {
+            return found.clone();
+        }
+        if names.all.len() > 2 * names.kept + 256 {
+            names.prune();
+        }
+        let name: Rc<str> = name.into();
+        names.all.insert(name.clone());
+        name
+    })
+}
+
+impl TextStyle {
+    /// Every member at its first value: a box's.
+    pub const PLAIN: TextStyle = TextStyle {
+        font_size: 0.0,
+        rgba: 0,
+        line_height: 0.0,
+        letter_spacing: 0.0,
+        face: None,
+        underline: false,
+        overline: false,
+        line_through: false,
+        unsmoothed: false,
+        unligated: false,
+        decoration_rgba: 0,
+        shadow: None,
+        decoration_style: 0,
+        underline_offset: None,
+        decoration_thickness: None,
+    };
+
+    /// A quick hash of what tells most looks apart.
+    fn hash(&self) -> u64 {
+        let mut h: u64 = 0;
+        let mut add = |w: u64| h = (h.rotate_left(5) ^ w).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        add(self.font_size.to_bits());
+        add(self.line_height.to_bits());
+        add(self.letter_spacing.to_bits());
+        add(u64::from(self.rgba) << 32 | u64::from(self.decoration_rgba));
+        add(u64::from(self.underline) | u64::from(self.overline) << 1 | u64::from(self.line_through) << 2 | u64::from(self.unsmoothed) << 3 | u64::from(self.unligated) << 4);
+        for chunk in self.face.as_deref().unwrap_or("").as_bytes().chunks(8) {
+            let mut w = [0u8; 8];
+            w[..chunk.len()].copy_from_slice(chunk);
+            add(u64::from_le_bytes(w));
+        }
+        h
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -444,6 +797,13 @@ pub struct Backdrop {
     pub opacity: f64,
 }
 
+/// How a mask's layer is put with what its lower layers make (CSS Masking 1 §7.8, mask-composite): over it, where it is
+/// not, only where both are, only where one of the two is.
+pub const MASK_ADD: u8 = 0;
+pub const MASK_SUBTRACT: u8 = 1;
+pub const MASK_INTERSECT: u8 = 2;
+pub const MASK_EXCLUDE: u8 = 3;
+
 /// A picture (`LilyImage`): an image element's, or a background.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
@@ -457,6 +817,8 @@ pub struct Image {
     /// background-origin or background-clip say otherwise; written apart, BACKGROUND_BOXES).
     pub origin: u8,
     pub clip: u8,
+    /// How a mask's layer is put with the ones under it (MASK_*; add unless mask-composite says otherwise).
+    pub composite: u8,
     /// The background layer under this one (CSS Backgrounds 3 §2.2: the first listed is on top), and so on down.
     pub under: Option<Box<Image>>,
 }
@@ -472,9 +834,41 @@ impl Image {
             alpha: 1.0,
             origin: BACKGROUND_CLIP_PADDING_BOX,
             clip: BACKGROUND_CLIP_BORDER_BOX,
+            composite: MASK_ADD,
             under: None,
         }
     }
+}
+
+/// One of a border-image's lengths, a side each: a number is a count of its picture's pixels (slice), or how many times
+/// the border's width (width, outset); auto is its slice's own size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BorderImageLength {
+    Auto,
+    Number(f32),
+    Px(f32),
+    Percent(f32),
+}
+
+/// How a border-image's edges fill their side (`BorderImage::repeat`).
+pub const BORDER_IMAGE_STRETCH: u8 = 0;
+pub const BORDER_IMAGE_REPEAT: u8 = 1;
+pub const BORDER_IMAGE_ROUND: u8 = 2;
+pub const BORDER_IMAGE_SPACE: u8 = 3;
+
+/// An element's border-image (CSS Backgrounds 3 §6): its picture, a url() or a gradient, cut in nine by its slices and
+/// laid over the border area in place of the border's styles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderImage {
+    pub image: Image,
+    /// Top, right, bottom, left, as the lists below.
+    pub slice: [BorderImageLength; 4],
+    /// Its middle drawn too.
+    pub fill: bool,
+    pub width: [BorderImageLength; 4],
+    pub outset: [BorderImageLength; 4],
+    /// Its horizontal edges, its vertical ones (BORDER_IMAGE_*).
+    pub repeat: [u8; 2],
 }
 
 /// A video (`LilyMedia`).
@@ -490,6 +884,8 @@ pub struct Media {
     pub auto_height: bool,
     pub controls_list: Vec<String>,
     pub no_picture_in_picture: bool,
+    /// An address of the web asked for only once it is to play (`preload="none"`, without autoplay).
+    pub on_play: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -509,19 +905,44 @@ pub struct Counter {
     pub many: String,
 }
 
-/// One node: a box, or a text leaf.
+/// One node: a box, or a text leaf. What few nodes have is apart (`Rare`, read and written through the node as its own
+/// members): a page of 24,000 nodes held 20 MB of 744-byte nodes, nine tenths of them zeros.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     /// Shared with the nodes of the same style once the page is interned (`Tree::intern_styles`).
     pub style: SharedStyle,
     pub text: Option<String>,
-    pub text_style: TextStyle,
-    // The rare parts apart: a node is a few hundred bytes, not 2.5 KB.
-    pub field: Option<Box<Field>>,
+    pub text_style: SharedText,
+    pub strut: Option<SharedText>,
     pub cursor: Cursor,
-    pub strut: Option<Box<TextStyle>>,
-    pub line_break: bool,
+    pub children: Vec<NodeId>,
+    pub parent: Option<NodeId>,
+    pub name: Option<Rc<str>>,
+    pub tag: Option<Rc<str>>,
+    pub selection_rgba: u32,
+    pub selection_text_rgba: u32,
+    /// Its visibility as drawn, then as it computes (record VISIBILITY; `VISIBLE`, `HIDDEN`, `COLLAPSE`), [0, 0] when
+    /// both are visible. An element's differ while a transition of its visibility runs (`Compilation::visibility_held`,
+    /// Blink's `CSSVisibilityInterpolationType`), which its host runs; a text leaf's are its element's as drawn.
+    pub visibility: [u8; 2],
     pub control: Control,
+    pub line_break: bool,
+    /// A text leaf whose line height is a length: it keeps its pixels while a transition moves its size.
+    pub line_height_fixed: bool,
+    pub click: bool,
+    pub fixed: bool,
+    pub selectable: bool,
+    /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): hit-testing passes through it to
+    /// what is under it (its children may still be targets).
+    pub no_pointer: bool,
+    /// What few nodes have; none, as every member at its first value.
+    rare: Apart<Rare>,
+}
+
+/// What few nodes have (`Node`'s other members, reached through it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rare {
+    pub field: Option<Box<Field>>,
     pub tab_index: Option<i32>,
     pub outline: Option<Box<Outline>>,
     /// Its columns (document ABI 44): a multi-column container's count, width, fill and rule, or a child's breaks; None
@@ -531,10 +952,12 @@ pub struct Node {
     pub grid_placement: Option<Box<GridPlacement>>,
     pub media: Option<Box<Media>>,
     pub border_sides: Option<Box<BorderSides>>,
+    /// Its border-image, drawn in place of its border's colours and styles (bundle prop BORDER_IMAGE 65).
+    pub border_image: Option<Box<BorderImage>>,
     pub corner_radius: f32,
     pub image: Option<Box<Image>>,
     pub background: Option<Box<Image>>,
-    /// Its mask (CSS mask-image, its first layer, sized, placed and repeated): its background shows only through the
+    /// Its mask (CSS mask-image, each layer sized, placed, repeated and put with the ones under it): its background shows only through the
     /// picture's alpha (bundle prop MASK 41).
     pub mask: Option<Box<Image>>,
     /// A drop-down list's options' texts; None for anything else.
@@ -556,17 +979,9 @@ pub struct Node {
     pub radii_y_percent: Option<Box<UiCorners>>,
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
-    pub click: bool,
     pub counter: Option<Box<Counter>>,
-    pub name: Option<String>,
-    pub tag: Option<String>,
     pub label: Option<String>,
     pub href: Option<String>,
-    pub fixed: bool,
-    pub selectable: bool,
-    /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): hit-testing passes through it to
-    /// what is under it (its children may still be targets).
-    pub no_pointer: bool,
     /// `app-region`: `APP_REGION_DRAG` (a press there drags the window), `APP_REGION_NO_DRAG` (it does not, inside a
     /// drag region), or 0.
     pub app_region: u8,
@@ -577,8 +992,6 @@ pub struct Node {
     pub control_accent: Option<u32>,
     pub control_dark: bool,
     pub mixed: bool,
-    pub selection_rgba: u32,
-    pub selection_text_rgba: u32,
     pub z_index: Option<i32>,
     /// A replaced element's natural size (an image's file, a canvas's bitmap, an svg's width and height, an iframe's 300
     /// by 150): the host has the core measure the leaf by it where the page leaves a side auto (`LilyNode.NaturalSize`).
@@ -597,10 +1010,6 @@ pub struct Node {
     /// has one: a transition of it interpolates them as Blink does (a chevron turned about its centre stays there), not
     /// its matrix.
     pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
-    /// Its visibility as drawn, then as it computes (record VISIBILITY; `VISIBLE`, `HIDDEN`, `COLLAPSE`), [0, 0] when
-    /// both are visible. An element's differ while a transition of its visibility runs (`Compilation::visibility_held`,
-    /// Blink's `CSSVisibilityInterpolationType`), which its host runs; a text leaf's are its element's as drawn.
-    pub visibility: [u8; 2],
     pub motion: Option<Box<NodeMotion>>,
     /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
     /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
@@ -619,6 +1028,10 @@ pub struct Node {
     /// An element's backdrop-filter (Filter Effects 2 §3): what is under its border box drawn through it first, in its
     /// layer, a stacking context (the C# `LilyNode.Backdrop`).
     pub backdrop: Option<Box<Backdrop>>,
+    /// A box of the top layer (CSS Positioned Layout 4 §5.1: a modal dialog, an open popover, their `::backdrop`): its
+    /// place among them, twice the order its element was opened in, one more for the element than for its backdrop; 0
+    /// for the others. `Tree::placed` puts it, whatever holds it here, last under the page's top.
+    pub top_layer: u32,
     /// An element's mix-blend-mode: 0 normal, else the bundle's BLEND byte; drawn, with all it holds, as one picture
     /// blended with what is under it, a stacking context (the C# `LilyNode.Blend`).
     pub blend: u8,
@@ -631,13 +1044,9 @@ pub struct Node {
     /// How far its background (colour and images) reaches (background-clip, its bottom layer's): its border box (0),
     /// inside its border (1), inside its padding (2); the C# `LilyBackgroundClip`.
     pub background_clip: u8,
-    /// A text leaf whose line height is a length: it keeps its pixels while a transition moves its size.
-    pub line_height_fixed: bool,
     /// A MathML box's layout (MathML Core, document ABI 42): its kind and distances in points, which the core lays it
     /// out by (a `display: math` box, or an `mtable`'s inline table); None for any other node (the C# `MathLayout`).
     pub math: Option<Box<crate::ui::UiMath>>,
-    pub children: Vec<NodeId>,
-    pub parent: Option<NodeId>,
 }
 
 /// What moves an element's values over time.
@@ -661,80 +1070,111 @@ pub fn visibility_code(visible: bool, collapsed: bool) -> u8 {
     if visible { VISIBLE } else if collapsed { COLLAPSE } else { HIDDEN }
 }
 
+impl Rare {
+    /// Every member at its first value: a node with none of them.
+    pub const NONE: Rare = Rare {
+        field: None,
+        tab_index: None,
+        outline: None,
+        multicol: None,
+        grid: None,
+        grid_placement: None,
+        media: None,
+        border_sides: None,
+        border_image: None,
+        corner_radius: 0.0,
+        image: None,
+        background: None,
+        mask: None,
+        options: None,
+        selected_index: 0,
+        checked: false,
+        disabled: false,
+        radio_name: None,
+        label_for: None,
+        date_input: None,
+        shadows: None,
+        radii_percent: None,
+        radii_y_percent: None,
+        hover_rgba: 0,
+        pressed_rgba: 0,
+        counter: None,
+        label: None,
+        href: None,
+        app_region: 0,
+        page_look: false,
+        control_accent: None,
+        control_dark: false,
+        mixed: false,
+        z_index: None,
+        natural: None,
+        gauge: None,
+        multiple: false,
+        list_text_rgba: 0,
+        iframe: None,
+        transform_source: None,
+        motion: None,
+        group_opacity: None,
+        filter: None,
+        clip_path: None,
+        border_shape: None,
+        anchor: None,
+        backdrop: None,
+        top_layer: 0,
+        blend: 0,
+        scrollbar: None,
+        text_overflow: false,
+        background_clip: BACKGROUND_CLIP_BORDER_BOX,
+        math: None,
+    };
+}
+
+impl OrNone for Rare {
+    fn none() -> &'static Rare {
+        // SAFETY: every member is empty, a number or a flag.
+        static NONE: Always<Rare> = unsafe { Always::new(Rare::NONE) };
+        NONE.get()
+    }
+}
+
+impl std::ops::Deref for Node {
+    type Target = Rare;
+    fn deref(&self) -> &Rare {
+        self.rare.get()
+    }
+}
+
+impl std::ops::DerefMut for Node {
+    /// (A box made for a node without one: `Node::tidy` lets go of those that say nothing.)
+    fn deref_mut(&mut self) -> &mut Rare {
+        self.rare.get_mut()
+    }
+}
+
 impl Node {
     /// A box.
     pub fn new(style: UiStyle) -> Node {
         Node {
             style: style.into(),
             text: None,
-            text_style: TextStyle::default(),
-            field: None,
-            cursor: Cursor::auto(),
+            text_style: SharedText::default(),
             strut: None,
-            line_break: false,
-            control: Control::None,
-            tab_index: None,
-            outline: None,
-            multicol: None,
-            grid: None,
-            grid_placement: None,
-            media: None,
-            border_sides: None,
-            corner_radius: 0.0,
-            image: None,
-            background: None,
-            mask: None,
-            date_input: None,
-            options: None,
-            selected_index: 0,
-            checked: false,
-            disabled: false,
-            radio_name: None,
-            label_for: None,
-            shadows: None,
-            radii_percent: None,
-            radii_y_percent: None,
-            hover_rgba: 0,
-            pressed_rgba: 0,
-            click: false,
-            counter: None,
+            cursor: Cursor::auto(),
+            children: Vec::new(),
+            parent: None,
             name: None,
             tag: None,
-            label: None,
-            href: None,
+            selection_rgba: 0,
+            selection_text_rgba: 0,
+            visibility: [VISIBLE; 2],
+            control: Control::None,
+            line_break: false,
+            line_height_fixed: false,
+            click: false,
             fixed: false,
             selectable: true,
             no_pointer: false,
-            app_region: 0,
-            page_look: false,
-            control_accent: None,
-            control_dark: false,
-            mixed: false,
-            selection_rgba: 0,
-            selection_text_rgba: 0,
-            z_index: None,
-            natural: None,
-            gauge: None,
-            multiple: false,
-            list_text_rgba: 0,
-            iframe: None,
-            motion: None,
-            transform_source: None,
-            visibility: [VISIBLE; 2],
-            group_opacity: None,
-            filter: None,
-            clip_path: None,
-            border_shape: None,
-            anchor: None,
-            backdrop: None,
-            blend: 0,
-            scrollbar: None,
-            text_overflow: false,
-            background_clip: BACKGROUND_CLIP_BORDER_BOX,
-            line_height_fixed: false,
-            math: None,
-            children: Vec::new(),
-            parent: None,
+            rare: Apart(None),
         }
     }
 
@@ -742,8 +1182,13 @@ impl Node {
     pub fn text(text: &str, text_style: TextStyle, style: Option<UiStyle>) -> Node {
         let mut n = Node::new(style.unwrap_or_else(UiStyle::initial));
         n.text = Some(text.to_string());
-        n.text_style = text_style;
+        n.text_style = text_style.into();
         n
+    }
+
+    /// Lets go of a box of rare members that says nothing (each built node writes them all, most at their first value).
+    pub fn tidy(&mut self) {
+        self.rare.tidy();
     }
 
     pub fn is_clickable(&self) -> bool {
@@ -808,10 +1253,11 @@ impl std::ops::IndexMut<NodeId> for Tree {
 impl Tree {
     /// One copy of each distinct style (in `table`), shared by the nodes that have it, and child lists no longer than
     /// their children (a page kept for its states: 28,000 nodes of wikipedia-earth have a few hundred styles).
-    pub fn intern_styles(&mut self, table: &mut HashMap<Vec<u8>, SharedStyle>) {
+    pub fn intern_styles(&mut self, table: &mut Styles) {
         for node in &mut self.nodes {
             node.style = node.style.interned(table);
             node.children.shrink_to_fit();
+            node.tidy();
         }
         self.nodes.shrink_to_fit();
     }
@@ -820,15 +1266,18 @@ impl Tree {
     /// them; the ones already shared kept. A script that built a page of 57,000 nodes after its first compile left 26 MB
     /// of copies of a few hundred styles.
     pub fn intern_unshared(&mut self) {
-        let mut table = HashMap::new();
+        let mut table = Styles::default();
         for node in &mut self.nodes {
             if Rc::strong_count(&node.style.0) == 1 {
                 node.style = node.style.interned(&mut table);
             }
+            node.text_style.share();
+            node.tidy();
         }
     }
 
-    pub fn add_node(&mut self, node: Node) -> NodeId {
+    pub fn add_node(&mut self, mut node: Node) -> NodeId {
+        node.tidy();
         self.nodes.push(node);
         self.nodes.len() - 1
     }
@@ -840,6 +1289,65 @@ impl Tree {
             self.nodes[c].parent = Some(parent);
             self.nodes[parent].children.push(c);
         }
+    }
+
+    /// The nodes the core and the host are handed, in pre-order from `root`: the tree's, those of the top layer taken
+    /// out of what holds them and put last under `root`, in their order. So nothing around them in the document clips,
+    /// moves, fades or covers them (Blink's boxes of the top layer are the LayoutView's children).
+    pub fn placed(&self, root: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut top: Vec<NodeId> = Vec::new();
+        self.walk_placed(root, &mut out, &mut top);
+        let (mut next, mut layers) = (0, Vec::new());
+        while let Some(&n) = top.get(next) {
+            let mut layer = Vec::new();
+            self.walk_placed(n, &mut layer, &mut top);
+            layers.push((self[n].top_layer, layer));
+            next += 1;
+        }
+        layers.sort_by_key(|l| l.0);
+        out.extend(layers.into_iter().flat_map(|l| l.1));
+        out
+    }
+
+    /// `from` and what stays under it, in pre-order; those of the top layer it holds, to be walked apart, into `top`.
+    fn walk_placed(&self, from: NodeId, out: &mut Vec<NodeId>, top: &mut Vec<NodeId>) {
+        // Each with whether something above it is display: none, whose content is in no layer.
+        let mut stack = vec![(from, false)];
+        while let Some((n, hidden)) = stack.pop() {
+            if n != from && !hidden && self[n].top_layer != 0 {
+                top.push(n);
+                continue;
+            }
+            out.push(n);
+            let hidden = hidden || self[n].style.display == crate::ui::UiDisplay::None;
+            stack.extend(self[n].children.iter().rev().map(|&c| (c, hidden)));
+        }
+    }
+
+    /// Whether `placed` puts the node under the page's top: one of the top layer, under no display: none.
+    pub fn in_top_layer(&self, id: NodeId) -> bool {
+        self[id].top_layer != 0 && {
+            let mut at = self[id].parent;
+            while let Some(p) = at {
+                if self[p].style.display == crate::ui::UiDisplay::None {
+                    return false;
+                }
+                at = self[p].parent;
+            }
+            true
+        }
+    }
+
+    /// The node a node is under as `placed` puts them.
+    pub fn placed_parent(&self, id: NodeId) -> Option<NodeId> {
+        let mut parent = self[id].parent?;
+        if self.in_top_layer(id) {
+            while let Some(p) = self[parent].parent {
+                parent = p;
+            }
+        }
+        Some(parent)
     }
 
     /// This node and every node under it, in pre-order.

@@ -147,7 +147,9 @@ fn start_element(dom: &mut Dom, open: &mut Vec<Open>, tag: &str, self_closing: b
     let mut element = if space == XHTML_NAMESPACE || space == SVG_NAMESPACE || space == MATHML_NAMESPACE {
         Element::new(&local)
     } else {
-        Element { tag: format!("{{{space}}}{local}"), local: Some(local.clone()), namespace: Some(space.clone()), ..Default::default() }
+        let mut element = Element::new(&format!("{{{space}}}{local}"));
+        (element.local, element.namespace) = (Some(local.clone()), Some(space.clone()));
+        element
     };
     element.attributes = parsed.attributes;
     if matches!(element.tag.as_str(), "style" | "script") {

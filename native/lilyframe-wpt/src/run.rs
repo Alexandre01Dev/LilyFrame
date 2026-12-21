@@ -179,6 +179,7 @@ pub fn judge(line: &Json, reference: &Reference, outcome: &mut Outcome) {
 
 pub struct Settings {
     pub wpt: String,
+    pub bar: Option<String>,
     pub ahem: Option<String>,
     pub jobs: usize,
     pub timeout: Duration,
@@ -197,6 +198,9 @@ impl Worker {
         command.args(["worker", "--wpt", &settings.wpt]);
         if let Some(ahem) = &settings.ahem {
             command.args(["--ahem", ahem]);
+        }
+        if let Some(bar) = &settings.bar {
+            command.env("LILYFRAME_WPT_SCROLLBAR", bar);
         }
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
         let stdin = child.stdin.take().unwrap();

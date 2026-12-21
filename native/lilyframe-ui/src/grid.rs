@@ -4,8 +4,12 @@
 //!
 //! - a track list: `none` (or nothing), else line names (`[a b]`), track sizes and `repeat()`s, separated by white
 //!   space: `[full-start] minmax(100px, 1fr) repeat(auto-fill, [col] 200px) 25% [full-end]`;
-//! - a track size: a breadth (`<number>px`, `<number>%`, `<number>fr`, `auto`, `min-content`, `max-content`; `0`
-//!   is `0px`), `minmax(<min>, <max>)` (the minimum not in `fr`) or `fit-content(<length or percentage>)`;
+//! - a track size: a breadth (`<number>px`, `<number>%`, `<number>fr`, a math function, `auto`, `min-content`,
+//!   `max-content`; `0` is `0px`), `minmax(<min>, <max>)` (the minimum not in `fr`) or `fit-content(<length, percentage
+//!   or math function>)`;
+//! - a math function (document ABI 51), of a percentage and lengths, each number with a sign or none, never below 0 as a
+//!   track: `calc(<number>% + <number>px)`, `min(<number>% + <number>px, <number>px)`, `max()` of the same, or
+//!   `clamp(<number>px, <number>%, <number>px)`;
 //! - `repeat(<count>, <line names and track sizes>)`, `<count>` a positive integer (any: the explicit grid stops at
 //!   [`MAX_GRID_LINE`] tracks), `auto-fill` or `auto-fit`: at most
 //!   one automatic repeat in a list, whose sizes (and every other size of that list) are then fixed (a length or a
@@ -18,8 +22,10 @@
 //! - a name: a CSS identifier (a letter, `_`, a non-ASCII character or `-` followed by one of those or by `-`, then
 //!   letters, digits, `_`, `-` or non-ASCII characters), not `span` nor `auto`.
 //!
-//! Numbers are decimal (`12`, `1.5`, `.5`), never negative, never in exponent form. Parsing reports to a
+//! Numbers are decimal (`12`, `1.5`, `.5`), never negative but in a math function, never in exponent form. Parsing reports to a
 //! [`TrackSink`], so that checking a string allocates nothing.
+
+use crate::flex::{Bound, Length};
 
 /// One end of a track's sizing function.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,11 +41,15 @@ pub enum Breadth {
     FitContentLength(f64),
     /// `fit-content(<percentage>)`.
     FitContentPercent(f64),
+    /// A math function of a percentage and lengths ([`Length::Calc`] or [`Length::Bounded`], never below 0).
+    Math(Length),
+    /// `fit-content()` of one.
+    FitContentMath(Length),
 }
 
 impl Breadth {
     fn fixed(self) -> bool {
-        matches!(self, Breadth::Length(_) | Breadth::Percent(_))
+        matches!(self, Breadth::Length(_) | Breadth::Percent(_) | Breadth::Math(_))
     }
 }
 
@@ -587,7 +597,56 @@ impl<'s> Scan<'s> {
         Ok(breadth)
     }
 
-    /// A breadth: a dimension or a keyword.
+    /// A math function's number, its sign before it, and its unit.
+    fn term(&mut self, unit: &str) -> Result<f32, GridError> {
+        self.space();
+        let sign = if self.peek() == Some('-') {
+            self.bump();
+            -1.0
+        } else {
+            1.0
+        };
+        let value = (sign * self.number()?) as f32;
+        if !self.text[self.at..].starts_with(unit) || !value.is_finite() {
+            return Err(GridError::Syntax);
+        }
+        self.at += unit.len();
+        self.space();
+        Ok(value)
+    }
+
+    /// A math function (see the module documentation), or None when there is none here.
+    fn math(&mut self) -> Result<Option<Length>, GridError> {
+        let nonnegative = true;
+        let length = if self.function("calc") {
+            let percent = self.term("%")?;
+            self.expect('+')?;
+            Length::Calc { px: self.term("px")?, percent, nonnegative }
+        } else if self.function("clamp") {
+            let px = self.term("px")?;
+            self.expect(',')?;
+            let percent = self.term("%")?;
+            self.expect(',')?;
+            Length::Bounded { bound: Bound::Clamp, px, percent, limit: self.term("px")?, nonnegative }
+        } else {
+            let bound = if self.function("min") {
+                Bound::Min
+            } else if self.function("max") {
+                Bound::Max
+            } else {
+                return Ok(None);
+            };
+            let percent = self.term("%")?;
+            self.expect('+')?;
+            let px = self.term("px")?;
+            self.expect(',')?;
+            Length::Bounded { bound, px, percent, limit: self.term("px")?, nonnegative }
+        };
+        self.expect(')')?;
+        Ok(Some(length))
+    }
+
+    /// A breadth: a dimension, a math function or a keyword.
     fn breadth(&mut self) -> Result<Breadth, GridError> {
         if self.keyword("auto") {
             Ok(Breadth::Auto)
@@ -595,6 +654,8 @@ impl<'s> Scan<'s> {
             Ok(Breadth::MinContent)
         } else if self.keyword("max-content") {
             Ok(Breadth::MaxContent)
+        } else if let Some(length) = self.math()? {
+            Ok(Breadth::Math(length))
         } else {
             self.dimension()
         }
@@ -617,9 +678,10 @@ impl<'s> Scan<'s> {
         }
         if self.function("fit-content") {
             self.space();
-            let max = match self.dimension()? {
+            let max = match self.breadth()? {
                 Breadth::Length(value) => Breadth::FitContentLength(value),
                 Breadth::Percent(value) => Breadth::FitContentPercent(value),
+                Breadth::Math(length) => Breadth::FitContentMath(length),
                 _ => return Err(GridError::Syntax),
             };
             self.space();

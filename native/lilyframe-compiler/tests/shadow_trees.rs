@@ -1,0 +1,91 @@
+//! A shadow tree's style sheets style that tree (CSS Scoping 1): its own elements, its host (`:host`, `:host()`,
+//! `:host-context()`), what its slots show (`::slotted()`); the document's style the document's, and the parts a shadow
+//! tree names (`::part()`). The page is written flat, as the scripts' DOM gives it: `data-tree` is the shadow tree an
+//! element is in, `data-host` the one it hosts.
+use lilyframe_compiler::compiler::{CompileOptions, CompiledPage, compile_dom};
+use lilyframe_compiler::html::{self, DOCUMENT, Dom};
+
+fn flat(html: &str) -> Dom {
+    let mut dom = html::parse(html, false);
+    for e in dom.descendants_and_self(DOCUMENT) {
+        let number = |name: &str| dom[e].attr(name).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let (tree, shadow) = (number("data-tree"), number("data-host"));
+        dom[e].tree = tree;
+        dom[e].shadow = shadow;
+    }
+    dom
+}
+
+fn compiled(dom: Dom) -> CompiledPage {
+    compile_dom(dom, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, ..CompileOptions::default() })
+}
+
+/// The width and the height of the element of this id, in pixels.
+fn size(p: &CompiledPage, id: &str) -> (f64, f64) {
+    let style = &p.tree.nodes.iter().find(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no {id}")).style;
+    (style.width.value, style.height.value)
+}
+
+#[test]
+fn a_trees_rules_stay_in_it() {
+    let p = compiled(flat(
+        "<!doctype html><style>div { width: 10px; height: 10px } .in { width: 90px !important }</style>
+         <div id=out class=own></div>
+         <x-a data-host=5 style='display:block'><style data-tree=5>div { width: 20px } .own { height: 30px }</style>
+           <div id=in class='own in' data-tree=5></div><div id=slotted class=own></div></x-a>",
+    ));
+    assert_eq!(size(&p, "out"), (10.0, 10.0));
+    assert_eq!(size(&p, "in"), (20.0, 30.0));
+    assert_eq!(size(&p, "slotted"), (10.0, 10.0), "a slotted child is the document's");
+}
+
+#[test]
+fn a_host_is_styled_from_within_and_the_documents_rules_win() {
+    let css = ":host { display: block; width: 40px; height: 41px } :host(.big) { width: 60px } :host-context(.dark) { height: 70px } x-a { width: 1px }";
+    let p = compiled(flat(&format!(
+        "<!doctype html><style>#b {{ width: 50px }}</style>
+         <x-a id=a data-host=5><style data-tree=5>{css}</style></x-a>
+         <x-a id=b data-host=6><style data-tree=6>{css}</style></x-a>
+         <x-a id=c class=big data-host=7><style data-tree=7>{css}</style></x-a>
+         <section class=dark><x-a id=d data-host=8><style data-tree=8>{css}</style></x-a></section>"
+    )));
+    assert_eq!(size(&p, "a"), (40.0, 41.0));
+    assert_eq!(size(&p, "b"), (50.0, 41.0), "the document's rule over the tree's");
+    assert_eq!(size(&p, "c"), (60.0, 41.0));
+    assert_eq!(size(&p, "d"), (40.0, 70.0));
+}
+
+#[test]
+fn slotted_children_and_parts_are_reached_from_the_other_tree() {
+    let p = compiled(flat(
+        "<!doctype html><style>x-a::part(title) { height: 15px } x-a::part(none) { height: 99px } b { display: block; width: 5px }</style>
+         <x-a data-host=5 style='display:block'><style data-tree=5>
+            ::slotted(b) { height: 25px; width: 25px } ::slotted(i) { height: 26px } h3 { width: 35px; height: 36px } b { height: 99px }</style>
+           <h3 id=title part='title other' data-tree=5></h3>
+           <slot data-tree=5><b id=child></b></slot></x-a>
+         <b id=outside></b>",
+    ));
+    assert_eq!(size(&p, "title"), (35.0, 15.0));
+    assert_eq!(size(&p, "child"), (5.0, 25.0), "the document's rule over ::slotted()");
+    assert_eq!(size(&p, "outside").0, 5.0);
+}
+
+#[test]
+fn adopted_sheets_come_after_the_trees_own() {
+    let mut dom = flat(
+        "<!doctype html><style>div { width: 10px }</style><div id=out></div>
+         <x-a data-host=5 style='display:block'><style data-tree=5>div { width: 20px; height: 21px }</style><div id=a data-tree=5></div></x-a>
+         <x-a data-host=6 style='display:block'><div id=b data-tree=6></div></x-a>",
+    );
+    let shared: std::sync::Arc<str> = "div { width: 30px }".into();
+    for e in dom.descendants_and_self(DOCUMENT) {
+        if dom[e].shadow != 0 {
+            dom[e].adopted = vec![shared.clone()];
+        }
+    }
+    dom[DOCUMENT].adopted = vec!["div { height: 12px }".into()];
+    let p = compiled(dom);
+    assert_eq!(size(&p, "out"), (10.0, 12.0));
+    assert_eq!(size(&p, "a"), (30.0, 21.0));
+    assert_eq!(size(&p, "b").0, 30.0);
+}

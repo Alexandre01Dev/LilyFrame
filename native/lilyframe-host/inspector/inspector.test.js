@@ -145,6 +145,29 @@ async function paneOf(kind, tab) {
   const pagePaint = await paneOf('page', 'paint');
   assert.ok(pagePaint.includes('Pick a pixel of the page:'), pagePaint);
 
+  // The window's pages: a list as soon as there are two, its current one chosen; choosing another asks for it.
+  const context = makeContext();
+  const pageChange = [];
+  context.document.querySelector('#page').addEventListener = (type, f) => { if (type === 'change') pageChange.push(f); };
+  vm.runInContext(source, context, { filename: 'inspector.js' });
+  const list = context.document.querySelector('#page');
+  const options = [];
+  list.appendChild = (o) => { options.push([o.value, o.textContent]); return o; };
+  const say = (pages, current) => context.__lilyInspectorReceive(JSON.stringify([{ event: 'pages', pages, current, waiting: true }]));
+  say([{ id: 3, title: 'Un', url: 'http://un/' }], 3);
+  assert.strictEqual(context.elements.get('#page-bar').style.display, 'none');
+  options.length = 0;
+  say([{ id: 3, title: 'Un', url: 'http://un/' }, { id: 4, title: '', url: 'http://deux/' }], 4);
+  assert.strictEqual(context.elements.get('#page-bar').style.display, '');
+  assert.deepStrictEqual(options, [['3', 'Un'], ['4', 'http://deux/']]);
+  assert.strictEqual(list.value, '4');
+  context.__lilyInspectorOutbox();
+  list.value = '3';
+  for (const f of pageChange) f({ target: list });
+  await new Promise((resolve) => setImmediate(resolve));
+  const chosen = JSON.parse(context.__lilyInspectorOutbox() || '[]').filter((r) => r.op === 'page.select');
+  assert.deepStrictEqual(chosen.map((r) => r.page), [3]);
+
   console.log('inspector.js: all passed');
   process.exit(0);
 })().catch((e) => {

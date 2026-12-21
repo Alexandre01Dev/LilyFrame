@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 
 const lazy = {
@@ -45,6 +46,29 @@ function readPackage(folder) {
   } catch {
     return {};
   }
+}
+
+/** A language as a BCP 47 tag (`fr_BE.UTF-8` → fr-BE); null for what names none. */
+function languageTag(name) {
+  const tag = String(name || '').replace(/[.@].*$/, '').replace(/_/g, '-');
+  try {
+    return /^[a-z]{2,3}(-|$)/i.test(tag) ? Intl.getCanonicalLocales(tag)[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The user's languages, the preferred first: macOS's list (Node knows none of it), elsewhere the locale Node runs in. */
+function systemLanguages() {
+  let names = [process.env.UNBOUND_ELECTRON_LOCALE];
+  if (!names[0] && process.platform === 'darwin') {
+    try {
+      const said = execFileSync('/usr/bin/defaults', ['read', '-g', 'AppleLanguages'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+      names = said.match(/[a-z][\w-]*/gi) || [];
+    } catch {}
+  }
+  const tags = [...new Set(names.map(languageTag).filter(Boolean))];
+  return tags.length ? tags : [Intl.DateTimeFormat().resolvedOptions().locale || 'en-US'];
 }
 
 class CommandLine {
@@ -115,6 +139,8 @@ class App extends EventEmitter {
     this._name = null;
     this._version = null;
     this._paths = new Map();
+    this._locale = null; // the language it chose, null for the user's
+    this._languages = null; // the user's, once read
     this._ready = false;
     this._readyWaiters = [];
     this._mainLoading = false;
@@ -265,14 +291,20 @@ class App extends EventEmitter {
   setAppLogsPath(p) {
     this._paths.set('logs', p || this.getPath('logs'));
   }
+  /** The language of the app and of its pages: the one it chose (`setLocale`, or Chromium's --lang), else the user's. */
   getLocale() {
-    return (process.env.UNBOUND_ELECTRON_LOCALE || Intl.DateTimeFormat().resolvedOptions().locale || 'en-US');
+    return this._locale || languageTag(this.commandLine.getSwitchValue('lang')) || this.getSystemLocale();
+  }
+  /** Unbound's own: the language of the app and of its pages from their next load on; null for the user's again. */
+  setLocale(tag) {
+    this._locale = languageTag(tag);
   }
   getSystemLocale() {
-    return this.getLocale();
+    return this.getPreferredSystemLanguages()[0];
   }
   getPreferredSystemLanguages() {
-    return [this.getLocale()];
+    if (!this._languages) this._languages = systemLanguages();
+    return [...this._languages];
   }
   getLocaleCountryCode() {
     const parts = this.getLocale().split('-');

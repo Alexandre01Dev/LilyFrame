@@ -83,7 +83,7 @@ fn a_page_without_a_bridge_opens_without_its_scripts() {
     assert_eq!(i.flags & (LFH_VIEW_SITE | LFH_VIEW_SCRIPTS), LFH_VIEW_SITE);
     assert!(i.node_count > 3, "the page's nodes");
     assert!(i.frames >= 3);
-    assert_eq!(title(view), "", "no script set a title");
+    assert_eq!(title(view), "start", "the page's own title: no script set it to 'ready'");
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -179,18 +179,23 @@ fn an_apps_window_gives_the_host_its_title_bar() {
     let mut app = LfhAppInfo::default();
     let mut regions = [LfhTitleRegion::default(); 8];
     let mut count = 0u32;
+    let system_buttons = cfg!(target_os = "macos");
+    let kinds: &[u32] = if system_buttons { &[1, 0] } else { &[1, 0, 2, 3, 4] };
     // SAFETY: a live view, outputs of the sizes given.
     unsafe {
         assert_eq!(lfh_view_app(view, &mut app), LFH_OK);
         assert_eq!(app.flags & (LFH_APP_WINDOW | LFH_APP_OVERLAY), LFH_APP_WINDOW | LFH_APP_OVERLAY);
         assert_eq!(app.frame_rgba, 0x1F1F_1FFF, "the page's theme colour");
-        assert_eq!(app.titlebar.w, 800.0 - app.controls_right);
-        assert_eq!(lfh_view_title_regions(view, regions.as_mut_ptr(), 2, &mut count), LFH_BUFFER_TOO_SMALL);
-        assert_eq!(count, 5);
+        // The buttons: Windows' on the right, drawn by the host; macOS's on the left, the system's.
+        assert_eq!((app.titlebar.x, app.titlebar.w), (app.controls_left, 800.0 - app.controls_left - app.controls_right));
+        assert_eq!((app.controls_left, app.controls_right), if system_buttons { (72.0, 0.0) } else { (0.0, 138.0) });
+        assert_eq!(app.flags & LFH_APP_BUTTONS_DRAWN == 0, system_buttons);
+        assert_eq!(lfh_view_title_regions(view, regions.as_mut_ptr(), 1, &mut count), LFH_BUFFER_TOO_SMALL);
+        assert_eq!(count as usize, kinds.len());
         assert_eq!(lfh_view_title_regions(view, regions.as_mut_ptr(), 8, &mut count), LFH_OK);
     }
-    let kinds: Vec<u32> = regions[..count as usize].iter().map(|r| r.kind).collect();
-    assert_eq!(kinds, [1, 0, 2, 3, 4], "the page's drag and no-drag regions, then the three buttons");
+    let given: Vec<u32> = regions[..count as usize].iter().map(|r| r.kind).collect();
+    assert_eq!(given, kinds, "the page's drag and no-drag regions, then the three buttons the host draws");
     assert_eq!(title(view), "App", "the app's name, with no page title");
     // The host's window: the close button hovered, the screen; drawn at the next frame.
     let state = LfhWindowState {

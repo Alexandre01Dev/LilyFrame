@@ -16,7 +16,10 @@ mod dl;
 #[cfg(any(target_os = "linux", feature = "check-backends"))]
 mod webkitgtk;
 #[cfg(any(target_os = "macos", feature = "check-backends"))]
+#[macro_use]
 mod wkwebview;
+#[cfg(any(target_os = "macos", feature = "check-backends"))]
+mod wkplaced;
 
 use life::{Command, Config, Event, Life, State, Stats};
 use std::ffi::{CStr, c_char};
@@ -276,12 +279,17 @@ pub const LFWV_EVENT_MESSAGE: u32 = 3;
 pub const LFWV_EVENT_SCRIPT: u32 = 4;
 pub const LFWV_EVENT_SUSPENDED: u32 = 5;
 pub const LFWV_EVENT_HISTORY: u32 = 6;
+pub const LFWV_EVENT_STARTED: u32 = 7;
+pub const LFWV_EVENT_COMMITTED: u32 = 8;
+pub const LFWV_EVENT_LINK: u32 = 9;
 
 unsafe fn string(text: *const c_char) -> Option<String> {
     (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned())
 }
 
 fn with_view<R>(view: *mut View, otherwise: R, f: impl FnOnce(&mut View) -> R) -> R {
+    #[cfg(target_os = "macos")]
+    let _pool = (!view.is_null()).then(wkwebview::Pool::new);
     match unsafe { view.as_mut() } {
         Some(view) => f(view),
         None => otherwise,
@@ -327,6 +335,100 @@ pub unsafe extern "C" fn lfwv_view_new(data_folder: *const c_char) -> *mut View 
     Box::into_raw(Box::new(View::new(unsafe { string(data_folder) })))
 }
 
+/// A new view shown by the system in a window of the host's, beside what the host draws there (macOS: `window` is its
+/// NSWindow; null and an error elsewhere so far): hidden until `lfwv_view_place`. It shows web addresses only, its data
+/// store keeps nothing, and a script run in it (`lfwv_view_execute`: an expression, a promise waited for) is in a world its
+/// page does not see. A link the user follows is not followed: the host is told (`LFWV_EVENT_LINK`). Every call on it is
+/// made on the window's thread; no picture comes from it.
+///
+/// `languages`: what it asks sites for and tells its pages, as an Accept-Language header (null: the system's own).
+///
+/// # Safety
+/// `window` is a live NSWindow that outlives the view, on the main thread; `languages` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfwv_view_new_in_window(window: *mut std::ffi::c_void, languages: *const c_char) -> *mut View {
+    let languages = unsafe { string(languages).unwrap_or_default() };
+    #[cfg(target_os = "macos")]
+    let _pool = wkwebview::Pool::new();
+    Box::into_raw(Box::new(View::placed(window, &languages)))
+}
+
+/// The colours a view of a window asks its page for, at once: 0 the system's, 1 light, 2 dark.
+///
+/// # Safety
+/// `view` came from `lfwv_view_new_in_window`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfwv_view_set_appearance(view: *mut View, appearance: u32) {
+    with_backend(view, |b| b.appearance(appearance));
+}
+
+/// Where a view of a window is in it: points, from the top left corner of the window's content.
+///
+/// # Safety
+/// `view` came from `lfwv_view_new_in_window`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfwv_view_place(view: *mut View, x: f64, y: f64, width: f64, height: f64, visible: u32) {
+    with_backend(view, |b| b.place(x, y, width, height, visible != 0));
+}
+
+/// Goes to `url`, back or forward when that is the page before or after this one, else as a new page.
+///
+/// # Safety
+/// `view` came from `lfwv_view_new_in_window`; `url` is NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfwv_view_revisit(view: *mut View, url: *const c_char) {
+    let url = unsafe { string(url).unwrap_or_default() };
+    with_backend(view, |b| b.revisit(&url));
+}
+
+/// A process (`lfwv_process`): what it does for a view (1 its page, 2 the graphics, 3 the network, 0 not one of them),
+/// its memory (macOS's physical footprint, bytes) and the processor time it has used so far.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LfwvProcess {
+    pub kind: u32,
+    pub pid: i32,
+    pub memory: u64,
+    pub cpu_ns: u64,
+}
+
+fn usage(kind: u32, pid: i32) -> Option<LfwvProcess> {
+    #[cfg(target_os = "macos")]
+    return wkplaced::usage(pid).map(|(memory, cpu_ns)| LfwvProcess { kind, pid, memory, cpu_ns });
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (kind, pid);
+        None
+    }
+}
+
+/// The processes serving a view of a window, no other app's, read without stopping them: how many were written.
+///
+/// # Safety
+/// `view` came from `lfwv_view_new_in_window`; `out` has room for `capacity` of them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfwv_view_processes(view: *mut View, out: *mut LfwvProcess, capacity: u32) -> u32 {
+    let mut found = Vec::new();
+    with_backend(view, |b| found = b.processes());
+    let mut n = 0;
+    for process in found.into_iter().filter_map(|(kind, pid)| usage(kind, pid)).take(capacity as usize) {
+        unsafe { *out.add(n) = process };
+        n += 1;
+    }
+    n as u32
+}
+
+/// One process of the user's, read the same way (the host's own, to compare): 1 when `out` was filled.
+///
+/// # Safety
+/// `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfwv_process_usage(pid: i32, out: *mut LfwvProcess) -> u32 {
+    let Some(process) = usage(0, pid) else { return 0 };
+    unsafe { *out = process };
+    1
+}
+
 /// Ends the view and its platform's view (its processes end shortly after).
 ///
 /// # Safety
@@ -334,6 +436,8 @@ pub unsafe extern "C" fn lfwv_view_new(data_folder: *const c_char) -> *mut View 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfwv_view_free(view: *mut View) {
     if !view.is_null() {
+        #[cfg(target_os = "macos")]
+        let _pool = wkwebview::Pool::new();
         drop(unsafe { Box::from_raw(view) });
     }
 }
@@ -556,6 +660,9 @@ pub unsafe extern "C" fn lfwv_view_poll(view: *mut View, event: *mut LfwvEvent) 
             view::Event::Message(json) => (LFWV_EVENT_MESSAGE, 0, 0, json),
             view::Event::Script { id, ok, json } => (LFWV_EVENT_SCRIPT, ok as u32, id, json),
             view::Event::Suspended(ok) => (LFWV_EVENT_SUSPENDED, ok as u32, 0, String::new()),
+            view::Event::Started(address) => (LFWV_EVENT_STARTED, 0, 0, address),
+            view::Event::Committed(address) => (LFWV_EVENT_COMMITTED, 0, 0, address),
+            view::Event::Link(address) => (LFWV_EVENT_LINK, 0, 0, address),
             view::Event::History { back, forward } => (LFWV_EVENT_HISTORY, back as u32 | (forward as u32) << 1, 0, String::new()),
         };
         v.event_text = text.into_bytes();

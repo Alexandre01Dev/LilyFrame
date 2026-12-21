@@ -1,7 +1,38 @@
 //! SVG images: LilyFrame's SVG engine (the `lilyframe_svg` crate, native/lilyframe-svg), linked in. The C# host calls the
 //! same engine through the core's `lf_svg_*` exports, so a bundle's SVG rasters and FrogLight's are drawn by one code.
 
-pub use lilyframe_svg::{chevron_svg, has_no_view_box, is_svg, is_svg_text, natural_size, overflow_area, render, render_area, render_in, sizeless_in, styled_toggle_svg, toggle_svg, with_images, Picture};
+pub use lilyframe_svg::{chevron_svg, has_no_view_box, image_hrefs, is_svg, is_svg_text, natural_size, on_this_thread, overflow_area, render, sizeless_in, styled_toggle_svg, toggle_svg, with_images, Picture};
+
+/// `lilyframe_svg::render_in`, its texts in the page's own fonts too.
+pub fn render_in(text: &str, w: u32, h: u32, box_w: f64, box_h: f64) -> Option<Vec<u8>> {
+    know_site_faces(text);
+    lilyframe_svg::render_in(text, w, h, box_w, box_h)
+}
+
+/// `lilyframe_svg::render_area`, its texts in the page's own fonts too.
+pub fn render_area(text: &str, w: u32, h: u32, box_w: f64, box_h: f64, area: [f64; 4]) -> Option<Vec<u8>> {
+    know_site_faces(text);
+    lilyframe_svg::render_area(text, w, h, box_w, box_h, area)
+}
+
+/// The sites' own faces (`@font-face`) given to the svgs' texts, before one that has any is drawn: an inline svg's are
+/// set in its page's fonts as the texts around it (speedtest.net's gauge had its numbers in Arial, not Montserrat). An
+/// address the sites' faces were not registered for reads the platform's, as before.
+fn know_site_faces(text: &str) {
+    static KNOWN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    if !text.contains("<text") {
+        return;
+    }
+    let faces = lilyframe_compiler::site::site_faces();
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if *known != faces {
+        // (A face of some characters alone, `unicode-range`, has a name no family list holds.)
+        for (face, file) in faces.iter().filter(|(face, _)| !lilyframe_compiler::site::is_subset_face(face)) {
+            lilyframe_svg::register_face(face, file);
+        }
+        *known = faces;
+    }
+}
 
 pub(crate) const BROKEN_IMAGE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
   <defs>
@@ -32,4 +63,20 @@ fn fallback_image_has_a_visible_photo_and_a_transparent_tear_at_both_densities()
         assert!(at(6, 13)[1] > at(6, 13)[2]);
         assert!(at(12, 12)[3] < 128);
     }
+}
+
+/// An svg's text is drawn in a font the page declares, once the page registered it.
+#[cfg(test)]
+#[test]
+fn an_svgs_text_is_set_in_the_pages_own_font() {
+    let fonts = ["/System/Library/Fonts/Supplemental/Courier New.ttf", "C:/Windows/Fonts/cour.ttf"];
+    let Some(file) = fonts.iter().find(|f| std::path::Path::new(f).exists()) else { return };
+    let svg = |family: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' width='90' height='30'><text x='2' y='20' font-size='16' font-family='{family}, Arial'>iiii</text></svg>");
+    let ink = |family: &str| {
+        let pixels = render_in(&svg(family), 90, 30, 90.0, 30.0).unwrap();
+        (0..90).filter(|x| (0..30).any(|y| pixels[(y * 90 + x) * 4 + 3] > 0)).max().unwrap()
+    };
+    let before = ink("lf svg own face");
+    lilyframe_compiler::site::register_site_face("lf svg own face", file);
+    assert!(ink("lf svg own face") > before + 8, "the wide i of the page's font, not Arial's");
 }

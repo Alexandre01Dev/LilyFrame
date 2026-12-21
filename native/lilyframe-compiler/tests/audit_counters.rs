@@ -43,7 +43,7 @@ fn step(page: &mut CompiledPage, changes: &DomChanges) -> Option<&'static str> {
 fn hover(page: &mut CompiledPage, name: Option<&str>) {
     let n = name.map(|name| {
         let e = id(&page.dom, name);
-        page.element_nodes().expect("states")[&e]
+        page.element_nodes().expect("states").of(e)
     });
     page.apply_states(n, None, None, false);
 }

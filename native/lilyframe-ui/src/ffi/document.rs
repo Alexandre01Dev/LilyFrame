@@ -18,7 +18,7 @@ use crate::flex::{ClipMarginEdge, OverflowClipMargin, ScrollbarGutter, MATH_PARA
 use crate::flex::Multicol;
 use crate::flex::{BaselineEdge, InlineBaseline};
 use crate::flex::{
-    Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
+    Align, AlignContent, Bound, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
     MeasureMode, MeasureRequest, Overflow, Position, Size, TableStyle, VerticalAlign, WritingMode,
 };
@@ -167,7 +167,9 @@ pub use pointer::{
 /// (`lf_ui_multicol` 40 bytes, `lf_ui_op` 1168) and the flags column-wrap, avoid-break-before and -after, the
 /// overflow word's scrollbar-gutter and overflow-clip-margin, `table_layout`'s hidden borders; with text ABI 3 (the
 /// fonts' x-height).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 50;
+/// Version 51: `min()`, `max()` and `clamp()` of a percentage and lengths (`LF_UI_LENGTH_MIN`, `_MAX` and `_CLAMP`,
+/// `Length::Bounded`), wherever `calc()` is taken; a grid's track lists take the four functions. No structure changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 51;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [
@@ -420,6 +422,11 @@ const LENGTH_STRETCH: u32 = 6;
 /// Document ABI 41: `calc()` of a length and a percentage: the length in `value` (px), the percentage (0–100) as an
 /// IEEE single's bits in `reserved`, both as Chromium keeps them (floats).
 const LENGTH_CALC: u32 = 7;
+/// Document ABI 51: `min()`, `max()` or `clamp()` of a percentage and lengths: the percentage as `LENGTH_CALC`'s, two
+/// lengths (px) as IEEE singles in `value`'s bits, `px` in the low half and `limit` in the high one (`Length::Bounded`).
+const LENGTH_MIN: u32 = 8;
+const LENGTH_MAX: u32 = 9;
+const LENGTH_CLAMP: u32 = 10;
 
 const SCENE_INSERT: u32 = 1;
 const SCENE_REMOVE: u32 = 2;
@@ -1022,6 +1029,20 @@ pub(crate) struct DocumentState {
 }
 
 impl UiDocumentHandle {
+    /// Release scratch storage after a burst of edits. No change to the live
+    /// scene, its revision, the C ABI, or capacity reuse between active frames.
+    pub fn trim_idle(&mut self) {
+        if self.busy.get() {
+            return;
+        }
+        let state = self.state.get_mut();
+        if !state.poisoned {
+            state.operations.clear();
+            state.operations.shrink_to(64);
+            state.document.trim_idle();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn state_mut(&mut self) -> &mut DocumentState {
         self.state.get_mut()
@@ -1688,6 +1709,25 @@ pub unsafe extern "C" fn lf_ui_document_set_paint_window(
     OK
 }
 
+/// Whether the next batches leave their layout to the first after them that does not (`held` 1, then 0):
+/// `UiDocument::hold_layout`. A change made of several batches is laid out once, by the last one or, `held` back to 0,
+/// by an empty one; until then the new nodes have no box, and the boxes and the paint are not to be read.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_hold_layout(document: *mut UiDocumentHandle, held: u32) -> u32 {
+    if checked_range(document, 1).is_none() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    handle.document.hold_layout(held != 0);
+    OK
+}
+
 /// Write the committed document's display list into caller buffers, in one call, allocating nothing.
 ///
 /// On `LF_UI_BUFFER_TOO_SMALL` the info holds the counts the buffers need and their contents are unspecified.
@@ -1989,6 +2029,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.text_direction = tag(raw.text_direction, &[Direction::Ltr, Direction::Rtl])?;
             layout.contain = contain_bits(raw.contain)?;
             layout.compressible = raw.contain & CONTAIN_COMPRESSIBLE != 0;
+            layout.anonymous = raw.contain & CONTAIN_ANONYMOUS != 0;
             layout.contain_intrinsic_width = intrinsic_size(&raw.contain_intrinsic_width)?;
             layout.contain_intrinsic_height = intrinsic_size(&raw.contain_intrinsic_height)?;
             layout.line_clamp = raw.line_clamp;
@@ -2379,6 +2420,24 @@ fn length(raw: &RawLength) -> Option<Length> {
             nonnegative: false,
         });
     }
+    let bound = match raw.unit {
+        LENGTH_MIN => Some(Bound::Min),
+        LENGTH_MAX => Some(Bound::Max),
+        LENGTH_CLAMP => Some(Bound::Clamp),
+        _ => None,
+    };
+    if let Some(bound) = bound {
+        let bits = raw.value.to_bits();
+        let (px, limit) = (f32::from_bits(bits as u32), f32::from_bits((bits >> 32) as u32));
+        let percent = f32::from_bits(raw.reserved);
+        return (px.is_finite() && percent.is_finite() && limit.is_finite()).then_some(Length::Bounded {
+            bound,
+            px,
+            percent,
+            limit,
+            nonnegative: false,
+        });
+    }
     if raw.reserved != 0 {
         return None;
     }
@@ -2390,7 +2449,7 @@ fn length(raw: &RawLength) -> Option<Length> {
     }
 }
 
-/// A size, its limits or the flex basis: a length (a `calc()` of one never below 0), or a size keyword (value zero).
+/// A size, its limits or the flex basis: a length (a math function of one never below 0), or a size keyword (value zero).
 fn size(raw: &RawLength) -> Option<Length> {
     let keyword = match raw.unit {
         LENGTH_MIN_CONTENT => Length::MinContent,
@@ -2432,8 +2491,20 @@ const TEXT_FLAGS_ORIENTATION: u32 = 0b11 << 16;
 const TEXT_FLAGS_COMBINE_UPRIGHT: u32 = 1 << 18;
 /// `text-wrap-style` in bits 19 and 20 (`LF_UI_TEXT_FLAGS_WRAP_*`): auto, balance, pretty.
 const TEXT_FLAGS_WRAP_STYLE: u32 = 0b11 << 19;
+/// `line-break` in bits 21 to 23: auto, loose, normal, strict, anywhere.
+const TEXT_FLAGS_LINE_BREAK: u32 = 0b111 << 21;
+/// `tab-size` in bits 24 to 31: 0 is its initial value (8 spaces), 1 to 127 one more than its number of spaces, 128 and
+/// up its pixels past 128.
+const TEXT_FLAGS_TAB_SIZE: u32 = 0xFF << 24;
 const WRAP_STYLES: [crate::text::WrapStyle; 3] =
     [crate::text::WrapStyle::Auto, crate::text::WrapStyle::Balance, crate::text::WrapStyle::Pretty];
+const LINE_BREAKS: [crate::text::LineBreak; 5] = [
+    crate::text::LineBreak::Auto,
+    crate::text::LineBreak::Loose,
+    crate::text::LineBreak::Normal,
+    crate::text::LineBreak::Strict,
+    crate::text::LineBreak::Anywhere,
+];
 const TEXT_ORIENTATIONS: [TextOrientation; 3] =
     [TextOrientation::Mixed, TextOrientation::Upright, TextOrientation::Sideways];
 const UNICODE_BIDIS: [UnicodeBidi; 6] = [
@@ -2454,7 +2525,9 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
             | TEXT_FLAGS_UNICODE_BIDI
             | TEXT_FLAGS_ORIENTATION
             | TEXT_FLAGS_COMBINE_UPRIGHT
-            | TEXT_FLAGS_WRAP_STYLE)
+            | TEXT_FLAGS_WRAP_STYLE
+            | TEXT_FLAGS_LINE_BREAK
+            | TEXT_FLAGS_TAB_SIZE)
         != 0
     {
         return None;
@@ -2463,6 +2536,12 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
         overflow: *OVERFLOW_WRAPS.get((flags & TEXT_FLAGS_OVERFLOW_WRAP) as usize)?,
         word_break: WORD_BREAKS[((flags & TEXT_FLAGS_WORD_BREAK) >> 2) as usize],
         style: *WRAP_STYLES.get(((flags & TEXT_FLAGS_WRAP_STYLE) >> 19) as usize)?,
+        line_break: *LINE_BREAKS.get(((flags & TEXT_FLAGS_LINE_BREAK) >> 21) as usize)?,
+        tab: match flags >> 24 {
+            0 => crate::text::TabSize::default(),
+            spaces @ 1..=127 => crate::text::TabSize::Spaces(spaces as u8 - 1),
+            pixels => crate::text::TabSize::Pixels((pixels - 128) as u8),
+        },
     })
 }
 
@@ -2477,6 +2556,12 @@ fn text_flags(text: &TextStyle) -> u32 {
         | orientation << 16
         | if text.combine_upright { TEXT_FLAGS_COMBINE_UPRIGHT } else { 0 }
         | (WRAP_STYLES.iter().position(|value| *value == text.wrap.style).unwrap_or(0) as u32) << 19
+        | (LINE_BREAKS.iter().position(|value| *value == text.wrap.line_break).unwrap_or(0) as u32) << 21
+        | match text.wrap.tab {
+            tab if tab == crate::text::TabSize::default() => 0,
+            crate::text::TabSize::Spaces(spaces) => u32::from(spaces.min(126) + 1) << 24,
+            crate::text::TabSize::Pixels(pixels) => (u32::from(pixels.min(127)) + 128) << 24,
+        }
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -3019,6 +3104,15 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 reserved: percent.to_bits(),
                 value: f64::from(px),
             },
+            Length::Bounded { bound, px, percent, limit, .. } => RawLength {
+                unit: match bound {
+                    Bound::Min => LENGTH_MIN,
+                    Bound::Max => LENGTH_MAX,
+                    Bound::Clamp => LENGTH_CLAMP,
+                },
+                reserved: percent.to_bits(),
+                value: f64::from_bits(u64::from(limit.to_bits()) << 32 | u64::from(px.to_bits())),
+            },
             keyword => RawLength {
                 unit: match keyword {
                     Length::MinContent => LENGTH_MIN_CONTENT,
@@ -3294,7 +3388,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             layout.clear,
             &[Clear::None, Clear::Left, Clear::Right, Clear::Both],
         ),
-        contain: u32::from(layout.contain) | if layout.compressible { CONTAIN_COMPRESSIBLE } else { 0 },
+        contain: u32::from(layout.contain)
+            | if layout.compressible { CONTAIN_COMPRESSIBLE } else { 0 }
+            | if layout.anonymous { CONTAIN_ANONYMOUS } else { 0 },
         line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
@@ -3363,13 +3459,16 @@ fn paint_flags(raw: u32) -> Option<(bool, bool)> {
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.
 fn contain_bits(raw: u32) -> Option<u8> {
-    let raw = raw & !CONTAIN_COMPRESSIBLE;
+    let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS);
     (raw & !u32::from(crate::flex::contain::SIZE) == 0).then_some(raw as u8)
 }
 
 /// The style's `contain` word's `LF_UI_CONTAIN_COMPRESSIBLE` (document ABI 49): no CSS value, beside it as intrinsic
 /// sizing too (`flex::Style::compressible`).
 pub(crate) const CONTAIN_COMPRESSIBLE: u32 = 1 << 8;
+/// The same word's `LF_UI_CONTAIN_ANONYMOUS` (document ABI 51 with it): an anonymous block, which percentage heights
+/// pass through (`flex::Style::anonymous`).
+pub(crate) const CONTAIN_ANONYMOUS: u32 = 1 << 9;
 
 /// A `contain-intrinsic-size`: a finite nonnegative length in points, or auto for none.
 fn intrinsic_size(raw: &RawLength) -> Option<Length> {

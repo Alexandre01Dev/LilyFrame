@@ -529,8 +529,8 @@ fn css_matches(view: &View, n: usize, part: &str) -> bool {
     if let Some(a) = attr {
         let (k, v) = a.split_once('=').map(|(k, v)| (k.trim(), Some(v.trim().trim_matches(['"', '\''])))).unwrap_or((a.trim(), None));
         let have: Option<String> = match k {
-            "id" | "data-testid" | "data-test-id" => node.name.clone(),
-            "name" => node.field.as_ref().map(|f| f.name.clone()).or_else(|| node.name.clone()),
+            "id" | "data-testid" | "data-test-id" => node.name.as_deref().map(str::to_string),
+            "name" => node.field.as_ref().map(|f| f.name.clone()).or_else(|| node.name.as_deref().map(str::to_string)),
             "href" => node.href.clone(),
             "aria-label" => node.label.clone(),
             "placeholder" => node.field.as_ref().map(|f| f.placeholder.clone()),
@@ -1268,7 +1268,7 @@ mod tests {
 
     #[test]
     fn a_real_id_wins_over_a_tag() {
-        let el = |tag: &str, name: &str| Node { tag: Some(tag.to_owned()), name: Some(name.to_owned()), ..Node::default() };
+        let el = |tag: &str, name: &str| Node { tag: Some(tag.into()), name: Some(name.into()), ..Node::default() };
         // <title> (no id), <h1 id="title">, <nav id="nav">.
         let nodes = vec![el("title", "title"), el("h1", "title"), el("nav", "nav")];
         let mut found = vec![0, 1];

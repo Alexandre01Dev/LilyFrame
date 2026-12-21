@@ -1,30 +1,44 @@
 //! What opening a bundle costs, step by step (private bytes): `cargo run --release --example memory_probe -- page.lfb`.
 use lilyframe_host::{bundle::Bundle, document, page::Page};
 
-#[repr(C)]
-#[derive(Default)]
-struct Counters {
-    cb: u32,
-    faults: u32,
-    peak_ws: usize,
-    ws: usize,
-    a: usize,
-    b: usize,
-    c: usize,
-    d: usize,
-    pagefile: usize,
-    peak_pagefile: usize,
-    private: usize,
-}
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetCurrentProcess() -> *mut core::ffi::c_void;
-    fn K32GetProcessMemoryInfo(p: *mut core::ffi::c_void, c: *mut Counters, cb: u32) -> i32;
-}
+/// The process's private bytes, in MB (on macOS its footprint, as Activity Monitor's; 0 elsewhere).
+#[cfg(windows)]
 fn private() -> f64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        faults: u32,
+        peak_ws: usize,
+        ws: usize,
+        a: usize,
+        b: usize,
+        c: usize,
+        d: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+        private: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn K32GetProcessMemoryInfo(p: *mut core::ffi::c_void, c: *mut Counters, cb: u32) -> i32;
+    }
     let mut c = Counters { cb: size_of::<Counters>() as u32, ..Default::default() };
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
     c.private as f64 / 1048576.0
+}
+
+#[cfg(target_os = "macos")]
+fn private() -> f64 {
+    let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::proc_pid_rusage(std::process::id() as libc::c_int, libc::RUSAGE_INFO_V4, &mut usage as *mut _ as *mut libc::rusage_info_t) };
+    if r == 0 { usage.ri_phys_footprint as f64 / 1048576.0 } else { 0.0 }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn private() -> f64 {
+    0.0
 }
 
 fn main() {
@@ -40,7 +54,8 @@ fn main() {
     drop(bundle);
     let p3 = private();
     let faces: std::collections::HashMap<String, String> = bundle_faces.iter().filter(|f| !f.0.is_empty()).cloned().collect();
-    let mut fonts = document::FontFiles::new("C:/Windows/Fonts/times.ttf".into(), faces.clone());
+    let font = if cfg!(target_os = "macos") { "/System/Library/Fonts/Supplemental/Times New Roman.ttf" } else { "C:/Windows/Fonts/times.ttf" };
+    let mut fonts = document::FontFiles::new(font.into(), faces.clone());
     for f in faces.keys() {
         let _ = fonts.metrics(f);
     }

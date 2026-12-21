@@ -1923,6 +1923,8 @@ mod tests {
         };
         let bundle = bundle_with_asar("run");
         let launcher = bundle.join("launcher.cjs");
+        // A macOS run under /tmp reports its working directory under
+        // /private/tmp. Compare the actual directories on both sides.
         std::fs::write(
             &launcher,
             "const fs=require('fs'),path=require('path');const app=process.argv[2];\
@@ -1932,7 +1934,7 @@ mod tests {
              console.log('pak '+fs.readFileSync(path.join(process.env.UNBOUND_ELECTRON_RESOURCES,'locales','en.pak'),'utf8'));\
              console.log('packaged '+process.env.UNBOUND_ELECTRON_PACKAGED+' setting '+process.env.MY_SETTING);\
              console.log('args '+process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS);\
-             console.error('cwd is home '+(path.resolve(process.cwd()).toLowerCase()===path.resolve(process.env.HOME).toLowerCase()));\
+             console.error('cwd is home '+(fs.realpathSync(process.cwd())===fs.realpathSync(process.env.HOME)));\
              process.exit(3);\n",
         )
         .unwrap();

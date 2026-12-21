@@ -20,7 +20,9 @@
 //! drop-down list's chevron.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+mod bands;
 pub mod color;
 #[cfg(windows)]
 mod dwrite;
@@ -141,6 +143,12 @@ impl M {
             m32: self.m31 * o.m12 + self.m32 * o.m22 + o.m32,
         }
     }
+    /// How many canvas pixels a unit covers at most (its longer axis).
+    fn stretch(&self) -> f32 {
+        let s = self.m11.hypot(self.m12).max(self.m21.hypot(self.m22));
+        if s.is_finite() { s } else { 1.0 }
+    }
+
     fn apply(&self, p: V2) -> V2 {
         v2(self.m11 * p.x + self.m21 * p.y + self.m31, self.m12 * p.x + self.m22 * p.y + self.m32)
     }
@@ -534,9 +542,32 @@ fn decode(text: &str) -> String {
     out
 }
 
-fn load(svg: &str) -> Option<Element> {
+/// The text read lately, kept: the host asks a new picture its natural size, what it draws past its box and the pictures
+/// it names, then draws it, each from its text. An svg a script changes at each frame was read four times a frame.
+fn load(svg: &str) -> Option<Arc<Element>> {
+    const KEPT: usize = 6;
+    /// A longer text is not kept (its tree is many times its size).
+    const LONGEST: usize = 256 * 1024;
+    thread_local! {
+        static READ: std::cell::RefCell<Vec<(Box<str>, Arc<Element>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if let Some(root) = READ.with_borrow(|all| all.iter().rev().find(|(text, _)| **text == *svg).map(|(_, root)| root.clone())) {
+        return Some(root);
+    }
     let root = Reader { xml: svg, at: 0 }.document()?;
-    (root.name == "svg").then_some(root)
+    if root.name != "svg" {
+        return None;
+    }
+    let root = Arc::new(root);
+    if svg.len() <= LONGEST {
+        READ.with_borrow_mut(|all| {
+            if all.len() >= KEPT {
+                all.remove(0);
+            }
+            all.push((svg.into(), root.clone()));
+        });
+    }
+    Some(root)
 }
 
 // ---- Numbers. ----
@@ -1044,7 +1075,11 @@ pub fn overflow_area(svg: &str, viewport_width: f64, viewport_height: f64) -> Op
         in_instance: std::cell::Cell::new(0),
         instanced: std::cell::Cell::new(0),
         painted: std::cell::Cell::new(0),
+        pictures: Default::default(),
         root: &root,
+        size: (0, 0),
+        drawing: 0,
+        band: 0..0,
         msaa: false,
         auto_msaa: false,
     };
@@ -1081,9 +1116,20 @@ fn render_counted(
     if width == 0 || height == 0 || width > 8192 || height > 8192 {
         return None;
     }
-    let root = load(svg)?;
+    let drawing = bands::Drawing { root: load(svg)?, width, height, viewport_width, viewport_height, area, serial: bands::serial() };
+    if let Some(drawn) = bands::drawn(&drawing, svg) {
+        return Some(drawn);
+    }
+    let (mut rgba, spent) = render_rows(&drawing, 0..height as usize)?;
+    bleed(width as usize, height as usize, &mut rgba);
+    Some((rgba, spent))
+}
+
+/// The rows `rows` of `drawing` (the others left clear), and what it spent of the instances' budgets.
+fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option<(Vec<u8>, (u32, u64))> {
+    let bands::Drawing { ref root, width, height, viewport_width, viewport_height, area, .. } = *drawing;
     let (w, h) = (width as f64, height as f64);
-    let b = view_box(&root).unwrap_or([
+    let b = view_box(root).unwrap_or([
         0.0,
         0.0,
         length(root.attr("width")).unwrap_or(if viewport_width > 0.0 { viewport_width } else { w }),
@@ -1103,13 +1149,14 @@ fn render_counted(
     };
     let view = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32);
     let mut canvas = Canvas::new(width as usize, height as usize);
+    canvas.raster.band = rows.clone();
     let msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
     canvas.raster.msaa = msaa;
     // Edge's GPU raster draws paths that are not convex with 4x MSAA: so does the engine, but for the form controls (the first
     // stroker's, tuned to Edge's pixels with the antialiased coverage). LF_SVG_MSAA=0 turns it off.
     let auto_msaa = root.attr("data-lily-stroke").map(str::trim) != Some("legacy") && std::env::var("LF_SVG_MSAA").map_or(true, |v| v != "0");
     canvas.auto_msaa = auto_msaa;
-    let rules = rules(&root);
+    let rules = rules(root);
     let mut all = Vec::new();
     root.descendants(&mut all);
     let mut ids: HashMap<&str, &Element> = HashMap::new();
@@ -1128,15 +1175,17 @@ fn render_counted(
         in_instance: std::cell::Cell::new(0),
         instanced: std::cell::Cell::new(0),
         painted: std::cell::Cell::new(0),
-        root: &root,
+        pictures: Default::default(),
+        root,
+        size: (width as usize, height as usize),
+        drawing: drawing.serial,
+        band: rows,
         msaa,
         auto_msaa,
     };
-    context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
+    context.draw(root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let spent = (context.instanced.get(), context.painted.get());
-    let mut rgba = canvas.rgba;
-    bleed(width as usize, height as usize, &mut rgba);
-    Some((rgba, spent))
+    Some((canvas.rgba, spent))
 }
 
 struct Context<'a> {
@@ -1146,6 +1195,13 @@ struct Context<'a> {
     legacy_stroke: bool,
     /// The document's svg element (a nested svg is a viewport of its own).
     root: &'a Element,
+    /// The picture's size in pixels, and the rows of it drawn (`bands`).
+    size: (usize, usize),
+    band: std::ops::Range<usize>,
+    /// Which drawing this is (`bands::Drawing::serial`).
+    drawing: u64,
+    /// The `image`s' pixels made for this drawing, by their href and size (`picture_pixels`).
+    pictures: std::cell::RefCell<HashMap<(String, usize, usize), Option<PicturePixels>>>,
     /// How deep in patterns and masks drawing is (a pattern drawing itself stops).
     nesting: std::cell::Cell<u32>,
     /// How deep in groups drawing is (`MAX_DRAWN_DEPTH`).
@@ -1193,6 +1249,10 @@ impl Context<'_> {
     /// A layer of `width`×`height` pixels, sampled as the canvas is.
     fn canvas(&self, width: usize, height: usize) -> Canvas {
         let mut c = Canvas::new(width, height);
+        // (A layer, the picture's size: the rows it is drawn of.)
+        if (width, height) == self.size {
+            c.raster.band = self.band.clone();
+        }
         c.raster.msaa = self.msaa;
         c.auto_msaa = self.auto_msaa;
         c
@@ -1430,40 +1490,87 @@ impl Context<'_> {
     }
 
     /// An `image` (SVG 2 §12.3): the picture its href names, as the caller's `with_images` gives it (none: nothing
-    /// drawn), placed in its x, y, width and height as its preserveAspectRatio says, cut to that area. A picture of
-    /// another SVG is not drawn.
+    /// drawn), placed in its x, y, width and height (auto: the picture's own size, or its ratio by the other one) as its
+    /// preserveAspectRatio says, cut to that area.
     fn image(&self, e: &Element, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, clip: Option<&Mask>) {
         if !paint.visible {
             return;
         }
         let Some(href) = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).filter(|h| !h.is_empty()) else { return };
-        let Some(area) = shape(e, viewport).as_ref().and_then(points_bbox) else { return };
         let Some(picture) = IMAGES.with(|r| r.borrow().as_ref().and_then(|r| r(href))) else { return };
-        let (iw, ih, rgba) = picture;
-        if iw == 0 || ih == 0 {
-            return;
-        }
-        let (x, y, w, h) = (area[0] as f64, area[1] as f64, (area[2] - area[0]) as f64, (area[3] - area[1]) as f64);
-        let (sx, sy, tx, ty) = pattern::aspect_fit([0.0, 0.0, iw as f64, ih as f64], w, h, e.attr("preserveAspectRatio"));
-        // The picture's pixels to the canvas's.
-        let placed = gradient::D6 { a: sx, b: 0.0, c: 0.0, d: sy, e: x + tx, f: y + ty }.then(&gradient::D6::from(local));
+        let natural = match &picture {
+            Picture::Pixels(iw, ih, _) => Some((*iw as f64, *ih as f64)),
+            Picture::Svg(text) => natural_size(text),
+        };
+        let Some([x, y, w, h]) = image_box(e, viewport, natural) else { return };
+        // (An SVG with no size nor view box fills the box.)
+        let (iw, ih) = natural.filter(|n| n.0 > 0.0 && n.1 > 0.0).unwrap_or((w, h));
+        let (sx, sy, tx, ty) = pattern::aspect_fit([0.0, 0.0, iw, ih], w, h, e.attr("preserveAspectRatio"));
+        // The canvas's pixels the whole picture covers, along each of its axes, then its pixels to the canvas's.
+        let across = iw * sx * (local.m11 as f64).hypot(local.m12 as f64);
+        let down = ih * sy * (local.m21 as f64).hypot(local.m22 as f64);
+        let Some((pw, ph, rgba)) = self.picture_pixels(href, &picture, (iw, ih), across, down) else { return };
+        let placed = gradient::D6 { a: iw * sx / pw as f64, b: 0.0, c: 0.0, d: ih * sy / ph as f64, e: x + tx, f: y + ty }
+            .then(&gradient::D6::from(local));
         let Some(inverse) = placed.inverse() else { return };
         // Its area: the picture's, cut to the element's box (a slice reaches past it).
         let (left, top) = ((x + tx).max(x), (y + ty).max(y));
-        let (right, bottom) = ((x + tx + iw as f64 * sx).min(x + w), (y + ty + ih as f64 * sy).min(y + h));
+        let (right, bottom) = ((x + tx + iw * sx).min(x + w), (y + ty + ih * sy).min(y + h));
         if right <= left || bottom <= top {
             return;
         }
         let corners = [(left, top), (right, top), (right, bottom), (left, bottom)];
         let contour: Vec<V2> = corners.iter().map(|&(px, py)| local.apply(v2(px as f32, py as f32))).collect();
-        let Some(shader) = pattern::PatternShader::picture(rgba.to_vec(), iw, ih, inverse) else { return };
+        let Some(mut shader) = pattern::PatternShader::picture(rgba, pw, ph, inverse) else { return };
         let contours = vec![contour];
+        shader.keep(&contours[0], canvas.width, canvas.height(), self.drawing);
         if !self.paint_charge(&contours, canvas.width, canvas.height()) {
             return;
         }
         canvas.analytic = true;
         canvas.paint(&contours, false, &Source::Pattern(shader), paint.opacity, clip);
         canvas.analytic = false;
+    }
+
+    /// The pixels `image` samples for `picture` covering `across` by `down` pixels of the canvas: another SVG drawn at that
+    /// size (its own `image`s left out: Chromium loads none from an image but data: ones), a raster halved until it is
+    /// less than twice as large (Skia's mipmaps: one sampled bilinearly from far more pixels sparkles). Each is made once
+    /// a size and a drawing, and `MAX_PICTURES` of them at most: a `use` may show one picture at any number of sizes.
+    fn picture_pixels(&self, href: &str, picture: &Picture, natural: (f64, f64), across: f64, down: f64) -> Option<PicturePixels> {
+        const MAX_PICTURES: usize = 64;
+        const MAX_SIDE: f64 = 4096.0;
+        if !(across.is_finite() && down.is_finite()) || across <= 0.0 || down <= 0.0 {
+            return None;
+        }
+        let (w, h, halvings) = match picture {
+            Picture::Svg(_) => (across.round().clamp(1.0, MAX_SIDE) as usize, down.round().clamp(1.0, MAX_SIDE) as usize, 0),
+            Picture::Pixels(w, h, rgba) => {
+                if *w == 0 || *h == 0 || rgba.len() < w * h * 4 {
+                    return None;
+                }
+                let (mut pw, mut ph, mut n) = (*w, *h, 0);
+                while pw > 1 && ph > 1 && (pw / 2) as f64 >= across && (ph / 2) as f64 >= down {
+                    (pw, ph, n) = (pw / 2, ph / 2, n + 1);
+                }
+                if n == 0 {
+                    return Some((*w, *h, rgba.clone()));
+                }
+                (pw, ph, n)
+            }
+        };
+        let key = (href.to_string(), w, h);
+        if let Some(made) = self.pictures.borrow().get(&key) {
+            return made.clone();
+        }
+        if self.pictures.borrow().len() >= MAX_PICTURES || !self.allocate(w * h) {
+            return None;
+        }
+        let made = match picture {
+            Picture::Svg(text) => with_images(Box::new(|_| None), || render_in(text, w as u32, h as u32, natural.0, natural.1)).map(|rgba| (w, h, rgba.into())),
+            Picture::Pixels(pw, ph, rgba) => Some(level(*pw, *ph, rgba, halvings)),
+        };
+        self.pictures.borrow_mut().insert(key, made.clone());
+        made
     }
 
     /// A nested svg (SVG 2 §5.1.2): a viewport at x, y of its width and height (100 % by default), its view box fitted in
@@ -1497,13 +1604,24 @@ impl Context<'_> {
         }
         let rect = [v2(x as f32, y as f32), v2((x + w) as f32, y as f32), v2((x + w) as f32, (y + h) as f32), v2(x as f32, (y + h) as f32)];
         let contour: Vec<Vec<V2>> = vec![rect.iter().map(|&c| local.apply(c)).collect()];
+        // An upright box around the whole canvas cuts nothing.
+        let (from, to) = (contour[0][0], contour[0][2]);
+        if local.m12 == 0.0
+            && local.m21 == 0.0
+            && from.x.min(to.x) <= 0.0
+            && from.y.min(to.y) <= 0.0
+            && from.x.max(to.x) >= canvas.width as f32
+            && from.y.max(to.y) >= canvas.height() as f32
+        {
+            return Some((inner, inner_viewport, None));
+        }
         // The clip rasterized, taken from MAX_PAINTED as a fill (the audit of 2026-11-26, E-1-ter: an svg in each instance
         // of a fan, 215 s at 512 px).
         if !self.paint_charge(&contour, canvas.width, canvas.height()) {
             return None;
         }
         let mut mask = Mask::around(contour.iter().flatten(), canvas.width, canvas.height());
-        canvas.raster.rows(&contour, false, |row, left, coverage| {
+        canvas.raster.rows(&contour, false, 0..usize::MAX, |row, left, coverage| {
             for (x, &covered) in (left..).zip(coverage.iter()) {
                 if let Some(v) = mask.get_mut(x, row) {
                     *v = covered.min(1.0);
@@ -1524,7 +1642,7 @@ impl Context<'_> {
             return;
         }
         let name = e.name.as_str();
-        let Some(shape) = shape(e, viewport) else { return };
+        let Some(shape) = shape(e, viewport, local.stretch()) else { return };
         // A rect, a circle or an ellipse is drawn with the analytic coverage (Blink's drawRect, drawRRect, drawOval), a dashed
         // stroke excepted (a path).
         let analytic = matches!(name, "rect" | "circle" | "ellipse");
@@ -1666,20 +1784,25 @@ impl Context<'_> {
         }
         let mut mask = Mask::around(pieces.iter().flat_map(|p| p.0.iter().flatten()), raster.width, raster.height);
         for (contours, even_odd, child_clip) in &pieces {
-            raster.rows(contours, *even_odd, |row, left, coverage| {
-                for (x, &covered) in (left..).zip(coverage.iter()) {
-                    if x < mask.x0 || x >= mask.x1 {
-                        continue;
+            raster.rows(contours, *even_odd, mask.y0..mask.y1, |row, left, coverage| {
+                let (from, to) = (left.max(mask.x0), (left + coverage.len()).min(mask.x1));
+                if from >= to {
+                    return;
+                }
+                let coverage = &coverage[from - left..to - left];
+                let line = mask.row_mut(row, from..to);
+                match child_clip {
+                    None => {
+                        for (&covered, v) in coverage.iter().zip(line) {
+                            let c = covered.min(1.0);
+                            *v = *v + c - *v * c;
+                        }
                     }
-                    let mut c = covered.min(1.0);
-                    if let Some(m) = child_clip {
-                        c *= m.at(x, row);
-                    }
-                    if c <= 0.0 {
-                        continue;
-                    }
-                    if let Some(v) = mask.get_mut(x, row) {
-                        *v = *v + c - *v * c;
+                    Some(m) => {
+                        for ((x, &covered), v) in (from..).zip(coverage).zip(line) {
+                            let c = covered.min(1.0) * m.at(x, row);
+                            *v = *v + c - *v * c;
+                        }
                     }
                 }
             });
@@ -1716,7 +1839,7 @@ impl Context<'_> {
             if !own.visible {
                 continue;
             }
-            let Some(shape) = shape(target, viewport).filter(|_| target.name != "line") else { continue };
+            let Some(shape) = shape(target, viewport, at.stretch()).filter(|_| target.name != "line") else { continue };
             let contours: Vec<Vec<V2>> =
                 shape.iter().map(|(points, _)| points.iter().map(|&p| at.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
             if contours.is_empty() {
@@ -1764,7 +1887,7 @@ impl Context<'_> {
             let &target = href.strip_prefix('#').and_then(|h| self.ids.get(h))?;
             return self.within_instance(|| self.child_bbox(target, viewport, depth + 1));
         }
-        points_bbox(&shape(e, viewport)?)
+        points_bbox(&shape(e, viewport, 1.0)?)
     }
 
     /// A child's box in its parent's user space: its own box through its transform (a use's x and y too).
@@ -1895,8 +2018,8 @@ fn points_bbox(shape: &Shape) -> Option<[f32; 4]> {
 
 /// An element's outline in its own units: subpaths, and whether each is closed. Its lengths in percent are of the viewport
 /// (SVG 2 §8.9: x and widths of its width, y and heights of its height, others of its normalized diagonal), as Bootstrap's
-/// `<rect width="100%" height="100%">`.
-fn shape(e: &Element, viewport: V2) -> Option<Shape> {
+/// `<rect width="100%" height="100%">`. Its curves are fine enough for a canvas where a unit covers `scale` pixels.
+fn shape(e: &Element, viewport: V2, scale: f32) -> Option<Shape> {
     let (vw, vh) = (viewport.x as f64, viewport.y as f64);
     let diagonal = ((vw * vw + vh * vh) / 2.0).sqrt();
     let a = |name: &str| -> f64 {
@@ -1912,7 +2035,7 @@ fn shape(e: &Element, viewport: V2) -> Option<Shape> {
         length(text).unwrap_or(0.0)
     };
     match e.name.as_str() {
-        "path" => Some(parse_path(e.attr("d")?).into_iter().filter(|(p, _)| p.len() > 1).collect()),
+        "path" => Some(parse_path(e.attr("d")?, scale).into_iter().filter(|(p, _)| p.len() > 1).collect()),
         // (An image's box: its x, y, width and height, as a rect's; its rx and ry are not its.)
         "rect" | "image" => {
             let (x, y, w, h) = (a("x"), a("y"), a("width"), a("height"));
@@ -1929,10 +2052,11 @@ fn shape(e: &Element, viewport: V2) -> Option<Shape> {
                 )]);
             }
             let pi = std::f64::consts::PI;
-            let mut points = Vec::with_capacity(36);
+            let steps = turn_steps(rx.max(ry) as f32 * scale, std::f32::consts::FRAC_PI_2, 8);
+            let mut points = Vec::with_capacity(4 * (steps + 1));
             for (cx, cy, start) in [(x + w - rx, y + ry, -pi / 2.0), (x + w - rx, y + h - ry, 0.0), (x + rx, y + h - ry, pi / 2.0), (x + rx, y + ry, pi)] {
-                for k in 0..=8 {
-                    let angle = start + k as f64 * pi / 16.0;
+                for k in 0..=steps {
+                    let angle = start + k as f64 * pi / (2 * steps) as f64;
                     points.push(v2((cx + rx * angle.cos()) as f32, (cy + ry * angle.sin()) as f32));
                 }
             }
@@ -1946,8 +2070,9 @@ fn shape(e: &Element, viewport: V2) -> Option<Shape> {
             }
             let (cx, cy) = (a("cx"), a("cy"));
             let pi = std::f64::consts::PI;
-            let points =
-                (0..64).map(|k| v2((cx + rx * (k as f64 * pi / 32.0).cos()) as f32, (cy + ry * (k as f64 * pi / 32.0).sin()) as f32)).collect();
+            let steps = turn_steps(rx.max(ry) as f32 * scale, std::f32::consts::TAU, 64);
+            let angle = |k: usize| k as f64 * pi / (steps as f64 / 2.0);
+            let points = (0..steps).map(|k| v2((cx + rx * angle(k).cos()) as f32, (cy + ry * angle(k).sin()) as f32)).collect();
             Some(vec![(points, true)])
         }
         "line" => Some(vec![(vec![v2(a("x1") as f32, a("y1") as f32), v2(a("x2") as f32, a("y2") as f32)], false)]),
@@ -1989,8 +2114,104 @@ fn solid(paint: &str, current: &str) -> Option<u32> {
     color::parse_color(&lower)
 }
 
-/// A picture an `image` names: its width, its height and its pixels (straight RGBA).
-pub type Picture = (usize, usize, std::sync::Arc<[u8]>);
+/// A picture's width, its height and its pixels (straight RGBA).
+pub type PicturePixels = (usize, usize, std::sync::Arc<[u8]>);
+
+/// A picture an `image` names.
+#[derive(Clone)]
+pub enum Picture {
+    /// Its width, its height and its pixels (straight RGBA).
+    Pixels(usize, usize, std::sync::Arc<[u8]>),
+    /// Another SVG, its text: drawn at the pixels it covers.
+    Svg(std::sync::Arc<str>),
+}
+
+/// What an SVG's `image` elements name (their href, else their xlink:href), each once: the pictures `with_images` is
+/// asked for when it is drawn.
+pub fn image_hrefs(svg: &str) -> Vec<String> {
+    let mut hrefs: Vec<String> = Vec::new();
+    // (Most have none: not parsed for it.)
+    let Some(root) = svg.contains("image").then(|| load(svg)).flatten() else { return hrefs };
+    let mut all = Vec::new();
+    root.descendants(&mut all);
+    for e in all.iter().filter(|e| e.name == "image") {
+        if let Some(href) = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).filter(|h| !h.is_empty())
+            && !hrefs.iter().any(|h| h == href)
+        {
+            hrefs.push(href.to_string());
+        }
+    }
+    hrefs
+}
+
+/// An `image`'s box, x, y, width and height: a width or a height it does not say is `natural`'s, or keeps its ratio by the
+/// other one (SVG 2 §7.8's auto). None when it has no area.
+fn image_box(e: &Element, viewport: V2, natural: Option<(f64, f64)>) -> Option<[f64; 4]> {
+    let of = |name: &str, whole: f64| -> Option<f64> {
+        let text = e.attr(name).map(str::trim).filter(|t| *t != "auto")?;
+        match text.strip_suffix('%').and_then(|p| p.trim().parse::<f64>().ok()) {
+            Some(percent) => Some(percent / 100.0 * whole),
+            None => length(Some(text)),
+        }
+    };
+    let (vw, vh) = (viewport.x as f64, viewport.y as f64);
+    let (w, h) = (of("width", vw), of("height", vh));
+    let (w, h) = match (w, h, natural) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some((nw, nh))) if nw > 0.0 => (w, w * nh / nw),
+        (None, Some(h), Some((nw, nh))) if nh > 0.0 => (h * nw / nh, h),
+        (None, None, Some(n)) => n,
+        _ => return None,
+    };
+    (w > 0.0 && h > 0.0).then(|| [of("x", vw).unwrap_or(0.0), of("y", vh).unwrap_or(0.0), w, h])
+}
+
+/// The picture `rgba` of `width` by `height` halved `times` times, the last ones made kept while the picture is: a gauge's
+/// is drawn at the same size at each frame.
+fn level(width: usize, height: usize, rgba: &Arc<[u8]>, times: u32) -> PicturePixels {
+    const KEPT: usize = 8;
+    type Kept = (std::sync::Weak<[u8]>, usize, u32, PicturePixels);
+    static LEVELS: std::sync::Mutex<Vec<Kept>> = std::sync::Mutex::new(Vec::new());
+    let levels = || LEVELS.lock().unwrap_or_else(|e| e.into_inner());
+    let same = |k: &&Kept| std::ptr::addr_eq(k.0.as_ptr(), Arc::as_ptr(rgba)) && (k.1, k.2) == (width, times);
+    if let Some(kept) = levels().iter().find(same) {
+        return kept.3.clone();
+    }
+    let mut made = halved(width, height, rgba);
+    for _ in 1..times {
+        made = halved(made.0, made.1, &made.2);
+    }
+    let made: PicturePixels = (made.0, made.1, made.2.into());
+    let mut levels = levels();
+    levels.retain(|k| k.0.strong_count() > 0);
+    if levels.len() >= KEPT {
+        levels.remove(0);
+    }
+    levels.push((Arc::downgrade(rgba), width, times, made.clone()));
+    made
+}
+
+/// A picture at half its size, each pixel four's average weighed by their alpha.
+fn halved(width: usize, height: usize, rgba: &[u8]) -> (usize, usize, Vec<u8>) {
+    let (w, h) = (width / 2, height / 2);
+    let mut out = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 4];
+            for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let at = ((2 * y + j) * width + 2 * x + i) * 4;
+                let a = u32::from(rgba[at + 3]);
+                for k in 0..3 {
+                    sum[k] += u32::from(rgba[at + k]) * a;
+                }
+                sum[3] += a;
+            }
+            let a = sum[3].max(1);
+            out.extend([((sum[0] + a / 2) / a) as u8, ((sum[1] + a / 2) / a) as u8, ((sum[2] + a / 2) / a) as u8, ((sum[3] + 2) / 4) as u8]);
+        }
+    }
+    (w, h, out)
+}
 
 thread_local! {
     /// The pictures the SVGs drawn on this thread may show (`with_images`).
@@ -2004,6 +2225,11 @@ pub fn with_images<R>(images: Box<dyn Fn(&str) -> Option<Picture>>, f: impl FnOn
     let result = f();
     IMAGES.with(|r| *r.borrow_mut() = before);
     result
+}
+
+/// `f`, whose pictures this thread draws by itself: for one that has nothing else to do (the least work in all).
+pub fn on_this_thread<R>(f: impl FnOnce() -> R) -> R {
+    bands::alone(f)
 }
 
 /// What a fill or a stroke paints with.
@@ -2101,7 +2327,8 @@ impl Canvas {
 
     /// A layer's pixels composited over these at `opacity`, within `clip` when there is one.
     fn composite(&mut self, layer: &Canvas, opacity: f64, clip: Option<&Mask>) {
-        for (i, px) in layer.rgba.as_chunks::<4>().0.iter().enumerate() {
+        let band = layer.raster.band.start * self.width..layer.raster.band.end * self.width;
+        for (i, px) in (band.start..).zip(&layer.rgba.as_chunks::<4>().0[band]) {
             if px[3] == 0 {
                 continue;
             }
@@ -2134,33 +2361,102 @@ impl Canvas {
         if self.auto_msaa && !sampled && !self.analytic {
             self.raster.msaa = true;
         }
-        self.raster.rows(contours, even_odd, |row, left, coverage| {
-            let row_start = row * width;
-            for (i, &covered) in coverage.iter().enumerate() {
-                let x = left + i;
-                let mut coverage = covered.min(1.0);
-                if coverage <= 0.0 {
+        let within = clip.map_or(0..usize::MAX, |m| m.y0..m.y1);
+        self.raster.rows(contours, even_odd, within, |row, left, coverage| {
+            // The columns the shape and its clip both reach.
+            let (from, to) = match clip {
+                Some(m) => (left.max(m.x0), (left + coverage.len()).min(m.x1)),
+                None => (left, left + coverage.len()),
+            };
+            if from >= to {
+                return;
+            }
+            let clip = clip.map(|m| m.row(row, from..to));
+            let line = rgba[(row * width + from) * 4..(row * width + to) * 4].as_chunks_mut::<4>().0;
+            let coverage = &coverage[from - left..to - left];
+            // A picture drawn at this place before: its colours for the row.
+            let kept = match source {
+                Source::Pattern(shader) => shader.row(row),
+                _ => None,
+            };
+            // Eight pixels at a time: most of a ring's box, or of a clip's, is not covered at all.
+            for (at, (pixels, covered)) in line.chunks_mut(RUN).zip(coverage.chunks(RUN)).enumerate() {
+                let first = at * RUN;
+                let clip = clip.map(|m| &m[first..first + covered.len()]);
+                let clear = |run: &[f32]| run.iter().fold(true, |clear, &c| clear & (c <= 0.0));
+                if clear(covered) || clip.is_some_and(clear) {
                     continue;
                 }
-                if let Some(m) = clip {
-                    coverage *= m.at(x, row);
+                let whole = |run: &[f32]| run.iter().fold(true, |whole, &c| whole & (c >= 1.0));
+                let all = whole(covered) && clip.is_none_or(whole);
+                if all && let Some((r, g, b, alpha)) = solid && alpha >= 1.0 {
+                    pixels.fill([r as u8, g as u8, b as u8, 255]);
+                    continue;
+                }
+                let kept = kept.as_ref().map(|k| k.columns(from + first, covered.len()));
+                if all
+                    && opacity >= 1.0
+                    && let Some(Some(colours)) = kept
+                    && colours.iter().fold(255, |all, c| all & c[3]) == 255
+                {
+                    pixels.copy_from_slice(colours);
+                    continue;
+                }
+                for (i, (px, &covered)) in pixels.iter_mut().zip(covered).enumerate() {
+                    let mut coverage = covered.min(1.0);
+                    if let Some(m) = clip {
+                        coverage *= m[i];
+                    }
                     if coverage <= 0.0 {
                         continue;
                     }
+                    let column = from + first + i;
+                    let (r, g, b, alpha) = match (solid, source) {
+                        (Some((r, g, b, alpha)), _) => {
+                            let source = alpha * coverage as f64;
+                            // Covered whole by an opaque colour, or over nothing: that colour, nothing to mix it with.
+                            if source >= 1.0 {
+                                *px = [r as u8, g as u8, b as u8, 255];
+                                continue;
+                            }
+                            if px[3] == 0 {
+                                *px = [r as u8, g as u8, b as u8, round_even(source * 255.0) as u8];
+                                continue;
+                            }
+                            (r, g, b, alpha)
+                        }
+                        (None, Source::Gradient(shader)) => {
+                            let c = shader.at(column, row);
+                            (c[0], c[1], c[2], c[3] * opacity)
+                        }
+                        (None, Source::Pattern(shader)) => {
+                            if let Some(Some(colours)) = kept {
+                                let [r, g, b, a] = colours[i];
+                                if a == 0 {
+                                    continue;
+                                }
+                                if a == 255 && coverage >= 1.0 && opacity >= 1.0 {
+                                    *px = colours[i];
+                                    continue;
+                                }
+                                (f64::from(r), f64::from(g), f64::from(b), f64::from(a) / 255.0 * opacity)
+                            } else {
+                                // Covered whole by the opaque part of a picture: its colour.
+                                if coverage >= 1.0
+                                    && opacity >= 1.0
+                                    && let Some(colour) = shader.opaque_at(column, row)
+                                {
+                                    *px = colour;
+                                    continue;
+                                }
+                                let c = shader.at(column, row);
+                                (c[0], c[1], c[2], c[3] * opacity)
+                            }
+                        }
+                        (None, Source::Solid(_)) => continue,
+                    };
+                    blend(px, r, g, b, alpha * coverage as f64);
                 }
-                let (r, g, b, alpha) = match (solid, source) {
-                    (Some(s), _) => s,
-                    (None, Source::Gradient(shader)) => {
-                        let c = shader.at(x, row);
-                        (c[0], c[1], c[2], c[3] * opacity)
-                    }
-                    (None, Source::Pattern(shader)) => {
-                        let c = shader.at(x, row);
-                        (c[0], c[1], c[2], c[3] * opacity)
-                    }
-                    (None, Source::Solid(_)) => continue,
-                };
-                blend(&mut rgba[(row_start + x) * 4..(row_start + x) * 4 + 4], r, g, b, alpha * coverage as f64);
             }
         });
         self.raster.msaa = sampled;
@@ -2249,6 +2545,9 @@ impl Canvas {
     }
 }
 
+/// The pixels `Canvas::paint` looks at together.
+const RUN: usize = 8;
+
 /// Source over in straight alpha: a colour (0..255 a channel) at `source` alpha over the pixel `px`.
 #[inline]
 fn blend(px: &mut [u8], r: f64, g: f64, b: f64, source: f64) {
@@ -2315,15 +2614,27 @@ impl Mask {
         self.values.get_mut((y - self.y0) * w + x - self.x0)
     }
 
+    /// A row's coverage of these columns, both in its box.
+    fn row(&self, y: usize, columns: std::ops::Range<usize>) -> &[f32] {
+        let start = (y - self.y0) * (self.x1 - self.x0);
+        &self.values[start + columns.start - self.x0..start + columns.end - self.x0]
+    }
+
+    fn row_mut(&mut self, y: usize, columns: std::ops::Range<usize>) -> &mut [f32] {
+        let start = (y - self.y0) * (self.x1 - self.x0);
+        &mut self.values[start + columns.start - self.x0..start + columns.end - self.x0]
+    }
+
     /// Both clips at once: their coverages multiplied.
     fn intersect(&self, o: &Mask) -> Mask {
         let mut m = Mask::new(self.x0.max(o.x0), self.y0.max(o.y0), self.x1.min(o.x1), self.y1.min(o.y1));
+        if m.is_empty() {
+            return m;
+        }
+        let across = m.x0..m.x1;
         for y in m.y0..m.y1 {
-            for x in m.x0..m.x1 {
-                let v = self.at(x, y) * o.at(x, y);
-                if let Some(c) = m.get_mut(x, y) {
-                    *c = v;
-                }
+            for ((v, a), b) in m.row_mut(y, across.clone()).iter_mut().zip(self.row(y, across.clone())).zip(o.row(y, across.clone())) {
+                *v = a * b;
             }
         }
         m
@@ -2383,51 +2694,93 @@ impl Reach {
 struct Raster {
     width: usize,
     height: usize,
+    /// The rows drawn, the others left as they are (`bands`).
+    band: std::ops::Range<usize>,
     /// data-lily-msaa="4": Direct3D's four samples a pixel instead of the antialiased coverage (the date inputs' icons,
     /// which Edge rasterizes on the GPU with 4x MSAA).
     msaa: bool,
     coverage: Vec<f32>,
+    /// Where the runs of pixels a sub-row covers whole start (one more) and end (one less), and past the last pixel.
+    whole: Vec<i32>,
+    /// The first pixel the spans of the row under way reach, and the one after their last.
+    reached: (usize, usize),
     crossings: Vec<(f32, i32)>,
+    /// The edges by the first row they reach, with the last; and those that reach the row under way.
+    edges: Vec<(usize, usize, V2, V2)>,
+    near: Vec<(usize, V2, V2)>,
 }
 
 impl Raster {
     fn new(width: usize, height: usize) -> Raster {
-        Raster { width, height, msaa: false, coverage: vec![0.0; width], crossings: Vec::with_capacity(64) }
+        Raster { width, height, band: 0..height, msaa: false, coverage: vec![0.0; width], whole: vec![0; width + 1], reached: (width, 0), crossings: Vec::with_capacity(64), edges: Vec::new(), near: Vec::with_capacity(64) }
     }
 
-    /// Calls `each` with every pixel row `contours` (pixel space) reach, the first pixel they reach across, and the
+    /// Calls `each` with every pixel row `contours` (pixel space) reach, the first pixel they reach in it, and the
     /// coverage of the pixels from it to the last they reach (summed over the sub-rows, not clamped): the work is the
-    /// shape's box on the canvas, not its rows times the canvas's width (`Context::paint_charge`).
-    fn rows(&mut self, contours: &[Vec<V2>], even_odd: bool, mut each: impl FnMut(usize, usize, &[f32])) {
+    /// shape's box on the canvas at most, not its rows times the canvas's width (`Context::paint_charge`).
+    ///
+    /// Only the rows `within` (a clip's: nothing is drawn of the others). A pixel a sub-row covers whole is counted, not
+    /// added to: a run costs its two ends, however long it is (an icon's background, its clip's rectangle).
+    fn rows(&mut self, contours: &[Vec<V2>], even_odd: bool, within: std::ops::Range<usize>, mut each: impl FnMut(usize, usize, &[f32])) {
         let Some(reach) = Reach::of(contours, self.width, self.height) else { return };
-        let (left, right) = (reach.left, reach.right);
-        let (first, last) = (reach.top as i64, reach.bottom as i64 - 1);
-        let mut row = first;
-        while row <= last {
-            self.coverage[left..right].iter_mut().for_each(|c| *c = 0.0);
+        // What so many sub-rows covering a pixel whole add up to, added one at a time.
+        let mut sums = [0.0f32; SUB_ROWS + 1];
+        let mut samples = 0;
+        while samples < SUB_ROWS {
+            sums[samples + 1] = sums[samples] + if self.msaa { 0.25 } else { 1.0 / SUB_ROWS as f32 };
+            samples += 1;
+        }
+        let rows = reach.top.max(within.start).max(self.band.start)..reach.bottom.min(within.end).min(self.band.end);
+        if rows.is_empty() {
+            return;
+        }
+        self.edges.clear();
+        self.near.clear();
+        for contour in contours {
+            let mut before = contour.first();
+            for next in contour.iter().skip(1).chain(contour.first()) {
+                let Some(a) = before.replace(next) else { continue };
+                // (A level edge crosses no sub-row, nor does one that is not a number.)
+                if a.y == next.y || a.y.is_nan() || next.y.is_nan() {
+                    continue;
+                }
+                let (first, last) = (a.y.min(next.y).floor().max(0.0) as usize, a.y.max(next.y).floor());
+                if last >= rows.start as f32 && first < rows.end {
+                    self.edges.push((first.max(rows.start), last as usize, *a, *next));
+                }
+            }
+        }
+        self.edges.sort_by_key(|e| e.0);
+        let mut coming = 0;
+        for row in rows {
+            self.near.retain(|e| e.0 >= row);
+            while let Some(&(_, last, a, c)) = self.edges.get(coming).filter(|e| e.0 <= row) {
+                self.near.push((last, a, c));
+                coming += 1;
+            }
+            if self.near.is_empty() {
+                continue;
+            }
+            self.reached = (self.width, 0);
             for sub in 0..(if self.msaa { SAMPLES.len() } else { SUB_ROWS }) {
                 let y = if self.msaa { row as f32 + 0.5 + SAMPLES[sub].1 } else { row as f32 + (sub as f32 + 0.5) / SUB_ROWS as f32 };
                 self.crossings.clear();
-                for contour in contours {
-                    let n = contour.len();
-                    for i in 0..n {
-                        let (a, c) = (contour[i], contour[(i + 1) % n]);
-                        let direction = if a.y <= y && c.y > y {
-                            1
-                        } else if c.y <= y && a.y > y {
-                            -1
-                        } else {
-                            0
-                        };
-                        if direction != 0 {
-                            self.crossings.push((a.x + (c.x - a.x) * (y - a.y) / (c.y - a.y), direction));
-                        }
+                for (_, a, c) in &self.near {
+                    let direction = if a.y <= y && c.y > y {
+                        1
+                    } else if c.y <= y && a.y > y {
+                        -1
+                    } else {
+                        0
+                    };
+                    if direction != 0 {
+                        self.crossings.push((a.x + (c.x - a.x) * (y - a.y) / (c.y - a.y), direction));
                     }
                 }
                 if self.crossings.len() < 2 {
                     continue;
                 }
-                self.crossings.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap_or(std::cmp::Ordering::Equal));
+                self.crossings.sort_by(|p, q| p.0.total_cmp(&q.0));
                 let mut winding = 0;
                 for i in 0..self.crossings.len() - 1 {
                     winding += self.crossings[i].1;
@@ -2442,20 +2795,36 @@ impl Raster {
                     }
                 }
             }
-            each(row as usize, left, &self.coverage[left..right]);
-            row += 1;
+            let (left, right) = self.reached;
+            if left >= right {
+                continue;
+            }
+            let mut whole = 0;
+            for (c, at) in self.coverage[left..right].iter_mut().zip(&mut self.whole[left..right]) {
+                whole += std::mem::take(at);
+                *c += sums[(whole.max(0) as usize).min(SUB_ROWS)];
+            }
+            self.whole[right] = 0;
+            each(row, left, &self.coverage[left..right]);
+            // Only these pixels were written: the next row, or shape, finds them clear.
+            self.coverage[left..right].fill(0.0);
         }
-        // Only these pixels were written: the next shape finds them clear.
-        self.coverage[left..right].iter_mut().for_each(|c| *c = 0.0);
+    }
+
+    /// The pixels from `first` to `end` (excluded) covered whole by the sub-row under way.
+    fn run(&mut self, first: usize, end: usize) {
+        if first < end {
+            self.whole[first] += 1;
+            self.whole[end] -= 1;
+            self.reached = (self.reached.0.min(first), self.reached.1.max(end));
+        }
     }
 
     /// A sample row's span: a quarter for each pixel whose sample (at `offset` in it) is inside.
     fn sampled(&mut self, x0: f32, x1: f32, offset: f32) {
         let first = ((x0 - offset).ceil() as i64).max(0) as usize;
         let end = ((x1 - offset).ceil() as i64).min(self.width as i64).max(0) as usize;
-        for x in first..end {
-            self.coverage[x] += 0.25;
-        }
+        self.run(first, end);
     }
 
     /// Adds one sub-row's span from `x0` to `x1`, its ends partly covered.
@@ -2467,14 +2836,13 @@ impl Raster {
         }
         let share = 1.0f32 / SUB_ROWS as f32;
         let (a, b) = (x0 as usize, x1 as usize);
+        self.reached = (self.reached.0.min(a.min(self.width - 1)), self.reached.1.max((b + 1).min(self.width)));
         if a == b {
             self.coverage[a.min(self.width - 1)] += (x1 - x0) * share;
             return;
         }
         self.coverage[a] += ((a + 1) as f32 - x0) * share;
-        for x in a + 1..b {
-            self.coverage[x] += share;
-        }
+        self.run(a + 1, b);
         if b < self.width {
             self.coverage[b] += (x1 - b as f32) * share;
         }
@@ -2485,41 +2853,71 @@ impl Raster {
 /// filtering the image mixes those colours at the edges, and black ones would draw a dark fringe there (the C#
 /// `LilyImageData.Bled`).
 pub fn bleed(width: usize, height: usize, rgba: &mut [u8]) {
-    for pass in 0..2 {
-        let source = rgba.to_vec();
-        let mut changed = false;
-        for y in 0..height {
-            for x in 0..width {
-                let at = (y * width + x) * 4;
-                if source[at + 3] != 0 || ((source[at] | source[at + 1] | source[at + 2]) != 0 && pass > 0) {
-                    continue;
-                }
-                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-                for dy in -1i64..=1 {
-                    for dx in -1i64..=1 {
-                        let (nx, ny) = (x as i64 + dx, y as i64 + dy);
-                        if (dx | dy) == 0 || nx < 0 || ny < 0 || nx >= width as i64 || ny >= height as i64 {
-                            continue;
-                        }
-                        let near = (ny as usize * width + nx as usize) * 4;
-                        // A visible neighbour, or one the first pass coloured.
-                        if source[near + 3] == 0 && (pass == 0 || (source[near] | source[near + 1] | source[near + 2]) == 0) {
-                            continue;
-                        }
-                        r += source[near] as u32;
-                        g += source[near + 1] as u32;
-                        b += source[near + 2] as u32;
-                        n += 1;
-                    }
-                }
-                if n == 0 {
-                    continue;
-                }
-                rgba[at] = (r / n) as u8;
-                rgba[at + 1] = (g / n) as u8;
-                rgba[at + 2] = (b / n) as u8;
-                changed = true;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let stride = width * 4;
+    // Whether each pixel of a row is seen (a byte a pixel, one more at each end that is not): its alpha, in the second
+    // pass its colour too (one the first pass coloured).
+    let seen = |row: &[u8], out: &mut [u8], pass: usize| {
+        let pixels = row.as_chunks::<4>().0;
+        if pass == 0 {
+            for (s, p) in out[1..=width].iter_mut().zip(pixels) {
+                *s = u8::from(p[3] != 0);
             }
+        } else {
+            for (s, p) in out[1..=width].iter_mut().zip(pixels) {
+                *s = u8::from(u32::from_ne_bytes(*p) != 0);
+            }
+        }
+    };
+    let (mut above, mut here, mut below) = (vec![0u8; width + 2], vec![0u8; width + 2], vec![0u8; width + 2]);
+    let mut around = vec![0u8; width + 2];
+    // The pixels to colour: not seen, beside one that is.
+    let mut edge = vec![0u8; width];
+    for pass in 0..2 {
+        let mut changed = false;
+        above.fill(0);
+        seen(&rgba[..stride], &mut here, pass);
+        for y in 0..height {
+            if y + 1 < height {
+                seen(&rgba[(y + 1) * stride..(y + 2) * stride], &mut below, pass);
+            } else {
+                below.fill(0);
+            }
+            for (((a, &p), &q), &r) in around.iter_mut().zip(&above).zip(&here).zip(&below) {
+                *a = p | q | r;
+            }
+            let beside = around[..width].iter().zip(&around[1..=width]).zip(&around[2..]);
+            for ((e, &h), ((&a, &b), &c)) in edge.iter_mut().zip(&here[1..=width]).zip(beside) {
+                *e = (h ^ 1) & (a | b | c);
+            }
+            // (A pixel coloured here was not seen in this pass, and those read are: the picture is changed in place.)
+            for (at, eight) in edge.chunks(8).enumerate() {
+                if eight.iter().fold(0, |any, e| any | e) == 0 {
+                    continue;
+                }
+                for x in (at * 8..at * 8 + eight.len()).filter(|&x| edge[x] != 0) {
+                    let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                    for (row, ny) in [(&above, y.wrapping_sub(1)), (&here, y), (&below, y + 1)] {
+                        for (px, &near) in row[x..x + 3].iter().enumerate() {
+                            if near == 0 {
+                                continue;
+                            }
+                            let p = ny * stride + (x + px - 1) * 4;
+                            r += u32::from(rgba[p]);
+                            g += u32::from(rgba[p + 1]);
+                            b += u32::from(rgba[p + 2]);
+                            n += 1;
+                        }
+                    }
+                    let p = y * stride + x * 4;
+                    (rgba[p], rgba[p + 1], rgba[p + 2]) = ((r / n) as u8, (g / n) as u8, (b / n) as u8);
+                    changed = true;
+                }
+            }
+            std::mem::swap(&mut above, &mut here);
+            std::mem::swap(&mut here, &mut below);
         }
         if !changed {
             break;
@@ -2529,8 +2927,29 @@ pub fn bleed(width: usize, height: usize, rgba: &mut [u8]) {
 
 // ---- Paths (FrogUI's SvgPathParser). ----
 
+/// The least pieces of a curve and of an arc's quarter turn: a larger one has more (`curve_steps`, `turn_steps`).
 const CURVE_SEGMENTS: usize = 16;
 const ARC_SEGMENTS_PER_QUARTER_TURN: f32 = 6.0;
+/// How far from the curve its pieces may be, in pixels of the canvas.
+const FLATNESS: f32 = 0.05;
+const MOST_SEGMENTS: usize = 512;
+
+/// The pieces of an arc of `turn` radians, `radius` canvas pixels from its centre: `least`, or enough for `FLATNESS` (a
+/// gauge of 260 px in 6 pieces a quarter turn was a polygon, 2 px off its circle).
+fn turn_steps(radius: f32, turn: f32, least: usize) -> usize {
+    if !(radius > FLATNESS) || !radius.is_finite() {
+        return least;
+    }
+    let step = 2.0 * (1.0 - FLATNESS / radius).acos();
+    ((turn / step.max(1e-3)).ceil() as usize).clamp(least, MOST_SEGMENTS.max(least))
+}
+
+/// The pieces of a Bezier curve whose control points are at most `bend` canvas pixels from evenly spread (their second
+/// differences), `share` its degree's: `CURVE_SEGMENTS`, or enough for `FLATNESS` (Wang's bound).
+fn curve_steps(bend: f32, share: f32) -> usize {
+    let steps = (share * bend / FLATNESS).sqrt();
+    if steps.is_finite() { (steps.ceil() as usize).clamp(CURVE_SEGMENTS, MOST_SEGMENTS) } else { CURVE_SEGMENTS }
+}
 
 struct Tokens<'a> {
     t: &'a [u8],
@@ -2643,8 +3062,8 @@ impl Path {
 }
 
 /// An SVG path's `d` flattened into polylines, and whether each subpath was closed (FrogUI's SvgPathParser: curves in 16
-/// segments, arcs in 6 a quarter turn).
-fn parse_path(data: &str) -> Vec<(Vec<V2>, bool)> {
+/// segments, arcs in 6 a quarter turn, or more where a unit covers `scale` pixels and that would show).
+fn parse_path(data: &str, scale: f32) -> Vec<(Vec<V2>, bool)> {
     let mut path = Path { paths: Vec::new(), current: None, start: V2::default() };
     let mut cursor = V2::default();
     let mut last_control = V2::default();
@@ -2690,8 +3109,10 @@ fn parse_path(data: &str) -> Vec<(Vec<V2>, bool)> {
                     let end = tokens.point(relative, cursor);
                     let p0 = cursor;
                     let points = path.current_at(p0);
-                    for i in 1..=CURVE_SEGMENTS {
-                        let t = i as f32 / CURVE_SEGMENTS as f32;
+                    let bend = |a: V2, b: V2, c: V2| (a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y) * scale;
+                    let steps = curve_steps(bend(p0, c1, c2).max(bend(c1, c2, end)), 0.75);
+                    for i in 1..=steps {
+                        let t = i as f32 / steps as f32;
                         let u = 1.0 - t;
                         points.push(sv(u * u * u, p0) + sv(3.0 * u * u * t, c1) + sv(3.0 * u * t * t, c2) + sv(t * t * t, end));
                     }
@@ -2709,8 +3130,9 @@ fn parse_path(data: &str) -> Vec<(Vec<V2>, bool)> {
                     let end = tokens.point(relative, cursor);
                     let p0 = cursor;
                     let points = path.current_at(p0);
-                    for i in 1..=CURVE_SEGMENTS {
-                        let t = i as f32 / CURVE_SEGMENTS as f32;
+                    let steps = curve_steps((p0.x - 2.0 * c.x + end.x).hypot(p0.y - 2.0 * c.y + end.y) * scale, 0.25);
+                    for i in 1..=steps {
+                        let t = i as f32 / steps as f32;
                         let u = 1.0 - t;
                         points.push(sv(u * u, p0) + sv(2.0 * u * t, c) + sv(t * t, end));
                     }
@@ -2725,7 +3147,7 @@ fn parse_path(data: &str) -> Vec<(Vec<V2>, bool)> {
                     let sweep = tokens.flag();
                     let end = tokens.point(relative, cursor);
                     let p0 = cursor;
-                    arc(path.current_at(p0), p0, rx, ry, rotation, large, sweep, end);
+                    arc(path.current_at(p0), p0, rx, ry, rotation, large, sweep, end, scale);
                     cursor = end;
                 }
                 b'Z' => {
@@ -2751,7 +3173,7 @@ fn parse_path(data: &str) -> Vec<(Vec<V2>, bool)> {
 /// An endpoint-parameterised elliptical arc, through its centre form (SVG's implementation notes); degenerate radii a
 /// straight line.
 #[allow(clippy::too_many_arguments)]
-fn arc(points: &mut Vec<V2>, p0: V2, rx: f32, ry: f32, rotation_degrees: f32, large: bool, sweep: bool, p1: V2) {
+fn arc(points: &mut Vec<V2>, p0: V2, rx: f32, ry: f32, rotation_degrees: f32, large: bool, sweep: bool, p1: V2, scale: f32) {
     let (mut rx, mut ry) = (rx.abs(), ry.abs());
     if rx < 1e-6 || ry < 1e-6 || p0 == p1 {
         points.push(p1);
@@ -2790,7 +3212,8 @@ fn arc(points: &mut Vec<V2>, p0: V2, rx: f32, ry: f32, rotation_degrees: f32, la
     } else if sweep && delta < 0.0 {
         delta += tau;
     }
-    let segments = ((delta.abs() / (pi * 0.5) * ARC_SEGMENTS_PER_QUARTER_TURN).ceil() as i64).max(2);
+    let least = ((delta.abs() / (pi * 0.5) * ARC_SEGMENTS_PER_QUARTER_TURN).ceil() as usize).max(2);
+    let segments = turn_steps(rx.max(ry) * scale, delta.abs(), least);
     for i in 1..=segments {
         let theta = theta0 + delta * i as f32 / segments as f32;
         let (x, y) = (rx * theta.cos(), ry * theta.sin());
@@ -2970,7 +3393,7 @@ mod tests {
     #[test]
     fn an_image_draws_the_picture_given_masked_and_sliced() {
         // A 2 by 1 picture, red then blue, sliced into 4 by 4 from the left and masked by a disc (Discord's avatars).
-        let picture: Picture = (2, 1, std::sync::Arc::from(vec![255u8, 0, 0, 255, 0, 0, 255, 255]));
+        let picture = Picture::Pixels(2, 1, std::sync::Arc::from(vec![255u8, 0, 0, 255, 0, 0, 255, 255]));
         let svg = "<svg width='4' height='4'><defs><mask id='m' maskContentUnits='objectBoundingBox'><circle fill='white' cx='0.5' cy='0.5' r='0.5'/></mask></defs><image href='a.png' width='4' height='4' preserveAspectRatio='xMinYMid slice' mask='url(#m)'/></svg>";
         let px = |rgba: &[u8], x: usize, y: usize| [rgba[(y * 4 + x) * 4], rgba[(y * 4 + x) * 4 + 2], rgba[(y * 4 + x) * 4 + 3]];
         let given = picture.clone();
@@ -2982,6 +3405,74 @@ mod tests {
         // Not given: nothing.
         let none = render(svg, 4, 4).unwrap();
         assert_eq!(none[(1 * 4 + 1) * 4 + 3], 0);
+    }
+
+    /// A picture cut to a path that changes at each frame (a gauge's): kept from its second drawing on, it shows what
+    /// drawing it alone shows.
+    #[test]
+    fn a_picture_drawn_again_at_its_place_shows_the_same() {
+        let picture: Arc<[u8]> = (0..90 * 90)
+            .flat_map(|i| {
+                let (x, y) = (i % 90, i / 90);
+                [(x * 2) as u8, (y * 2) as u8, 90, if (x as i32 - 45).pow(2) + (y as i32 - 45).pow(2) < 900 { 0 } else { (255 - x) as u8 }]
+            })
+            .collect::<Vec<u8>>()
+            .into();
+        let frame = |i: usize, picture: Arc<[u8]>| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><clipPath id="c"><path d="M50 50L0 100L0 0L{} 0Z"/></clipPath>
+                <rect width="60" height="40" fill="teal"/><image href="p" x="3.3" y="2" width="93" height="95" clip-path="url(#c)" opacity="{}"/></svg>"#,
+                10 + i * 20,
+                if i == 3 { 0.5 } else { 1.0 }
+            );
+            with_images(Box::new(move |_| Some(Picture::Pixels(90, 90, picture.clone()))), || render(&svg, 300, 300)).unwrap()
+        };
+        for i in 0..5 {
+            // (Pixels of its own each time: never drawn before.)
+            let alone = frame(i, picture.to_vec().into());
+            let again = frame(i, picture.clone());
+            // (As they are seen: a colour under next to no alpha is no matter.)
+            let seen = |p: &[u8; 4]| [0, 1, 2, 3].map(|k| if k == 3 { i32::from(p[3]) } else { i32::from(p[k]) * i32::from(p[3]) / 255 });
+            for (a, b) in alone.as_chunks::<4>().0.iter().zip(again.as_chunks::<4>().0) {
+                assert!(seen(a).iter().zip(seen(b)).all(|(a, b)| a.abs_diff(b) <= 1), "frame {i}: {a:?}, then {b:?}");
+            }
+            assert!(again.iter().skip(3).step_by(4).filter(|&&a| a != 0).count() > 2000);
+        }
+    }
+
+    #[test]
+    fn an_image_draws_another_svg_at_its_own_size_or_ratio() {
+        // A picture of 2 by 1: its left half red, its right one blue.
+        let inner = "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1'><rect width='1' height='1' fill='red'/><rect x='1' width='1' height='1' fill='blue'/></svg>";
+        let drawn = |attributes: &str| {
+            let svg = format!("<svg width='8' height='8'><image xlink:href='b.svg' {attributes}/></svg>");
+            assert_eq!(image_hrefs(&svg), ["b.svg"]);
+            let given: std::sync::Arc<str> = inner.into();
+            with_images(Box::new(move |href| (href == "b.svg").then(|| Picture::Svg(given.clone()))), || render(&svg, 8, 8)).unwrap()
+        };
+        let px = |rgba: &[u8], x: usize, y: usize| {
+            let p = &rgba[(y * 8 + x) * 4..][..4];
+            if p[3] == 0 { '.' } else if p[0] > 200 { 'r' } else if p[2] > 200 { 'b' } else { '?' }
+        };
+        let whole = drawn("width='8' height='8'");
+        assert_eq!([px(&whole, 3, 1), px(&whole, 3, 4), px(&whole, 4, 4), px(&whole, 4, 6)], ['.', 'r', 'b', '.']);
+        // Its own size, and its ratio by the width it says.
+        let own = drawn("x='1' y='1'");
+        assert_eq!([px(&own, 0, 1), px(&own, 1, 1), px(&own, 2, 1), px(&own, 3, 1), px(&own, 1, 2)], ['.', 'r', 'b', '.', '.']);
+        let wide = drawn("width='4'");
+        assert_eq!([px(&wide, 1, 1), px(&wide, 2, 1), px(&wide, 4, 1), px(&wide, 1, 2)], ['r', 'b', '.', '.']);
+        let slice = drawn("width='4' height='8' preserveAspectRatio='xMaxYMid slice'");
+        assert_eq!([px(&slice, 0, 0), px(&slice, 3, 7), px(&slice, 4, 4)], ['b', 'b', '.']);
+    }
+
+    #[test]
+    fn a_large_picture_is_averaged_down() {
+        // A checkerboard of black and white, a pixel each, 64 by 64 shown in 4 by 4: grey, not black nor white.
+        let board: Vec<u8> = (0..64 * 64).flat_map(|i| [[0u8, 0, 0, 255], [255, 255, 255, 255]][(i % 64 + i / 64) % 2]).collect();
+        let picture = Picture::Pixels(64, 64, board.into());
+        let svg = "<svg width='4' height='4'><image href='a.png' width='4' height='4'/></svg>";
+        let rgba = with_images(Box::new(move |_| Some(picture.clone())), || render(svg, 4, 4)).unwrap();
+        assert!(rgba.chunks(4).all(|p| (120..=136).contains(&p[0]) && p[3] == 255), "{rgba:?}");
     }
 
     #[test]
@@ -2997,13 +3488,31 @@ mod tests {
 
     #[test]
     fn paths_flatten_as_frogui() {
-        let p = parse_path("M0 0 L10 0 10 10z m1 1 h2 v2 Z");
+        let p = parse_path("M0 0 L10 0 10 10z m1 1 h2 v2 Z", 1.0);
         assert_eq!(p.len(), 2);
         assert_eq!(p[0].0, vec![v2(0.0, 0.0), v2(10.0, 0.0), v2(10.0, 10.0)]);
         assert!(p[0].1);
         assert_eq!(p[1].0, vec![v2(1.0, 1.0), v2(3.0, 1.0), v2(3.0, 3.0)]);
-        assert_eq!(parse_path("M0 0 C 0 10 10 10 10 0")[0].0.len(), 17);
-        assert_eq!(parse_path("M.5.5l.486.9")[0].0[1], v2(0.986, 1.4));
+        assert_eq!(parse_path("M0 0 C 0 10 10 10 10 0", 1.0)[0].0.len(), 17);
+        assert_eq!(parse_path("M.5.5l.486.9", 1.0)[0].0[1], v2(0.986, 1.4));
+    }
+
+    /// A large circle is one, however it is written: no point of its outline is seen off it (a gauge's arc was a polygon
+    /// of six sides a quarter turn, 2 px off).
+    #[test]
+    fn a_large_arc_is_round() {
+        for scale in [0.2f32, 1.0, 2.0, 7.0] {
+            let points = parse_path("M13 143A130 130 0 1 1 143 273", scale).remove(0).0;
+            for w in points.windows(2) {
+                let middle = (w[0] + w[1]) * 0.5 - v2(143.0, 143.0);
+                let off = (130.0 - middle.x.hypot(middle.y)) * scale;
+                assert!(off.abs() < 0.06 || (scale < 1.0 && off < 0.5), "{off} px off at {scale}");
+            }
+        }
+        let small = parse_path("M1 5A4 4 0 1 1 5 9", 1.0).remove(0).0;
+        assert!(small.len() <= 20, "a small one keeps its pieces");
+        let bend = parse_path("M0 0C0 400 400 400 400 0", 2.0).remove(0).0;
+        assert!(bend.len() > 40);
     }
 
     #[test]
@@ -3064,6 +3573,19 @@ mod tests {
         let rgba = render(svg, 21, 21).unwrap();
         assert_eq!(pixel(&rgba, 21, 10, 10), [255, 255, 255, 255]);
         assert_eq!(pixel(&rgba, 21, 0, 0), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_css_conic_gradient_turns_around_its_point() {
+        // What the compiler writes for a box in a foreignObject (its `foreign_box`): from the top, clockwise.
+        let svg = "<svg width='20' height='20'><linearGradient id='g' data-lily-conic='0' data-lily-css='' gradientUnits='userSpaceOnUse' x1='10' y1='10' x2='10' y2='10'>\
+                   <stop offset='-0.25' stop-color='#000'/><stop offset='0.25' stop-color='#ff0000'/><stop offset='0.5' stop-color='#ff0000'/><stop offset='0.5' stop-color='#0000ff'/>\
+                   </linearGradient><rect width='20' height='20' fill='url(#g)'/></svg>";
+        let rgba = render(svg, 20, 20).unwrap();
+        // Right after the top, half of the way from the stop before the start; the lower right, then the left.
+        assert!((pixel(&rgba, 20, 10, 0)[0] as i32 - 131).abs() <= 2, "{:?}", pixel(&rgba, 20, 10, 0));
+        assert_eq!(pixel(&rgba, 20, 15, 15), [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 20, 2, 12), [0, 0, 255, 255]);
     }
 
     #[test]
@@ -3185,6 +3707,166 @@ mod tests {
         let rgba = render(svg, 4, 2).unwrap();
         assert_eq!(pixel(&rgba, 4, 2, 1), [255, 0, 0, 255]);
         assert_eq!(pixel(&rgba, 4, 3, 1)[3], 0);
+    }
+
+    /// `Raster::rows` as it was first written: every edge looked at for every sub-row, every pixel of a run added to.
+    fn rows_plainly(contours: &[Vec<V2>], even_odd: bool, msaa: bool, width: usize, height: usize) -> Vec<f32> {
+        let mut all = vec![0.0f32; width * height];
+        for row in 0..height {
+            for sub in 0..(if msaa { SAMPLES.len() } else { SUB_ROWS }) {
+                let y = if msaa { row as f32 + 0.5 + SAMPLES[sub].1 } else { row as f32 + (sub as f32 + 0.5) / SUB_ROWS as f32 };
+                let mut crossings = Vec::new();
+                for contour in contours {
+                    for i in 0..contour.len() {
+                        let (a, c) = (contour[i], contour[(i + 1) % contour.len()]);
+                        let direction = if a.y <= y && c.y > y { 1 } else if c.y <= y && a.y > y { -1 } else { continue };
+                        crossings.push((a.x + (c.x - a.x) * (y - a.y) / (c.y - a.y), direction));
+                    }
+                }
+                crossings.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap_or(std::cmp::Ordering::Equal));
+                let mut winding = 0;
+                for i in 0..crossings.len().max(1) - 1 {
+                    winding += crossings[i].1;
+                    if !(if even_odd { i % 2 == 0 } else { winding != 0 }) {
+                        continue;
+                    }
+                    for x in 0..width {
+                        let (x0, x1) = (crossings[i].0.clamp(0.0, width as f32), crossings[i + 1].0.clamp(0.0, width as f32));
+                        all[row * width + x] += if msaa {
+                            let at = x as f32 + 0.5 + SAMPLES[sub].0;
+                            if crossings[i].0 <= at && at < crossings[i + 1].0 { 0.25 } else { 0.0 }
+                        } else {
+                            (x1.min(x as f32 + 1.0) - x0.max(x as f32)).max(0.0) / SUB_ROWS as f32
+                        };
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn a_shapes_coverage_by_runs_is_what_adding_each_pixel_gives() {
+        let mut state = 0xD1B5_4A32_D192_ED03u64;
+        let mut random = move |to: f32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32 * to
+        };
+        for round in 0..300 {
+            let (width, height) = (1 + random(40.0) as usize, 1 + random(30.0) as usize);
+            // Shapes that leave the canvas, whole coordinates and level edges among them.
+            let contours: Vec<Vec<V2>> = (0..1 + round % 4)
+                .map(|_| {
+                    (0..3 + random(7.0) as usize)
+                        .map(|_| {
+                            let p = v2(random(width as f32 * 1.6) - width as f32 * 0.3, random(height as f32 * 1.6) - height as f32 * 0.3);
+                            if round % 3 == 0 { v2(p.x.round(), p.y.round()) } else { p }
+                        })
+                        .collect()
+                })
+                .collect();
+            for (even_odd, msaa) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut raster = Raster::new(width, height);
+                raster.msaa = msaa;
+                let plainly = rows_plainly(&contours, even_odd, msaa, width, height);
+                let band = height / 3..height - height / 4;
+                // Twice: nothing of a shape is left for the next.
+                for within in [0..usize::MAX, band] {
+                    let mut all = vec![0.0f32; width * height];
+                    raster.rows(&contours, even_odd, within.clone(), |row, left, coverage| {
+                        assert!(within.contains(&row));
+                        all[row * width + left..][..coverage.len()].copy_from_slice(coverage);
+                    });
+                    for (at, (a, b)) in all.iter().zip(&plainly).enumerate() {
+                        let b = if within.contains(&(at / width)) { *b } else { 0.0 };
+                        assert!((a - b).abs() < 1e-4, "round {round}, pixel {} {}: {a}, not {b}", at % width, at / width);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `bleed` as it was first written: each pixel's eight neighbours looked at, a copy of the picture for each pass.
+    fn bleed_plainly(width: usize, height: usize, rgba: &mut [u8]) {
+        for pass in 0..2 {
+            let source = rgba.to_vec();
+            let mut changed = false;
+            let seen = |x: usize, y: usize| {
+                let p = (y * width + x) * 4;
+                source[p + 3] != 0 || (pass > 0 && source[p..p + 3].iter().any(|&c| c != 0))
+            };
+            for y in 0..height {
+                for x in 0..width {
+                    if seen(x, y) {
+                        continue;
+                    }
+                    let (mut sum, mut n) = ([0u32; 3], 0);
+                    for ny in y.saturating_sub(1)..(y + 2).min(height) {
+                        for nx in x.saturating_sub(1)..(x + 2).min(width) {
+                            if (nx, ny) != (x, y) && seen(nx, ny) {
+                                for (s, &c) in sum.iter_mut().zip(&source[(ny * width + nx) * 4..]) {
+                                    *s += u32::from(c);
+                                }
+                                n += 1;
+                            }
+                        }
+                    }
+                    if n > 0 {
+                        for (at, s) in sum.iter().enumerate() {
+                            rgba[(y * width + x) * 4 + at] = (s / n) as u8;
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn bleeding_by_rows_gives_what_looking_at_each_pixel_gives() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let sizes = [(1, 1), (1, 7), (7, 1), (2, 2), (3, 5), (8, 8), (9, 4), (17, 13), (40, 31)];
+        for (round, &(width, height)) in sizes.iter().cycle().take(sizes.len() * 40).enumerate() {
+            // From almost nothing drawn to almost all; black pixels seen, colours left under no alpha.
+            let share = (round % 10) as u64;
+            let mut rgba: Vec<u8> = Vec::new();
+            for _ in 0..width * height {
+                let r = random();
+                let mut p = (r as u32).to_le_bytes();
+                p[3] = if (r >> 32) % 10 < share { p[3].max(1) } else { 0 };
+                if (r >> 40) % 4 != 0 && p[3] == 0 || (r >> 44) % 8 == 0 {
+                    p[..3].fill(0);
+                }
+                rgba.extend(p);
+            }
+            let mut plainly = rgba.clone();
+            bleed_plainly(width, height, &mut plainly);
+            bleed(width, height, &mut rgba);
+            assert!(rgba == plainly, "{width} by {height}, round {round}");
+        }
+    }
+
+    #[test]
+    fn a_text_read_again_is_the_tree_read_before() {
+        let (a, b) = ("<svg width='4' height='2'><rect width='1' height='1'/></svg>", "<svg width='9' height='3'/>");
+        assert!(Arc::ptr_eq(&load(a).unwrap(), &load(a).unwrap()));
+        assert_eq!((natural_size(a), natural_size(b), natural_size(a)), (Some((4.0, 2.0)), Some((9.0, 3.0)), Some((4.0, 2.0))));
+        assert!(load("<p/>").is_none() && load("").is_none());
+        // Never more than a few kept.
+        for i in 0..50 {
+            assert_eq!(natural_size(&format!("<svg width='{i}1' height='1'/>")), Some((format!("{i}1").parse().unwrap(), 1.0)));
+        }
     }
 
     // The C# host's InlineSvgTests.AnSvgWithNoSizeFillsItsBoxAndItsPercentagesAreOfIt (0e5a24f9).

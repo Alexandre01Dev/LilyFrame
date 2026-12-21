@@ -712,6 +712,92 @@
     }
   },
   {
+    "name": "flex: a percentage basis in a column of automatic height is the item's content, not its height, in the column's own height too",
+    "source": "flex.json",
+    "viewport": [
+      1000,
+      800
+    ],
+    "stylesheet": "styles.css",
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>flex: a percentage basis in a column of automatic height is the item&#x27;s content, not its height, in the column&#x27;s own height too</title>\n<link rel=\"stylesheet\" href=\"styles.css\">\n</head>\n<body><div class=\"lf-3f6616ec997e lf-d2b956a1e6b1\" id=\"root\"><div class=\"lf-c294e0c31bb7\" id=\"col\"><div class=\"lf-4c93d2404491 lf-f371d6be5579 lf-da7507d99155 lf-c099d65143fd lf-ea50f9192075 lf-4d065fe63b10\" id=\"a\"></div><div class=\"lf-47307d286505\" id=\"b\"></div></div></div></body>\n</html>\n",
+    "css": "@layer lf-page{:where(html){font-family:sans-serif;font-size:16px;line-height:1.2;font-weight:400;color:#000000;letter-spacing:normal;text-align:start;white-space:normal;cursor:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}:where(body){margin:0;display:block}:where(div,span,h1,h2,h3,h4,h5,h6,p,a,img,ul,ol,li,hr,iframe){box-sizing:content-box;position:relative;margin:0;padding:0;border:0 none;font-size:inherit;font-weight:inherit;color:inherit;overflow:visible;list-style:none}:where(div,ul,ol,li,hr,iframe){display:flex}:where(span,h1,h2,h3,h4,h5,h6,p,a){display:block}:where(img){display:block}:where(span,h1,h2,h3,h4,h5,h6,p,a)>:where(span,a){display:inline}:where(a){cursor:pointer;text-decoration:underline}}\n@layer lf-page,lf-elements,lf-base,lf-variants,lf-combos;@layer lf-base{.lf-c294e0c31bb7{flex-direction:column;}.lf-4c93d2404491{padding:2px 0 0;}.lf-f371d6be5579{margin:2px 0 6px;}.lf-3f6616ec997e{align-items:flex-start;}.lf-da7507d99155{flex-grow:2;}.lf-c099d65143fd{flex-shrink:2;}.lf-ea50f9192075{flex-basis:44%;}.lf-d2b956a1e6b1{width:200px;}.lf-47307d286505{height:10px;}.lf-4d065fe63b10{height:63px;}}\n",
+    "expected": {
+      "a": [
+        0,
+        2,
+        0,
+        2
+      ],
+      "b": [
+        0,
+        10,
+        0,
+        10
+      ],
+      "col": [
+        0,
+        0,
+        0,
+        20
+      ],
+      "root": [
+        0,
+        0,
+        200,
+        20
+      ]
+    }
+  },
+  {
+    "name": "flex: the minimum height of a wrapping row in a short column includes all lines and their gaps",
+    "source": "flex.json",
+    "viewport": [
+      1000,
+      800
+    ],
+    "stylesheet": "styles.css",
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>flex: the minimum height of a wrapping row in a short column includes all lines and their gaps</title>\n<link rel=\"stylesheet\" href=\"styles.css\">\n</head>\n<body><div class=\"lf-c294e0c31bb7 lf-6763b8d928a7 lf-0526f4f72f56\" id=\"root\"><div class=\"lf-2a3d9da83849 lf-4dae2c8f55ba\" id=\"chips\"><div class=\"lf-75ee8b35eceb lf-56d47dd35030\" id=\"first\"></div><div class=\"lf-75ee8b35eceb lf-56d47dd35030\" id=\"second\"></div><div class=\"lf-75ee8b35eceb lf-56d47dd35030\" id=\"third\"></div></div><div class=\"lf-b69918bfb6dd lf-4affe7e2cc3d\" id=\"after\"></div></div></body>\n</html>\n",
+    "css": "@layer lf-page{:where(html){font-family:sans-serif;font-size:16px;line-height:1.2;font-weight:400;color:#000000;letter-spacing:normal;text-align:start;white-space:normal;cursor:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}:where(body){margin:0;display:block}:where(div,span,h1,h2,h3,h4,h5,h6,p,a,img,ul,ol,li,hr,iframe){box-sizing:content-box;position:relative;margin:0;padding:0;border:0 none;font-size:inherit;font-weight:inherit;color:inherit;overflow:visible;list-style:none}:where(div,ul,ol,li,hr,iframe){display:flex}:where(span,h1,h2,h3,h4,h5,h6,p,a){display:block}:where(img){display:block}:where(span,h1,h2,h3,h4,h5,h6,p,a)>:where(span,a){display:inline}:where(a){cursor:pointer;text-decoration:underline}}\n@layer lf-page,lf-elements,lf-base,lf-variants,lf-combos;@layer lf-base{.lf-c294e0c31bb7{flex-direction:column;}.lf-2a3d9da83849{flex-wrap:wrap;}.lf-4dae2c8f55ba{gap:6px 0;}.lf-b69918bfb6dd{flex-shrink:0;}.lf-75ee8b35eceb{width:100px;}.lf-6763b8d928a7{width:150px;}.lf-4affe7e2cc3d{height:18px;}.lf-56d47dd35030{height:24px;}.lf-0526f4f72f56{height:60px;}}\n",
+    "expected": {
+      "after": [
+        0,
+        84,
+        150,
+        18
+      ],
+      "chips": [
+        0,
+        0,
+        150,
+        84
+      ],
+      "first": [
+        0,
+        0,
+        100,
+        24
+      ],
+      "root": [
+        0,
+        0,
+        150,
+        60
+      ],
+      "second": [
+        0,
+        30,
+        100,
+        24
+      ],
+      "third": [
+        0,
+        60,
+        100,
+        24
+      ]
+    }
+  },
+  {
     "name": "units resolve against font, root and viewport",
     "source": "moss-parity.json",
     "viewport": [

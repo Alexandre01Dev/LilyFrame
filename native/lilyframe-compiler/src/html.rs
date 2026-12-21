@@ -3,6 +3,8 @@
 //! `html`, `head` and `body` the HTML parser makes. The tree is an arena: an element is its index, the document 0.
 
 use crate::casing::InvariantCase;
+use crate::node::{Apart, OrNone};
+pub(crate) mod prepared;
 use crate::entities::{ENTITIES, LONGEST};
 
 pub type ElementId = usize;
@@ -19,12 +21,6 @@ pub struct Element {
     /// IDL state. Setting this property must not create a matching HTML attribute.
     pub indeterminate: bool,
     pub popover_open: bool,
-    /// A foreign element's local name (what type selectors match); None for the others, whose tag it is.
-    pub local: Option<String>,
-    /// The namespace of an element of an XML page outside XHTML, SVG and MathML (an XHTML page's `<x xmlns="urn:x">`),
-    /// None for those: such a foreign element takes none of the browser's stylesheet, as Edge styles only HTML elements
-    /// with it (the C# `HtmlElement.Namespace`).
-    pub namespace: Option<String>,
     /// Attributes in their first order (names lower case; looked up ignoring ASCII case, as the C# dictionary does).
     pub attributes: Vec<(String, String)>,
     /// Elements and text nodes, in document order.
@@ -32,6 +28,50 @@ pub struct Element {
     pub parent: Option<ElementId>,
     /// A text node's text, or the raw text of a `style` or `script` element.
     pub text: Option<String>,
+    /// The tree the element is in: 0 for the document's own, a number of its host's for a shadow tree's. (The page's
+    /// elements are the flat tree: a host's children are its shadow tree's, a slot's the elements assigned to it.)
+    pub tree: i32,
+    /// The shadow tree the element is the host of; 0 without one.
+    pub shadow: i32,
+    /// What few elements have (`RareElement`; read as the element's own members).
+    pub rare: Apart<RareElement>,
+}
+
+/// The members of `Element` few elements have, apart: a page of 20,000 nodes held 1.4 MB of them, all empty.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RareElement {
+    /// A foreign element's local name (what type selectors match); None for the others, whose tag it is.
+    pub local: Option<String>,
+    /// The namespace of an element of an XML page outside XHTML, SVG and MathML (an XHTML page's `<x xmlns="urn:x">`),
+    /// None for those: such a foreign element takes none of the browser's stylesheet, as Edge styles only HTML elements
+    /// with it (the C# `HtmlElement.Namespace`).
+    pub namespace: Option<String>,
+    /// The constructed style sheets that shadow tree adopted, in order; on the document's node, the document's.
+    pub adopted: Vec<std::sync::Arc<str>>,
+    /// A dialog `showModal` opened (`:modal`).
+    pub modal: bool,
+    /// An element of the top layer (a modal dialog, an open popover): the order it was opened in, from 1; 0 out of it.
+    pub top_layer: u32,
+}
+
+impl OrNone for RareElement {
+    fn none() -> &'static RareElement {
+        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, top_layer: 0 };
+        &NONE
+    }
+}
+
+impl std::ops::Deref for Element {
+    type Target = RareElement;
+    fn deref(&self) -> &RareElement {
+        self.rare.get()
+    }
+}
+
+impl std::ops::DerefMut for Element {
+    fn deref_mut(&mut self) -> &mut RareElement {
+        self.rare.get_mut()
+    }
 }
 
 impl Element {
@@ -345,11 +385,25 @@ impl Dom {
     }
 
     pub fn find_by_id(&self, root: ElementId, id: &str) -> Option<ElementId> {
-        self.descendants_and_self(root).into_iter().find(|&e| self.nodes[e].id() == Some(id))
+        self.first_of(root, |e| e.id() == Some(id))
     }
 
     pub fn find(&self, root: ElementId, tag: &str) -> Option<ElementId> {
-        self.descendants_and_self(root).into_iter().find(|&e| self.nodes[e].tag == tag)
+        self.first_of(root, |e| e.tag == tag)
+    }
+
+    /// The first element of `root`'s, itself included, in document order, that is `wanted`: no further than it is
+    /// walked, and no list of them is made (a label's control is asked at each change of a page of 20 000 elements).
+    fn first_of(&self, root: ElementId, wanted: impl Fn(&Element) -> bool) -> Option<ElementId> {
+        let mut stack = vec![root];
+        while let Some(e) = stack.pop() {
+            let element = &self.nodes[e];
+            if wanted(element) {
+                return Some(e);
+            }
+            stack.extend(element.children.iter().rev().copied().filter(|&c| !self.nodes[c].is_text()));
+        }
+        None
     }
 
     fn text_node(&mut self, text: String) -> ElementId {
@@ -934,6 +988,8 @@ pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
             element.try_add_attr(&attribute, decode_with(value, true));
         }
     }
+    // (No room for more: a list grows by four, 192 bytes, and most elements have one or two.)
+    element.attributes.shrink_to_fit();
     (element, name)
 }
 
@@ -1042,7 +1098,11 @@ fn named(text: &str, at: usize, attribute: bool, out: &mut String) -> usize {
     if at >= b.len() || !b[at].is_ascii_alphanumeric() {
         return 0;
     }
-    for length in (1..=LONGEST.min(b.len() - at)).rev() {
+    // A name of the table is letters and digits, then its semicolon if it has one: none is longer than this run (each of
+    // the thirty lengths was looked up for every `&amp;` of the page).
+    let run = b[at..].iter().take(LONGEST).take_while(|c| c.is_ascii_alphanumeric()).count();
+    let longest = if b.get(at + run) == Some(&b';') { run + 1 } else { run };
+    for length in (1..=longest).rev() {
         let after = at + length;
         // Names are ASCII: a run that cuts a character in two is no name.
         let Some(name) = text.get(at..after) else { continue };
@@ -1121,6 +1181,8 @@ mod tests {
         assert!(ENTITIES.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
         assert_eq!(ENTITIES.len(), 2231);
         assert_eq!(ENTITIES.iter().map(|e| e.0.len()).max(), Some(LONGEST));
+        // What `named` reads them by.
+        assert!(ENTITIES.iter().all(|e| !e.0.is_empty() && e.0.strip_suffix(';').unwrap_or(e.0).bytes().all(|c| c.is_ascii_alphanumeric())));
     }
 
     // The C# HtmlCharacterReferenceTests (500e0526), case for case.

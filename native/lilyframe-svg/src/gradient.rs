@@ -25,6 +25,9 @@ pub(crate) enum Spread {
 pub(crate) enum Kind {
     Linear { x1: f64, y1: f64, x2: f64, y2: f64 },
     Radial { cx: f64, cy: f64, r: f64, fx: f64, fy: f64, fr: f64 },
+    /// Around a point, clockwise from `from` degrees (0 up): a CSS `conic-gradient` the compiler wrote as a gradient
+    /// (`data-lily-conic`: a box in a foreignObject, which is how an angular gradient gets into an SVG).
+    Conic { cx: f64, cy: f64, from: f64 },
 }
 
 /// A colour stop: its offset (0..1, never decreasing along the list) and its straight colour (r, g, b in 0..255, alpha
@@ -40,6 +43,8 @@ pub(crate) struct Gradient {
     pub transform: M,
     pub spread: Spread,
     pub stops: Vec<Stop>,
+    /// A CSS gradient's (`data-lily-css`): its colours mixed premultiplied.
+    pub css: bool,
 }
 
 /// What a `url(#id)` naming a gradient paints with.
@@ -145,11 +150,14 @@ fn coordinate(text: Option<&str>, default: f64, bbox_units: bool, axis: Axis, vi
 pub(crate) fn resolve(first: &Element, ids: &HashMap<&str, &Element>, rules: &[Rule], current_color: &str, viewport: V2) -> Resolved {
     let chain = chain(first, ids);
     let Some(owner) = chain.iter().find(|g| g.children.iter().any(|c| c.name == "stop")) else { return Resolved::None };
+    // (A CSS gradient's stops may lie past its ends: Figma writes its angular ones from -12deg to 372deg.)
+    let css = first.attr("data-lily-css").is_some();
     let mut stops: Vec<Stop> = Vec::new();
     let mut packed = 0u32;
     for stop in owner.children.iter().filter(|c| c.name == "stop") {
         let p = properties(stop, rules);
-        let offset = number(stop.attr("offset")).unwrap_or(0.0).clamp(0.0, 1.0);
+        let offset = number(stop.attr("offset")).unwrap_or(0.0);
+        let offset = if css { offset } else { offset.clamp(0.0, 1.0) };
         let offset = stops.last().map_or(offset, |l| offset.max(l.0));
         let own = get(&p, "color").filter(|c| !c.eq_ignore_ascii_case("inherit") && !c.eq_ignore_ascii_case("currentcolor"));
         let text = get(&p, "stop-color").unwrap_or("black").trim();
@@ -171,7 +179,9 @@ pub(crate) fn resolve(first: &Element, ids: &HashMap<&str, &Element>, rules: &[R
         _ => Spread::Pad,
     };
     let at = |name: &str, default: f64, axis: Axis| coordinate(inherited(&chain, name), default, bbox_units, axis, viewport);
-    let kind = if first.name == "linearGradient" {
+    let kind = if let Some(from) = first.attr("data-lily-conic").and_then(|from| number(Some(from))) {
+        Kind::Conic { cx: at("x1", 0.5, Axis::X), cy: at("y1", 0.5, Axis::Y), from }
+    } else if first.name == "linearGradient" {
         Kind::Linear { x1: at("x1", 0.0, Axis::X), y1: at("y1", 0.0, Axis::Y), x2: at("x2", 1.0, Axis::X), y2: at("y2", 0.0, Axis::Y) }
     } else {
         let (cx, cy) = (at("cx", 0.5, Axis::X), at("cy", 0.5, Axis::Y));
@@ -179,7 +189,7 @@ pub(crate) fn resolve(first: &Element, ids: &HashMap<&str, &Element>, rules: &[R
         let fy = if inherited(&chain, "fy").is_some() { at("fy", 0.5, Axis::Y) } else { cy };
         Kind::Radial { cx, cy, r: at("r", 0.5, Axis::Diagonal), fx, fy, fr: at("fr", 0.0, Axis::Diagonal) }
     };
-    Resolved::Gradient(Gradient { kind, bbox_units, transform, spread, stops })
+    Resolved::Gradient(Gradient { kind, bbox_units, transform, spread, stops, css })
 }
 
 /// A gradient placed on the canvas: the colour of each pixel.
@@ -187,6 +197,7 @@ pub(crate) struct Shader {
     kind: Kind,
     spread: Spread,
     stops: Vec<Stop>,
+    css: bool,
     /// From the canvas's pixels to the gradient's space.
     inverse: D6,
 }
@@ -205,7 +216,7 @@ impl Gradient {
             total = total.then(&D6 { a: w, b: 0.0, c: 0.0, d: h, e: b[0] as f64, f: b[1] as f64 });
         }
         let inverse = total.then(&D6::from(local)).inverse()?;
-        Some(Shader { kind: self.kind, spread: self.spread, stops: self.stops, inverse })
+        Some(Shader { kind: self.kind, spread: self.spread, stops: self.stops, css: self.css, inverse })
     }
 }
 
@@ -232,8 +243,9 @@ impl Shader {
                     None => return [0.0; 4],
                 }
             }
+            Kind::Conic { cx, cy, from } => ((px - cx).atan2(cy - py).to_degrees() - from).rem_euclid(360.0) / 360.0,
         };
-        color_at(&self.stops, self.spread, t)
+        color_at(&self.stops, self.spread, t, self.css)
     }
 }
 
@@ -269,8 +281,8 @@ fn conical(px: f64, py: f64, fx: f64, fy: f64, fr: f64, cx: f64, cy: f64, r: f64
     }
 }
 
-/// The colour at `t` along the stops, spread past 0 and 1.
-fn color_at(stops: &[Stop], spread: Spread, t: f64) -> [f64; 4] {
+/// The colour at `t` along the stops, spread past 0 and 1; two stops' colours mixed premultiplied for a CSS gradient.
+fn color_at(stops: &[Stop], spread: Spread, t: f64, css: bool) -> [f64; 4] {
     let t = match spread {
         Spread::Pad => t.clamp(0.0, 1.0),
         Spread::Repeat => t - t.floor(),
@@ -293,6 +305,11 @@ fn color_at(stops: &[Stop], spread: Spread, t: f64) -> [f64; 4] {
                 return c1;
             }
             let k = (t - o0) / (o1 - o0);
+            if css && c0[3] != c1[3] {
+                let alpha = c0[3] + (c1[3] - c0[3]) * k;
+                let mix = |i: usize| if alpha > 0.0 { (c0[i] * c0[3] * (1.0 - k) + c1[i] * c1[3] * k) / alpha } else { 0.0 };
+                return [mix(0), mix(1), mix(2), alpha];
+            }
             return [c0[0] + (c1[0] - c0[0]) * k, c0[1] + (c1[1] - c0[1]) * k, c0[2] + (c1[2] - c0[2]) * k, c0[3] + (c1[3] - c0[3]) * k];
         }
     }
@@ -306,10 +323,14 @@ mod tests {
     #[test]
     fn spreads() {
         let stops = vec![(0.0, [0.0, 0.0, 0.0, 1.0]), (1.0, [200.0, 0.0, 0.0, 1.0])];
-        assert_eq!(color_at(&stops, Spread::Pad, 1.5)[0], 200.0);
-        assert_eq!(color_at(&stops, Spread::Repeat, 1.25)[0], 50.0);
-        assert_eq!(color_at(&stops, Spread::Reflect, 1.25)[0], 150.0);
-        assert_eq!(color_at(&stops, Spread::Reflect, -0.25)[0], 50.0);
+        assert_eq!(color_at(&stops, Spread::Pad, 1.5, false)[0], 200.0);
+        assert_eq!(color_at(&stops, Spread::Repeat, 1.25, false)[0], 50.0);
+        assert_eq!(color_at(&stops, Spread::Reflect, 1.25, false)[0], 150.0);
+        assert_eq!(color_at(&stops, Spread::Reflect, -0.25, false)[0], 50.0);
+        // Red into nothing: a CSS gradient stays red, an SVG one goes through dark red (stop-color's black).
+        let fading = vec![(0.0, [200.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 0.0, 0.0])];
+        assert_eq!(color_at(&fading, Spread::Pad, 0.5, true), [200.0, 0.0, 0.0, 0.5]);
+        assert_eq!(color_at(&fading, Spread::Pad, 0.5, false), [100.0, 0.0, 0.0, 0.5]);
     }
 
     #[test]

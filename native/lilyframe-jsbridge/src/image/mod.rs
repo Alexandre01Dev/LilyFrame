@@ -156,7 +156,7 @@ fn bytes_of(source: &[u8], in_base64: bool) -> Option<std::borrow::Cow<'_, [u8]>
 
 /// What `__dom.imageInfo` answers of an image's bytes before they are decoded: its width and height as it shows
 /// (turned by its EXIF orientation: an img's naturalWidth and naturalHeight), that orientation, and its format (0 PNG,
-/// 1 JPEG, 2 GIF, 3 BMP, 4 WebP, 5 ICO); None for bytes that are none of those (an SVG's, a TIFF's, a broken header).
+/// 1 JPEG, 2 GIF, 3 BMP, 4 WebP, 5 ICO, 6 AVIF); None for bytes that are none of those (an SVG's, a TIFF's, a broken header).
 pub fn info(source: &[u8], in_base64: bool) -> Option<[u32; 4]> {
     let i = decode::info(&bytes_of(source, in_base64)?)?;
     let format = match i.format {
@@ -166,6 +166,7 @@ pub fn info(source: &[u8], in_base64: bool) -> Option<[u32; 4]> {
         decode::Format::Bmp => 3,
         decode::Format::WebP => 4,
         decode::Format::Ico => 5,
+        decode::Format::Avif => 6,
     };
     Some([i.width, i.height, u32::from(i.orientation), format])
 }

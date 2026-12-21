@@ -55,7 +55,8 @@ pub struct NodeBoxes {
     pub padding: Edges,
     /// Its padding box less its scrollbars (`clientWidth`, `clientHeight`); zero for an inline box.
     pub client: (f64, f64),
-    /// Its client size and how far it scrolls (`scrollWidth`, `scrollHeight`).
+    /// Its client size and how far it scrolls, or what it holds goes past it when it is no scroll container
+    /// (`scrollWidth`, `scrollHeight`).
     pub scroll_size: (f64, f64),
     /// Where it is scrolled (`scrollLeft`, `scrollTop`).
     pub scroll: (f64, f64),
@@ -102,7 +103,11 @@ impl UiDocument {
                 (rect.height - border.top - border.bottom - bar_y).max(0.0),
             )
         };
-        let (max_x, max_y) = self.scroll_max(slot);
+        let (max_x, max_y) = if inline || flags & box_flags::SCROLLS != 0 {
+            self.scroll_max(slot)
+        } else {
+            self.overflow_past(slot, client)
+        };
         let scroll = self.scroll_of(slot);
         let offset_parent = self.offset_parent(slot);
         let offset = match offset_parent {

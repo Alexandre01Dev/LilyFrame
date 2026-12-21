@@ -939,8 +939,21 @@ fn a_bundles_multicol_record_is_taken_and_one_out_of_the_cores_domain_left_out()
     }
 }
 
+/// Runs `f` with the stack a page nested some hundreds deep takes. A debug build's frames go past a test thread's 2 MiB
+/// (measured on macOS arm64, 2026-12-21: 3 MiB are enough); a release build is held to those 2 MiB.
+fn on_a_deep_stack(f: fn()) {
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 2 << 20 };
+    if let Err(panic) = std::thread::Builder::new().stack_size(size).spawn(f).unwrap().join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 fn a_page_nested_deeper_than_the_core_lays_out_is_flattened_and_drawn() {
+    on_a_deep_stack(deep_a_page_nested_deeper_than_the_core_lays_out_is_flattened_and_drawn);
+}
+
+fn deep_a_page_nested_deeper_than_the_core_lays_out_is_flattened_and_drawn() {
     // The audit of 2026-11-25, D2: the compiler nests as deep as Chromium's parser (512), the core lays out no deeper
     // than LF_UI_MAX_DEPTH; the compiler reads that from the core's header, and flattens the tree it hands the core.
     assert_eq!(lilyframe_compiler::record::CORE_MAX_DEPTH, lilyframe_ui::MAX_DEPTH as usize);
@@ -964,6 +977,10 @@ fn a_page_nested_deeper_than_the_core_lays_out_is_flattened_and_drawn() {
 
 #[test]
 fn flattening_hides_what_a_display_none_holds_and_refuses_what_it_would_unclip() {
+    on_a_deep_stack(deep_flattening_hides_what_a_display_none_holds_and_refuses_what_it_would_unclip);
+}
+
+fn deep_flattening_hides_what_a_display_none_holds_and_refuses_what_it_would_unclip() {
     // The audit of 2026-11-25's decision (N6): past the core's depth a node flattened beside an element display: none is
     // not shown; one flattened beside an element whose clip, opacity, filter, transform or position it would lose makes
     // the page refused, with why, instead of shown otherwise than Edge shows it.

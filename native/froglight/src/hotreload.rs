@@ -59,12 +59,12 @@ pub struct Watcher {
 
 impl Watcher {
     /// Watches `root` from a thread of its own, which wakes the window's loop (`wake`) at each change.
-    pub fn start(root: &str, wake: fn()) -> Watcher {
+    pub fn start(root: &str, wake: fn(), include: impl Fn(&str) -> bool + Send + 'static) -> Watcher {
         let (send, changes) = channel();
         let root = PathBuf::from(root);
         std::thread::Builder::new()
             .name("froglight-watch".into())
-            .spawn(move || watch(&root, &send, wake))
+            .spawn(move || watch(&root, &send, wake, &include))
             .expect("the watch thread");
         Watcher { changes }
     }
@@ -83,8 +83,8 @@ impl Watcher {
 
 type Stamps = HashMap<PathBuf, (u64, Option<SystemTime>)>;
 
-fn watch(root: &Path, send: &Sender<Vec<String>>, wake: fn()) {
-    let mut seen = stamps(root);
+fn watch(root: &Path, send: &Sender<Vec<String>>, wake: fn(), include: &dyn Fn(&str) -> bool) {
+    let mut seen = stamps(root, include);
     // What the small files hold (a build that writes every file again changes their times, not their bytes).
     let mut sums: HashMap<PathBuf, u64> = seen
         .iter()
@@ -93,14 +93,14 @@ fn watch(root: &Path, send: &Sender<Vec<String>>, wake: fn()) {
         .collect();
     loop {
         std::thread::sleep(POLL);
-        let mut now = stamps(root);
+        let mut now = stamps(root, include);
         if now == seen {
             continue;
         }
         // Settled: nothing more changed for QUIET.
         loop {
             std::thread::sleep(QUIET);
-            let again = stamps(root);
+            let again = stamps(root, include);
             if again == now {
                 break;
             }
@@ -150,11 +150,11 @@ fn relative(root: &Path, path: &Path) -> String {
 
 /// Every file under `root` with its size and time, the folders no page reads left out: hidden ones (`.git`, `.lily`,
 /// an editor's), the build outputs, the packages.
-fn stamps(root: &Path) -> Stamps {
+fn stamps(root: &Path, include: &dyn Fn(&str) -> bool) -> Stamps {
     let mut out = Stamps::new();
     // But a page's logic as bytecode (`frog build --bytecode`), which a Froglet page runs on FletVm in development
     // (--fletvm): the one file of the hidden `.lily` folder that changes as the page is edited.
-    if let Ok(entries) = std::fs::read_dir(root.join(".lily").join("froglet")) {
+    if include("logic.fletbc") && let Ok(entries) = std::fs::read_dir(root.join(".lily").join("froglet")) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fletbc"))
@@ -179,7 +179,7 @@ fn stamps(root: &Path) -> Stamps {
                 if !matches!(&*name, "node_modules" | "target" | "bin" | "obj") {
                     folders.push(entry.path());
                 }
-            } else if let Ok(meta) = entry.metadata() {
+            } else if include(&name) && let Ok(meta) = entry.metadata() {
                 out.insert(entry.path(), (meta.len(), meta.modified().ok()));
                 if out.len() >= MAX_FILES {
                     return out;
@@ -247,7 +247,7 @@ pub fn keep(view: &View) -> Kept {
         .enumerate()
         .filter_map(|(rank, n)| {
             let f = &view.fields[n];
-            (!f.value.is_empty()).then(|| (view.page.nodes.get(*n).and_then(|node| node.name.clone()), rank, f.value.clone()))
+            (!f.value.is_empty()).then(|| (view.page.nodes.get(*n).and_then(|node| node.name.as_deref().map(str::to_string)), rank, f.value.clone()))
         })
         .collect();
     Kept { scroll: view.scroll_y(), fields }
@@ -420,7 +420,7 @@ mod tests {
         let froglet = root.join(".lily").join("froglet");
         std::fs::create_dir_all(&froglet).unwrap();
         std::fs::write(froglet.join("logic.fletbc"), "v1").unwrap();
-        let w = Watcher::start(root.to_str().unwrap(), || {});
+        let w = Watcher::start(root.to_str().unwrap(), || {}, |_| true);
         std::thread::sleep(Duration::from_millis(250));
         // (A build writes beside and moves over: the partial file is not the page's.)
         std::fs::write(froglet.join("logic.fletbc.partial"), "v2").unwrap();
@@ -446,7 +446,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(".lily")).unwrap();
         std::fs::write(root.join("site.css"), "a{}").unwrap();
-        let w = Watcher::start(root.to_str().unwrap(), || {});
+        let w = Watcher::start(root.to_str().unwrap(), || {}, |_| true);
         std::thread::sleep(Duration::from_millis(250));
         std::fs::write(root.join(".lily").join("cache.bin"), "x").unwrap();
         std::thread::sleep(Duration::from_millis(400));
@@ -479,7 +479,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("index.html"), "<p>a</p>").unwrap();
         std::fs::write(root.join("site.css"), "p{}").unwrap();
-        let w = Watcher::start(root.to_str().unwrap(), || {});
+        let w = Watcher::start(root.to_str().unwrap(), || {}, |_| true);
         std::thread::sleep(Duration::from_millis(250));
         // A build writing every file again, one of them changed.
         std::thread::sleep(Duration::from_millis(20));

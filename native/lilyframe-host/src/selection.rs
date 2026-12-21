@@ -171,6 +171,7 @@ impl TextSelection {
         self.lines.clear();
         self.by_command.clear();
         let mut cursors: HashMap<usize, usize> = HashMap::new();
+        let (mut shown_leaf, mut shown): (Option<usize>, Vec<char>) = (None, Vec::new());
         let commands = std::mem::take(&mut document.paint);
         for (i, command) in commands.iter().enumerate() {
             if command.kind != core::PAINT_TEXT {
@@ -182,6 +183,15 @@ impl TextSelection {
             }
             let Some(full) = page.nodes[leaf].text.as_ref() else { continue };
             let full: Vec<char> = full.chars().collect();
+            // The text as the core has it: as many characters, some standing for several drawn as one glyph (`clusters`).
+            // (Read once for a leaf's lines, which follow each other.)
+            if shown_leaf != Some(leaf) {
+                shown = document.core_text(page, leaf).unwrap_or_default().chars().collect();
+                if shown.len() != full.len() {
+                    shown.clone_from(&full);
+                }
+                shown_leaf = Some(leaf);
+            }
             let style = page.nodes[leaf].text_style.clone();
             let word_spacing = page.nodes[leaf].style.word_spacing();
             let dy = shift(leaf);
@@ -217,6 +227,11 @@ impl TextSelection {
             for glyph in placed {
                 let Some(ch) = char::from_u32(glyph.codepoint) else { continue };
                 let x = origin.0 + glyph.x;
+                if !characters.is_empty() && document.continues(&style, ch) {
+                    // The letters after a ligature's first came with it.
+                    glyphs.push(characters.len() - 1);
+                    continue;
+                }
                 if ch.is_whitespace() && cursor < full.len() && full[cursor].is_whitespace() {
                     // A space the core draws as a glyph (a no-break space): this character, where its glyph is.
                     glyphs.push(characters.len());
@@ -228,7 +243,7 @@ impl TextSelection {
                 }
                 spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
                 let window = (full.len() - cursor.min(full.len())).min(4);
-                let found = full[cursor..cursor + window].iter().position(|&c| c == ch).map(|p| p + cursor);
+                let found = shown[cursor..cursor + window].iter().position(|&c| c == ch).map(|p| p + cursor);
                 if let Some(found) = found {
                     while cursor < found {
                         characters.push(full[cursor]);
@@ -237,12 +252,20 @@ impl TextSelection {
                     }
                 }
                 glyphs.push(characters.len());
-                characters.push(ch);
-                starts.push(x);
-                if found.is_some() {
-                    cursor += 1;
+                let advance = document.advance(&style, word_spacing, ch) as f32;
+                end = Some(x + advance);
+                // Letters drawn as one glyph: the text's own, each with an equal part of it, as Blink places a caret in a
+                // ligature.
+                let joined = found.filter(|&at| shown[at] != full[at]).map_or(1, |at| {
+                    1 + shown[at + 1..].iter().take_while(|&&c| document.continues(&style, c)).count()
+                });
+                for part in 0..joined {
+                    characters.push(found.map_or(ch, |at| full[at + part]));
+                    starts.push(x + advance * part as f32 / joined as f32);
                 }
-                end = Some(x + document.advance(&style, word_spacing, ch) as f32);
+                if found.is_some() {
+                    cursor += joined;
+                }
             }
             spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
             cursors.insert(leaf, cursor);

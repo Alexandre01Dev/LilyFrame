@@ -74,17 +74,14 @@ struct Layer {
     /// Pushed isolated (`DrawList::push_isolated_layer`): a target whatever it holds (inside a mask layer: one picture,
     /// then multiplied by the mask once; CSS clip-path).
     isolated: bool,
-    /// A backdrop (`DrawList::add_backdrop`, its item at `begin`, `end` the same): the box on the surface, its corners
-    /// (physical pixels), read from the surface it is drawn on into its three targets and filtered there. The page's root:
-    /// a target for the whole surface when the list holds backdrops or blends, so that they can read it.
+    /// A backdrop (`DrawList::add_backdrop`, its item at `begin`, `end` the same): the box on the surface, read from the
+    /// surface it is drawn on into its three targets and filtered there. The page's root: a target for the whole surface
+    /// when the list holds backdrops or blends, so that they can read it.
     is_backdrop: bool,
     is_root: bool,
     /// Its mix-blend-mode (`DrawList::push_blend_layer`, on an engine with UI shader mode 10; 0 normal): its picture and
     /// what is under it copied side by side into its second target (twice its width), then blended in place.
     blend: u8,
-    corner_top: f32,
-    corner_bottom: f32,
-    bbox: Rect,
     mode: LayerMode,
     // Its bounds on the surface (physical pixels), and its target's size (at least as big).
     x: i32,
@@ -199,8 +196,8 @@ enum Batch {
     /// blend's result, which holds what was under it, written in place when `replace`.
     Composite { first: usize, texture: u32, clip: i32, replace: bool },
     /// One step of a layer's filter: from one of its targets (`texture`) into another (`target`, 0 to 2), cleared first
-    /// when `clear`, multiplied into it when `multiply` (a backdrop's corners).
-    Pass { first: usize, texture: u32, layer: usize, target: usize, clear: bool, multiply: bool },
+    /// when `clear`, multiplied into it when `multiply` (a backdrop's corners, through that matrix of the list, 0 none).
+    Pass { first: usize, texture: u32, layer: usize, target: usize, clear: bool, multiply: Option<u32> },
     /// The surface's target set aside (a backdrop or a blend reads it), then taken up again as it was (that layer's).
     Suspend,
     Resume(usize),
@@ -430,9 +427,6 @@ impl Renderer {
                         is_backdrop: false,
                         is_root: false,
                         blend: if self.blend_composite && !effects { DrawList::blend_of(item) } else { 0 },
-                        corner_top: 0.0,
-                        corner_bottom: 0.0,
-                        bbox: Rect::default(),
                         mode: LayerMode::Fold,
                         x: 0,
                         y: 0,
@@ -541,6 +535,19 @@ impl Renderer {
                     .filter(|&k| k != l && layers[k].begin < begin && layers[k].end.is_some_and(|end| end > begin))
                     .filter(|&k| layers[k].mask_at.is_some_and(|at| at < begin))
                     .max_by_key(|&k| layers[k].begin);
+                // A rectangle alone (an icon's: a colour through a mask) needs no picture of its own: its shader writes
+                // where it covers nothing too, and the mask layer's box is no larger than it.
+                if let Some(owner) = owner
+                    && layers[l].filter.is_none()
+                    && layers[l].effects.is_none()
+                    && layers[l].blend == 0
+                    && layers[owner].mask_at.is_some_and(|at| at + 1 == begin)
+                    && layers[owner].end == Some(end + 1)
+                    && one_rectangle(&items[begin + 1..end])
+                {
+                    layers[l].mode = LayerMode::Fold;
+                    continue;
+                }
                 if let Some(owner) = owner
                     && let (Some(at), Some(owner_end)) = (layers[owner].mask_at, layers[owner].end)
                     && let Some(r) = masked_box(items, &bounds, &layers, &layer_at, (layers[owner].begin, at, owner_end))
@@ -680,9 +687,6 @@ impl Renderer {
                         is_backdrop: false,
                         is_root: true,
                         blend: 0,
-                        corner_top: 0.0,
-                        corner_bottom: 0.0,
-                        bbox: Rect::default(),
                         mode: LayerMode::Target,
                         x: 0,
                         y: 0,
@@ -767,9 +771,6 @@ impl Renderer {
             is_backdrop: true,
             is_root: false,
             blend: 0,
-            corner_top: item.radius * scale,
-            corner_bottom: item.bottom_radius * scale,
-            bbox: item.rect,
             mode: LayerMode::Skip,
             x: 0,
             y: 0,
@@ -1159,12 +1160,15 @@ impl Renderer {
             return;
         }
         unsafe {
-            (e.bind_pipeline_rt)(self.pipeline);
+            // A transparent window accumulates coverage like a layer. In
+            // particular, standard OpenGL blending would square the alpha.
+            let pipeline = if clear & 255 == 0 { self.layer_pipeline } else { self.pipeline };
+            (e.bind_pipeline_rt)(pipeline);
             (e.use_shader_rt)(self.shader);
             if self.last_projection != (fb_w, fb_h) {
                 self.last_projection = (fb_w, fb_h);
             }
-            let mut surface = Surface { x: 0, y: 0, w: fb_w, h: fb_h, pipeline: self.pipeline };
+            let mut surface = Surface { x: 0, y: 0, w: fb_w, h: fb_h, pipeline };
             let mut surfaces: Vec<Surface> = Vec::new();
             let block = frame_block(&surface);
             (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
@@ -1232,8 +1236,9 @@ impl Renderer {
                         if let Some(push) = e.optional.render_target_push_rt {
                             push(fbo, tw, th, u32::from(clear), 0.0, 0.0, 0.0, 0.0, 1.0);
                         }
-                        self.rebind(e, if multiply { self.mask_pipeline } else { self.composite_pipeline });
-                        let block = frame_block(&Surface { x: l.x, y: l.y, w: tw, h: th, pipeline: 0 });
+                        self.rebind(e, if multiply.is_some() { self.mask_pipeline } else { self.composite_pipeline });
+                        let mut block = frame_block(&Surface { x: l.x, y: l.y, w: tw, h: th, pipeline: 0 });
+                        through_matrix(&mut block, list, multiply.unwrap_or(0), scale);
                         (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
                         (e.texture_bind_rt)(texture, 0);
                         (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
@@ -1289,18 +1294,7 @@ impl Renderer {
                             if let Some(round) = &round {
                                 cut(&mut frame, round, scale);
                             }
-                            if matrix > 0
-                                && let Some(m) = list.matrices.get(matrix as usize - 1)
-                            {
-                                let projection: [f32; 16] = frame[16..32].try_into().unwrap_or([0.0; 16]);
-                                let (s, k) = (scale, 1.0 / scale);
-                                let m = lilyframe_host::draw::multiply(
-                                    &lilyframe_host::draw::multiply(&[k, 0.0, 0.0, k, 0.0, 0.0], m),
-                                    &[s, 0.0, 0.0, s, 0.0, 0.0],
-                                );
-                                let mat = [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0];
-                                frame[16..32].copy_from_slice(&mul4(&mat, &projection));
-                            }
+                            through_matrix(&mut frame, list, matrix, scale);
                             (e.update_uniform_buffer_rt)(self.frame_ubo, frame.as_ptr().cast(), FRAME_BYTES);
                         }
                         if clip != active {
@@ -1376,6 +1370,16 @@ fn frame_block(s: &Surface) -> [f32; 40] {
     p[14] = 0.5;
     p[15] = 1.0;
     block
+}
+
+/// A Frame block for what is drawn through a matrix of the list (its index + 1; 0: none): its projection carries it.
+fn through_matrix(block: &mut [f32; 40], list: &DrawList, matrix: u32, scale: f32) {
+    let Some(m) = (matrix as usize).checked_sub(1).and_then(|i| list.matrices.get(i)) else { return };
+    let projection: [f32; 16] = block[16..32].try_into().unwrap_or([0.0; 16]);
+    let (s, k) = (scale, 1.0 / scale);
+    let m = lilyframe_host::draw::multiply(&lilyframe_host::draw::multiply(&[k, 0.0, 0.0, k, 0.0, 0.0], m), &[s, 0.0, 0.0, s, 0.0, 0.0]);
+    let mat = [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0];
+    block[16..32].copy_from_slice(&mul4(&mat, &projection));
 }
 
 /// A Frame block's rounded clip: `round`'s rectangle as its centre and half size, then its radii, in the physical pixels
@@ -1492,6 +1496,11 @@ fn masked_part_draws(items: &[Item], bounds: &[Rect], layers: &[Layer], layer_at
         i += 1;
     }
     false
+}
+
+/// Whether what a layer holds is a filled rectangle and nothing else.
+fn one_rectangle(items: &[Item]) -> bool {
+    matches!(items, [item] if matches!(item.kind, ItemKind::Rect | ItemKind::Shape))
 }
 
 /// The last item of the layer `i` opens when it is one that draws nothing (planned already as skipped): what it holds
@@ -1619,7 +1628,7 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
     let ops = &filter.ops;
     let mut current = 0usize;
     let mut pass = |cursor: &mut usize, from: usize, into: usize, clear: bool| {
-        batches.push(Batch::Pass { first: *cursor, texture: target_at(layer, from).1, layer: index, target: into, clear, multiply: false });
+        batches.push(Batch::Pass { first: *cursor, texture: target_at(layer, from).1, layer: index, target: into, clear, multiply: None });
         *cursor += 1;
     };
     let write_blur_pass = |v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32, vertical: bool, sigma: f32, tint: Option<u32>, alpha: f32| {
@@ -1717,7 +1726,20 @@ fn write_filtered_composite(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut 
 
 /// How many passes a backdrop takes before its composite: its copy, its filter's steps, its corners when rounded.
 fn backdrop_pass_count(b: &Layer, list: &DrawList) -> usize {
-    1 + b.effects.map_or(0, |f| pass_count(&list.filters[f])) + usize::from(b.corner_top > 0.0 || b.corner_bottom > 0.0)
+    1 + b.effects.map_or(0, |f| pass_count(&list.filters[f])) + usize::from(backdrop_cut(b, list).is_some())
+}
+
+/// The shape a backdrop with round corners is cut to, white, through its own matrix: each corner's two radii when it was
+/// given them (`DrawList::round_last_backdrop`), else round corners no larger than half its shorter side (as cpu.rs).
+fn backdrop_cut(b: &Layer, list: &DrawList) -> Option<Item> {
+    let item = list.items.get(b.begin)?;
+    let white = Item { rgba: 0xFFFF_FFFF, uv: Rect::default(), texture: 0, thickness: 0.0, clip: -1, ..*item };
+    if list.backdrop_shape(item).is_some() {
+        return Some(Item { kind: ItemKind::Shape, texture: item.uv.x as u32, radius: 0.0, bottom_radius: 0.0, ..white });
+    }
+    let most = item.rect.w.min(item.rect.h) / 2.0;
+    (item.radius > 0.0 || item.bottom_radius > 0.0)
+        .then(|| Item { kind: ItemKind::Rect, radius: item.radius.min(most), bottom_radius: item.bottom_radius.min(most), ..white })
 }
 
 /// A backdrop (CSS backdrop-filter): the target it is drawn into set aside; what lies under its box in the target it reads
@@ -1731,27 +1753,15 @@ fn write_backdrop(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>
     let filter = b.effects.map_or(&empty, |f| &list.filters[f]);
     batches.push(Batch::Suspend);
     write_picture_from(v, b.x, b.y, b.w, b.h, from.x, from.y, from.target_w, from.target_h, 1.0);
-    batches.push(Batch::Pass { first: *cursor, texture: from.color, layer: index, target: 0, clear: true, multiply: false });
+    batches.push(Batch::Pass { first: *cursor, texture: from.color, layer: index, target: 0, clear: true, multiply: None });
     *cursor += 1;
     let current = write_filter_passes(v, cursor, batches, b, index, filter, true);
-    if b.corner_top > 0.0 || b.corner_bottom > 0.0 {
-        // Circular corners (a rounded rectangle), no larger than half the box's shorter side: an elliptical radius (50% of
-        // a box that is not square) is drawn as the round of its shorter side.
-        let most = b.bbox.w.min(b.bbox.h) / 2.0;
-        let cut = Item {
-            kind: ItemKind::Rect,
-            rgba: 0xFFFF_FFFF,
-            rect: b.bbox,
-            uv: Rect::default(),
-            radius: (b.corner_top / scale).min(most),
-            bottom_radius: (b.corner_bottom / scale).min(most),
-            thickness: 0.0,
-            texture: 0,
-            clip: -1,
-            matrix: 0,
-        };
-        write_quad(v, &cut, scale, 0);
-        batches.push(Batch::Pass { first: *cursor, texture: from.color, layer: index, target: current, clear: false, multiply: true });
+    if let Some(cut) = backdrop_cut(b, list) {
+        match cut.kind {
+            ItemKind::Shape => write_shape(v, &cut, &list.shapes[cut.texture as usize - 1], scale, None),
+            _ => write_quad(v, &cut, scale, 0),
+        }
+        batches.push(Batch::Pass { first: *cursor, texture: from.color, layer: index, target: current, clear: false, multiply: Some(cut.matrix) });
         *cursor += 1;
     }
     batches.push(Batch::Resume(into));
@@ -1769,10 +1779,10 @@ fn write_blend(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>, l
         Some(m) => write_through_matrix(v, layer.x, layer.y, layer.w, layer.h, layer.target_w, layer.target_h, &m, 1.0),
         None => write_picture(v, layer.x, layer.y, layer.w, layer.h, layer.target_w, layer.target_h, 1.0),
     }
-    batches.push(Batch::Pass { first: *cursor, texture: layer.color, layer: index, target: 1, clear: true, multiply: false });
+    batches.push(Batch::Pass { first: *cursor, texture: layer.color, layer: index, target: 1, clear: true, multiply: None });
     *cursor += 1;
     write_picture_from(v, layer.x + layer.w, layer.y, layer.w, layer.h, under.x + layer.w, under.y, under.target_w, under.target_h, 1.0);
-    batches.push(Batch::Pass { first: *cursor, texture: under.color, layer: index, target: 1, clear: false, multiply: false });
+    batches.push(Batch::Pass { first: *cursor, texture: under.color, layer: index, target: 1, clear: false, multiply: None });
     *cursor += 1;
     batches.push(Batch::Resume(into));
     write_layer_quad(v, layer.x, layer.y, layer.w, layer.h, side_w, side_h);

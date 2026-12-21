@@ -76,6 +76,7 @@ impl GridTrack {
                 | Breadth::Auto
                 | Breadth::FitContentLength(_)
                 | Breadth::FitContentPercent(_)
+                | Breadth::FitContentMath(_)
         )
     }
 
@@ -86,6 +87,7 @@ impl GridTrack {
                 | Breadth::Auto
                 | Breadth::FitContentLength(_)
                 | Breadth::FitContentPercent(_)
+                | Breadth::FitContentMath(_)
         )
     }
 }
@@ -795,7 +797,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let dependent = self.ws.grid_tracks[first_row..first_row + row_count].iter().any(|track| {
                     track.flex().is_some()
                         || [track.template.min, track.template.max].iter().any(|breadth| {
-                            matches!(breadth, Breadth::Percent(_) | Breadth::FitContentPercent(_))
+                            matches!(
+                                breadth,
+                                Breadth::Percent(_)
+                                    | Breadth::Math(_)
+                                    | Breadth::FitContentPercent(_)
+                                    | Breadth::FitContentMath(_)
+                            )
                         })
                 });
                 let space = if dependent { inner } else { inner.max(rows_height) };
@@ -2442,6 +2450,7 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
             let fixed = |breadth: Breadth| match breadth {
                 Breadth::Length(value) => Some(value),
                 Breadth::Percent(value) => self.reference.map(|reference| track_percent(reference, value)),
+                Breadth::Math(length) => length.resolve(self.reference),
                 _ => None,
             };
             // A maximum smaller than the minimum is the minimum (as `minmax()` sizes, and Chromium counts).
@@ -3065,6 +3074,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Breadth::FitContentPercent(value) => percent.map_or(Breadth::MaxContent, |basis| {
                     Breadth::FitContentLength(track_percent(basis, value))
                 }),
+                Breadth::Math(length) => length.resolve(percent).map_or(Breadth::Auto, Breadth::Length),
+                Breadth::FitContentMath(length) => {
+                    length.resolve(percent).map_or(Breadth::MaxContent, Breadth::FitContentLength)
+                }
                 other => other,
             };
             track.min = resolve(track.template.min);
@@ -5170,7 +5183,7 @@ fn has_own_height(style: &Style, rows_sized: bool) -> bool {
     match style.height {
         Length::Points(_) => true,
         Length::Percent(_) => rows_sized,
-        Length::Calc { .. } => !style.height.has_percent() || rows_sized,
+        Length::Calc { .. } | Length::Bounded { .. } => !style.height.has_percent() || rows_sized,
         _ => false,
     }
 }

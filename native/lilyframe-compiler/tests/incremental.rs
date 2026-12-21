@@ -86,9 +86,9 @@ fn fieldset_promotes_and_restores_its_legend_on_hover() {
     page.set_restructures(true);
     let group = id(&page.dom, "group");
     let before = records(&page);
-    let node = page.element_nodes().unwrap()[&group];
+    let node = page.element_nodes().unwrap().of(group);
     page.apply_states(Some(node), None, None, false);
-    let group_node = page.element_nodes().unwrap()[&group];
+    let group_node = page.element_nodes().unwrap().of(group);
     let row = page.tree[group_node].children[0];
     let legend = page.tree[row].children[0];
     assert_eq!(page.tree[legend].name.as_deref(), Some("notes"));
@@ -219,6 +219,32 @@ fn a_has_above_or_before_a_change_is_asked_again() {
     }
 }
 
+/// An attribute no `:has()` names asks none of them again (each picture a Wikipedia article's script gave its address
+/// built the 590 elements before it again, those of a `:has(+ …)`); one that a `:has()` names does, an image's too.
+#[test]
+fn a_has_is_asked_again_only_for_what_it_names() {
+    let css = "<style>p:has(+ .big) { color: red } figure:has(img[alt=x]) { background: pink } div:has(+ figure img[src='b.png']) { margin: 3px }
+        section:has(:checked) { padding: 2px } .w:not(:has(img[WIDTH])) { border: 1px solid red } img[src] ~ i { color: teal }</style>";
+    let page = |image: &str| {
+        let before = "<p>a</p><p>b</p><div>c</div>".repeat(10);
+        format!("{css}<section class=w>{before}<figure id=f>{image}<i>after</i></figure><p>z</p><input type=checkbox id=c></section>")
+    };
+    let image = page("<img id=i class=m data-n=1 alt=t width=20 height=20>");
+    for (name, value) in [("srcset", Some("a.png 2x")), ("loading", Some("lazy")), ("data-n", Some("2")), ("height", Some("30")), ("class", Some("n"))] {
+        let restyled = same_restyled(&image, |dom| noted(dom, "i", name, value));
+        assert_eq!(restyled, 1, "{name}: the image alone");
+    }
+    // Named in a `:has()`, or before a combinator: what they reach.
+    for (name, value) in [("alt", Some("x")), ("src", Some("b.png")), ("width", None), ("width", Some("40"))] {
+        let restyled = same_restyled(&image, |dom| noted(dom, "i", name, value));
+        assert!(restyled > 1, "{name}={value:?}: {restyled} restyled");
+    }
+    same(&page("<img id=i src=a.png alt=x>"), |dom| noted(dom, "i", "src", None));
+    same(&page("<img id=i src=a.png>"), |dom| noted(dom, "i", "alt", Some("")));
+    // A pseudo-class a field's attribute may turn.
+    assert!(same(&page(""), |dom| noted(dom, "c", "checked", Some(""))) > 0);
+}
+
 /// An attribute changed with its value before noted (as FrogLight's live DOM notes it): only what a rule can reach
 /// from what changed is restyled (`Cascade::invalidation`).
 fn noted(dom: &mut Dom, name: &str, attr: &str, value: Option<&str>) -> DomChanges {
@@ -228,6 +254,42 @@ fn noted(dom: &mut Dom, name: &str, attr: &str, value: Option<&str>) -> DomChang
     set(dom, name, attr, value);
     changes.attributes.insert(e);
     changes
+}
+
+#[test]
+fn repeated_font_changes_keep_inherited_and_fixed_metrics_distinct() {
+    let mut page = page_of(
+        "<style>section { font-size:14px; line-height:21px } .box { width:3em; height:2lh }</style>
+         <section id=zoom><div class=box><span>inherited</span></div>
+         <div style='font-size:12px'><div class=box>inherits line height</div></div>
+         <div style='font-size:12px;line-height:18px'><div class=box>fixed</div></div></section>",
+    );
+    let before = records(&page);
+    for style in ["font-size:22px", "font-size:22px;line-height:33px", "line-height:33px", "font-size:10px;line-height:1.5", ""] {
+        let changes = noted(&mut page.dom, "zoom", "style", (!style.is_empty()).then_some(style));
+        page.restructure(&changes).expect("font change in place");
+        same_records(&page, &compile_dom(page.dom.clone(), options()), style);
+    }
+    assert!(records(&page) == before);
+}
+
+#[test]
+fn font_changes_by_class_refresh_relative_units_through_custom_properties() {
+    let mut page = page_of(
+        "<style>section { --size:14px; --step:1.5; --gap:1em }
+         .large { --size:24px; --step:32px; --gap:1lh }
+         .text { font-size:var(--size); line-height:var(--step) }
+         .line { padding-left:var(--gap); height:2lh }</style>
+         <section id=zoom><div class=text><div class=line><span>one</span></div>
+         <div style='font-size:0.75em'><div class=line>two</div></div></div></section>",
+    );
+    let before = records(&page);
+    for class in [Some("large"), None, Some("large"), None] {
+        let changes = noted(&mut page.dom, "zoom", "class", class);
+        page.restructure(&changes).expect("class change in place");
+        same_records(&page, &compile_dom(page.dom.clone(), options()), class.unwrap_or("initial class"));
+        assert_eq!(records(&page) != before, class.is_some());
+    }
 }
 
 #[test]
@@ -669,7 +731,7 @@ fn hovers_after_a_style_sheet_changed_match_the_state_rules_kept_and_those_added
     let hover = |page: &mut CompiledPage, name: Option<&str>| {
         let n = name.map(|name| {
             let e = id(&page.dom, name);
-            page.element_nodes().expect("a page kept for its states")[&e]
+            page.element_nodes().expect("a page kept for its states").of(e)
         });
         page.apply_states(n, None, None, false);
     };
@@ -714,6 +776,26 @@ fn several_changes_in_one_batch() {
         c.attributes.extend([b, d]);
         c
     });
+}
+
+#[test]
+fn compacting_reordered_rows_keeps_their_children_and_text() {
+    let rows = (0..160).map(|i| format!("<div id=r{i}><b id=b{i}>line {i}</b></div>")).collect::<String>();
+    let mut page = page_of(&format!("<div id=list>{rows}</div><p>after</p>"));
+    let list = id(&page.dom, "list");
+    let children = page.dom[list].children.clone();
+    for (i, &row) in children.iter().enumerate() {
+        if i % 3 == 1 {
+            page.dom.detach(row);
+        }
+    }
+    page.dom.insert_before(list, children[159], Some(children[0]));
+    let change = page.restructure(&parents(&[list])).expect("remove and reorder");
+    assert!(change.remap.is_some());
+    assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
+    let changes = noted(&mut page.dom, "b159", "class", Some("big"));
+    page.restructure(&changes).expect("change a moved row");
+    assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
 }
 
 #[test]
@@ -777,7 +859,7 @@ fn a_style_sheet_added_taken_out_and_added_again_takes_its_cascade_again() {
     let hover = |page: &mut CompiledPage, name: Option<&str>| {
         let n = name.map(|name| {
             let e = id(&page.dom, name);
-            page.element_nodes().expect("a page kept for its states")[&e]
+            page.element_nodes().expect("a page kept for its states").of(e)
         });
         page.apply_states(n, None, None, false);
     };
@@ -979,6 +1061,69 @@ fn an_element_drawn_by_its_ancestors_node_builds_that_one_again_when_it_changes(
     same(body, add("option { color: maroon; font-style: italic }"));
 }
 
+/// What an inline svg holds, changed by a script at each frame (a gauge, an animated icon): the picture made again as
+/// the page compiled again makes it, whatever rules reach the elements in it, and once more after each change.
+#[test]
+fn a_shape_of_an_inline_svg_changed_gives_the_picture_the_page_compiled_again_gives() {
+    let css = "<style>
+        .on path { stroke: red }
+        .on ~ circle { fill: lime }
+        circle[r='9'] { stroke-width: 3 }
+        g[transform] > rect { fill: gold }
+        svg[data-big] .dot { fill: navy }
+        .dot { fill: gray }
+        .spin { animation: spin 1s infinite }
+        @keyframes spin { to { opacity: 0 } }
+        </style>";
+    let body = format!(
+        "{css}<p>before</p><svg id=s width=40 height=20 viewBox='0 0 40 20'><defs><clipPath id=c><path id=cp d='M0 0H9V9Z'/></clipPath></defs>\
+         <g id=g><path id=p d='M0 0L9 9'/><rect id=r width=10 height=10 clip-path='url(#c)' /></g><circle id=k class=dot cx=3 cy=3 r=3 />\
+         <svg id=in x=1 y=1 width=5 height=5><path id=q d='M1 1H4'/></svg></svg><p>after</p>"
+    );
+    for (name, attr, value) in [
+        ("p", "d", Some("M1 1L8 8")),
+        ("cp", "d", Some("M0 0H5V5Z")),
+        ("q", "d", Some("M1 1V4")),
+        ("q", "stroke-dashoffset", Some("12")),
+        ("g", "class", Some("on")),
+        ("g", "transform", Some("rotate(4)")),
+        ("k", "r", Some("9")),
+        ("k", "class", Some("spin")),
+        ("k", "style", Some("fill: teal; opacity: .5")),
+        ("k", "style", Some("animation: spin 2s")),
+        ("r", "clip-path", None),
+        ("r", "id", Some("other")),
+        ("c", "id", Some("d")),
+        ("s", "viewBox", Some("0 0 20 10")),
+        ("s", "data-big", Some("")),
+        ("s", "width", Some("80")),
+        ("s", "class", Some("on")),
+        ("in", "width", Some("9")),
+        ("in", "lang", Some("fr")),
+    ] {
+        same(&body, |dom| noted(dom, name, attr, value));
+    }
+    // One change after the other in the same page, some together.
+    let mut page = page_of(&body);
+    for step in 0..12 {
+        let mut changes = noted(&mut page.dom, "p", "d", Some(&format!("M{step} 0L9 9")));
+        for (name, attr, value) in [
+            ("g", "class", (step % 3 == 0).then_some("on")),
+            ("g", "transform", (step % 4 == 1).then_some("scale(2)")),
+            ("k", "r", Some(if step % 2 == 0 { "9" } else { "3" })),
+        ] {
+            let e = id(&page.dom, name);
+            changes.note_previous(e, attr, page.dom[e].attr(attr));
+            changes.attributes.insert(set(&mut page.dom, name, attr, value));
+        }
+        page.restructure(&changes).unwrap_or_else(|why| panic!("step {step} not compiled in place: {why}"));
+        let fresh = compile_dom(page.dom.clone(), options());
+        for (a, b) in records(&page).iter().zip(&records(&fresh)) {
+            assert!(a == b, "step {step}: {}\n{}", String::from_utf8_lossy(a), String::from_utf8_lossy(b));
+        }
+    }
+}
+
 /// A style sheet added whose rules name a type under a named ancestor (the sheet VS Code's terminal adds:
 /// `.xterm-rows span`): the elements of that type under such an ancestor, not every one of the page.
 #[test]
@@ -1078,7 +1223,7 @@ fn a_cascade_set_aside_is_kept_with_what_the_seed_said_of_it_when_it_was_made() 
         assert!(records(&page) == records(&fresh), "step {step}: as the same DOM compiled again");
         for name in [Some("d"), Some("p"), None] {
             let hover = |page: &mut CompiledPage| {
-                let n = name.map(|name| page.element_nodes().expect("a page kept for its states")[&id(&page.dom, name)]);
+                let n = name.map(|name| page.element_nodes().expect("a page kept for its states").of(id(&page.dom, name)));
                 page.apply_states(n, None, None, false);
             };
             hover(&mut page);
@@ -1119,7 +1264,7 @@ fn a_cascade_is_taken_again_only_for_the_same_sheets_media_and_viewport() {
     let head = page.dom.find(DOCUMENT, "head").unwrap();
     let changed = || DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() };
     let hover = |page: &mut CompiledPage, name: Option<&str>| {
-        let n = name.map(|name| page.element_nodes().expect("a page kept for its states")[&id(&page.dom, name)]);
+        let n = name.map(|name| page.element_nodes().expect("a page kept for its states").of(id(&page.dom, name)));
         page.apply_states(n, None, None, false);
     };
     let check = |page: &mut CompiledPage, width: f64, what: &str| {
@@ -1226,19 +1371,17 @@ fn a_list_whose_numbers_nothing_shows_leaves_a_change_of_children_what_it_reache
 
 #[test]
 fn a_number_that_is_shown_is_counted_after_the_children_that_stay() {
-    // A marker's number: an item put after the others is numbered after them (no rule of the page reaches them by their
-    // place: restyled as where no number is shown, the list and its new item alone, it would be the first).
-    // (An item put before the others, or taken out before them, leaves them their numbers until the page is compiled
-    // again: as before this change, and not this test's matter.)
+    // A marker's number: an item put after the others is numbered after them, which stay as they are (the list and its
+    // new item alone are restyled: it goes on from the counters noted at the end of the item before it).
     const ITEM: &str = "display: list-item; list-style-type: decimal; margin-left: 40px";
     let numbered = format!("<section id=l><p style='{ITEM}'>one</p><p style='{ITEM}'>two</p></section><footer>after</footer>");
-    let restyled = same_restyled(&numbered, |dom| {
+    let list_only = same_restyled(&numbered, |dom| {
         let l = id(dom, "l");
         let new = element(dom, "p", &[("style", ITEM)], Some("three"));
         dom.add(l, new);
         parents(&[l])
     });
-    assert!(restyled > 1, "from the list down ({restyled} restyled)");
+    assert_eq!(list_only, 1, "the list, its items kept");
     // The last item taken out.
     same(&numbered, |dom| {
         let l = id(dom, "l");
@@ -1254,7 +1397,7 @@ fn a_number_that_is_shown_is_counted_after_the_children_that_stay() {
         dom.add(l, new);
         parents(&[l])
     });
-    assert!(restyled > 1, "from the section down ({restyled} restyled)");
+    assert_eq!(restyled, 1, "the section, its lines kept");
     // An ordered list of the page's own, its new item made and said changed in the same batch.
     same("<ol id=o><li>one</li><li>two</li></ol><p>after</p>", |dom| {
         let o = id(dom, "o");
@@ -1331,8 +1474,7 @@ fn counted_step(page: &mut CompiledPage, changes: &DomChanges, what: &str) -> Op
 }
 
 #[test]
-fn where_numbers_are_shown_a_change_counts_from_its_top_and_fails_when_a_number_after_it_moves() {
-    const SHIFTED: &str = "a change compiled in place changes a counter's value shown after it";
+fn where_numbers_are_shown_a_change_counts_from_its_top_and_goes_on_as_long_as_a_number_after_it_moves() {
     // An item put first in a numbered list: the others numbered again, in place (the counter is shown nowhere after).
     let mut page = counted_page("", "<ol id=o><li>a</li><li>b</li></ol><p>after</p>");
     let o = id(&page.dom, "o");
@@ -1348,26 +1490,26 @@ fn where_numbers_are_shown_a_change_counts_from_its_top_and_fails_when_a_number_
     page.dom.insert_before(o, z, Some(first));
     let changes = DomChanges { parents: [o, z].into_iter().collect(), attributes: [z].into_iter().collect(), ..Default::default() };
     assert_eq!(counted_step(&mut page, &changes, "an item put first, said changed"), None);
-    // A hidden item shown (the audit's S10): built again alone, the items after it not: compiled whole.
+    // A hidden item shown (the audit's S10): the items after it numbered again with it, in place.
     let mut page = counted_page(".h { display: none }", "<ol id=o><li>a</li><li class=h id=h>b</li><li>c</li></ol><p>after</p>");
     let h = set(&mut page.dom, "h", "class", None);
-    assert_eq!(counted_step(&mut page, &attributes(&[h]), "a hidden item shown"), Some(SHIFTED));
-    // The list's counter shown after it: an item added moves that number: compiled whole.
+    assert_eq!(counted_step(&mut page, &attributes(&[h]), "a hidden item shown"), None);
+    // The list's counter shown after it: an item added moves that number, in place.
     let mut page = counted_page("#t::before { content: counter(list-item) '. ' }", "<ol id=o><li>a</li><li>b</li></ol><p id=t>t</p>");
     let o = id(&page.dom, "o");
     let c = element(&mut page.dom, "li", &[], Some("c"));
     page.dom.add(o, c);
-    assert_eq!(counted_step(&mut page, &parents(&[o]), "a number after the list"), Some(SHIFTED));
+    assert_eq!(counted_step(&mut page, &parents(&[o]), "a number after the list"), None);
 }
 
 #[test]
 fn where_numbers_are_shown_an_element_kept_as_it_is_is_counted_as_noted() {
-    // A counter set by a class on the section the items are in (they are kept: nothing they inherit changed): their
-    // numbers move, and they are not built again: compiled whole.
+    // A counter set by a class on the section the items are in (nothing they inherit changed): their numbers move, and
+    // they are built again for them, in place.
     const ITEM: &str = "p { display: list-item; list-style-type: decimal; margin-left: 40px } .r { counter-reset: list-item 4 }";
     let mut page = counted_page(ITEM, "<section id=o><p>a</p><p>b</p></section><footer>after</footer>");
     let changes = noted(&mut page.dom, "o", "class", Some("r"));
-    assert_eq!(counted_step(&mut page, &changes, "the list's counter reset by a class"), Some("a counter's value a change would show is not known"));
+    assert_eq!(counted_step(&mut page, &changes, "the list's counter reset by a class"), None);
     // The list's outline changed and its second item's class: the first kept, the second built again, counted from
     // where the first leaves it (as noted), not from the list's start.
     let mut page = counted_page("", "<ol id=o><li>a</li><li id=b>b</li></ol><p>after</p>");
@@ -1484,7 +1626,7 @@ fn elements_taken_out_are_forgotten_and_their_places_given_to_new_ones() {
     assert_eq!(page.dom.nodes.len(), size, "the DOM grew");
     // States after: a row hovered in a place reused is restyled as itself.
     let row = page.dom[u].children[1];
-    let node = page.element_nodes().and_then(|m| m.get(&row).copied()).expect("drawn");
+    let node = page.element_nodes().and_then(|m| m.get(&row)).expect("drawn");
     page.apply_states(Some(node), None, None, false);
     page.apply_states(None, None, None, false);
     assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
@@ -1499,7 +1641,7 @@ fn elements_taken_out_for_good_leave_nothing_of_them_in_the_page_once_forgotten(
     let mut page = page_of(&format!("<div id=d class='wrap hbox'>{rows}</div><ul class=hlist><li>keep</li></ul>"));
     let d = id(&page.dom, "d");
     let old = page.dom[d].children.clone();
-    let hovered = page.element_nodes().and_then(|m| m.get(&old[0]).copied()).expect("drawn");
+    let hovered = page.element_nodes().and_then(|m| m.get(&old[0])).expect("drawn");
     page.apply_states(Some(hovered), None, None, false);
     page.apply_states(None, None, None, false);
     let before = page.remembered_elements();
@@ -1745,7 +1887,7 @@ fn an_element_empty_as_before_keeps_its_rules_whatever_empty_rule_there_is() {
 
 /// The page's states in it: the pointer on `hover`, a press on `active`, the focus on `focus` (from the keyboard).
 fn put_states(page: &mut CompiledPage, hover: Option<&str>, active: Option<&str>, focus: Option<&str>) {
-    let node = |page: &CompiledPage, name: Option<&str>| name.map(|name| page.element_nodes().expect("a page kept for its states")[&id(&page.dom, name)]);
+    let node = |page: &CompiledPage, name: Option<&str>| name.map(|name| page.element_nodes().expect("a page kept for its states").of(id(&page.dom, name)));
     let (h, a, f) = (node(page, hover), node(page, active), node(page, focus));
     page.apply_states(h, a, f, f.is_some());
 }
@@ -1855,4 +1997,54 @@ fn the_focused_field_taken_out_takes_the_focus_with_it() {
     put_states(&mut page, None, None, Some("in"));
     put_states(&mut fresh, None, None, Some("in"));
     same_records(&page, &fresh, "the field focused again");
+}
+
+/// The user's preference changed: what follows it by its color-scheme alone (its text, links, system colours,
+/// light-dark(), its controls) is as in the page compiled with that preference; the rest is not touched.
+#[test]
+fn another_preferred_colour_scheme_restyles_what_offers_both() {
+    let body = "<style>.both { color-scheme: light dark } .both i { background: Canvas } .both b { color: light-dark(#123, #abc) }
+            .both u::before { content: 'x'; color: LinkText } p { color: Canvas }</style>
+        <p id=p>light alone</p><div class=both>text <a href=x>link</a><i>i</i><b>b</b><u>u</u><button>b</button><input value=v>
+        <textarea>t</textarea><select><option>o</select><input type=date><input type=checkbox checked><hr></div>";
+    let schemed = |dark: bool| {
+        let text = format!("<!doctype html><html><head>{CSS}</head><body>{body}</body></html>");
+        compile_dom(html::parse_with(&text, false, true), CompileOptions { color_scheme_dark: Some(dark), ..options() })
+    };
+    let mut page = schemed(false);
+    for dark in [true, false, true] {
+        let (count, patched) = page.set_dark(dark);
+        assert!(count > 0);
+        assert!(!patched.iter().any(|&n| page.tree[n].name.as_deref() == Some("p")));
+        same_records(&page, &schemed(dark), &format!("dark: {dark}"));
+    }
+}
+
+#[test]
+fn a_pictures_sources_changed_choose_its_image_again() {
+    // (The two pages show the same image either way when nothing is rebuilt: the image shown is asked too.)
+    let shown = |page: &CompiledPage| page.tree.nodes.iter().find_map(|n| n.image.as_ref().map(|i| i.address.clone()));
+    let resolving = || CompileOptions { resolve_image: Some(std::rc::Rc::new(|url: &str| Some(url.to_string()))), ..options() };
+    let markup = |inner: &str| format!("<!doctype html><html><head>{CSS}</head><body><picture id=p>{inner}</picture></body></html>");
+    let cases: [(&str, fn(&mut Dom) -> DomChanges, Option<&str>); 4] = [
+        ("<img src=a.png>", |dom| {
+            let (p, source) = (id(dom, "p"), element(dom, "source", &[("srcset", "b.png")], None));
+            let image = dom[p].children.first().copied();
+            dom.insert_before(p, source, image);
+            parents(&[p])
+        }, Some("b.png")),
+        ("<source id=s srcset=b.png><img src=a.png>", |dom| {
+            let (p, s) = (id(dom, "p"), id(dom, "s"));
+            dom.detach(s);
+            parents(&[p])
+        }, Some("a.png")),
+        ("<source id=s srcset=b.png><img src=a.png>", |dom| attributes(&[set(dom, "s", "srcset", Some("c.png"))]), Some("c.png")),
+        ("<source id=s srcset=b.png><img src=a.png>", |dom| attributes(&[set(dom, "s", "media", Some("(max-width: 1px)"))]), Some("a.png")),
+    ];
+    for (inner, change, want) in cases {
+        let mut page = compile_dom(html::parse_with(&markup(inner), false, true), resolving());
+        let changes = change(&mut page.dom);
+        page.restructure(&changes).unwrap_or_else(|why| panic!("not compiled in place ({why}): {inner}"));
+        assert_eq!(shown(&page).as_deref(), want, "{inner}");
+    }
 }

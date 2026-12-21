@@ -2,7 +2,7 @@
 //! fractional advances from `hmtx` (whole pixels at the sizes the font has embedded bitmaps for, as Edge measures them:
 //! `gdi_classic`), line metrics rounded as Chromium rounds them (`OS/2` win metrics unless
 //! USE_TYPO_METRICS, `hhea` otherwise), the Unicode `cmap` (formats 12 and 4), and kerning from GPOS PairPos (the
-//! `kern` feature of the Latin or default script), or the old `kern` table.
+//! `kern` feature of the Latin or default script), or Apple's `kerx` table, or the old `kern` one.
 //!
 //! One reader for the three crates that set text: the HTML/CSS compiler, the host and the SVG engine (each names it in
 //! its own `truetype` module, with the `Measure` it measures by), so that a font from a page is parsed by one code
@@ -10,6 +10,29 @@
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+mod ligatures;
+
+/// How many of the screen's pixels a CSS pixel covers (a double's bits; 1 unless the host says otherwise): what
+/// `line_metrics` rounds to. Chromium lays a page out in the screen's pixels, so on a Retina screen a line's ascent and
+/// descent are whole halves of a CSS pixel: an 11.5 px line was 11, and each row of a table a half pixel short.
+static SCREEN_SCALE: AtomicU64 = AtomicU64::new(1f64.to_bits());
+
+/// The window's screen has this many pixels a CSS pixel from now on (`screen_scale`); 1 for a value that is no scale. One
+/// within a hundredth of the last is the same screen's (a window's pixels over its rounded size), whose lines stay.
+pub fn set_screen_scale(scale: f64) {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    if (scale - screen_scale()).abs() >= 0.01 {
+        SCREEN_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The screen's pixels a CSS pixel covers, as `set_screen_scale` last said.
+pub fn screen_scale() -> f64 {
+    f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed))
+}
 
 /// What the crates that read fonts measure differently, a type of each: `Fractional` (the compiler, the SVG engine) and
 /// `Edge` (the host).
@@ -46,12 +69,14 @@ pub struct TrueType<M: Measure> {
     /// The width of the box every glyph fits in (head's xMax - xMin), in font units: Chromium's maximum character width
     /// on Windows, which sizes a text field (`size`).
     pub box_width: u32,
-    /// OS/2's sxHeight (version 2 and later), in font units: what CSS's `ex` is. 0 where the font does not say it.
+    /// What CSS's `ex` is, in font units: the top of the glyph of `x` on macOS and where OS/2 says no sxHeight (as
+    /// Chromium has it: `SimpleFontData`, Skia), else that. 0 where the font says neither.
     pub x_height: i16,
     advances: Vec<u16>,
     glyphs: CharacterMap,
     vertical: Vertical,
     kerning: Kerning,
+    ligatures: ligatures::Ligatures,
     /// The sizes (1 to 255 pixels per em, a bit each) Edge measures it at in whole pixels (`gdi_sizes`), found once
     /// when the font is read: `gdi_classic` reads a bit.
     gdi: [u64; 4],
@@ -79,12 +104,18 @@ fn bitmap_strikes(eblc: &[u8]) -> Vec<u8> {
     strikes
 }
 
+/// The families Blink asks no embedded bitmaps of (`bitmap_glyphs_block_list.cc`, Chromium 158, BSD).
+const BLOCKED_FAMILIES: &[&str] = &["Calibri", "Courier New"];
+
+/// The families whose ascent Blink raises on macOS by 15 % of their height, to stand as their Microsoft counterparts do
+/// (`FontMetrics::AscentDescentWithHacks`).
+const RAISED_FAMILIES: &[&str] = &["Times", "Helvetica", "Courier"];
+
 /// Whether a font's family (`name` table, name 1: the Windows Unicode record in English when there is one, else the
-/// first Windows record, else the first Macintosh one) is one Blink asks no embedded bitmaps of
-/// (`bitmap_glyphs_block_list.cc`, Chromium 158, BSD: Calibri and Courier New). The record is chosen by its rank
+/// first Windows record, else the first Macintosh one) is one of `families`. The record is chosen by its rank
 /// before any of its string is read, and the string compared where it lies: nothing is decoded nor allocated (the
 /// audit of lily/edge-line-fit, M2: 4 096 records naming the same 64 KB took 0.9 s a font).
-fn blocked_family(name: &[u8]) -> bool {
+fn family_among(name: &[u8], families: &[&str]) -> bool {
     let (Some(count), Some(strings)) = (u16_at(name, 2), u16_at(name, 4)) else { return false };
     // (rank, platform, the string's bytes)
     let mut found: Option<(u32, u32, &[u8])> = None;
@@ -113,7 +144,7 @@ fn blocked_family(name: &[u8]) -> bool {
         }
     }
     let Some((_, platform, bytes)) = found else { return false };
-    ["Calibri", "Courier New"].iter().any(|family| {
+    families.iter().any(|family| {
         if platform == 3 {
             // UTF-16, big-endian.
             bytes.len() == 2 * family.len()
@@ -181,6 +212,25 @@ struct Vertical {
     typo_descender: i32,
     typo_line_gap: i32,
     use_typo: bool,
+    /// One of `RAISED_FAMILIES`.
+    raised: bool,
+    /// Outlines other than CFF's: CoreText then has the metrics in 16.16 ems (`TrueType::mac_line_metrics`).
+    fixed: bool,
+}
+
+impl Vertical {
+    /// Ascent, descent (positive) and line gap in the font's units as Chromium has them on macOS: `hhea`'s, whatever
+    /// OS/2 says (USE_TYPO_METRICS too), else the typo ones. Before, a font whose win metrics are taller (Roboto's, a
+    /// good many web fonts') had taller lines than in Chrome.
+    fn mac(self) -> (i32, i32, i32) {
+        if self.hhea_ascender != 0 || self.hhea_descender != 0 {
+            (self.hhea_ascender, -self.hhea_descender, self.hhea_line_gap)
+        } else if self.typo_ascender != 0 || self.typo_descender != 0 {
+            (self.typo_ascender, -self.typo_descender, self.typo_line_gap)
+        } else {
+            (self.win_ascent, self.win_descent, 0)
+        }
+    }
 }
 
 fn u16_at(d: &[u8], at: usize) -> Option<u32> {
@@ -198,8 +248,11 @@ fn u32_at(d: &[u8], at: usize) -> Option<u32> {
 /// A code point of Supplementary Private Use Area-B from U+100000 that names a glyph: U+100000 + n is glyph n (MathML's
 /// glyph variants, which no code point maps to; the engine draws them so, the C# TrueTypeMetrics measures them so).
 pub fn glyph_code_point(c: u32) -> Option<u32> {
-    (0x10_0000..=0x10_FFFD).contains(&c).then(|| c - 0x10_0000)
+    (GLYPH_CODE_POINTS..=0x10_FFFD).contains(&c).then(|| c - GLYPH_CODE_POINTS)
 }
+
+/// The code point that names glyph 0 (`glyph_code_point`).
+pub const GLYPH_CODE_POINTS: u32 = 0x10_0000;
 
 /// The largest font file read (256 MB, as lilyframe-svg's `MAX_IN_MEMORY`): a larger one is not loaded. The check of
 /// main after the merge of 26/11, F-1: `load` read a file whole without a bound, so a page whose font named a file of
@@ -212,18 +265,129 @@ fn os_path(path: &str) -> std::borrow::Cow<'_, str> {
     if cfg!(windows) { std::borrow::Cow::Borrowed(path) } else { std::borrow::Cow::Owned(path.replace('\\', "/")) }
 }
 
+/// The top of the box of `glyph` in face `face`, from the TrueType outlines (`head`, `loca`, `glyf`): None for a font of
+/// other outlines, or an empty glyph.
+fn glyph_top(face: usize, glyph: u32, read: &mut dyn FnMut(u64, &mut [u8]) -> Option<()>) -> Option<i16> {
+    let mut word = |at: u64| -> Option<u32> {
+        let mut bytes = [0; 4];
+        read(at, &mut bytes)?;
+        Some(u32::from_be_bytes(bytes))
+    };
+    let at = if word(0)? == 0x7474_6366 { u64::from(word(12 + 4 * face as u64)?) } else { 0 };
+    let (mut head, mut loca, mut glyf) = (None, None, None);
+    for i in 0..u64::from(word(at + 2)? & 0xFFFF) {
+        let record = at + 12 + 16 * i;
+        let place = match &word(record)?.to_be_bytes() {
+            b"head" => &mut head,
+            b"loca" => &mut loca,
+            b"glyf" => &mut glyf,
+            _ => continue,
+        };
+        *place = Some((u64::from(word(record + 8)?), u64::from(word(record + 12)?)));
+    }
+    let ((head, _), (loca, loca_length), (glyf, glyf_length)) = (head?, loca?, glyf?);
+    let glyph = u64::from(glyph);
+    // (`indexToLocFormat`, head's last field but one: the glyphs' offsets by halves in 16 bits, or whole in 32.)
+    let short = word(head + 48)? & 0xFFFF == 0;
+    if (glyph + 2) * if short { 2 } else { 4 } > loca_length {
+        return None;
+    }
+    let (from, to) = if short {
+        let both = word(loca + 2 * glyph)?;
+        (u64::from(both >> 16) * 2, u64::from(both & 0xFFFF) * 2)
+    } else {
+        (u64::from(word(loca + 4 * glyph)?), u64::from(word(loca + 4 * glyph + 4)?))
+    };
+    // (Its header: the number of contours, then xMin, yMin, xMax and yMax.)
+    (from + 10 <= to && to <= glyf_length).then(|| word(glyf + from + 6))?.map(|sides| sides as u16 as i16)
+}
+
+/// Of the font file `file`, `length` bytes long, what `TrueType::parse_face` reads of its face `face`: a font of that
+/// face's tables alone, and the face's index in it. The outlines and the bitmaps are most of a file (a system's
+/// collection has tens of megabytes of them): read whole for each face a page names, they were a tenth of what a page's
+/// main thread did as it loaded. The whole file where the face's tables would be more than it (they overlap).
+/// `classic`: with the tables of the measure's `GDI_CLASSIC`.
+fn face_tables(file: &mut (impl std::io::Read + std::io::Seek), length: u64, face: usize, classic: bool) -> Option<(Vec<u8>, usize)> {
+    let mut part = |at: u64, count: u64| -> Option<Vec<u8>> {
+        if at.checked_add(count)? > length {
+            return None;
+        }
+        file.seek(std::io::SeekFrom::Start(at)).ok()?;
+        let mut bytes = vec![0; usize::try_from(count).ok()?];
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    };
+    let mut at = 0;
+    if u32_at(&part(0, 4)?, 0)? == 0x7474_6366 {
+        if face >= u32_at(&part(8, 4)?, 0)? as usize {
+            return None;
+        }
+        at = u64::from(u32_at(&part(12 + 4 * face as u64, 4)?, 0)?);
+    }
+    let header = part(at, 12)?;
+    let records = part(at + 12, 16 * u64::from(u16_at(&header, 4)?))?;
+    let read: &[&[u8; 4]] = &[b"head", b"hhea", b"hmtx", b"OS/2", b"name", b"GPOS", b"kerx", b"kern", b"cmap", b"GSUB", b"morx", b"EBLC", b"gasp"];
+    let read = if classic { read } else { &read[..11] };
+    // (Of two records of a name the last, as `parse_face` takes them; one past the file's end is a table it has not.)
+    let tables: Vec<(&[u8], u64, u64)> = read
+        .iter()
+        .filter_map(|tag| records.chunks_exact(16).rfind(|record| record[..4] == tag[..]))
+        .filter_map(|record| Some((&record[..4], u64::from(u32_at(record, 8)?), u64::from(u32_at(record, 12)?))))
+        .filter(|(_, from, count)| from + count <= length)
+        // (Only whether it has one is asked of `morx`.)
+        .map(|(tag, from, count)| (tag, from, if tag == b"morx" { count.min(8) } else { count }))
+        .collect();
+    let directory = 12 + 16 * tables.len() as u64;
+    if directory + tables.iter().map(|(_, _, count)| count).sum::<u64>() > length {
+        return Some((part(0, length)?, face));
+    }
+    let mut font = header[..4].to_vec();
+    font.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+    font.extend_from_slice(&[0; 6]);
+    let mut offset = directory;
+    for (tag, _, count) in &tables {
+        font.extend_from_slice(tag);
+        font.extend_from_slice(&[0; 4]);
+        font.extend_from_slice(&(offset as u32).to_be_bytes());
+        font.extend_from_slice(&(*count as u32).to_be_bytes());
+        offset += count;
+    }
+    for (_, from, count) in &tables {
+        font.extend(part(*from, *count)?);
+    }
+    Some((font, 0))
+}
+
 impl<M: Measure> TrueType<M> {
     /// A font file, or a collection's face named "path#index" (msyh.ttc#1: the C# host's TrueTypeMetrics.Load). None for
     /// a file larger than the measure's `MAX_FILE` (its length asked first: nothing of it is read).
     pub fn load(path: &str) -> Option<Self> {
         let (file, face) = split_face(path);
-        let file = os_path(&file);
-        if let Some(max) = M::MAX_FILE
-            && std::fs::metadata(&*file).ok()?.len() > max
-        {
+        let mut file = std::fs::File::open(&*os_path(&file)).ok()?;
+        let length = file.metadata().ok()?.len();
+        if M::MAX_FILE.is_some_and(|max| length > max) {
             return None;
         }
-        Self::parse_face(&std::fs::read(&*file).ok()?, face)
+        let (tables, index) = face_tables(&mut file, length, face, M::GDI_CLASSIC)?;
+        let mut font = Self::parse_face(&tables, index)?;
+        // (The outlines are not among those tables.)
+        use std::io::{Read, Seek};
+        let mut read = |at: u64, bytes: &mut [u8]| -> Option<()> {
+            file.seek(std::io::SeekFrom::Start(at)).ok()?;
+            file.read_exact(bytes).ok()
+        };
+        font.measure_x(face, &mut read);
+        Some(font)
+    }
+
+    /// `x_height` from the glyph of `x`, where it is what counts: `read` fills bytes from an offset of the whole font.
+    fn measure_x(&mut self, face: usize, read: &mut dyn FnMut(u64, &mut [u8]) -> Option<()>) {
+        if (cfg!(target_os = "macos") || self.x_height == 0)
+            && let Some(top) = self.glyphs.get('x' as u32).filter(|&glyph| glyph != 0).and_then(|glyph| glyph_top(face, glyph, read))
+            && top > 0
+        {
+            self.x_height = top;
+        }
     }
 
     pub fn parse(font: &[u8]) -> Option<Self> {
@@ -272,6 +436,7 @@ impl<M: Measure> TrueType<M> {
             hhea_ascender: i16_at(hhea, 4)?,
             hhea_descender: i16_at(hhea, 6)?,
             hhea_line_gap: i16_at(hhea, 8)?,
+            fixed: version != 0x4F54_544F,
             ..Vertical::default()
         };
         if let Some(os2) = table(b"OS/2").filter(|t| t.len() >= 78) {
@@ -282,20 +447,33 @@ impl<M: Measure> TrueType<M> {
             vertical.win_ascent = u16_at(os2, 74)? as i32;
             vertical.win_descent = u16_at(os2, 76)? as i32;
         }
-        // (sxHeight: in version 2 of the table and later.)
+        vertical.raised = table(b"name").is_some_and(|name| family_among(name, RAISED_FAMILIES));
+        // (sxHeight: in version 2 of the table and later. The glyph of x tells better: `measure_x`.)
         let x_height = table(b"OS/2").filter(|t| t.len() >= 88 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 86)).unwrap_or(0) as i16;
-        let kerning = Kerning::read(table(b"GPOS").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
+        let kerning = Kerning::read(table(b"GPOS").unwrap_or(&[]), table(b"kerx").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
         let gdi = if M::GDI_CLASSIC {
-            // Blink asks no embedded bitmaps of two families (`blocked_family`): they keep their fractional advances at
+            // Blink asks no embedded bitmaps of two families (`BLOCKED_FAMILIES`): they keep their fractional advances at
             // every size.
-            let blocked = table(b"name").is_some_and(blocked_family);
+            let blocked = table(b"name").is_some_and(|name| family_among(name, BLOCKED_FAMILIES));
             let strikes = if blocked { Vec::new() } else { table(b"EBLC").map(bitmap_strikes).unwrap_or_default() };
             gdi_sizes(&strikes, table(b"gasp").unwrap_or(&[]))
         } else {
             [0; 4]
         };
         let glyphs = character_map(table(b"cmap")?)?;
-        Some(TrueType { units_per_em, box_width, x_height, advances, glyphs, vertical, kerning, gdi, measure: PhantomData })
+        let mut ligatures = ligatures::Ligatures::read(table(b"GSUB").unwrap_or(&[]), table(b"morx").is_some_and(|t| !t.is_empty()));
+        for c in 0..128u32 {
+            if glyphs.get(c).is_some_and(|g| g != 0 && ligatures.begins(g as u16)) {
+                ligatures.ascii |= 1 << c;
+            }
+        }
+        let mut parsed = TrueType { units_per_em, box_width, x_height, advances, glyphs, vertical, kerning, ligatures, gdi, measure: PhantomData };
+        parsed.measure_x(face, &mut |at, bytes| {
+            let at = usize::try_from(at).ok()?;
+            bytes.copy_from_slice(font.get(at..at.checked_add(bytes.len())?)?);
+            Some(())
+        });
+        Some(parsed)
     }
 
     /// Whether the font maps `c` to a glyph (glyph 0, "missing", does not count); a glyph code point names one.
@@ -337,7 +515,10 @@ impl<M: Measure> TrueType<M> {
     pub fn advance(&self, c: u32, size: f64) -> Option<f64> {
         let glyph = match glyph_code_point(c) {
             Some(named) => named,
-            None => self.glyph(c)?,
+            None => match self.glyph(c) {
+                Some(glyph) => glyph,
+                None => return self.missing_space(c, size),
+            },
         } as usize;
         // A default ignorable takes no room whatever the font gives it, as HarfBuzz hides it (Segoe UI Emoji's VS16 is
         // 21.97 px wide at 16 px; a ❤️ is one heart wide in Edge): the C# TrueTypeMetrics.Advance.
@@ -352,10 +533,38 @@ impl<M: Measure> TrueType<M> {
         Some(if self.gdi_classic(size) { (advance * size.round()).round() } else { advance * size })
     }
 
+    /// The advance of a space character the font has no glyph for but its plain space, as HarfBuzz sets it with that glyph
+    /// (`hb-ot-shape-fallback.cc`, `_hb_ot_shape_fallback_spaces`): a part of an em, a digit's or a full stop's advance,
+    /// half a space for U+202F (a French page in a web font without it). None for any other character.
+    fn missing_space(&self, c: u32, size: f64) -> Option<f64> {
+        let em = |parts: f64| Some(size / parts);
+        self.glyph(0x20)?;
+        match c {
+            0xA0 => self.advance(0x20, size),
+            0x2000 | 0x2002 => em(2.0),
+            0x2001 | 0x2003 => em(1.0),
+            0x2004 => em(3.0),
+            0x2005 => em(4.0),
+            0x2006 => em(6.0),
+            0x2007 => ('0'..='9').find_map(|digit| self.glyph(digit as u32).and_then(|_| self.advance(digit as u32, size))),
+            0x2008 => ['.', ','].into_iter().find_map(|mark| self.glyph(mark as u32).and_then(|_| self.advance(mark as u32, size))),
+            0x2009 => em(5.0),
+            0x200A => em(16.0),
+            0x202F => self.advance(0x20, size).map(|space| space / 2.0),
+            0x205F => em(4.5),
+            _ => None,
+        }
+    }
+
     /// The advance of glyph `glyph` at `size` pixels (the SVG engine's text, set by glyph).
     pub fn glyph_advance(&self, glyph: u32, size: f64) -> f64 {
         let advance = self.advances[(glyph as usize).min(self.advances.len() - 1)];
         advance as f64 * size / self.units_per_em as f64
+    }
+
+    /// The x-height at `size` pixels (0 where the font says none).
+    pub fn x_height(&self, size: f64) -> f64 {
+        f64::from(self.x_height.max(0)) * size / f64::from(self.units_per_em)
     }
 
     /// The kerning between two glyphs at `size` pixels (0 for none, or a malformed table).
@@ -370,6 +579,10 @@ impl<M: Measure> TrueType<M> {
     pub fn ascent_descent(&self, size: f64) -> (f64, f64) {
         let v = self.vertical;
         let scale = size / self.units_per_em as f64;
+        if cfg!(target_os = "macos") {
+            let (ascent, descent, _) = v.mac();
+            return (ascent as f64 * scale, descent as f64 * scale);
+        }
         let (ascent, descent) = if v.use_typo {
             (v.typo_ascender, -v.typo_descender)
         } else if v.win_ascent + v.win_descent == 0 {
@@ -380,8 +593,44 @@ impl<M: Measure> TrueType<M> {
         (ascent as f64 * scale, descent as f64 * scale)
     }
 
-    /// Ascent, descent (positive) and line gap at `size`, rounded half away from zero as Chromium rounds them.
+    /// Ascent, descent (positive) and line gap at `size`, rounded half away from zero to the screen's pixels as Chromium
+    /// rounds them, from the tables it reads on this platform.
     pub fn line_metrics(&self, size: f64) -> (f64, f64, f64) {
+        self.line_metrics_at(size, screen_scale())
+    }
+
+    /// `line_metrics` on a screen of `scale` pixels a CSS pixel: the font's at the size it has there.
+    fn line_metrics_at(&self, size: f64, scale: f64) -> (f64, f64, f64) {
+        let size = size * scale;
+        let (ascent, descent, gap) = if cfg!(target_os = "macos") { self.mac_line_metrics(size) } else { self.windows_line_metrics(size) };
+        (ascent / scale, descent / scale, gap / scale)
+    }
+
+    /// The font with the line metrics of another it stands in for: its ascent, descent (positive) and line gap, in ems.
+    pub fn with_lines(mut self, ascent: f64, descent: f64, gap: f64) -> Self {
+        let units = |ems: f64| (ems * f64::from(self.units_per_em)).round() as i32;
+        self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), fixed: true, ..Vertical::default() };
+        self
+    }
+
+    /// `line_metrics` on macOS (`Vertical::mac`).
+    fn mac_line_metrics(&self, size: f64) -> (f64, f64, f64) {
+        let scale = size / self.units_per_em as f64;
+        let (ascent, descent, gap) = self.vertical.mac();
+        // (In 16.16 ems: Songti's 1.06 at 25 px is 26.49994, which rounds to 26, not 26.5.)
+        let rounded = |units: i32| {
+            let exact = units as f64 / self.units_per_em as f64;
+            (if self.vertical.fixed { (exact * 65536.0).round() / 65536.0 } else { exact } * size).round()
+        };
+        let (mut ascent, descent) = (rounded(ascent), rounded(descent));
+        if self.vertical.raised {
+            ascent += ((ascent + descent) * 0.15 + 0.5).floor();
+        }
+        (ascent, descent, (gap as f64 * scale).round())
+    }
+
+    /// `line_metrics` on Windows, as DirectWrite reports them.
+    fn windows_line_metrics(&self, size: f64) -> (f64, f64, f64) {
         let v = self.vertical;
         let scale = size / self.units_per_em as f64;
         let (ascent, descent, gap) = if v.use_typo || v.win_ascent + v.win_descent == 0 {
@@ -402,6 +651,41 @@ impl<M: Measure> TrueType<M> {
 
     pub fn kerns(&self) -> bool {
         self.kerning.any()
+    }
+
+    /// Whether a text may have letters the font draws as one glyph (`joined`): most texts have none of the letters a
+    /// ligature begins with, which costs a look at each.
+    pub fn may_join(&self, text: &str) -> bool {
+        self.ligatures.any() && text.chars().any(|c| self.begins(c))
+    }
+
+    fn begins(&self, c: char) -> bool {
+        match c as u32 {
+            c @ 0..128 => self.ligatures.ascii >> c & 1 != 0,
+            c => self.glyphs.get(c).is_some_and(|g| g != 0 && self.ligatures.begins(g as u16)),
+        }
+    }
+
+    /// The letters of a text the font draws as one glyph (`ligatures`), word by word: the character each group begins at,
+    /// how many it is and its glyph, in their order. Of a font whose table is Apple's, groups to propose to whoever shapes
+    /// them, their glyph 0.
+    pub fn joined(&self, text: &[char]) -> Vec<(usize, usize, u16)> {
+        let mut groups = Vec::new();
+        let mut at = 0;
+        for word in text.split(|c| c.is_whitespace()) {
+            if word.len() > 1 && word.iter().any(|&c| self.begins(c)) {
+                let glyph = |c: char| self.glyphs.get(c as u32).unwrap_or(0) as u16;
+                groups.extend(self.ligatures.of_word(word, glyph).into_iter().map(|(from, count, glyph)| (at + from, count, glyph)));
+            }
+            at += word.len() + 1;
+        }
+        groups
+    }
+
+    /// What tells two GPOS kerning tables apart: a fingerprint of its bytes, 0 for a font that kerns by another table. (An
+    /// optical size's instance of a variable font has its own: San Francisco brings its letters closer as it grows.)
+    pub fn kerning_table(&self) -> u64 {
+        self.kerning.fingerprint
     }
 
     /// The kerning pairs among `characters` at `size` (sorted by left then right, in pixels).
@@ -546,29 +830,142 @@ impl CharacterMap {
     }
 }
 
+// Optical sizes and different readers of the same font can share the entire GPOS table.
+// The Vec owns its bytes separately so even a slot never visited again keeps only the
+// small Arc header and Vec descriptor after the last reader drops the table.
+const GPOS_SLOTS: usize = 61;
+struct GposCache([Mutex<Weak<Vec<u8>>>; GPOS_SLOTS]);
+
+impl GposCache {
+    const fn new() -> Self {
+        Self([const { Mutex::new(Weak::new()) }; GPOS_SLOTS])
+    }
+
+    fn share(&self, bytes: &[u8]) -> Arc<Vec<u8>> {
+        // A single candidate by length, with a bound on the work done holding a lock
+        // even for untrusted fonts. A collision can only evict a cache entry.
+        if !(16 * 1024..=2 * 1024 * 1024).contains(&bytes.len()) {
+            return Arc::new(bytes.to_vec());
+        }
+        let Ok(mut slot) = self.0[bytes.len() % self.0.len()].lock() else {
+            return Arc::new(bytes.to_vec());
+        };
+        if let Some(table) = slot.upgrade()
+            && table.as_slice() == bytes
+        {
+            return table;
+        }
+        let table = Arc::new(bytes.to_vec());
+        *slot = Arc::downgrade(&table);
+        table
+    }
+}
+
+/// FNV-1a over words of 8 bytes, never 0: San Francisco's 400 KB in some 50 µs.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ bytes.len() as u64;
+    for word in bytes.chunks(8) {
+        let mut of = [0u8; 8];
+        of[..word.len()].copy_from_slice(word);
+        hash = (hash ^ u64::from_le_bytes(of)).wrapping_mul(0x0000_0100_0000_01b3);
+        hash ^= hash >> 32;
+    }
+    hash.max(1)
+}
+
+/// The feature indices of the default language system of the first script of latn and DFLT that has one, in a GPOS or a
+/// GSUB; Some(None) when neither has.
+fn default_features(table: &[u8], scripts: usize) -> Option<Option<Vec<usize>>> {
+    let word = |at: usize| u16_at(table, at).map(|v| v as usize);
+    for script in [b"latn", b"DFLT"] {
+        for i in 0..word(scripts)? {
+            let record = scripts + 2 + 6 * i;
+            if table.get(record..record + 4)? != script {
+                continue;
+            }
+            let entry = scripts + word(record + 4)?;
+            let default_language = word(entry)?;
+            if default_language == 0 {
+                continue;
+            }
+            let lang_sys = entry + default_language;
+            let n = word(lang_sys + 4)?;
+            return Some(Some((0..n).map(|k| word(lang_sys + 6 + 2 * k)).collect::<Option<Vec<_>>>()?));
+        }
+    }
+    Some(None)
+}
+
+/// The lookups of the features among `indices` whose tag is `wanted`, in index order.
+fn feature_lookups(
+    table: &[u8],
+    features: usize,
+    feature_count: usize,
+    indices: Vec<usize>,
+    wanted: impl Fn(&[u8]) -> bool,
+) -> Option<std::collections::BTreeSet<usize>> {
+    let word = |at: usize| u16_at(table, at).map(|v| v as usize);
+    let mut lookups = std::collections::BTreeSet::new();
+    for index in indices {
+        if index >= feature_count {
+            continue;
+        }
+        let record = features + 2 + 6 * index;
+        if !wanted(table.get(record..record + 4)?) {
+            continue;
+        }
+        let feature = features + word(record + 4)?;
+        for k in 0..word(feature + 2)? {
+            lookups.insert(word(feature + 4 + 2 * k)?);
+        }
+    }
+    Some(lookups)
+}
 
 struct Kerning {
-    gpos: Vec<u8>,
+    gpos: Arc<Vec<u8>>,
+    /// Of `gpos` (`TrueType::kerning_table`).
+    fingerprint: u64,
     lookups: Vec<Vec<usize>>,
     legacy: Option<HashMap<(u32, u32), i32>>,
+    /// The class tables of a `kerx` (its pairs are in `legacy`).
+    classes: Vec<Classes>,
+}
+
+/// A `kerx` subtable of format 2: what each glyph adds to the index of the pair's value, on the left and on the right.
+struct Classes {
+    left: HashMap<u32, u32>,
+    right: HashMap<u32, u32>,
+    values: Vec<i16>,
 }
 
 impl Kerning {
     fn any(&self) -> bool {
-        !self.lookups.is_empty() || self.legacy.as_ref().is_some_and(|l| !l.is_empty())
+        !self.lookups.is_empty() || !self.classes.is_empty() || self.legacy.as_ref().is_some_and(|l| !l.is_empty())
     }
 
-    fn read(gpos: &[u8], kern: &[u8]) -> Kerning {
-        let mut k = Kerning { gpos: gpos.to_vec(), lookups: Vec::new(), legacy: None };
+    fn read(gpos: &[u8], kerx: &[u8], kern: &[u8]) -> Kerning {
+        static TABLES: GposCache = GposCache::new();
+        let mut k = Kerning { gpos: TABLES.share(gpos), fingerprint: 0, lookups: Vec::new(), legacy: None, classes: Vec::new() };
         if k.read_gpos().is_none() {
             k.lookups.clear();
         }
         if !k.lookups.is_empty() {
+            k.fingerprint = fingerprint(gpos);
             return k;
         }
         // No kerning lookup in it: the table is not read again, and not kept (a GPOS of mark positioning alone can be a
         // font's largest table, and every face read held a copy).
-        k.gpos = Vec::new();
+        if !k.gpos.is_empty() {
+            k.gpos = Arc::default();
+        }
+        // (HarfBuzz's order, and so Blink's: `kerx` before `kern`; Helvetica Light, a page's weight 300, has no other.)
+        if !kerx.is_empty()
+            && let Some((pairs, classes)) = extended(kerx)
+        {
+            (k.legacy, k.classes) = (Some(pairs), classes);
+            return k;
+        }
         if kern.is_empty() {
             return k;
         }
@@ -582,19 +979,15 @@ impl Kerning {
         u16_at(&self.gpos, at).map(|v| v as usize)
     }
 
-    fn tag(&self, at: usize) -> Option<&[u8]> {
-        self.gpos.get(at..at + 4)
-    }
-
     fn read_gpos(&mut self) -> Option<()> {
         if self.gpos.len() < 10 {
             return Some(());
         }
         let (scripts, features, lookups) = (self.u16(4)?, self.u16(6)?, self.u16(8)?);
-        let feature_indices = self.default_features(scripts)?;
+        let feature_indices = default_features(&self.gpos, scripts)?;
         let feature_count = self.u16(features)?;
         let feature_indices = feature_indices.unwrap_or_else(|| (0..feature_count).collect());
-        let lookup_indices = self.kern_lookups(features, feature_count, feature_indices)?;
+        let lookup_indices = feature_lookups(&self.gpos, features, feature_count, feature_indices, |tag| tag == b"kern")?;
         let lookup_count = self.u16(lookups)?;
         for index in lookup_indices {
             if index >= lookup_count {
@@ -607,48 +1000,6 @@ impl Kerning {
             }
         }
         Some(())
-    }
-
-    /// The feature indices of the default language system of the first script of latn and DFLT that has one; Some(None)
-    /// when neither has.
-    fn default_features(&self, scripts: usize) -> Option<Option<Vec<usize>>> {
-        for script in [b"latn", b"DFLT"] {
-            let count = self.u16(scripts)?;
-            for i in 0..count {
-                let record = scripts + 2 + 6 * i;
-                if self.tag(record)? != script {
-                    continue;
-                }
-                let table = scripts + self.u16(record + 4)?;
-                let default_language = self.u16(table)?;
-                if default_language == 0 {
-                    continue;
-                }
-                let lang_sys = table + default_language;
-                let n = self.u16(lang_sys + 4)?;
-                return Some(Some((0..n).map(|k| self.u16(lang_sys + 6 + 2 * k)).collect::<Option<Vec<_>>>()?));
-            }
-        }
-        Some(None)
-    }
-
-    /// The lookups of the `kern` features among `feature_indices`, in index order.
-    fn kern_lookups(&self, features: usize, feature_count: usize, feature_indices: Vec<usize>) -> Option<std::collections::BTreeSet<usize>> {
-        let mut lookup_indices = std::collections::BTreeSet::new();
-        for index in feature_indices {
-            if index >= feature_count {
-                continue;
-            }
-            let record = features + 2 + 6 * index;
-            if self.tag(record)? != b"kern" {
-                continue;
-            }
-            let feature = features + self.u16(record + 4)?;
-            for k in 0..self.u16(feature + 2)? {
-                lookup_indices.insert(self.u16(feature + 4 + 2 * k)?);
-            }
-        }
-        Some(lookup_indices)
     }
 
     /// A lookup's pair adjustment subtables (formats 1 and 2), through extension subtables (type 9).
@@ -672,7 +1023,11 @@ impl Kerning {
     /// The pair's adjustment in font units; `None` for a malformed table (the caller then kerns nothing).
     fn pair(&self, first: u32, second: u32) -> Option<i32> {
         if let Some(legacy) = &self.legacy {
-            return Some(legacy.get(&(first, second)).copied().unwrap_or(0));
+            let by_class = |c: &Classes| {
+                let at = c.left.get(&first).copied().unwrap_or(0) + c.right.get(&second).copied().unwrap_or(0);
+                c.values.get(at as usize).copied().map_or(0, i32::from)
+            };
+            return Some(legacy.get(&(first, second)).copied().unwrap_or(0) + self.classes.iter().map(by_class).sum::<i32>());
         }
         let mut total = 0;
         for subtables in &self.lookups {
@@ -718,7 +1073,9 @@ impl Kerning {
         let class1 = self.class_of(subtable + self.u16(subtable + 8)?, first)?;
         let class2 = self.class_of(subtable + self.u16(subtable + 10)?, second)?;
         let (count1, count2) = (self.u16(subtable + 12)?, self.u16(subtable + 14)?);
-        if class1 >= count1 || class2 >= count2 {
+        // (A right glyph of no class goes on to the next subtable, as HarfBuzz has it: San Francisco's « -T » is in its third,
+        // the first two covering the hyphen.)
+        if class1 >= count1 || class2 >= count2 || class2 == 0 {
             return Some(None);
         }
         let at = subtable + 16 + (class1 * count2 + class2) * (size1 + size2);
@@ -787,28 +1144,102 @@ impl Kerning {
 
 fn legacy(kern: &[u8]) -> Option<HashMap<(u32, u32), i32>> {
     let mut pairs = HashMap::new();
-    if u16_at(kern, 0)? != 0 {
+    // Apple's table (version 1.0: Helvetica, Times) has longer heads: a 32-bit count, then per subtable a 32-bit
+    // length, the flags (0x80 vertical, 0x40 cross-stream, 0x20 variation) above the format, and a tuple index.
+    let apple = u32_at(kern, 0)? == 0x0001_0000;
+    if !apple && u16_at(kern, 0)? != 0 {
         return Some(pairs);
     }
-    let mut at = 4usize;
-    let count = u16_at(kern, 2)?;
+    let (mut at, count) = if apple { (8usize, u32_at(kern, 4)?) } else { (4usize, u16_at(kern, 2)?) };
+    let head = if apple { 8 } else { 6 };
     for _ in 0..count {
-        if at + 6 > kern.len() {
+        if at + head > kern.len() {
             break;
         }
-        let length = u16_at(kern, at + 2)? as usize;
-        let coverage = u16_at(kern, at + 4)?;
-        if coverage >> 8 == 0 && coverage & 0x7 == 0x1 {
-            let n = u16_at(kern, at + 6)? as usize;
+        let (length, plain) = if apple {
+            (u32_at(kern, at)? as usize, u16_at(kern, at + 4)? == 0)
+        } else {
+            let coverage = u16_at(kern, at + 4)?;
+            (u16_at(kern, at + 2)? as usize, coverage >> 8 == 0 && coverage & 0x7 == 0x1)
+        };
+        if plain {
+            let n = u16_at(kern, at + head)? as usize;
             for p in 0..n {
-                let pair = at + 14 + 6 * p;
+                let pair = at + head + 8 + 6 * p;
                 let key = (u16_at(kern, pair)?, u16_at(kern, pair + 2)?);
                 *pairs.entry(key).or_insert(0) += i16_at(kern, pair + 4)?;
             }
         }
-        at += length.max(6);
+        at += length.max(head);
     }
     Some(pairs)
+}
+
+/// The horizontal pairs of Apple's extended table: those it lists (format 0), and its class tables (format 2). Its state
+/// machines (formats 1 and 4: marks, Indic scripts), its vertical, cross-stream and variation subtables are left out.
+fn extended(kerx: &[u8]) -> Option<(HashMap<(u32, u32), i32>, Vec<Classes>)> {
+    let (mut pairs, mut classes) = (HashMap::new(), Vec::new());
+    if u16_at(kerx, 0)? < 2 {
+        return None;
+    }
+    let mut at = 8usize;
+    for _ in 0..u32_at(kerx, 4)? {
+        // The length (with this head), the flags (0x80 vertical, 0x40 cross-stream, 0x20 variation) above the format, and
+        // how many tuples a variation has.
+        let Some(length) = u32_at(kerx, at).map(|n| n as usize) else { break };
+        let table = kerx.get(at..at.checked_add(length)?)?;
+        let coverage = u32_at(table, 4)?;
+        let plain = coverage & 0xE000_0000 == 0 && u32_at(table, 8)? == 0;
+        match coverage & 0xFF {
+            0 if plain => {
+                let count = u32_at(table, 12)? as usize;
+                for pair in table.get(28..28usize.checked_add(count.checked_mul(6)?)?)?.chunks_exact(6) {
+                    *pairs.entry((u16_at(pair, 0)?, u16_at(pair, 2)?)).or_insert(0) += i16_at(pair, 4)?;
+                }
+            }
+            2 if plain => {
+                let part = |field: usize| table.get(u32_at(table, field)? as usize..);
+                let values = part(24)?.chunks_exact(2).map(|v| i16::from_be_bytes([v[0], v[1]])).collect();
+                classes.push(Classes { left: glyph_values(part(16)?)?, right: glyph_values(part(20)?)?, values });
+            }
+            _ => {}
+        }
+        at += length.max(12);
+    }
+    Some((pairs, classes))
+}
+
+/// The values an AAT lookup table gives glyphs: by segments of one value (format 2), glyph by glyph (6), or for a run of
+/// glyphs (8); none for its other forms.
+fn glyph_values(lookup: &[u8]) -> Option<HashMap<u32, u32>> {
+    let mut values = HashMap::new();
+    let format = u16_at(lookup, 0)?;
+    if format == 8 {
+        let first = u16_at(lookup, 2)?;
+        for n in 0..u16_at(lookup, 4)? {
+            values.insert(first + n, u16_at(lookup, 6 + 2 * n as usize)?);
+        }
+        return Some(values);
+    }
+    let size = u16_at(lookup, 2)? as usize;
+    if !(format == 2 && size >= 6 || format == 6 && size >= 4) {
+        return Some(values);
+    }
+    for unit in lookup.get(12..)?.chunks_exact(size).take(u16_at(lookup, 4)? as usize) {
+        let last = u16_at(unit, 0)?;
+        if last == 0xFFFF {
+            break;
+        }
+        let first = if format == 2 { u16_at(unit, 2)? } else { last };
+        let value = u16_at(unit, if format == 2 { 4 } else { 2 })?;
+        // (Segments are in order and apart: a table that repeats a glyph is malformed, and not walked for ever.)
+        for glyph in first..=last {
+            if values.insert(glyph, value).is_some() {
+                return None;
+            }
+        }
+    }
+    Some(values)
 }
 
 /// What the C# host's FrogFontMetrics.CommonCharacters lists: ASCII, Latin-1, a few punctuation marks and the euro.
@@ -886,18 +1317,183 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_gpos_readers_share_only_live_tables() {
+        let cache = GposCache::new();
+        let mut bytes = gpos_of_one_pair(b"kern");
+        bytes.resize(400 * 1024, 0);
+        let last = std::thread::scope(|scope| {
+            let first = scope.spawn(|| cache.share(&bytes));
+            let second = scope.spawn(|| cache.share(&bytes));
+            let first = first.join().unwrap();
+            let second = second.join().unwrap();
+            assert!(Arc::ptr_eq(&first, &second));
+            Arc::downgrade(&first)
+        });
+        assert!(last.upgrade().is_none());
+        assert_eq!(cache.share(&bytes).as_slice(), bytes.as_slice());
+    }
+
+    #[test]
+    fn a_gpos_of_the_same_length_can_have_different_pairs() {
+        let mut bytes = gpos_of_one_pair(b"kern");
+        let last = bytes.len() - 1;
+        bytes.resize(16 * 1024, 0);
+        let original = Kerning::read(&bytes, &[], &[]);
+        bytes[last] += 1;
+        let changed = Kerning::read(&bytes, &[], &[]);
+        assert_eq!(changed.pair(5, 7), Some(-79));
+        assert_eq!(original.pair(5, 7), Some(-80));
+        assert!(!Arc::ptr_eq(&original.gpos, &changed.gpos));
+    }
+
+    #[test]
+    fn tiny_and_oversized_tables_bypass_the_gpos_cache() {
+        let cache = GposCache::new();
+        for size in [256, 2 * 1024 * 1024 + 1] {
+            let bytes = vec![7; size];
+            let first = cache.share(&bytes);
+            let second = cache.share(&bytes);
+            assert!(!Arc::ptr_eq(&first, &second));
+            assert_eq!(first.as_slice(), second.as_slice());
+        }
+    }
+
+    #[test]
+    fn the_x_height_is_the_top_of_x_where_the_font_says_none() {
+        // 'A' and 'x' are glyphs 1 and 2 of three: an empty one, then boxes of 700 and 480 units above the baseline.
+        let mut glyf = Vec::new();
+        for top in [700i16, 480] {
+            glyf.extend([1i16, 0, -20, 500, top].iter().flat_map(|v| v.to_be_bytes()));
+        }
+        let long: Vec<u8> = [0u32, 0, 10, 20].iter().flat_map(|v| v.to_be_bytes()).collect();
+        let short: Vec<u8> = [0u16, 0, 5, 10].iter().flat_map(|v| v.to_be_bytes()).collect();
+        for (format, loca) in [(1u16, long), (0, short)] {
+            let mut head = vec![0; 54];
+            head[50..52].copy_from_slice(&format.to_be_bytes());
+            let tables = [(b"head", head), (b"loca", loca), (b"glyf", glyf.clone())];
+            let mut font = vec![0u8, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0];
+            let mut at = 12 + 16 * tables.len();
+            for (tag, bytes) in &tables {
+                font.extend_from_slice(&tag[..]);
+                font.extend([0, at as u32, bytes.len() as u32].iter().flat_map(|v| v.to_be_bytes()));
+                at += bytes.len();
+            }
+            tables.iter().for_each(|(_, bytes)| font.extend_from_slice(bytes));
+            let top = |glyph| {
+                glyph_top(0, glyph, &mut |at, bytes: &mut [u8]| {
+                    bytes.copy_from_slice(font.get(at as usize..at as usize + bytes.len())?);
+                    Some(())
+                })
+            };
+            assert_eq!([top(0), top(1), top(2), top(3), top(u32::MAX)], [None, Some(700), Some(480), None, None], "{format}");
+        }
+    }
+
+    #[test]
+    fn apple_s_kern_table_gives_its_horizontal_pairs() {
+        // Version 1.0, two subtables of format 0: a vertical one, left out, then glyph 5 before glyph 7, -30 units.
+        let mut t: Vec<u8> = [1u16, 0, 0, 2].iter().flat_map(|v| v.to_be_bytes()).collect();
+        for (flags, value) in [(0x8000u16, -90i16), (0, -30)] {
+            t.extend([0u16, 22, flags, 0, 1, 6, 0, 0, 5, 7, value as u16].iter().flat_map(|v| v.to_be_bytes()));
+        }
+        let k = Kerning::read(&[], &[], &t);
+        assert_eq!((k.pair(5, 7), k.pair(7, 5)), (Some(-30), Some(0)));
+        // Cut short, it kerns nothing and does not fail.
+        assert!(!Kerning::read(&[], &[], &t[..t.len() - 1]).any());
+    }
+
+    #[test]
+    fn apple_s_extended_table_kerns_by_pairs_and_by_classes() {
+        let words = |v: &[u32]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+        let halves = |v: &[i32]| v.iter().flat_map(|v| (*v as u16).to_be_bytes()).collect::<Vec<u8>>();
+        // Version 2, three subtables: a vertical pair, left out; glyph 5 before glyph 7, -30 units; then by classes, a
+        // left of glyphs 5 and 6 (2) and a right of glyph 7 (1), of the values 0, 0, 0, -8.
+        let mut t = [halves(&[2, 0]), words(&[3])].concat();
+        for (flags, value) in [(0x8000_0000u32, -90), (0, -30)] {
+            t.extend([words(&[34, flags, 0, 1, 6, 0, 0]), halves(&[5, 7, value])].concat());
+        }
+        let lookup = |first: i32, last: i32, value: i32| halves(&[2, 6, 1, 6, 0, 0, last, first, value]);
+        t.extend([words(&[72, 2, 0, 2, 28, 46, 64]), lookup(5, 6, 2), lookup(7, 7, 1), halves(&[0, 0, 0, -8])].concat());
+        let k = Kerning::read(&[], &t, &kern_of_one_pair());
+        assert!(k.any());
+        assert_eq!([k.pair(5, 7), k.pair(6, 7), k.pair(5, 6), k.pair(7, 7)], [Some(-38), Some(-8), Some(0), Some(0)]);
+        // Cut short, it is no table: the old one kerns.
+        assert_eq!(Kerning::read(&[], &t[..t.len() - 1], &kern_of_one_pair()).pair(6, 7), Some(0));
+        // GPOS comes first.
+        assert_eq!(Kerning::read(&gpos_of_one_pair(b"kern"), &t, &[]).pair(5, 7), Some(-80));
+    }
+
+    /// The values HarfBuzz gives (hb-shape 12, San Francisco at its default optical size).
+    #[test]
+    fn san_francisco_kerns_after_a_hyphen() {
+        let Some(font) = TrueType::load("/System/Library/Fonts/SFNS.ttf") else { return };
+        let pair = |l: char, r: char| font.kerning_pairs(&[l.min(r) as u32, l.max(r) as u32], f64::from(font.units_per_em)).into_iter().find(|p| (p.0, p.1) == (l as u32, r as u32)).map_or(0.0, |p| p.2);
+        assert_eq!([pair('-', 'T'), pair('a', 'T'), pair('f', 'c'), pair('s', 's')], [-150.0, -260.0, -100.0, 0.0]);
+    }
+
+    /// A GSUB of one feature over one lookup of ligatures that all begin with glyph 6: 6 6 9 is glyph 30, 6 6 31, 6 9 32.
+    fn gsub_of_ligatures(feature: &[u8; 4], extension: bool) -> Vec<u8> {
+        let mut t = Vec::new();
+        let put = |t: &mut Vec<u8>, values: &[u16]| values.iter().for_each(|v| t.extend(v.to_be_bytes()));
+        put(&mut t, &[1, 0, 10, 12, 26, 0, 1]); // no script; 12: one feature, its table at 20
+        t.extend(feature);
+        put(&mut t, &[8, 0, 1, 0]); // 20: lookup 0
+        put(&mut t, &[1, 4]); // 26: one lookup, at 30
+        if extension {
+            put(&mut t, &[7, 0, 1, 8, 1, 4, 0, 8]); // 30: an extension at 38, of a ligature substitution 8 further
+        } else {
+            put(&mut t, &[4, 0, 1, 8]); // 30: its subtable at 38
+        }
+        put(&mut t, &[1, 8, 1, 14]); // format 1, its coverage at 8, one set at 14
+        put(&mut t, &[1, 1, 6]);
+        put(&mut t, &[3, 8, 16, 22, 30, 3, 6, 9, 31, 2, 6, 32, 2, 9]);
+        t
+    }
+
+    #[test]
+    fn letters_joined_by_gsub_are_the_longest_the_font_lists_first() {
+        use super::ligatures::Ligatures;
+        let glyph = |c: char| if c == 'f' { 6 } else if c == 'i' { 9 } else { 1 };
+        let of = |l: &Ligatures, word: &str| l.of_word(&word.chars().collect::<Vec<_>>(), glyph).into_iter().map(|g| (g.0, g.1)).collect::<Vec<_>>();
+        for extension in [false, true] {
+            let l = Ligatures::read(&gsub_of_ligatures(b"liga", extension), false);
+            assert!(l.begins(6) && !l.begins(9));
+            assert_eq!(of(&l, "efficace"), [(1, 3)]);
+            assert_eq!(of(&l, "diffuse fin"), [(2, 2), (8, 2)]);
+            assert_eq!(of(&l, "fffi"), [(0, 2), (2, 2)]);
+            assert!(of(&l, "rien").is_empty() && of(&l, "f").is_empty());
+            assert_eq!(l.of_word(&['f', 'f', 'i', 'f', 'f'], glyph).iter().map(|g| g.2).collect::<Vec<_>>(), [30, 31]);
+            // Every cut of the table is read without a fault, and joins nothing or what it still says.
+            let whole = gsub_of_ligatures(b"liga", extension);
+            for end in 0..whole.len() {
+                let _ = of(&Ligatures::read(&whole[..end], false), "efficace fin diff");
+            }
+        }
+        // A feature no text has by itself joins nothing.
+        assert!(!Ligatures::read(&gsub_of_ligatures(b"dlig", false), false).any());
+    }
+
+    #[test]
+    fn a_word_is_joined_where_it_is_in_the_text() {
+        let Some(font) = TrueType::load("/System/Library/Fonts/Times.ttc") else { return };
+        assert!(font.may_join("un fin") && !font.may_join("Un texte"));
+        let text: Vec<char> = "Un effort, efficace et fin".chars().collect();
+        assert_eq!(font.joined(&text), [(4, 2, 0), (12, 3, 0), (23, 2, 0)]);
+    }
+
+    #[test]
     fn a_gpos_without_kerning_lookups_is_not_kept() {
         // Kerning in GPOS: its lookups read, the table kept for them, the `kern` table not asked.
-        let k = Kerning::read(&gpos_of_one_pair(b"kern"), &kern_of_one_pair());
+        let k = Kerning::read(&gpos_of_one_pair(b"kern"), &[], &kern_of_one_pair());
         assert!(k.any() && !k.gpos.is_empty() && k.legacy.is_none());
         assert_eq!(k.pair(5, 7), Some(-80));
         assert_eq!(k.pair(7, 5), Some(0));
         // A GPOS of other features alone (mark positioning): not kept; the `kern` table kerns.
-        let k = Kerning::read(&gpos_of_one_pair(b"mark"), &kern_of_one_pair());
+        let k = Kerning::read(&gpos_of_one_pair(b"mark"), &[], &kern_of_one_pair());
         assert!(k.any() && k.gpos.is_empty());
         assert_eq!(k.pair(5, 7), Some(-30));
         // Neither: nothing kerns, nothing kept.
-        let k = Kerning::read(&gpos_of_one_pair(b"mark"), &[]);
+        let k = Kerning::read(&gpos_of_one_pair(b"mark"), &[], &[]);
         assert!(!k.any() && k.gpos.is_empty());
         assert_eq!(k.pair(5, 7), Some(0));
     }
@@ -1052,11 +1648,64 @@ mod tests {
             }
             for font in &fonts {
                 for &(size, edge) in heights {
-                    let (ascent, descent, gap) = font.line_metrics(size);
+                    let (ascent, descent, gap) = font.windows_line_metrics(size);
                     assert!((ascent + descent + gap - edge).abs() < 0.01, "{name} at {size}px: {ascent} + {descent} + {gap}, Edge {edge}");
                 }
             }
         }
+    }
+
+    /// CSS `line-height: normal` as Chrome 158 lays it out on macOS, measured at a device pixel ratio of 2 on 2026-12-21
+    /// (one line's height in device pixels, so at twice the size named): `hhea`'s metrics, even beside taller win ones or
+    /// USE_TYPO_METRICS, the typo ones when it has none; Times, Helvetica and Courier raised.
+    #[test]
+    fn a_normal_line_height_is_chromes_on_macos() {
+        let height = |font: &TrueType, size: f64| {
+            let (ascent, descent, gap) = font.mac_line_metrics(size);
+            ascent + descent + gap
+        };
+        let of = |hhea, typo| height(&vertical_font(2048, hhea, (typo, 1500, -400, 300, 2600, 900)), 40.0);
+        assert_eq!([of((2000, -500, 0), false), of((2000, -500, 0), true), of((2000, -500, 200), false), of((0, 0, 0), false)], [49.0, 49.0, 53.0, 43.0]);
+        let fonts = [
+            ("/System/Library/Fonts/Times.ttc", 32.0, 37.0),
+            ("/System/Library/Fonts/Helvetica.ttc", 32.0, 37.0),
+            ("/System/Library/Fonts/Courier.ttc", 32.0, 37.0),
+            ("/System/Library/Fonts/Menlo.ttc", 26.0, 30.0),
+            ("/System/Library/Fonts/Supplemental/Arial.ttf", 30.0, 34.0),
+            ("/System/Library/Fonts/Supplemental/Georgia.ttf", 34.0, 38.0),
+            ("/System/Library/Fonts/Supplemental/Verdana.ttf", 26.6667, 33.0),
+        ];
+        for (file, size, chrome) in fonts {
+            let Some(font) = TrueType::load(file) else { continue };
+            assert_eq!(height(&font, size), chrome, "{file} at {size}");
+        }
+    }
+
+    /// The spaces a face lacks are made from its own, as HarfBuzz makes them (parts of an em), but the ideographic one,
+    /// which another font draws.
+    #[test]
+    fn spaces_a_face_lacks_are_parts_of_an_em() {
+        let Some(font) = TrueType::load("/System/Library/Fonts/Supplemental/Georgia.ttf") else { return };
+        for (space, parts) in [(0x2002, 2.0), (0x2003, 1.0), (0x2004, 3.0), (0x2006, 6.0)] {
+            if font.glyph(space).is_none() {
+                assert_eq!(font.advance(space, 24.0), Some(24.0 / parts), "U+{space:04X}");
+            }
+        }
+        if font.glyph(0x3000).is_none() {
+            assert_eq!(font.advance(0x3000, 24.0), None);
+        }
+    }
+
+    /// The metrics rounded to the screen's pixels: at 2, halves of a CSS pixel (Chrome 158 on macOS has 24.5 px lines at
+    /// 20 px for these metrics); at 1, what they are without a scale.
+    #[test]
+    fn line_metrics_are_rounded_to_the_screens_pixels() {
+        let font = vertical_font(2048, (2000, -500, 0), (true, 2000, -500, 0, 2000, 500));
+        assert_eq!(font.line_metrics_at(20.0, 2.0), (19.5, 5.0, 0.0));
+        assert_eq!(font.line_metrics_at(20.0, 1.0), (20.0, 5.0, 0.0));
+        assert_eq!(font.line_metrics(20.0), font.line_metrics_at(20.0, 1.0));
+        let (ascent, descent, _) = font.line_metrics_at(20.0, 1.5);
+        assert_eq!((ascent * 1.5, descent * 1.5), (29.0, 7.0));
     }
 
     /// An `EBLC` of strikes (ppem x, ppem y, first glyph, last glyph).
@@ -1198,6 +1847,87 @@ mod tests {
         assert!(TrueType::parse_face(&collection, 2).is_none());
         assert!(TrueType::parse(&collection).is_some());
         assert!(TrueType::parse(&single).is_some_and(|font| font.units_per_em == 2048));
+    }
+
+    /// `load` reads of a file the tables it measures by, not its outlines, and what it reads is the same font as the
+    /// file parsed whole: a font alone, each face of a collection, one whose tables overlap, one with a table past its
+    /// end; a file cut in its directory is none.
+    #[test]
+    fn a_files_face_is_read_without_its_outlines() {
+        let kern: Vec<u8> = [0u16, 1, 0, 20, 1, 1, 6, 0, 0, 1, 1, (-30i16) as u16].iter().flat_map(|v| v.to_be_bytes()).collect();
+        let mut os2 = vec![0u8; 78];
+        os2[74..76].copy_from_slice(&1800u16.to_be_bytes());
+        let more = || vec![(b"OS/2", os2.clone()), (b"kern", kern.clone()), (b"EBLC", eblc_of(0x0002_0000, &[(15, 15, 4, 100)])), (b"glyf", vec![7; 300_000])];
+        let single = letters_bytes(more());
+        let (edge, _) = face_tables(&mut std::io::Cursor::new(&single), single.len() as u64, 0, true).unwrap();
+        let (fractional, _) = face_tables(&mut std::io::Cursor::new(&single), single.len() as u64, 0, false).unwrap();
+        assert!(fractional.len() < edge.len() && edge.len() < 2_000, "{} {}", fractional.len(), edge.len());
+        // Two faces of one set of tables, as a collection's.
+        let mut collection = b"ttcf".to_vec();
+        for value in [0x0001_0000u32, 2, 20, 20] {
+            collection.extend_from_slice(&value.to_be_bytes());
+        }
+        let mut moved = single.clone();
+        for record in 0..single[5] as usize {
+            let at = 12 + 16 * record + 8;
+            let offset = u32::from_be_bytes(moved[at..at + 4].try_into().unwrap()) + 20;
+            moved[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+        collection.extend(moved);
+        // A `name` and a `GPOS` over the whole file; a `kern` past its end.
+        let named = |font: &[u8], tag: &[u8; 4]| (0..font[5] as usize).map(|r| 12 + 16 * r).find(|&r| font[r..r + 4] == tag[..]).unwrap();
+        let mut overlapping = letters_bytes(vec![(b"name", Vec::new()), (b"GPOS", Vec::new()), (b"kern", kern.clone())]);
+        for tag in [b"name", b"GPOS"] {
+            let (at, length) = (named(&overlapping, tag), overlapping.len() as u32);
+            overlapping[at + 8..at + 12].fill(0);
+            overlapping[at + 12..at + 16].copy_from_slice(&length.to_be_bytes());
+        }
+        let mut past = single.clone();
+        let at = named(&past, b"kern");
+        past[at + 12..at + 16].copy_from_slice(&u32::MAX.to_be_bytes());
+        let dir = std::env::temp_dir().join(format!("lilyframe-truetype-tables-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("font.ttf");
+        let name = file.to_string_lossy().into_owned();
+        for (what, bytes, faces) in [("single", &single, 1), ("collection", &collection, 2), ("overlapping", &overlapping, 1), ("past", &past, 1)] {
+            std::fs::write(&file, bytes).unwrap();
+            for face in 0..faces {
+                same_font(what, &TrueType::load(&format!("{name}#{face}")).expect(what), &TrueType::parse_face(bytes, face).expect(what));
+            }
+        }
+        assert_eq!(TrueType::parse(&past).unwrap().glyph_kerning(1, 1, 2048.0), 0.0);
+        assert_eq!(TrueType::parse(&single).unwrap().glyph_kerning(1, 1, 2048.0), -30.0);
+        std::fs::write(&file, &collection).unwrap();
+        assert!(TrueType::load(&format!("{name}#2")).is_none(), "a face it has not");
+        for cut in [0, 3, 11, 40] {
+            std::fs::write(&file, &single[..cut]).unwrap();
+            assert!(TrueType::load(&name).is_none(), "cut at {cut}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(TrueType::load(&dir.to_string_lossy()).is_none(), "no file");
+        // The system's own, where there are.
+        for file in ["/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Menlo.ttc"] {
+            let Ok(bytes) = std::fs::read(file) else { continue };
+            for face in [0, 1] {
+                match (TrueType::load(&format!("{file}#{face}")), TrueType::parse_face(&bytes, face)) {
+                    (Some(loaded), Some(parsed)) => same_font(file, &loaded, &parsed),
+                    (loaded, parsed) => assert_eq!(loaded.is_some(), parsed.is_some(), "{file}#{face}"),
+                }
+            }
+        }
+    }
+
+    /// Two fonts measure the same.
+    fn same_font(what: &str, a: &TrueType, b: &TrueType) {
+        assert_eq!((a.units_per_em, a.box_width, a.x_height, &a.advances, a.gdi), (b.units_per_em, b.box_width, b.x_height, &b.advances, b.gdi), "{what}");
+        for size in [11.5, 15.0, 16.0] {
+            assert_eq!((a.line_metrics(size), a.ascent_descent(size)), (b.line_metrics(size), b.ascent_descent(size)), "{what}");
+        }
+        let letters: Vec<u32> = (0x20..0x17F).chain([0x2019, 0x4E00, 0x1F600]).collect();
+        for &c in &letters {
+            assert_eq!((a.glyph(c), a.advance(c, 15.0)), (b.glyph(c), b.advance(c, 15.0)), "{what} {c:x}");
+        }
+        assert_eq!(a.kerning_pairs(&letters, 16.0), b.kerning_pairs(&letters, 16.0), "{what}");
     }
 
     /// A measure whose files are at most 100 bytes.
@@ -1405,7 +2135,7 @@ mod tests {
             name[12..14].copy_from_slice(&1u16.to_be_bytes());
             name[14..16].copy_from_slice(&0xFFFFu16.to_be_bytes());
             name[16..18].copy_from_slice(&0xFFFFu16.to_be_bytes());
-            assert!(!blocked_family(&name));
+            assert!(!family_among(&name, BLOCKED_FAMILIES));
             let mut heavy = vec![0, 0];
             heavy.extend_from_slice(&4096u16.to_be_bytes());
             heavy.extend_from_slice(&((6 + 12 * 4096) as u16).to_be_bytes());
@@ -1415,7 +2145,7 @@ mod tests {
                 }
             }
             heavy.extend(vec![0x41u8; 0xFFFE]);
-            assert!(!blocked_family(&heavy));
+            assert!(!family_among(&heavy, BLOCKED_FAMILIES));
             // Noise, and every byte set, at every length up to 300.
             let mut state = 0x2545_f491_4f6c_dd1du64;
             for length in 0..300usize {
@@ -1430,7 +2160,7 @@ mod tests {
                 for bytes in [noise, vec![0xFF; length]] {
                     assert!(bitmap_strikes(&bytes).len() <= 1024);
                     let _ = gdi_sizes(&bitmap_strikes(&bytes), &bytes);
-                    let _ = blocked_family(&bytes);
+                    let _ = family_among(&bytes, BLOCKED_FAMILIES);
                 }
             }
         });

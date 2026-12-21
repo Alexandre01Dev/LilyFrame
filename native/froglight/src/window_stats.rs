@@ -12,12 +12,16 @@
 //! - `js`: the JS bridge's heaps (lfjs_heap_stats: its engine, then the page's world and each worker's, totals and
 //!   spaces in bytes), absent from an older bridge.
 //!
-//! Nothing is measured or written without the variable.
+//! Nothing is measured or written without the variable, or before the main process asks for it (`asked`, a browser's
+//! performance panel: `webContents.writeStats(folder)`): then every second, `js` being only the bytes its heaps use
+//! (`{"used":n}`; the whole stats walk the heap, 10 to 36 ms of the page's thread), until it asks for no more.
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often the file is written.
 pub const EVERY: Duration = Duration::from_secs(2);
+/// The same for a panel someone looks at (`asked`).
+const EVERY_ASKED: Duration = Duration::from_secs(1);
 /// The slowest frames kept, of the interval and since the start.
 const SLOWEST: usize = 8;
 const STAGES: [&str; 6] = ["input", "steps", "scripts", "view", "draw", "present"];
@@ -109,6 +113,7 @@ struct Interval {
 }
 
 pub struct WindowStats {
+    every: Duration,
     file: PathBuf,
     partial: PathBuf,
     /// When FrogLight started (main.rs `started`), and that in ms since 1970.
@@ -138,10 +143,26 @@ impl WindowStats {
         }
     }
 
+    /// The main process's `stats` command: its folder's stats, or None for an empty `dir` (no more) or one that cannot be
+    /// made.
+    pub fn asked(dir: &Path, started: Instant) -> Option<WindowStats> {
+        if dir.as_os_str().is_empty() {
+            return None;
+        }
+        let stats = WindowStats::new(dir, started, std::process::id()).inspect_err(|e| eprintln!("froglight: stats {}: {e}", dir.display()));
+        Some(WindowStats { every: EVERY_ASKED, ..stats.ok()? })
+    }
+
+    /// Whether they are for a panel: the heaps' whole stats are not to be read for it.
+    pub fn light(&self) -> bool {
+        self.every == EVERY_ASKED
+    }
+
     pub fn new(dir: &Path, started: Instant, pid: u32) -> std::io::Result<WindowStats> {
         std::fs::create_dir_all(dir)?;
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         Ok(WindowStats {
+            every: EVERY,
             file: dir.join(format!("{pid}-window.json")),
             partial: dir.join(format!(".{pid}-window.json.partial")),
             started,
@@ -192,12 +213,12 @@ impl WindowStats {
 
     /// Whether the next file is due.
     pub fn due(&self, now: Instant) -> bool {
-        self.written.is_none_or(|t| now.duration_since(t) >= EVERY)
+        self.written.is_none_or(|t| now.duration_since(t) >= self.every)
     }
 
     /// How long until the next file is due: the loop sleeps no longer.
     pub fn until_due(&self, now: Instant) -> Duration {
-        self.written.map_or(Duration::ZERO, |t| EVERY.saturating_sub(now.duration_since(t)))
+        self.written.map_or(Duration::ZERO, |t| self.every.saturating_sub(now.duration_since(t)))
     }
 
     /// The file written now (then the interval counted from zero): the window's size in points and its scale, what it
@@ -297,6 +318,20 @@ mod tests {
 
     fn num(j: &lilyframe_host::json::Json, path: &str) -> f64 {
         path.split('.').fold(Some(j), |j, k| j.and_then(|j| j.get(k))).and_then(|v| v.num()).unwrap_or_else(|| panic!("{path}"))
+    }
+
+    #[test]
+    fn a_panel_s_stats_come_every_second_and_none_come_without_a_folder() {
+        let dir = std::env::temp_dir().join(format!("froglight-window-stats-asked-{}", std::process::id()));
+        let started = Instant::now();
+        assert!(WindowStats::asked(Path::new(""), started).is_none());
+        let mut stats = WindowStats::asked(&dir, started).unwrap();
+        assert!(stats.light() && stats.due(started));
+        stats.write(started, (1, 1, 1.0), &Gpu::default(), (1, 2), Some("{\"used\":7}")).unwrap();
+        assert_eq!(num(&written(&stats), "js.used"), 7.0);
+        assert!(!stats.due(started + Duration::from_millis(999)) && stats.due(started + Duration::from_secs(1)));
+        assert_eq!(stats.until_due(started), Duration::from_secs(1));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

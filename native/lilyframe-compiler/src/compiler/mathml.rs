@@ -11,7 +11,7 @@ use crate::css_parser::Declaration;
 use crate::html::{Dom, ElementId};
 use crate::math_font::{GlyphAssembly, MathConstant as M, MathFont};
 use crate::math_operators::{self as ops, OperatorForm};
-use crate::node::{Node, NodeId};
+use crate::node::{Node, NodeId, shared_name};
 use crate::ui::{math_flags as F, UiDisplay, UiEdgeLengths, UiLength, UiLengthUnit, UiMath, UiMathKind, UiStyle};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -855,7 +855,7 @@ impl Compilation {
             let owners: Vec<ElementId> = self.math_glyphs_held.keys().copied().collect();
             for owner in owners {
                 let kept = match (self.node_of.get(&owner), top) {
-                    (Some(&node), Some(top)) => self.in_tree(node, top, &mut in_tree),
+                    (Some(node), Some(top)) => self.in_tree(node, top, &mut in_tree),
                     _ => false,
                 };
                 if !kept {
@@ -1405,7 +1405,7 @@ impl Compilation {
             sign_width = Some(net_max(stretched.width, surd.get(4) as f64));
         }
         let mut sign = Node::new(UiStyle { display: UiDisplay::Math, ..UiStyle::initial() });
-        sign.name = Some("#radical".into());
+        sign.name = Some(shared_name("#radical"));
         let sign = self.tree.add_node(sign);
         let leaf = self.text_leaf(&surd_text, c);
         self.tree.add(sign, &[leaf]);
@@ -1494,7 +1494,7 @@ impl Compilation {
             style.margin =
                 UiEdgeLengths::new(UiLength::Points(part.margin_left), margin.top, UiLength::Points(part.margin_right), margin.bottom);
             let mut glyph = Node::new(style);
-            glyph.name = Some("#part".into());
+            glyph.name = Some(shared_name("#part"));
             glyph.math = Some(Box::new(part.token));
             let glyph = self.tree.add_node(glyph);
             let leaf = self.text_leaf(&part.text, c);
@@ -1506,7 +1506,7 @@ impl Compilation {
     fn math_bar(&mut self, c: &Computed) -> NodeId {
         let rgba = if c.visible { super::build::fade(c.color, c.group_opacity()) } else { 0 };
         let mut bar = Node::new(UiStyle { display: UiDisplay::Math, rgba, ..UiStyle::initial() });
-        bar.name = Some("#bar".into());
+        bar.name = Some(shared_name("#bar"));
         bar.selectable = false;
         bar.math = Some(Box::new(UiMath::new(UiMathKind::Bar, F::NONE, &[])));
         self.tree.add_node(bar)

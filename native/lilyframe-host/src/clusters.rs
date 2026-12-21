@@ -28,6 +28,16 @@ struct Engine {
 }
 
 static ENGINE: OnceLock<Option<Engine>> = OnceLock::new();
+/// `font_shape_sequence(face file, text, length, out)`: 1 when the whole text is one stand-in (an engine without it draws
+/// each letter by itself).
+static SEQUENCE: OnceLock<ShapeFn> = OnceLock::new();
+/// Of a face's file and a sequence, what stands for it; None where the face draws its letters as they are.
+type Sequences = HashMap<String, HashMap<String, Option<String>>>;
+static SEQUENCES: OnceLock<Mutex<Sequences>> = OnceLock::new();
+/// Of a face's file, the glyph of each of its ligatures by its first character, which the letter before it kerns with, and
+/// by its last (true), which kerns with the letter after.
+type Glyphs = HashMap<String, HashMap<u32, (u32, bool)>>;
+static GLYPHS: OnceLock<Mutex<Glyphs>> = OnceLock::new();
 static SHAPES: OnceLock<Mutex<HashMap<(String, String), String>>> = OnceLock::new();
 
 /// The engine's exports (FrogLight, when it loads its Engine.dll); the first call counts (true: this one).
@@ -38,6 +48,81 @@ pub fn install(shape: Option<ShapeFn>, advance: Option<AdvanceFn>) -> bool {
             _ => None,
         })
         .is_ok()
+}
+
+/// The engine's shaping of one sequence (`joined`), when it has it.
+pub fn install_sequence(shape: Option<ShapeFn>) {
+    if let Some(shape) = shape {
+        let _ = SEQUENCE.set(shape);
+    }
+}
+
+/// Whether the engine draws several letters as one glyph (`joined`).
+pub fn joins() -> bool {
+    SEQUENCE.get().is_some() && engine().is_some()
+}
+
+/// `text` with the letters its face draws as one glyph replaced by a stand-in and continuations, as an emoji sequence is
+/// (`shaped`): `groups` are where they are and their glyphs (`TrueType::joined`), in characters.
+pub fn joined(file: &str, text: &str, groups: &[(usize, usize, u16)]) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for &(from, count, glyph) in groups {
+        let Some(sequence) = characters.get(from..from + count).filter(|_| from >= at) else { continue };
+        out.extend(&characters[at..from]);
+        let sequence: String = sequence.iter().collect();
+        match standing_for(file, &sequence) {
+            Some(one) => {
+                if glyph > 0
+                    && let (Some(first), Some(last)) = (one.chars().next(), one.chars().last())
+                    && let Ok(mut glyphs) = GLYPHS.get_or_init(Default::default).lock()
+                {
+                    let of = glyphs.entry(file.to_owned()).or_default();
+                    of.insert(first as u32, (u32::from(glyph), false));
+                    // (An engine that gives every sequence the same continuation says nothing by it.)
+                    if last != '\u{F8FE}' && last != '\u{10FFFD}' {
+                        of.insert(last as u32, (u32::from(glyph), true));
+                    }
+                }
+                out.push_str(&one);
+            }
+            None => out.push_str(&sequence),
+        }
+        at = from + count;
+    }
+    out.extend(&characters[at..]);
+    out
+}
+
+/// The glyph of the ligature a character begins, or ends (true), in the face of `file`.
+pub fn glyph_of(file: &str, codepoint: u32) -> Option<(u32, bool)> {
+    if !matches!(codepoint, 0xE000..=0xF8FD | 0x10_0000..) {
+        return None;
+    }
+    GLYPHS.get()?.lock().ok()?.get(file)?.get(&codepoint).copied()
+}
+
+fn standing_for(file: &str, sequence: &str) -> Option<String> {
+    let shape = SEQUENCE.get()?;
+    let mut known = SEQUENCES.get_or_init(Default::default).lock().ok()?;
+    if let Some(found) = known.get(file).and_then(|of| of.get(sequence)) {
+        return found.clone();
+    }
+    let face = CString::new(file).ok()?;
+    let units: Vec<u16> = sequence.encode_utf16().collect();
+    let mut out = vec![0u16; units.len()];
+    // SAFETY: both arrays are `units.len()` long and live through the call.
+    let one = unsafe { shape(face.as_ptr(), units.as_ptr(), units.len() as i32, out.as_mut_ptr()) } == 1;
+    let found = if one { String::from_utf16(&out).ok() } else { None };
+    known.entry(file.to_owned()).or_default().insert(sequence.to_owned(), found.clone());
+    found
+}
+
+/// Whether a character of the core's text only goes on with the sequence the one before it stands for, in the face of
+/// `file`.
+pub fn continues(file: &str, c: char) -> bool {
+    advance(file, c as u32, 1.0) == Some(0.0)
 }
 
 fn engine() -> Option<&'static Engine> {

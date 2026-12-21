@@ -28,9 +28,47 @@ impl UiLength {
     pub fn Calc(px: f32, percent: f32) -> UiLength {
         UiLength { unit: UiLengthUnit::Calc, reserved: percent.to_bits(), value: px as f64 }
     }
-    /// The percentage part of a `Calc` length (0 for the others; the C# `UiLength.CalcPercent`).
+    /// `min(px + percent%, limit)` (document ABI 51, `LF_UI_LENGTH_MIN`; the C# `UiLength.Min`): the percentage as
+    /// `Calc`'s, the two lengths as floats in `value`'s bits.
+    pub fn Min(px: f32, percent: f32, limit: f32) -> UiLength {
+        Self::bounded(UiLengthUnit::Min, px, percent, limit)
+    }
+    /// `max(px + percent%, limit)` (`LF_UI_LENGTH_MAX`; the C# `UiLength.Max`).
+    pub fn Max(px: f32, percent: f32, limit: f32) -> UiLength {
+        Self::bounded(UiLengthUnit::Max, px, percent, limit)
+    }
+    /// `clamp(least, percent%, most)` (`LF_UI_LENGTH_CLAMP`; the C# `UiLength.Clamp`).
+    pub fn Clamp(least: f32, percent: f32, most: f32) -> UiLength {
+        Self::bounded(UiLengthUnit::Clamp, least, percent, most)
+    }
+    fn bounded(unit: UiLengthUnit, px: f32, percent: f32, limit: f32) -> UiLength {
+        let value = f64::from_bits(u64::from(limit.to_bits()) << 32 | u64::from(px.to_bits()));
+        UiLength { unit, reserved: percent.to_bits(), value }
+    }
+    /// The two lengths of a `Min`, `Max` or `Clamp`, in their order; None for the others.
+    pub fn bounds(&self) -> Option<(f32, f32)> {
+        let bits = self.value.to_bits();
+        matches!(self.unit, UiLengthUnit::Min | UiLengthUnit::Max | UiLengthUnit::Clamp)
+            .then(|| (f32::from_bits(bits as u32), f32::from_bits((bits >> 32) as u32)))
+    }
+    /// The percentage part of a `Calc`, `Min`, `Max` or `Clamp` length (0 for the others; the C#
+    /// `UiLength.CalcPercent`).
     pub fn calc_percent(&self) -> f32 {
-        if self.unit == UiLengthUnit::Calc { f32::from_bits(self.reserved) } else { 0.0 }
+        if self.unit == UiLengthUnit::Calc || self.bounds().is_some() { f32::from_bits(self.reserved) } else { 0.0 }
+    }
+    /// Its pixels where its percentage is of `base`; None for `auto` and the size keywords.
+    pub fn resolve(&self, base: f64) -> Option<f64> {
+        let percent = f64::from(self.calc_percent()) / 100.0 * base;
+        let (a, b) = self.bounds().map_or((0.0, 0.0), |(a, b)| (f64::from(a), f64::from(b)));
+        match self.unit {
+            UiLengthUnit::Points => Some(self.value),
+            UiLengthUnit::Percent => Some(self.value / 100.0 * base),
+            UiLengthUnit::Calc => Some(self.value + percent),
+            UiLengthUnit::Min => Some((a + percent).min(b)),
+            UiLengthUnit::Max => Some((a + percent).max(b)),
+            UiLengthUnit::Clamp => Some(percent.min(b).max(a)),
+            _ => None,
+        }
     }
     pub const MinContent: UiLength = UiLength { unit: UiLengthUnit::MinContent, reserved: 0, value: 0.0 };
     pub const MaxContent: UiLength = UiLength { unit: UiLengthUnit::MaxContent, reserved: 0, value: 0.0 };
@@ -363,7 +401,7 @@ pub struct UiTextStyle {
 impl UiLength {
     /// Its value's negative zero made positive (see `UiStyle::zeroes_positive`).
     pub fn zeroes_positive(&mut self) {
-        if self.value == 0.0 {
+        if self.bounds().is_none() && self.value == 0.0 {
             self.value = 0.0;
         }
     }

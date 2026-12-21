@@ -64,7 +64,7 @@ test('every mistake is a usage error, said with what would be right', () => {
       (e) => e instanceof cli.Failure && e.code === 'usage' && pattern.test(e.message),
       `${argv.join(' ')}`,
     );
-  usage(['lst'], /unknown command lst: list, measure, watch, compare, read, help/);
+  usage(['lst'], /unknown command lst: list, measure, watch, compare, read, unbound-web, help/);
   usage(['measure'], /measure needs --pid <pid>/);
   usage(['watch'], /watch needs --pid <pid>/);
   usage(['measure', '--pid', 'x'], /--pid needs a process id, not x/);
@@ -83,7 +83,7 @@ test('every mistake is a usage error, said with what would be right', () => {
 });
 
 test('a command line is the commands’ when its first word is a command, help, or no option at all', () => {
-  for (const w of ['list', 'measure', 'watch', 'compare', 'read', 'help', '--help', '-h', 'lst']) assert.ok(cli.isCommand(w), w);
+  for (const w of ['list', 'measure', 'watch', 'compare', 'read', 'unbound-web', 'help', '--help', '-h', 'lst']) assert.ok(cli.isCommand(w), w);
   for (const w of ['--pid', '--case', '--menu', '--window', '--lang', '', undefined]) assert.ok(!cli.isCommand(w), String(w));
   assert.ok(cli.jsonAsked(['measure', '--format', 'json']));
   assert.ok(cli.jsonAsked(['measure', '--format=json']));
@@ -279,7 +279,7 @@ test("a saved file's case: the one named, or its first; none in a watch's", () =
 test('help: every command with its usage, arguments and options, the units, exit and error codes', () => {
   const doc = cli.helpDoc(null, NOW);
   assert.deepEqual(keys(doc), [...ENVELOPE, 'usage', 'commands', 'common', 'durations', 'exitCodes', 'errorCodes', 'macOS']);
-  assert.deepEqual(doc.commands.map((c) => c.name), ['list', 'measure', 'watch', 'compare', 'read', 'help']);
+  assert.deepEqual(doc.commands.map((c) => c.name), ['list', 'measure', 'watch', 'compare', 'read', 'unbound-web', 'help']);
   assert.deepEqual(keys(doc.commands[0]), ['name', 'usage', 'about', 'args', 'options']);
   const measure = doc.commands[1];
   assert.equal(measure.usage, 'node tools/scalpel.cjs measure --pid <pid>… [--picked] [--samples <n>] [--interval <duration>] [--top <n>] [--hardware] [--categories]');

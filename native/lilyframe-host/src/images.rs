@@ -5,26 +5,101 @@
 //! image the bundle does not carry (a PNG, a JPEG… of a page compiled in the process) is read from the site's folder
 //! only (`set_site`; or a data: URL) and decoded by the system's codecs (`decode`) when it is first shown.
 
+use crate::cold::Cold;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::bundle::BundleImage;
-use crate::view::ImageTexture;
+use crate::view::{ImageTexture, LateSvg};
+
+mod late;
+pub mod prepared;
+
+/// Addresses are the keys here, an inline svg's its whole text (thousands of bytes, asked for several times a frame).
+type AddressMap<V> = HashMap<String, V, AddressHash>;
+type AddressSet = HashSet<String, AddressHash>;
+/// The same, the address one text with the other maps that have it (`ImageStore::shared`): each kept its own, some 15 KB
+/// an icon.
+type SharedMap<V> = HashMap<Rc<str>, V, AddressHash>;
+
+/// A hash of long texts, sixteen bytes at a step (wyhash's folded product), seeded by the standard library's: a page
+/// cannot choose addresses that meet.
+#[derive(Clone)]
+struct AddressHash([u64; 2]);
+
+impl Default for AddressHash {
+    fn default() -> Self {
+        use std::hash::BuildHasher;
+        let random = std::collections::hash_map::RandomState::new();
+        AddressHash([random.hash_one(0u8), random.hash_one(1u8)])
+    }
+}
+
+impl std::hash::BuildHasher for AddressHash {
+    type Hasher = AddressHasher;
+    fn build_hasher(&self) -> AddressHasher {
+        AddressHasher { state: self.0[0], seed: self.0[1] }
+    }
+}
+
+struct AddressHasher {
+    state: u64,
+    seed: u64,
+}
+
+impl std::hash::Hasher for AddressHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (whole, rest) = bytes.as_chunks::<16>();
+        let mut last = [0u8; 16];
+        last[..rest.len()].copy_from_slice(rest);
+        for part in whole.iter().chain([&last]) {
+            let part = u128::from_le_bytes(*part);
+            let product = u128::from(part as u64 ^ self.state) * u128::from((part >> 64) as u64 ^ self.seed);
+            self.state = (product as u64 ^ (product >> 64) as u64).rotate_left(23) ^ self.state.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        self.state ^= bytes.len() as u64;
+    }
+
+    fn finish(&self) -> u64 {
+        let product = u128::from(self.state ^ 0xA076_1D64_78BD_642F) * u128::from(self.seed ^ 0xE703_7ED1_A0B4_28DB);
+        product as u64 ^ (product >> 64) as u64
+    }
+}
 
 const MAX_WEB_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 struct WebImageEntry {
     size: (u32, u32),
     svg: Option<Arc<str>>,
-    bytes: Option<Arc<[u8]>>,
+    bytes: Option<Arc<Cold>>,
     byte_len: usize,
 }
 
+impl WebImageEntry {
+    fn put_away(&self) -> bool {
+        self.bytes.as_ref().is_some_and(|b| !b.on_heap())
+    }
+}
+
+/// A picture an inline svg's `image` names, decoded (`ImageStore::picture`): its address, the web image's bytes it was
+/// decoded from, and how many bytes its pixels are.
+struct InnerPicture {
+    address: String,
+    bytes: Option<Arc<Cold>>,
+    /// A file's length and time (a web image may be one its loader wrote).
+    file: Option<(u64, std::time::SystemTime)>,
+    picture: crate::svg::Picture,
+    size: usize,
+}
+
+/// How many bytes of pixels `InnerPicture`s may hold.
+const INNER_PICTURES_AT_MOST: usize = 16 << 20;
+
 #[derive(Default)]
 struct WebImages {
-    entries: HashMap<String, WebImageEntry>,
+    entries: AddressMap<WebImageEntry>,
     order: VecDeque<String>,
     total_bytes: usize,
 }
@@ -88,7 +163,7 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
             return None;
         }
         let byte_len = bytes.len();
-        WebImageEntry { size, svg: None, bytes: Some(Arc::from(bytes)), byte_len }
+        WebImageEntry { size, svg: None, bytes: Some(Cold::new(bytes)), byte_len }
     };
     let size = entry.size;
     let mut store = web_images().lock().ok()?;
@@ -110,7 +185,13 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
 
 /// The bytes the fetched images' cache holds (`put_web_image`; at most 64 MB), for the memory budget.
 pub fn web_images_bytes() -> u64 {
-    web_images().lock().map_or(0, |s| s.total_bytes as u64)
+    web_images().lock().map_or(0, |s| s.entries.values().filter(|e| !e.put_away()).map(|e| e.byte_len as u64).sum())
+}
+
+/// At rest: the fetched rasters' files put out of the process's memory (`cold`), read from there when one is decoded
+/// again; the bytes given back.
+pub fn put_web_images_away() -> usize {
+    web_images().lock().map_or(0, |mut s| crate::cold::put_away(s.entries.values_mut().filter_map(|e| e.bytes.as_mut())))
 }
 
 /// Lets go of the oldest fetched images until about `max` bytes are given back (the memory budget's releaser, pressed
@@ -120,8 +201,14 @@ pub fn web_images_bytes() -> u64 {
 pub fn release_web_images(max: u64) -> u64 {
     let Ok(mut store) = web_images().lock() else { return 0 };
     let mut freed = 0u64;
-    while freed < max {
-        let Some(oldest) = store.order.pop_front() else { break };
+    let mut at = 0;
+    while freed < max && at < store.order.len() {
+        // (One put away at rest takes nothing: kept.)
+        if store.entries.get(&store.order[at]).is_some_and(WebImageEntry::put_away) {
+            at += 1;
+            continue;
+        }
+        let Some(oldest) = store.order.remove(at) else { break };
         if let Some(gone) = store.entries.remove(&oldest) {
             store.total_bytes = store.total_bytes.saturating_sub(gone.byte_len);
             freed += gone.byte_len as u64;
@@ -195,7 +282,7 @@ fn web_image_raster_size(address: &str) -> Option<(u32, u32)> {
 }
 
 /// The bytes `put_web_image` keeps for an address (a raster's), while it keeps them: the bridge's `image.bytes`.
-pub fn web_image_bytes(address: &str) -> Option<Arc<[u8]>> {
+pub fn web_image_bytes(address: &str) -> Option<Arc<Cold>> {
     let store = web_images().lock().ok()?;
     store.entries.get(address)?.bytes.clone()
 }
@@ -224,9 +311,9 @@ pub fn live_image_size(src: &str) -> Option<(f64, f64)> {
 }
 
 pub struct ImageStore {
-    images: HashMap<String, BundleImage>,
-    svgs: HashSet<String>,
-    uploaded: HashMap<String, ImageTexture>,
+    images: AddressMap<BundleImage>,
+    svgs: AddressSet,
+    uploaded: AddressMap<ImageTexture>,
     /// Upload a raster no larger than it is drawn (box-filtered down): far less texture memory for a photo shown
     /// smaller than it is, at the price of pixels that differ from a GPU's own minification. Off by default.
     pub displayed: bool,
@@ -235,40 +322,44 @@ pub struct ImageStore {
     pub texture_bytes: usize,
     /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size (300×150
     /// for one with none).
-    svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
+    svg_texts: RefCell<SharedMap<Option<(Rc<str>, (u32, u32))>>>,
+    /// The last pictures decoded for the `image`s of inline svgs (`picture`), the latest last: a gauge's gradient, whose
+    /// svg a script changes at each frame, was decoded again each time.
+    decoded: RefCell<Vec<InnerPicture>>,
     /// Files whose name does not tell their kind, and whether each is an SVG (`is_svg_file`).
-    svg_files: RefCell<HashMap<String, bool>>,
+    svg_files: RefCell<AddressMap<bool>>,
     /// The addresses of SVG images found with a width and a height of their own (`size_in`).
-    sized_svgs: RefCell<HashSet<String>>,
-    /// What an inline svg whose overflow is visible draws past its box, by `address|WxH` (`svg_overflow`).
-    svg_overflows: RefCell<HashMap<String, Option<[f64; 4]>>>,
+    sized_svgs: RefCell<AddressSet>,
+    /// What an inline svg whose overflow is visible draws past its box, by address, at each size asked (`svg_overflow`).
+    svg_overflows: RefCell<SharedMap<Vec<((u32, u32), Option<[f64; 4]>)>>>,
     /// Whether an SVG image has no view box, by address (`svg_without_view_box`).
-    svg_plain: RefCell<HashMap<String, bool>>,
+    svg_plain: RefCell<SharedMap<bool>>,
     /// The folder an SVG image named by its address is read from (`set_root`: the site's, or the bundle's): none, no
     /// file is read.
     root: Option<String>,
     /// The large gradient rasters being made on a worker, by key: drawn once made. One gradient has one worker at a time:
     /// a box whose size is animated asks for another size every frame, and a worker's result for a size no longer asked
     /// for is let go (each one kept was a raster of the box's size: 106 MB after twenty pane moves in scalpel's window).
-    rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
+    /// With the frame that last asked for it (`ASKED_WITHIN`).
+    rendering: AddressMap<(std::thread::JoinHandle<Vec<u8>>, u64)>,
     /// The sizes of gradients (`SETTLE_PIXELS` or more) asked for while another size of the same gradient is there to draw, by key: when
     /// first and last asked. A worker makes one once it has been asked for `SETTLE` without a gap (`SETTLE_GAP`): a
     /// window resized live asks for another size at every frame, and each was a raster of the box's size made and
     /// uploaded (scalpel's window, 506 sizes: 1.6 GB uploaded, a core busy throughout); the view draws the size it has,
     /// stretched, meanwhile.
-    settling: HashMap<String, (std::time::Instant, std::time::Instant)>,
+    settling: AddressMap<(std::time::Instant, std::time::Instant)>,
     /// The folder of the site a page compiled in the process comes from (`set_site`): its raster images are read from
     /// it, and from nowhere else. None (a bundle's page): none is read.
     site: Option<String>,
     /// The raster images asked for so far, by address: their natural size, read from their header (None: not the
     /// site's, not there, not one of the formats decoded, or past the bounds). Their pixels are decoded when first
     /// drawn, and let go once uploaded.
-    rasters: RefCell<HashMap<String, Option<(u32, u32)>>>,
+    rasters: RefCell<AddressMap<Option<(u32, u32)>>>,
     /// The raster images being decoded on a worker, by address (when it started), those waiting for a worker, and those
     /// that failed (not decoded, too slow, past the page's budgets): not asked for again.
-    decoding: HashMap<String, (std::sync::mpsc::Receiver<Option<Decoded>>, std::time::Instant)>,
-    queued: HashSet<String>,
-    refused: HashSet<String>,
+    decoding: AddressMap<(std::sync::mpsc::Receiver<Option<Decoded>>, std::time::Instant)>,
+    queued: AddressSet,
+    refused: AddressSet,
     /// The page's budgets (the audit of site-images, E1): the pixels its raster images' textures hold, and all those
     /// decoded for it so far.
     pub raster_texture_pixels: u64,
@@ -277,21 +368,25 @@ pub struct ImageStore {
     /// file system is asked for an address never seen only, not at every draw (É1 of the check of 61935a0: two
     /// canonicalize a draw, 0.3 ms: a file named 10,000 times took 5.3 s a frame for ever). `address_checks` counts
     /// the times it was asked.
-    addresses: RefCell<HashMap<String, Option<String>>>,
+    addresses: RefCell<SharedMap<Option<String>>>,
     pub address_checks: std::cell::Cell<u64>,
     /// The textures of each raster image, by address: one a size and rounding it is drawn at (`Variant`). When another
     /// is uploaded, those not drawn since it was first asked for are let go (N2: a photo in `width: 100%` kept a
     /// texture a window width, 98 of them, then was shown no more). `dropped` holds their textures for the host to
     /// delete (`take_dropped`); `clock` counts the draws of raster images, `frame` the host's frames (`begin_frame`): a
     /// texture drawn in the frame being made is never let go (N5 of the check of 2a70c60).
-    variants: HashMap<String, Vec<Variant>>,
-    asked: HashMap<String, u64>,
+    variants: AddressMap<Vec<Variant>>,
+    asked: AddressMap<u64>,
     clock: u64,
     frame: u64,
     dropped: Vec<u32>,
     /// The svgs drawn before all the pictures their `image`s name were here (`svg_pictures`): drawn again at their next
     /// draw in another frame, their texture let go.
-    incomplete: std::collections::HashSet<String>,
+    incomplete: AddressSet,
+    /// The svgs being drawn on other threads (`svg_late`) and the last frame each was asked for in; the pictures the
+    /// `image`s of the last inline svgs name, by their hrefs.
+    late: Vec<(Arc<late::Job>, u64)>,
+    inner_hrefs: Vec<String>,
     /// Each texture uploaded: its bytes, and the last of the host's frames that drew it (`release_undrawn`).
     held: HashMap<u32, (usize, u64)>,
     /// How long a decode is waited for (`decode::MAX_TIME`; a test sets less).
@@ -300,15 +395,15 @@ pub struct ImageStore {
     /// texture of an animated svg was drawn at, by its key, and the last of the host's frames that drew one of them
     /// still running (`moving`).
     motion_time: f64,
-    moments: HashMap<String, (f64, bool)>,
+    moments: AddressMap<(f64, bool)>,
     moved_in: Option<u64>,
     /// The animated raster images (GIF, WebP: `decode::decode_frames_here`) by key: their frames at the size last
     /// decoded and the moment (`motion_time`) they started, as Blink starts an image's animation when it is first
     /// shown; their frames' pixels in all (`animation_pixels`, within `PAGE_ANIMATION_PIXELS`).
-    animations: HashMap<String, Animated>,
+    animations: AddressMap<Animated>,
     pub animation_pixels: u64,
     /// The frame each texture of an animated image shows (by its key among the uploaded ones) and its size.
-    showing: HashMap<String, (usize, (u32, u32))>,
+    showing: AddressMap<(usize, (u32, u32))>,
     /// The moment the next frame of an animated image drawn in a frame of the host's comes (`next_change`), and that
     /// frame.
     next_frame: Option<(u64, f64)>,
@@ -370,6 +465,10 @@ const WORKER_PIXELS: u64 = 65536;
 /// How long a large gradient's new size is asked for, frame after frame, before it is made while another size of it is
 /// drawn in its place (`ImageStore::settling`).
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// How many frames a gradient's raster made on a worker waits to be asked for again: no frame that draws it goes by
+/// without asking (`pending`), but a page's own motion may take many that draw nothing else.
+const ASKED_WITHIN: u64 = 600;
 
 /// A size not asked for in this long starts settling again when it is (a window dragged back to a size it had).
 const SETTLE_GAP: std::time::Duration = std::time::Duration::from_millis(400);
@@ -449,43 +548,46 @@ impl ImageStore {
     pub fn new(images: HashMap<String, BundleImage>) -> Self {
         let svgs = images.keys().filter_map(|k| k.split_once('|').map(|(a, _)| a.to_owned())).collect();
         Self {
-            images,
+            images: images.into_iter().collect(),
             svgs,
-            uploaded: HashMap::new(),
+            uploaded: AddressMap::default(),
             displayed: false,
             textures: 0,
             texture_bytes: 0,
-            svg_texts: RefCell::new(HashMap::new()),
-            svg_files: RefCell::new(HashMap::new()),
-            sized_svgs: RefCell::new(HashSet::new()),
-            svg_overflows: RefCell::new(HashMap::new()),
-            svg_plain: RefCell::new(HashMap::new()),
+            svg_texts: RefCell::new(SharedMap::default()),
+            decoded: RefCell::new(Vec::new()),
+            svg_files: RefCell::new(AddressMap::default()),
+            sized_svgs: RefCell::new(AddressSet::default()),
+            svg_overflows: RefCell::new(SharedMap::default()),
+            svg_plain: RefCell::new(SharedMap::default()),
             root: None,
-            rendering: HashMap::new(),
-            settling: HashMap::new(),
+            rendering: AddressMap::default(),
+            settling: AddressMap::default(),
             site: None,
-            rasters: RefCell::new(HashMap::new()),
-            decoding: HashMap::new(),
-            queued: HashSet::new(),
-            refused: HashSet::new(),
+            rasters: RefCell::new(AddressMap::default()),
+            decoding: AddressMap::default(),
+            queued: AddressSet::default(),
+            refused: AddressSet::default(),
             raster_texture_pixels: 0,
             raster_decoded_pixels: 0,
-            addresses: RefCell::new(HashMap::new()),
+            addresses: RefCell::new(SharedMap::default()),
             address_checks: std::cell::Cell::new(0),
-            variants: HashMap::new(),
-            asked: HashMap::new(),
+            variants: AddressMap::default(),
+            asked: AddressMap::default(),
             clock: 0,
             frame: 0,
             dropped: Vec::new(),
-            incomplete: Default::default(),
+            incomplete: AddressSet::default(),
+            late: Vec::new(),
+            inner_hrefs: Vec::new(),
             held: HashMap::new(),
             decode_time: crate::decode::MAX_TIME,
             motion_time: 0.0,
-            moments: HashMap::new(),
+            moments: AddressMap::default(),
             moved_in: None,
-            animations: HashMap::new(),
+            animations: AddressMap::default(),
             animation_pixels: 0,
-            showing: HashMap::new(),
+            showing: AddressMap::default(),
             next_frame: None,
         }
     }
@@ -517,6 +619,8 @@ impl ImageStore {
     pub fn release_undrawn(&mut self, max: u64) -> (Vec<u32>, u64) {
         let rasters: HashSet<&str> = self.variants.values().flatten().map(|v| v.key.as_str()).collect();
         let frame = self.frame;
+        // (Nor the rasters made for a size that frame did not ask for.)
+        self.rendering.retain(|_, (_, asked)| *asked == frame);
         let mut undrawn: Vec<(String, u32, usize)> = self
             .uploaded
             .iter()
@@ -562,26 +666,35 @@ impl ImageStore {
         if all.len() >= 4096 {
             all.clear();
         }
-        all.insert(address.to_owned(), plain);
+        all.insert(self.shared(address), plain);
         plain
+    }
+
+    /// The address as `svg_texts` has it, for another map to keep.
+    fn shared(&self, address: &str) -> Rc<str> {
+        self.svg_texts.borrow().get_key_value(address).map_or_else(|| Rc::from(address), |(kept, _)| kept.clone())
     }
 
     /// What the svg at `address`, filling a box of `width`×`height` CSS pixels, draws past that box when its overflow is
     /// visible ([x0, y0, x1, y1] in CSS pixels from its corner: `svg::overflow_area`); None when it draws within it.
     /// Kept by address and size: a page's icons are asked at every frame.
     pub fn svg_overflow(&self, address: &str, width: f32, height: f32) -> Option<[f64; 4]> {
-        let key = format!("{address}|{width}x{height}");
-        if let Some(known) = self.svg_overflows.borrow().get(&key) {
-            return *known;
+        let size = (width.to_bits(), height.to_bits());
+        if let Some(known) = self.svg_overflows.borrow().get(address).and_then(|sizes| sizes.iter().find(|(s, _)| *s == size)) {
+            return known.1;
         }
         let (text, _) = self.svg_of(address)?;
         let area = crate::svg::overflow_area(&text, f64::from(width), f64::from(height));
         let mut all = self.svg_overflows.borrow_mut();
         // (Bounded: a page resized live asks for a size at each frame.)
-        if all.len() >= 4096 {
+        if all.len() >= 1024 {
             all.clear();
         }
-        all.insert(key, area);
+        let sizes = all.entry(self.shared(address)).or_default();
+        if sizes.len() >= 16 {
+            sizes.clear();
+        }
+        sizes.push((size, area));
         area
     }
 
@@ -613,39 +726,66 @@ impl ImageStore {
     /// got its pixels in the same call, so the image's other sizes drawn earlier in that frame were given back, and
     /// FrogLight deleted a texture of the list it was about to draw (12 items in 9,000 frames of a resize).
     /// The pictures the `image`s of an svg's markup name, by their href, as this store has them now (a page's file, a
-    /// web image the page loaded), and whether it has them all.
-    fn svg_pictures(&self, text: &str) -> (HashMap<String, crate::svg::Picture>, bool) {
+    /// web image the page loaded), and whether it has them all. `own`: the svg is the page's (an inline one), whose
+    /// `image`s name any picture the page may.
+    fn svg_pictures(&self, text: &str, own: bool) -> (HashMap<String, crate::svg::Picture>, bool) {
         let mut pictures = HashMap::new();
         let mut all = true;
-        let mut rest = text;
-        while let Some(at) = rest.find("<image ") {
-            rest = &rest[at + 7..];
-            let head = &rest[..rest.find('>').unwrap_or(rest.len())];
-            let Some(start) = head.find(" href=\"").map(|i| i + 7).or_else(|| head.strip_prefix("href=\"").map(|_| 6)) else { continue };
-            let Some(len) = head[start..].find('"') else { continue };
-            let href = decode_entities(&head[start..start + len]);
-            if pictures.contains_key(&href) {
+        for href in crate::svg::image_hrefs(text) {
+            let data = href.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+            // A picture's file reads no other (Chromium's isolated SVG images): its data: ones alone.
+            if !data && !own {
                 continue;
             }
             match self.picture(&href) {
                 Some(p) => {
                     pictures.insert(href, p);
                 }
-                None => all = false,
+                // (A data: URL that is no picture never is one.)
+                None => all &= data,
             }
         }
         (pictures, all)
     }
 
-    /// The pixels of a raster picture at `address` (`raster_address`: a web image the page loaded, or a file it may read).
+    /// The picture at `address`: an SVG's text (`svg_of`), or a raster's pixels (`raster_address`: a web image the page
+    /// loaded, a data: URL, or a file it may read).
     fn picture(&self, address: &str) -> Option<crate::svg::Picture> {
+        if let Some((text, _)) = self.svg_of(address) {
+            return Some(crate::svg::Picture::Svg(std::sync::Arc::from(&*text)));
+        }
         let found = self.raster_address(address)?;
-        let bytes: Vec<u8> = match web_image_bytes(&found) {
-            Some(b) => b.to_vec(),
-            None => std::fs::read(&found).ok()?,
+        let web = web_image_bytes(&found);
+        // (A web image's bytes, a data: URL's text or a file's length and time say whether it is the same picture.)
+        let data = found.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+        let file = if web.is_some() || data { None } else { std::fs::metadata(&*lilyframe_compiler::site::os_path(&found)).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) };
+        let kept = web.is_some() || data || file.is_some();
+        let same = |d: &InnerPicture| {
+            d.address == found
+                && d.file == file
+                && match (&d.bytes, &web) {
+                    (Some(a), Some(b)) => a.same(b),
+                    (a, b) => a.is_none() && b.is_none(),
+                }
         };
-        let (w, h, rgba) = crate::decode::decode_here(&bytes)?;
-        Some((w as usize, h as usize, std::sync::Arc::from(rgba)))
+        let mut decoded = self.decoded.borrow_mut();
+        if kept && let Some(at) = decoded.iter().position(same) {
+            decoded[at..].rotate_left(1);
+            return decoded.last().map(|d| d.picture.clone());
+        }
+        let (w, h, rgba) = match &web {
+            Some(bytes) => crate::decode::decode_here(bytes)?,
+            None => crate::decode::decode_here(&lilyframe_compiler::site::read_image(&found)?)?,
+        };
+        let size = rgba.len();
+        let picture = crate::svg::Picture::Pixels(w as usize, h as usize, Arc::from(rgba));
+        if kept && size <= INNER_PICTURES_AT_MOST {
+            decoded.push(InnerPicture { address: found, bytes: web, file, picture: picture.clone(), size });
+            while decoded.iter().map(|d| d.size).sum::<usize>() > INNER_PICTURES_AT_MOST {
+                decoded.remove(0);
+            }
+        }
+        Some(picture)
     }
 
     pub fn take_dropped(&mut self) -> Vec<u32> {
@@ -657,6 +797,74 @@ impl ImageStore {
     /// keeps every texture an image is drawn at until the page goes (none is let go: always safe, but N2's bound gone).
     pub fn begin_frame(&mut self) {
         self.frame += 1;
+        let frame = self.frame;
+        self.late.retain(|(_, asked)| asked + 2 >= frame);
+        // (A page that took its size while it loaded asks for no more of the others: two of react.dev's, 42 MB.)
+        self.rendering.retain(|_, (worker, asked)| *asked + ASKED_WITHIN >= frame || !worker.is_finished());
+    }
+
+    /// The svg `want` (a key at a size) of a node that shows `before`, drawn on another thread (`late`) while the node
+    /// goes on showing the one it has: the texture to show now, which picture's it is when a new one came, and the one
+    /// under way (`flying`, given back at the next frame). None when it is to be drawn at once, as any other: one here
+    /// already, one these threads do not draw, no picture to show meanwhile.
+    pub fn svg_late(&mut self, want: &str, flying: Option<&str>, before: &str, upload: &mut dyn FnMut(u32, u32, &[u8]) -> u32) -> Option<LateSvg> {
+        if self.uploaded.contains_key(want) || self.moments.contains_key(before) || self.incomplete.contains(before) {
+            return None;
+        }
+        let mut texture = *self.uploaded.get(before).filter(|t| t.texture != 0)?;
+        let (mut drawn, mut flying) = (None, flying.map(str::to_owned));
+        if let Some(key) = flying.take() {
+            if let Some(&t) = self.uploaded.get(&key).filter(|t| t.texture != 0) {
+                (texture, drawn) = (t, Some(key));
+            } else if let Some(at) = self.late.iter().position(|(job, _)| job.key == key) {
+                match self.late[at].0.take() {
+                    None => {
+                        self.late[at].1 = self.frame;
+                        flying = Some(key);
+                    }
+                    Some(come) => {
+                        self.late.remove(at);
+                        let (rgba, natural) = come?;
+                        let (w, h) = svg_key(&key).1?;
+                        let t = ImageTexture { texture: upload(w, h, &rgba), width: natural.0, height: natural.1 };
+                        if t.texture != 0 {
+                            self.count_upload(t.texture, rgba.len());
+                        }
+                        late::spent(rgba);
+                        self.uploaded.insert(key.clone(), t);
+                        if t.texture == 0 {
+                            return None;
+                        }
+                        (texture, drawn) = (t, Some(key));
+                    }
+                }
+            }
+        }
+        if flying.is_none() && drawn.as_deref() != Some(want) {
+            if let Some(job) = self.late.iter_mut().find(|(job, _)| job.key == want) {
+                job.1 = self.frame;
+            } else {
+                let mut pictures = HashMap::new();
+                if want.contains("image") {
+                    for href in &self.inner_hrefs {
+                        if let Some(p) = self.picture(href) {
+                            pictures.insert(href.clone(), p);
+                        }
+                    }
+                }
+                self.late.push((late::ask(want, pictures)?, self.frame));
+            }
+            flying = Some(want.to_owned());
+        }
+        if let Some(held) = self.held.get_mut(&texture.texture) {
+            held.1 = self.frame;
+        }
+        Some(LateSvg { texture, drawn, flying })
+    }
+
+    /// The texture an image is shown at under `key`, when it is.
+    pub fn shown(&self, key: &str) -> Option<ImageTexture> {
+        self.uploaded.get(key).copied()
     }
 
     /// The moment the inline svgs' CSS animations are drawn at from now on (ms after the page's started).
@@ -768,7 +976,8 @@ impl ImageStore {
         let lower = address.to_ascii_lowercase();
         let transient_remote = found.is_none() && (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("blob:"));
         if !transient_remote {
-            self.addresses.borrow_mut().insert(address.to_owned(), found.clone());
+            let kept = self.shared(address);
+            self.addresses.borrow_mut().insert(kept, found.clone());
         }
         found
     }
@@ -987,31 +1196,31 @@ impl ImageStore {
         if !self.is_svg(address) {
             return None;
         }
-        self.svg_texts
-            .borrow_mut()
-            .entry(address.to_owned())
-            .or_insert_with(|| {
+        if let Some(known) = self.svg_texts.borrow().get(address) {
+            return known.clone();
+        }
+        // (Bounded: an inline svg a script animates is another address at each frame.)
+        if self.svg_texts.borrow().len() >= 1024 {
+            self.svg_texts.borrow_mut().clear();
+        }
+        let read = || {
                 let bytes = self.read_svg(address)?;
                 let text = lilyframe_compiler::site::decode_text(&bytes);
                 if !crate::svg::is_svg_text(&text) {
                     return None;
                 }
-                // No natural size (an inline svg sized by CSS, Bootstrap's placeholders): 300 by 150 where one is needed,
-                // else the box it fills (the C# host's LilyImageResult.SvgSizeless, 0e5a24f9).
-                let (w, h) = match crate::svg::natural_size(&text) {
-                    Some(size) => size,
-                    None if crate::svg::is_svg(&text) => (300.0, 150.0),
-                    None => return None,
-                };
-                let size = ((if w > 0.0 { w } else { 32.0 }).ceil() as u32, (if h > 0.0 { h } else { 32.0 }).ceil() as u32);
+                let size = natural_svg_size(&text)?;
                 Some((Rc::from(text.as_str()), size))
-            })
-            .clone()
+        };
+        let read = read();
+        self.svg_texts.borrow_mut().insert(Rc::from(address), read.clone());
+        read
     }
 
     /// The image under `key`, uploaded with `upload(key, width, height, rgba) -> texture` the first time; with
     /// `rounded` (shown width, height, radius) its corners cut round first. A key ending in `|mask` is its picture in
-    /// white, its alpha kept (a mask's coverage, the C# host's LilyImagePainter whites, 188d523e).
+    /// white, its alpha kept (a mask's coverage, the C# host's LilyImagePainter whites, 188d523e). One ending in
+    /// `|*{across}x{down}` (before that) is a block of so many copies of its picture (`copies_of`).
     pub fn image(
         &mut self,
         key: &str,
@@ -1040,19 +1249,27 @@ impl ImageStore {
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
         white: bool,
     ) -> Option<ImageTexture> {
-        // A mask's picture: uploaded in white under its own key.
-        let mut whitened = |k: &str, w: u32, h: u32, rgba: &[u8]| -> u32 {
-            if !white {
+        // A mask's picture: uploaded in white under its own key; a block of copies, as that block.
+        let (key, copies) = split_copies(key);
+        let suffix = match copies {
+            Some((across, down)) => format!("|*{across}x{down}{}", if white { "|mask" } else { "" }),
+            None => (if white { "|mask" } else { "" }).to_owned(),
+        };
+        let mut changed = |k: &str, w: u32, h: u32, rgba: &[u8]| -> u32 {
+            if suffix.is_empty() {
                 return upload(k, w, h, rgba);
             }
-            let mut pixels = rgba.to_vec();
-            for p in pixels.chunks_exact_mut(4) {
-                (p[0], p[1], p[2]) = (255, 255, 255);
+            let (across, down) = copies.unwrap_or((1, 1));
+            let mut pixels = copies_of(rgba, w as usize, across as usize, down as usize);
+            if white {
+                for p in pixels.chunks_exact_mut(4) {
+                    (p[0], p[1], p[2]) = (255, 255, 255);
+                }
             }
-            upload(&format!("{k}|mask"), w, h, &pixels)
+            upload(&format!("{k}{suffix}"), w * across, h * down, &pixels)
         };
-        let upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32 = &mut whitened;
-        let suffix = if white { "|mask" } else { "" };
+        let upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32 = &mut changed;
+        let suffix = suffix.as_str();
         if !self.images.contains_key(key) {
             if lilyframe_compiler::gradient::is_gradient(key) {
                 return self.gradient_image(key, upload, suffix);
@@ -1237,10 +1454,14 @@ impl ImageStore {
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
         suffix: &str,
     ) -> Option<ImageTexture> {
-        let (text, natural) = self.svg_of(key)?;
-        let (_, pixels, box_size) = svg_key(key);
-        let (w, h) = pixels.unwrap_or(natural);
-        let (vw, vh) = box_size.unwrap_or((0.0, 0.0));
+        // A static texture already at the requested size needs no SVG lookup,
+        // URL decoding or dimension parsing on the next frame.
+        if rounded.is_none() && suffix.is_empty()
+            && let Some(t) = self.uploaded.get(key)
+            && !self.moments.contains_key(key) && !self.incomplete.contains(key)
+        {
+            return Some(*t);
+        }
         let upload_key = match rounded {
             Some((rw, rh, r)) => format!("{key}|{rw:.0}x{rh:.0}|{r:.1}"),
             None => key.to_owned(),
@@ -1265,6 +1486,8 @@ impl ImageStore {
         if let Some(t) = self.uploaded.get(&cache_key).copied() {
             match moment {
                 None => return Some(t),
+                // The final sample is stable. A clock rewind still resamples it.
+                Some((at, false)) if self.motion_time >= at => return Some(t),
                 Some((at, running)) if at == self.motion_time => {
                     if running {
                         self.moved_in = Some(self.frame);
@@ -1286,6 +1509,10 @@ impl ImageStore {
                 }
             }
         }
+        let (text, natural) = self.svg_of(key)?;
+        let (_, pixels, box_size) = svg_key(key);
+        let (w, h) = pixels.unwrap_or(natural);
+        let (vw, vh) = box_size.unwrap_or((0.0, 0.0));
         let text = if moment.is_some() || crate::svg_motion::is_moving(&text) {
             let (now, running) = crate::svg_motion::at(&text, self.motion_time);
             if running {
@@ -1300,7 +1527,16 @@ impl ImageStore {
         // the area of them its key names, past that box.
         // The pictures its `image`s name (an inline svg's foreignObject holding an img: the compiler's), as this store
         // has them now; one not here yet draws nothing, and the svg is drawn again (not kept) until they all are.
-        let (pictures, all_here) = self.svg_pictures(&text);
+        let own = svg_key(key).0.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+        let (pictures, all_here) = self.svg_pictures(&text, own);
+        for href in pictures.keys().filter(|_| own) {
+            if !self.inner_hrefs.contains(href) {
+                if self.inner_hrefs.len() >= INNER_HREFS {
+                    self.inner_hrefs.remove(0);
+                }
+                self.inner_hrefs.push(href.clone());
+            }
+        }
         let rendered = crate::svg::with_images(Box::new(move |href| pictures.get(href).cloned()), || match svg_area(key).1 {
             Some(area) => crate::svg::render_area(&text, w, h, vw, vh, area),
             None => crate::svg::render_in(&text, w, h, vw, vh),
@@ -1355,6 +1591,9 @@ impl ImageStore {
             make(&gradient)
         } else {
             // Made on a worker: None until it is (the view draws its other size meanwhile, and redraws).
+            if let Some((_, asked)) = self.rendering.get_mut(key) {
+                *asked = self.frame;
+            }
             match self.rendering.get(key) {
                 None => {
                     if !self.settled(key, address) {
@@ -1365,7 +1604,7 @@ impl ImageStore {
                     let others: Vec<String> = self.rendering.keys().filter(|k| gradient_address(k) == Some(address)).cloned().collect();
                     let mut busy = false;
                     for k in others {
-                        if self.rendering.get(&k).is_some_and(|w| w.is_finished()) {
+                        if self.rendering.get(&k).is_some_and(|(w, _)| w.is_finished()) {
                             self.rendering.remove(&k);
                         } else {
                             busy = true;
@@ -1375,11 +1614,11 @@ impl ImageStore {
                         return None;
                     }
                     let worker = std::thread::spawn(move || make(&gradient));
-                    self.rendering.insert(key.to_owned(), worker);
+                    self.rendering.insert(key.to_owned(), (worker, self.frame));
                     return None;
                 }
-                Some(worker) if !worker.is_finished() => return None,
-                Some(_) => self.rendering.remove(key)?.join().ok()?,
+                Some((worker, _)) if !worker.is_finished() => return None,
+                Some(_) => self.rendering.remove(key)?.0.join().ok()?,
             }
         };
         if gradient_trace() {
@@ -1417,7 +1656,7 @@ impl ImageStore {
 
     /// Whether an image's raster is being made (a large gradient on a worker).
     pub fn pending(&self, key: &str) -> bool {
-        let key = key.strip_suffix("|mask").unwrap_or(key);
+        let key = split_copies(key.strip_suffix("|mask").unwrap_or(key)).0;
         self.rendering.contains_key(key)
             || self.settling.contains_key(key)
             || self.decoding.contains_key(key)
@@ -1472,6 +1711,21 @@ impl ImageStore {
     }
 }
 
+/// How many of the hrefs of inline svgs' `image`s are kept (`ImageStore::inner_hrefs`).
+const INNER_HREFS: usize = 8;
+
+/// An svg's natural size in whole pixels, as an image's. With none (an inline svg sized by CSS, Bootstrap's
+/// placeholders): 300 by 150 where one is needed, else the box it fills (the C# host's LilyImageResult.SvgSizeless,
+/// 0e5a24f9). None when it is no svg.
+fn natural_svg_size(text: &str) -> Option<(u32, u32)> {
+    let (w, h) = match crate::svg::natural_size(text) {
+        Some(size) => size,
+        None if crate::svg::is_svg(text) => (300.0, 150.0),
+        None => return None,
+    };
+    Some(((if w > 0.0 { w } else { 32.0 }).ceil() as u32, (if h > 0.0 { h } else { 32.0 }).ceil() as u32))
+}
+
 /// An SVG image's key: its address, the pixels it is drawn at and the CSS size of the box it fills (`address|PWxPH|WxH`;
 /// `address|PWxPH` and the bare address too).
 fn svg_key(key: &str) -> (&str, Option<(u32, u32)>, Option<(f64, f64)>) {
@@ -1517,9 +1771,36 @@ pub(crate) fn svg_area(key: &str) -> (&str, Option<[f64; 4]>) {
 
 /// A gradient raster's key's gradient (`address|PWxPH|WxH`, a dither after it or not): its address.
 fn gradient_address(key: &str) -> Option<&str> {
-    let (sized, _) = split_dither(key.strip_suffix("|mask").unwrap_or(key));
+    let (sized, _) = split_dither(split_copies(key.strip_suffix("|mask").unwrap_or(key)).0);
     let (rest, _) = sized.rsplit_once('|')?;
     Some(rest.rsplit_once('|')?.0)
+}
+
+/// A key without its copies (its last segment, `|*{across}x{down}`), and those: a small tile a background repeats many
+/// times is drawn by blocks of them. At most 256 a side, whatever the key says.
+fn split_copies(key: &str) -> (&str, Option<(u32, u32)>) {
+    let read = |last: &str| -> Option<(u32, u32)> {
+        let (across, down) = last.strip_prefix('*')?.split_once('x')?;
+        Some((across.parse::<u32>().ok()?.clamp(1, 256), down.parse::<u32>().ok()?.clamp(1, 256)))
+    };
+    match key.rsplit_once('|').map(|(rest, last)| (rest, read(last))) {
+        Some((rest, Some(copies))) => (rest, Some(copies)),
+        _ => (key, None),
+    }
+}
+
+/// A picture `w` pixels wide, `across` times side by side and `down` times one under the other.
+fn copies_of(rgba: &[u8], w: usize, across: usize, down: usize) -> Vec<u8> {
+    if w == 0 || across * down == 1 {
+        return rgba.to_vec();
+    }
+    let mut row = Vec::with_capacity(rgba.len() * across);
+    for line in rgba.chunks_exact(4 * w) {
+        for _ in 0..across {
+            row.extend_from_slice(line);
+        }
+    }
+    row.repeat(down)
 }
 
 /// A gradient key without its dither (its last segment when it starts `|d`), and that dither.
@@ -1608,7 +1889,38 @@ pub fn downscale(rgba: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<u
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_block_is_so_many_copies_of_its_picture() {
+        use super::{copies_of, split_copies};
+        assert_eq!(split_copies("a.png|*3x2"), ("a.png", Some((3, 2))));
+        assert_eq!(split_copies("a|4x4|4x4|dL|*64x1"), ("a|4x4|4x4|dL", Some((64, 1))));
+        assert_eq!(split_copies("a|*9999x0"), ("a", Some((256, 1))));
+        for key in ["a.png", "a|4x4", "a|*", "a|*3", "a|*x2"] {
+            assert_eq!(split_copies(key), (key, None));
+        }
+        // Two pixels side by side, three times across and twice down.
+        let (a, b) = ([1u8, 2, 3, 4], [5u8, 6, 7, 8]);
+        let line = [a, b, a, b, a, b].concat();
+        assert_eq!(copies_of(&[a, b].concat(), 2, 3, 2), [line.clone(), line].concat());
+        assert_eq!(copies_of(&a, 1, 1, 1), a);
+    }
+
     /// An address is an svg's by its extension or its data: URL's type, whatever their case; nothing else is.
+    #[test]
+    fn an_addresss_hash_tells_texts_apart_by_each_of_their_bytes() {
+        use std::hash::BuildHasher;
+        let hash = super::AddressHash::default();
+        let text: String = (0..1000).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        let mut seen: std::collections::HashSet<u64> = (0..=text.len()).map(|n| hash.hash_one(&text[..n])).collect();
+        for i in 0..text.len() {
+            let mut other = text.clone().into_bytes();
+            other[i] ^= 1;
+            seen.insert(hash.hash_one(String::from_utf8(other).unwrap()));
+        }
+        assert_eq!(seen.len(), text.len() + 1 + text.len());
+        assert_eq!(hash.hash_one(&text), hash.clone().hash_one(text.as_str()));
+    }
+
     #[test]
     fn an_svg_is_known_by_its_extension_or_its_type_whatever_their_case() {
         let store = super::ImageStore::new(std::collections::HashMap::new());
@@ -1630,6 +1942,14 @@ mod tests {
         let mut store = super::ImageStore::new(store_texts);
         let area = store.svg_overflow(address, 1.0, 1.0).expect("drawn past its box");
         assert_eq!(store.svg_overflow(address, 1.0, 1.0), Some(area), "kept");
+        // Other sizes, more than are kept: the same at each ask, the address one text with the svg's.
+        let sizes = || (2..40).map(|n| store.svg_overflow(address, n as f32, 1.0)).collect::<Vec<_>>();
+        let first = sizes();
+        assert!(first.iter().all(Option::is_some) && first == sizes());
+        assert_eq!(store.svg_overflow(address, 1.0, 1.0), Some(area));
+        let kept = |keys: Vec<std::rc::Rc<str>>| keys.into_iter().find(|k| **k == *address).expect("kept");
+        let (texts, overflows) = (kept(store.svg_texts.borrow().keys().cloned().collect()), kept(store.svg_overflows.borrow().keys().cloned().collect()));
+        assert!(std::rc::Rc::ptr_eq(&texts, &overflows));
         let (w, h) = ((area[2] - area[0]) as u32, (area[3] - area[1]) as u32);
         let key = format!("{address}|{w}x{h}|1x1|@{},{},{},{}", area[0], area[1], area[2], area[3]);
         assert_eq!(super::svg_key(&key), (address, Some((w, h)), Some((1.0, 1.0))));
@@ -1647,6 +1967,87 @@ mod tests {
         assert_eq!(&rgba[(y * tw as usize + x) * 4..][..4], &[255, 0, 0, 255]);
         // One whose overflow is hidden draws within its box.
         assert_eq!(store.svg_overflow(&address.replace(" overflow='visible'", ""), 1.0, 1.0), None);
+    }
+
+    /// An inline svg's `image`s (the compiler writes their address, resolved): a data: URL's picture, a file's of the
+    /// site, an SVG's; an SVG file's own `image`s name data: URLs alone (Chromium loads nothing else from an image).
+    #[test]
+    fn an_svgs_images_are_drawn_from_data_urls_and_the_pages_own_files() {
+        const RED: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=";
+        let folder = std::env::temp_dir().join(format!("lily-svg-images-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+        std::fs::write(folder.join("blue.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect width='2' height='2' fill='#00f'/></svg>").unwrap();
+        let blue = folder.join("blue.svg").to_string_lossy().into_owned();
+        let holder = |name: &str, right: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, format!("<svg xmlns='http://www.w3.org/2000/svg' width='4' height='2'>\n<image\n xlink:href='{RED}' width='2' height='2'/><image href='{right}' x='2' width='2' height='2'/></svg>")).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let file = holder("holder.svg", &blue);
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        store.set_root(folder.to_str());
+        store.set_site(folder.to_str().map(str::to_string));
+        let mut drawn = |key: &str| {
+            let mut pixels = Vec::new();
+            store.image(key, None, (4.0, 2.0), &mut |_, w, h, rgba| {
+                assert_eq!((w, h), (4, 2));
+                pixels = rgba.to_vec();
+                1
+            });
+            [&pixels[..4], &pixels[12..16]].map(|p| <[u8; 4]>::try_from(p).unwrap())
+        };
+        let inline = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='4' height='2'><image href='{RED}' width='2' height='2'/><image href='{blue}' x='2' width='2' height='2'/></svg>");
+        assert_eq!(drawn(&inline), [[255, 0, 0, 255], [0, 0, 255, 255]]);
+        let [left, right] = drawn(&file);
+        assert_eq!((left, right[3]), ([255, 0, 0, 255], 0));
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    /// An svg a script changes at each frame: its picture before is shown until another thread has drawn the new one,
+    /// which is then, pixel for pixel, what drawing it at once gives.
+    #[test]
+    fn a_changing_svg_shows_its_picture_before_until_the_new_one_is_drawn() {
+        use super::{HashMap, ImageStore};
+        let svg = |x: u32| format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><circle cx='{x}' cy='9' r='6' fill='red'/></svg>|40x40|20x20");
+        let mut pixels: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut store = ImageStore::new(HashMap::new());
+        let mut put = |rgba: &[u8]| {
+            pixels.push(rgba.to_vec());
+            pixels.len() as u32 - 1
+        };
+        store.begin_frame();
+        let first = store.image(&svg(5), None, (40.0, 40.0), &mut |_, _, _, p| put(p)).unwrap();
+        assert!(store.svg_late(&svg(5), None, &svg(5), &mut |_, _, _| unreachable!()).is_none(), "here already");
+        assert!(store.svg_late(&svg(6), None, &svg(9), &mut |_, _, _| unreachable!()).is_none(), "nothing to show meanwhile");
+        store.begin_frame();
+        let mut late = store.svg_late(&svg(6), None, &svg(5), &mut |_, _, _| unreachable!()).unwrap();
+        assert_eq!((late.texture, late.drawn.clone(), late.flying.clone()), (first, None, Some(svg(6))));
+        let mut before = svg(5);
+        for _ in 0..5000 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            store.begin_frame();
+            // (Changed again meanwhile: the one under way is shown, then the last.)
+            late = store.svg_late(&svg(7), late.flying.as_deref(), &before, &mut |w, h, p| {
+                assert_eq!((w, h), (40, 40));
+                put(p)
+            }).unwrap();
+            before = late.drawn.clone().unwrap_or(before);
+            if late.flying.is_none() {
+                break;
+            }
+        }
+        assert_eq!(before, svg(7));
+        assert_ne!(late.texture, first);
+        assert_eq!(late.texture.width, first.width);
+        assert_eq!(pixels.len(), 4, "each drawn once");
+        let mut at_once = ImageStore::new(HashMap::new());
+        for (x, texture) in [(6, 2), (7, 3)] {
+            at_once.image(&svg(x), None, (40.0, 40.0), &mut |_, _, _, p| {
+                assert!(p == pixels[texture], "as drawn at once");
+                1
+            }).unwrap();
+        }
     }
 
     #[test]
@@ -1731,6 +2132,29 @@ mod tests {
         assert_eq!(store.pending_count(), 1);
         assert!(store.forget(&next).is_empty());
         assert_eq!(store.pending_count(), 0);
+        // One made that no later frame asks for: kept while the last frame asked for it, let go at rest and, on a page
+        // that never rests, after `ASKED_WITHIN` frames.
+        let finish = |store: &super::ImageStore, k: &str| while !store.rendering[k].0.is_finished() { std::thread::sleep(Duration::from_millis(2)) };
+        let (rest, moving) = (key(701), key(702));
+        while !store.rendering.contains_key(&rest) {
+            assert!(store.image(&rest, None, (701.0, 300.0), &mut upload).is_none());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        finish(&store, &rest);
+        store.release_undrawn(0);
+        assert!(store.pending(&rest), "asked for in the last frame");
+        store.begin_frame();
+        store.release_undrawn(0);
+        assert!(!store.pending(&rest));
+        while !store.rendering.contains_key(&moving) {
+            assert!(store.image(&moving, None, (702.0, 300.0), &mut upload).is_none());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        finish(&store, &moving);
+        (0..super::ASKED_WITHIN).for_each(|_| store.begin_frame());
+        assert!(store.pending(&moving));
+        store.begin_frame();
+        assert!(!store.pending(&moving));
     }
 
     /// The memory budget's releaser lets go of the textures no frame drew since the last began, the largest first and
@@ -1831,9 +2255,4 @@ mod tests {
         assert!(!super::trace_once(&key, format_args!("again")));
         assert!(super::trace_once(&format!("{key} other"), format_args!("another")));
     }
-}
-
-/// An attribute's value with the five XML entities the compiler writes decoded.
-fn decode_entities(text: &str) -> String {
-    text.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&")
 }

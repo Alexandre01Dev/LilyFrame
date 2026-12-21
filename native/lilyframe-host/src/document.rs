@@ -2,6 +2,9 @@
 //! page's nodes in one batch, one core font per face and size (measured as a browser measures, from the font file,
 //! kerned), every later change sent as one patch batch, and the display list and scene read back.
 
+mod metrics;
+
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::ptr;
 
@@ -12,17 +15,130 @@ use crate::style::{
 };
 use crate::truetype::{TrueType, common_characters};
 
+/// A face's kerning in font units. Zoom changes the pixel scale but keeps this
+/// table, whose GPOS lookup otherwise visits every pair of characters again.
+struct KerningSet {
+    file: String,
+    /// `TrueType::kerning_table`: an optical size's own.
+    table: u64,
+    characters: Vec<u32>,
+    units: Box<[(u32, u32, f64)]>,
+    measured: bool,
+}
+
+impl KerningSet {
+    /// TrueType::kerning_pairs checks the Cartesian product in code point order.
+    /// A nonempty result proves every lookup succeeded (a malformed pair makes
+    /// the reader discard the whole result). Filtering that ordered list gives
+    /// exactly the pairs for a smaller set. An archive entry covers its own
+    /// request only, and an empty result cannot prove the table was sound.
+    fn subset(&self, (file, table): (&str, u64), chars: &[u32]) -> Option<Vec<metrics::Pair>> {
+        if !self.measured || self.units.is_empty() || self.characters.len() <= chars.len() || self.table != table || self.file != file {
+            return None;
+        }
+        // Both keys are collected from BTreeSets. The common ASCII prefix
+        // usually matches in full, with only a few extra characters after it.
+        let mut available = self.characters.iter();
+        if !chars.iter().all(|c| available.any(|v| v == c)) {
+            return None;
+        }
+        Some(self.units.iter().copied().filter(|(l, r, _)| chars.binary_search(l).is_ok() && chars.binary_search(r).is_ok()).collect())
+    }
+}
+
 /// The fonts a page names: the page's own face (""), and each face's file.
 pub struct FontFiles {
     pub default_file: String,
     pub faces: HashMap<String, String>,
     loaded: HashMap<String, Option<std::rc::Rc<TrueType>>>,
+    kerning: Vec<KerningSet>,
+    archive: Option<Box<metrics::Archive>>,
 }
 
 impl FontFiles {
     pub fn new(default_file: String, faces: HashMap<String, String>) -> Self {
         let faces = faces.into_iter().map(|(face, file)| (face, platform_font_file(&file))).collect();
-        Self { default_file: platform_font_file(&default_file), faces, loaded: HashMap::new() }
+        Self {
+            default_file: platform_font_file(&default_file),
+            faces,
+            loaded: HashMap::new(),
+            kerning: Vec::new(),
+            archive: metrics::Archive::capture(),
+        }
+    }
+
+    fn kerning_units(
+        &mut self,
+        face: &str,
+        font: &TrueType,
+        characters: Vec<u32>,
+        prepared: Option<Vec<metrics::Pair>>,
+    ) -> Cow<'_, [metrics::Pair]> {
+        if !font.kerns() {
+            return Cow::Borrowed(&[]);
+        }
+        // The compiler's optical instances keep cmap and kern verbatim, and GPOS unless its kerning varies with the size
+        // (San Francisco's: `table` tells them apart). Share just the pairs when this file belongs to that registration.
+        // Advances and outlines still come from the individual instance.
+        let file = self.file_of(face);
+        let base = lilyframe_compiler::var_instance::base_face(face);
+        let origin = if base != face && lilyframe_compiler::site::face_file(face).as_deref() == Some(file) {
+            lilyframe_compiler::site::face_file(&base)
+        } else {
+            None
+        };
+        // The ligatures' stand-ins kern as the glyphs they stand for, each named by its number (`glyph_code_point`); they are
+        // this file's own. (The character, its glyph, whether it ends the ligature.)
+        let stands: Vec<(u32, u32, bool)> = characters
+            .iter()
+            .filter_map(|&c| crate::clusters::glyph_of(file, c).map(|(glyph, ends)| (c, lilyframe_truetype::GLYPH_CODE_POINTS + glyph, ends)))
+            .collect();
+        let file = if stands.is_empty() { origin.as_deref().unwrap_or(file) } else { file };
+        let table = font.kerning_table();
+        if let Some(index) = self.kerning.iter().position(|set| set.table == table && set.file == file && set.characters == characters) {
+            return Cow::Borrowed(&self.kerning[index].units);
+        }
+        // Requesting one em gives a scale of exactly one. The bundle stores
+        // these same units, so a first zoom reuses the loaded pairs too.
+        let measured = prepared.is_none();
+        let units = prepared
+            .or_else(|| self.kerning.iter().find_map(|set| set.subset((file, table), &characters)))
+            .unwrap_or_else(|| {
+                let em = f64::from(font.units_per_em);
+                if stands.is_empty() {
+                    return font.kerning_pairs(&characters, em);
+                }
+                let glyph = |c: u32| stands.iter().find(|s| s.0 == c).map_or(c, |s| s.1);
+                let drawn: Vec<u32> = characters.iter().map(|&c| glyph(c)).collect();
+                // (On the left of a pair a ligature is its last character, on the right its first.)
+                let own = |c: u32, ends: bool| -> Vec<u32> {
+                    let stood: Vec<u32> = stands.iter().filter(|s| s.1 == c && s.2 == ends).map(|s| s.0).collect();
+                    if stood.is_empty() && !stands.iter().any(|s| s.1 == c) { vec![c] } else { stood }
+                };
+                let mut pairs: Vec<metrics::Pair> = Vec::new();
+                for (l, r, value) in font.kerning_pairs(&drawn, em) {
+                    for left in own(l, true) {
+                        pairs.extend(own(r, false).into_iter().map(|right| (left, right, value)));
+                    }
+                }
+                pairs.sort_unstable_by_key(|&(l, r, _)| (l, r));
+                pairs
+            });
+        // Bound both the number and size of retained subsets as text changes.
+        if characters.len() <= 512 && units.len() <= 4096 {
+            let file = file.to_owned();
+            if self.kerning.len() == 16 {
+                self.kerning.remove(0);
+            }
+            self.kerning.push(KerningSet { file, table, characters, units: units.into_boxed_slice(), measured });
+            return Cow::Borrowed(&self.kerning.last().unwrap().units);
+        }
+        Cow::Owned(units)
+    }
+
+    fn scale_pairs(units: &[metrics::Pair], font: &TrueType, size: f64) -> Vec<core::KernPair> {
+        let scale = size / f64::from(font.units_per_em);
+        units.iter().map(|&(left, right, value)| core::KernPair { left, right, adjustment: value * scale }).collect()
     }
 
     /// The font files another page's document already read (its iframes' pages measure with the same, not read twice).
@@ -73,7 +189,21 @@ impl FontFiles {
     /// `LilyFrameView.LoadedFace`).
     pub fn metrics(&mut self, face: &str) -> Option<std::rc::Rc<TrueType>> {
         let file = self.file_of(face).to_owned();
-        let font = self.loaded.entry(file.clone()).or_insert_with(|| TrueType::load(&file).map(std::rc::Rc::new)).clone();
+        // (A face that stands in for another font has that one's lines: a font of its own, whatever its file.)
+        let lines = lilyframe_compiler::fallback::stand_in_lines(face);
+        let archive = &mut self.archive;
+        let font = self
+            .loaded
+            .entry(if lines.is_some() { format!("{file}\u{1}") } else { file.clone() })
+            .or_insert_with(|| {
+                let font = match (archive, lines) {
+                    (_, Some((ascent, descent, gap))) => TrueType::load(&file).map(|f| f.with_lines(ascent, descent, gap)),
+                    (Some(archive), None) => archive.read_font(&file),
+                    (None, None) => TrueType::load(&file),
+                };
+                font.map(std::rc::Rc::new)
+            })
+            .clone();
         if font.is_none() && !face.is_empty() && file != self.default_file {
             eprintln!(
                 "froglight: the font file of '{}' ({}) cannot be read; its texts are set in the page's font",
@@ -151,8 +281,6 @@ fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize, what: &str) -> Resu
     Ok(())
 }
 
-/// A colour patch held back from the core (`Document::deferred`) put under a later patch of its node: the later one's
-/// values win; the held-back background stands only where it gives none (None is the page's own).
 /// A buffer's room past a quarter more than it holds given back, when that room is four times what it holds and more
 /// than a few thousand entries: a page that shrank (offscreen dormancy) keeps none of its larger lists' buffers.
 fn give_back_room<T>(buffer: &mut Vec<T>) {
@@ -162,6 +290,93 @@ fn give_back_room<T>(buffer: &mut Vec<T>) {
     }
 }
 
+/// A number for each of the core's nodes, found by its slot: 8 bytes a slot, where a map by identifier took 40 a node
+/// (0.8 MB of a page of 20,000 nodes for each of two such maps). A slot's generation tells the node it holds from the
+/// one it held.
+#[derive(Default)]
+struct BySlot {
+    document: u64,
+    /// By slot: its node's generation and its number from 1, 0 without one.
+    at: Vec<(u32, u32)>,
+}
+
+impl BySlot {
+    fn get(&self, id: &NodeId) -> Option<usize> {
+        let &(generation, number) = self.at.get(id.slot as usize).filter(|_| id.document == self.document)?;
+        (generation == id.generation).then_some(number)?.checked_sub(1).map(|n| n as usize)
+    }
+
+    fn insert(&mut self, id: &NodeId, number: usize) {
+        if id.document != self.document {
+            self.document = id.document;
+            self.at.clear();
+        }
+        let slot = id.slot as usize;
+        if self.at.len() <= slot {
+            self.at.resize(slot + 1, (0, 0));
+        }
+        self.at[slot] = (id.generation, number as u32 + 1);
+    }
+
+    fn remove(&mut self, id: &NodeId) {
+        if self.get(id).is_some() {
+            self.at[id.slot as usize] = (0, 0);
+        }
+    }
+
+    /// Each of `items` its place in the list, and no other node a number.
+    fn number<T>(&mut self, items: &[T], id: impl Fn(&T) -> NodeId) {
+        let slots = items.iter().map(|item| id(item).slot as usize + 1).max().unwrap_or(0);
+        self.at.clear();
+        if self.at.capacity() < slots || self.at.capacity() > 2 * slots + 64 {
+            self.at = Vec::with_capacity(slots + slots / 16);
+        }
+        self.at.resize(slots, (0, 0));
+        for (number, item) in items.iter().enumerate() {
+            self.insert(&id(item), number);
+        }
+    }
+
+    /// The numbers from `first` on made `place`'s, the nodes it gives none forgotten.
+    fn renumber(&mut self, first: usize, place: impl Fn(usize) -> Option<usize>) {
+        for (_, number) in &mut self.at {
+            if *number as usize > first {
+                *number = place(*number as usize - 1).map_or(0, |n| n as u32 + 1);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod by_slot_tests {
+    use super::{BySlot, NodeId};
+
+    #[test]
+    fn a_node_is_found_by_its_slot_and_its_generation() {
+        let id = |slot, generation| NodeId { document: 7, slot, generation };
+        let ids = [id(0, 1), id(3, 2), id(1, 1)];
+        let mut places = BySlot::default();
+        places.number(&ids, |id| *id);
+        assert_eq!(ids.map(|id| places.get(&id)), [Some(0), Some(1), Some(2)]);
+        // A slot's former node, a slot without one, one past the last, another document's.
+        for other in [id(3, 1), id(2, 1), id(9, 1), NodeId { document: 8, ..id(0, 1) }, NodeId::default()] {
+            assert_eq!(places.get(&other), None, "{other:?}");
+        }
+        places.remove(&id(3, 1));
+        assert_eq!(places.get(&id(3, 2)), Some(1));
+        places.remove(&id(3, 2));
+        places.renumber(1, |n| (n != 0).then_some(n + 4));
+        places.insert(&id(3, 3), 1);
+        assert_eq!([id(0, 1), id(3, 3), id(1, 1)].map(|id| places.get(&id)), [Some(0), Some(1), Some(6)]);
+        // Another document's nodes: none of the first's left.
+        places.insert(&NodeId { document: 8, ..id(1, 1) }, 0);
+        assert_eq!(places.get(&id(1, 1)), None);
+        assert_eq!(places.get(&NodeId { document: 8, ..id(1, 1) }), Some(0));
+    }
+}
+
+/// A colour patch held back from the core (`Document::deferred`) put under a later patch of its node: the later one's
+/// values win; the held-back background stands only where it gives none (None is the page's own).
 fn under_held(later: &mut Pending, held: Pending) {
     if later.fields & field::RGBA == 0 {
         later.rgba = held.rgba;
@@ -207,13 +422,17 @@ pub struct Document {
     /// Metadata `(face, size, ascent)` for every registered core font number, including superseded subsets still used by unchanged nodes.
     font_info: HashMap<u32, (String, f64, f64)>,
     pub ids: Vec<NodeId>,
-    nodes_by_id: HashMap<NodeId, usize>,
+    nodes_by_id: BySlot,
     pending: Vec<(usize, Pending)>,
     pending_index: HashMap<usize, usize>,
+    /// The core was given batches it did not lay out (`hold_layout`): the next `layout` sends one, empty if need be.
+    layout_owed: bool,
     text: Vec<u8>,
     commands: Vec<core::SceneCommand>,
     revision: u64,
     built: bool,
+    /// The screen's pixels a CSS pixel its fonts' line metrics are rounded to (`set_screen_scale` when it was built).
+    screen_scale: f64,
     width: f64,
     height: f64,
     pub batches: u32,
@@ -228,7 +447,7 @@ pub struct Document {
     pub glyphs: Vec<core::PaintGlyph>,
     scene_revision: u64,
     pub scene: Vec<core::SceneItem>,
-    scene_index: HashMap<NodeId, usize>,
+    scene_index: BySlot,
     cursor_images: Vec<crate::page::Cursor>,
     /// The replaced elements' natural sizes and ratios, by content key less one (boxed: the measure callback reads them
     /// through a pointer while the document may move).
@@ -332,6 +551,12 @@ fn text_style_raw(t: &TextStyle) -> core::TextStyleRaw {
 }
 
 impl Document {
+    pub(crate) fn trim_idle(&mut self) {
+        // SAFETY: this is our own live handle, created by the linked UI core.
+        // The idle path holds the document exclusively, outside apply or measure.
+        unsafe { &mut *self.doc.cast::<lilyframe_ui::UiDocumentHandle>() }.trim_idle();
+    }
+
     /// The fonts this document was made with (their files read once), for the document a page compiled again gets.
     pub fn take_fonts(&mut self) -> FontFiles {
         std::mem::replace(&mut self.fonts, FontFiles::new(String::new(), HashMap::new()))
@@ -353,13 +578,15 @@ impl Document {
             by_size: HashMap::new(),
             font_info: HashMap::new(),
             ids: Vec::new(),
-            nodes_by_id: HashMap::new(),
+            nodes_by_id: BySlot::default(),
             pending: Vec::new(),
             pending_index: HashMap::new(),
+            layout_owed: false,
             text: Vec::new(),
             commands: vec![core::SceneCommand::default(); 256],
             revision: 0,
             built: false,
+            screen_scale: 1.0,
             width: -1.0,
             height: -1.0,
             batches: 0,
@@ -385,7 +612,7 @@ impl Document {
             deferred: Vec::new(),
             filled: None,
             scene: Vec::new(),
-            scene_index: HashMap::new(),
+            scene_index: BySlot::default(),
             cursor_images: Vec::new(),
             naturals: Box::default(),
             natural_keys: HashMap::new(),
@@ -429,7 +656,7 @@ impl Document {
     }
 
     pub fn node_of(&self, id: NodeId) -> Option<usize> {
-        self.nodes_by_id.get(&id).copied()
+        self.nodes_by_id.get(&id)
     }
 
     /// The font size of a document font a text command names.
@@ -481,28 +708,43 @@ impl Document {
         characters.insert(0x2026);
         // Beyond the BMP too (emoji, plane 2's Han): the core keys glyphs by code point.
         characters.extend(used.filter(|&c| !(0xD800..=0xDFFF).contains(&c)));
+        // The hyphen drawn where a line breaks at a soft one.
+        if characters.contains(&0xAD) {
+            characters.insert(0x2D);
+        }
         if let Some(old) = self.by_size.get(&key) {
             characters.extend(old.characters.iter().copied());
         }
-        let (ascent, descent, gap) = line_source.line_metrics(measured);
-        // (A few fonts say a negative gap, macOS's Tamil Sangam MN: the core takes none, and refused the whole page.)
-        let metrics =
-            core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(0.0), missing_advance: 0.0, x_height: 0.0 };
-        // A stand-in of an emoji sequence takes its cluster's advance, a continuation none (clusters).
-        let cluster_file = self.fonts.face_file(glyph_face).map(str::to_owned).unwrap_or_default();
-        let glyphs: Vec<core::GlyphAdvance> = characters
-            .iter()
-            .filter_map(|&c| {
-                let advance = crate::clusters::advance(&cluster_file, c, measured).or_else(|| source.advance(c, measured))?;
-                (advance.is_finite() && advance >= 0.0).then_some(core::GlyphAdvance { codepoint: c, reserved: 0, advance })
-            })
-            .collect();
+        // (The archive knows a font by its file's tables, which are not where a stand-in's lines come from.)
+        let stand_in = [glyph_face, metrics_face].iter().any(|f| lilyframe_compiler::fallback::stand_in_lines(f).is_some());
+        let request = self.fonts.archive.as_ref().filter(|_| !stand_in).and_then(|archive| {
+            archive.request(self.fonts.file_of(glyph_face), self.fonts.file_of(metrics_face), size, measured, &characters)
+        });
+        let (metrics, glyphs, prepared) = if let Some(record) = request.as_ref().and_then(|r| r.load(size, &characters)) {
+            (record.metrics, record.glyphs, Some(record.units))
+        } else {
+            let (ascent, descent, gap) = line_source.line_metrics(measured);
+            // (A few fonts say a negative gap, macOS's Tamil Sangam MN: the core takes none, and refused the whole page.)
+            let metrics =
+                core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(0.0), missing_advance: 0.0, x_height: line_source.x_height(measured) };
+            // A stand-in of an emoji sequence takes its cluster's advance, a continuation none (clusters).
+            let cluster_file = self.fonts.face_file(glyph_face).unwrap_or_default();
+            let glyphs: Vec<core::GlyphAdvance> = characters
+                .iter()
+                .filter_map(|&c| {
+                    let advance = crate::clusters::advance(cluster_file, c, measured).or_else(|| source.advance(c, measured))?;
+                    (advance.is_finite() && advance >= 0.0).then_some(core::GlyphAdvance { codepoint: c, reserved: 0, advance })
+                })
+                .collect();
+            (metrics, glyphs, None)
+        };
         let list: Vec<u32> = characters.iter().copied().collect();
-        let pairs: Vec<core::KernPair> = source
-            .kerning_pairs(&list, measured)
-            .into_iter()
-            .map(|(left, right, adjustment)| core::KernPair { left, right, adjustment })
-            .collect();
+        let units = self.fonts.kerning_units(glyph_face, &source, list, prepared);
+        if let Some(request) = request {
+            request.save(&metrics, &glyphs, &units);
+        }
+        let pairs = FontFiles::scale_pairs(&units, &source, measured);
+        drop(units);
         let mut font = ptr::null_mut();
         // SAFETY: the arrays live through the call.
         let status = unsafe {
@@ -530,7 +772,7 @@ impl Document {
             // SAFETY: the document keeps its own reference; this one is ours.
             unsafe { core::lf_ui_text_font_destroy(old.font) };
         }
-        self.font_info.insert(number, (key.0.clone(), size, ascent.abs()));
+        self.font_info.insert(number, (key.0.clone(), size, metrics.ascent.abs()));
         self.by_size.insert(key, FontEntry { font, number, characters });
         Ok(())
     }
@@ -559,15 +801,22 @@ impl Document {
 
     // A text leaf's text as the core is given it: its emoji sequences as its face shapes them, each a stand-in the engine
     // draws as the shaped cluster (clusters; the C# LilyDocument.CoreText). As many characters, and as long in UTF-16, as
-    // the leaf's own text.
-    fn core_text(&self, page: &Page, n: usize) -> Option<String> {
+    // the leaf's own text. Then the letters its face draws as one glyph (`ffi`, an icon font's words), but in a text whose
+    // letters are set apart, as Blink does (CSS Text 3 §8.2), or that asks for none.
+    pub(crate) fn core_text(&mut self, page: &Page, n: usize) -> Option<String> {
         let text = page.nodes[n].text.as_deref()?;
         let (face, _) = Self::text_key(page, n);
         let glyph_face = face.split_once('\u{1}').map_or(face.as_str(), |(glyph, _)| glyph);
-        Some(match self.fonts.face_file(glyph_face) {
-            Some(file) => crate::clusters::shaped(file, text),
-            None => text.to_owned(),
-        })
+        self.fonts.learn(glyph_face);
+        let Some(file) = self.fonts.face_file(glyph_face).map(str::to_owned) else { return Some(text.to_owned()) };
+        let shaped = crate::clusters::shaped(&file, text);
+        let style = &page.nodes[n].text_style;
+        if style.unligated || style.letter_spacing != 0.0 || !crate::clusters::joins() {
+            return Some(shaped);
+        }
+        let Some(font) = self.fonts.metrics(glyph_face).filter(|font| font.may_join(&shaped)) else { return Some(shaped) };
+        let groups = font.joined(&shaped.chars().collect::<Vec<_>>());
+        Some(if groups.is_empty() { shaped } else { crate::clusters::joined(&file, &shaped, &groups) })
     }
 
     // The face of the element a text is in: its nearest box with a font of its own (a strut).
@@ -774,17 +1023,42 @@ impl Document {
             self.width = width;
             self.height = height;
         }
-        if !self.pending.is_empty() {
+        if !self.pending.is_empty() || self.layout_owed {
             self.apply_pending(page)?;
         }
         Ok(())
     }
 
+    /// Lays out what `rebase` left to the next `layout`, what is pending kept for that one: an event is looked for among
+    /// boxes that are all placed. (Refused, it is left to the next `layout`, which says why.)
+    pub fn settle(&mut self) {
+        if !std::mem::take(&mut self.layout_owed) {
+            return;
+        }
+        self.text.clear();
+        self.layout_owed = self.apply_batch_moving(&[], &mut [], true, true).is_err();
+    }
+
+    /// Whether what `rebase` sent is still to be laid out.
+    pub(crate) fn owes_layout(&self) -> bool {
+        self.layout_owed
+    }
+
     pub(crate) fn has_viewport(&self, width: f64, height: f64) -> bool {
-        self.built && self.width == width && self.height == height
+        self.built && !self.layout_owed && self.width == width && self.height == height && !self.for_another_screen()
+    }
+
+    /// Whether its fonts were measured for a screen of another scale than the window's now (`set_screen_scale`): their
+    /// lines are then other heights, and it is made afresh (`View::fit_screen`).
+    pub(crate) fn for_another_screen(&self) -> bool {
+        self.built && self.screen_scale != lilyframe_truetype::screen_scale()
     }
 
     fn build(&mut self, page: &Page, width: f64, height: f64) -> Result<(), CoreError> {
+        if self.fonts.archive.is_none() {
+            self.fonts.archive = metrics::Archive::capture();
+        }
+        self.screen_scale = lilyframe_truetype::screen_scale();
         let mut groups: HashMap<(String, u64), Vec<usize>> = HashMap::new();
         for n in 0..page.nodes.len() {
             if page.nodes[n].text.is_some() {
@@ -795,10 +1069,10 @@ impl Document {
         keys.sort();
         for key in keys {
             let nodes = groups.remove(&key).unwrap();
-            let used: Vec<u32> = nodes
-                .iter()
-                .flat_map(|&n| self.core_text(page, n).unwrap_or_default().chars().map(|c| c as u32).collect::<Vec<_>>())
-                .collect();
+            let mut used: Vec<u32> = Vec::new();
+            for &n in &nodes {
+                used.extend(self.core_text(page, n).unwrap_or_default().chars().map(|c| c as u32));
+            }
             self.create_font(&key.0, f64::from_bits(key.1), used.into_iter())?;
         }
         let mut struts: Vec<(String, u64)> =
@@ -810,6 +1084,9 @@ impl Document {
                 self.create_font(&key.0, f64::from_bits(key.1), std::iter::empty())?;
             }
         }
+        // The first layout may happen after the opening scope. Release the
+        // archive here and never look up new text or zoom sizes on disk.
+        self.fonts.archive = None;
         // The tree in preorder, in batches of at most the core's LF_UI_MAX_OPERATIONS (a page of more nodes, up to the
         // document's 2^20, is built in several applies): a parent in an earlier batch is named by its id.
         self.text.clear();
@@ -819,7 +1096,11 @@ impl Document {
         let mut in_batch: HashMap<usize, u32> = HashMap::new();
         for n in page.preorder() {
             if ops.len() == core::MAX_OPERATIONS {
-                self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
+                // (Laid out once, with the last batch: a long article of 20 000 nodes was laid out three times.)
+                self.hold_layout(true);
+                let built = self.flush_build(page, &mut ops, &mut batch, &mut all_ids);
+                self.hold_layout(false);
+                built?;
                 in_batch.clear();
             }
             let mut style = self.style_of(page, n);
@@ -852,7 +1133,8 @@ impl Document {
             });
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
-        self.nodes_by_id = all_ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        self.layout_owed = false;
+        self.nodes_by_id.number(&all_ids, |id| *id);
         self.ids = all_ids;
         self.width = width;
         self.height = height;
@@ -1121,6 +1403,8 @@ impl Document {
         if self.ids.len() != change.old_count {
             return Err(CoreError(format!("a change of {} places for a document of {}", change.old_count, self.ids.len())));
         }
+        // The page is laid out once, by the batch the next `layout` sends, not after each of these.
+        self.hold_layout(true);
         // The topmost of each subtree taken out, a batch at most LF_UI_MAX_OPERATIONS long (elements put to sleep take
         // out tens of thousands: `LiveStates::sleep`).
         let mut ops: Vec<Op> = Vec::new();
@@ -1151,11 +1435,7 @@ impl Document {
         }
         crate::live::splice_all(&mut self.ids, &change.splices, std::iter::repeat_n(NodeId::default(), change.added()));
         if let Some(first) = change.splices.first().map(|s| s.at) {
-            for p in self.nodes_by_id.values_mut() {
-                if *p >= first {
-                    *p = place(*p).unwrap_or(usize::MAX);
-                }
-            }
+            self.nodes_by_id.renumber(first, place);
         }
         // The fonts the new and changed texts, struts and line breaks need (a face the page did not use yet, a character
         // a font lacks: the font made again).
@@ -1163,19 +1443,24 @@ impl Document {
         for &(p, _) in &change.records {
             let n = &page.nodes[p];
             match (&n.text, &n.strut) {
-                (Some(t), _) => wanted.entry(Self::text_key(page, p)).or_default().extend(t.chars().map(|c| c as u32)),
+                // (As the core is given it: a stand-in its font does not have would take no room.)
+                (Some(_), _) => {
+                    let text = self.core_text(page, p).unwrap_or_default();
+                    wanted.entry(Self::text_key(page, p)).or_default().extend(text.chars().map(|c| c as u32));
+                }
                 (None, Some(s)) => { wanted.entry(Self::key_of(s)).or_default(); }
                 _ => {}
             };
         }
-        for (key, chars) in wanted {
-            let missing = match self.by_size.get(&key) {
-                Some(entry) => chars.iter().any(|&c| !(0xD800..=0xDFFF).contains(&c) && !entry.characters.contains(&c)),
-                None => true,
-            };
-            if !missing {
-                continue;
-            }
+        let mut missing: Vec<_> = wanted.into_iter().filter(|(key, chars)| {
+            self.by_size.get(key).is_none_or(|entry| {
+                chars.iter().any(|&c| !(0xD800..=0xDFFF).contains(&c) && !entry.characters.contains(&c))
+            })
+        }).collect();
+        // Several sizes of one face often arrive with a single subtree. Give
+        // smaller runs a chance to reuse the more complete kerning table.
+        missing.sort_unstable_by_key(|(_, chars)| std::cmp::Reverse(chars.len()));
+        for (key, chars) in missing {
             // (A face the page did not use yet gets its file in `create_font`.)
             let _ = self.create_font(&key.0, f64::from_bits(key.1), chars.into_iter());
         }
@@ -1214,6 +1499,7 @@ impl Document {
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
+        self.hold_layout(false);
         self.high_water = self.high_water.max(change.old_count).max(self.ids.len());
         // The kept nodes whose content changed: sent again whole at the next layout.
         for &(p, _) in &change.records {
@@ -1224,6 +1510,13 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    /// Whether the core leaves the layout of the next batches to a later one (`rebase`'s, to the next `layout`).
+    fn hold_layout(&mut self, held: bool) {
+        // SAFETY: the document is live.
+        let status = unsafe { core::lf_ui_document_hold_layout(self.doc, held as u32) };
+        self.layout_owed |= held && status == core::OK;
     }
 
     /// One batch of a rebase applied (removals, then insertions): the inserted nodes' ids given to their places.
@@ -1242,7 +1535,7 @@ impl Document {
         // The core writes the inserted nodes' ids in the order of the insert operations (the removals before them none).
         for (i, &p) in batch.iter().enumerate() {
             self.ids[p] = ids[i];
-            self.nodes_by_id.insert(ids[i], p);
+            self.nodes_by_id.insert(&ids[i], p);
         }
         let _ = page;
         ops.clear();
@@ -1293,6 +1586,9 @@ impl Document {
         // Colours only, on a list read and current: drawn from here with them (see refresh_paint), and kept from the core
         // until a batch that does more.
         let current = self.paint_revision != u64::MAX && (self.paint_revision == self.revision || self.recolour_current);
+        // (What a rebase left to lay out goes with this batch, and moves boxes.)
+        let owed = std::mem::take(&mut self.layout_owed);
+        (reorders, moves) = (reorders || owed, moves || owed);
         if current && !moves {
             let mut given = Vec::with_capacity(pending.len());
             for (n, p) in &pending {
@@ -1350,8 +1646,9 @@ impl Document {
                 multicol: if p.fields & field::DISPLAY != 0 { page.nodes[n].multicol.as_deref().copied().unwrap_or_default() } else { core::Multicol::default() },
             });
         }
-        let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();
+        let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).unwrap_or(usize::MAX)).collect();
         self.apply_batch_moving(&ops, &mut [], reorders, moves).map_err(|e| {
+            self.layout_owed = owed;
             let which = e.1.and_then(|i| places.get(i as usize)).map(|p| format!(" (node {p})")).unwrap_or_default();
             CoreError(format!("{}{which}", e.0))
         })?;
@@ -1569,7 +1866,11 @@ impl Document {
             core::lf_ui_document_read_scene(self.doc, self.scene.as_mut_ptr(), self.scene.len() as u32, &mut info)
         };
         if status == core::BUFFER_TOO_SMALL {
-            self.scene.resize(info.item_count as usize, core::SceneItem::default());
+            // (Room for the boxes and a sixteenth more: a page that grows a little is not copied again.)
+            let count = info.item_count as usize;
+            self.scene.clear();
+            self.scene.reserve_exact(count + count / 16);
+            self.scene.resize(count, core::SceneItem::default());
             status =
                 unsafe { core::lf_ui_document_read_scene(self.doc, self.scene.as_mut_ptr(), self.scene.len() as u32, &mut info) };
         }
@@ -1578,7 +1879,7 @@ impl Document {
         }
         self.scene.truncate(info.item_count as usize);
         give_back_room(&mut self.scene);
-        self.scene_index = self.scene.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+        self.scene_index.number(&self.scene, |item| item.id);
         self.scene_revision = self.revision;
         self.scene_geometry = self.geometry_revision;
         Ok(())
@@ -1603,13 +1904,13 @@ impl Document {
 
     pub fn box_of(&self, n: usize) -> Option<core::SceneItem> {
         let id = self.ids.get(n)?;
-        self.scene_index.get(id).map(|&i| self.scene[i])
+        self.scene_index.get(id).map(|i| self.scene[i])
     }
 
     /// A node's place in the committed scene, which is in tree order (refresh the scene first).
     pub fn scene_position(&self, n: usize) -> Option<usize> {
         let id = self.ids.get(n)?;
-        self.scene_index.get(id).copied()
+        self.scene_index.get(id)
     }
 
     /// The glyphs of a TEXT command.
@@ -1742,11 +2043,18 @@ impl Document {
     /// 38).
     pub fn advance(&mut self, t: &TextStyle, word_spacing: f64, c: char) -> f64 {
         let own = if t.font_size > 0.0 {
-            self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, platform_size(t.font_size))).unwrap_or(0.0)
+            let size = platform_size(t.font_size);
+            let stands = self.fonts.face_file(&t.face).and_then(|file| crate::clusters::advance(file, c as u32, size));
+            stands.or_else(|| self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, size))).unwrap_or(0.0)
         } else {
             0.0
         };
         own + t.letter_spacing + if c == ' ' || c == '\u{A0}' { word_spacing } else { 0.0 }
+    }
+
+    /// Whether a character of the core's text (`core_text`) only goes on with the one before it, in a text's face.
+    pub(crate) fn continues(&self, t: &TextStyle, c: char) -> bool {
+        self.fonts.face_file(&t.face).is_some_and(|file| crate::clusters::continues(file, c))
     }
 
     /// The height of one line, measured by the core.
@@ -1767,6 +2075,92 @@ impl Document {
 /// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28.
 pub fn platform_size(size: f64) -> f64 {
     (((size as f32) * 100.0).floor() / 100.0) as f64
+}
+
+#[test]
+fn kerning_subset_requires_a_complete_measurement_for_the_same_face() {
+    let mut set = KerningSet {
+        file: "a".into(),
+        table: 7,
+        characters: vec![65, 86, 89],
+        units: vec![(65, 86, -15.0), (65, 89, -12.0), (86, 65, -3.0), (89, 65, -5.0)].into_boxed_slice(),
+        measured: true,
+    };
+    assert_eq!(set.subset(("a", 7), &[65, 86]), Some(vec![(65, 86, -15.0), (86, 65, -3.0)]));
+    assert_eq!(set.subset(("a", 7), &[86, 89]), Some(vec![]));
+    assert_eq!(set.subset(("a", 7), &[65, 87]), None);
+    assert_eq!(set.subset(("b", 7), &[65, 86]), None);
+    assert_eq!(set.subset(("a", 8), &[65, 86]), None);
+    set.measured = false;
+    assert_eq!(set.subset(("a", 7), &[65, 86]), None);
+    set.measured = true;
+    set.units = Box::default();
+    assert_eq!(set.subset(("a", 7), &[65, 86]), None);
+}
+
+/// San Francisco kerns « aT » by -150 units at 17 px and under, by -260 at 28 px and over: an optical size's document kept the
+/// pairs of the first one measured.
+#[test]
+#[cfg(target_os = "macos")]
+fn an_optical_size_kerns_by_its_own_table() {
+    use lilyframe_compiler::{site, var_instance};
+    let Some(face) = site::platform_faces().iter().find(|(_, file)| file.ends_with("/SFNS.ttf")).map(|(face, _)| face.clone()) else { return };
+    let mut faces = HashMap::new();
+    let mut named = Vec::new();
+    for size in [16.0, 20.0, 32.0] {
+        let name = var_instance::optical_face(&face, size, true, "").unwrap_or_else(|| face.clone());
+        faces.insert(name.clone(), site::face_file(&name).unwrap());
+        named.push(name);
+    }
+    let mut files = FontFiles::new(String::new(), faces);
+    let units: Vec<f64> = named
+        .iter()
+        .map(|name| {
+            let font = files.metrics(name).unwrap();
+            let pairs = files.kerning_units(name, &font, vec!['T' as u32, 'a' as u32], None);
+            pairs.iter().find(|(l, r, _)| (*l, *r) == ('a' as u32, 'T' as u32)).unwrap().2
+        })
+        .collect();
+    assert_eq!(units, [-150.0, -176.0, -260.0]);
+}
+
+#[test]
+fn kerning_of_smaller_runs_matches_fresh_measurement() {
+    let paths = ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"];
+    let Some(font) = paths.into_iter().find_map(|path| TrueType::load(path).filter(TrueType::kerns)) else { return };
+    let mut files = FontFiles::new(String::new(), HashMap::new());
+    let chars: Vec<u32> = (32..=126).chain([0xe9, 0x2026]).collect();
+    let _ = files.kerning_units("", &font, chars, None);
+    let smaller: Vec<u32> = "ATVYo…".chars().map(u32::from).collect();
+    let units = files.kerning_units("", &font, smaller.clone(), None);
+    for size in [11.0, 14.72, 22.0] {
+        let expected = font.kerning_pairs(&smaller, size);
+        let actual = FontFiles::scale_pairs(&units, &font, size);
+        assert_eq!(actual.len(), expected.len());
+        for (p, (left, right, adjustment)) in actual.iter().zip(expected) {
+            assert_eq!((p.left, p.right, p.adjustment.to_bits()), (left, right, adjustment.to_bits()));
+        }
+    }
+}
+
+#[test]
+fn kerning_is_reused_at_every_zoom_size_for_the_same_face_and_characters() {
+    let paths = ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"];
+    let Some(font) = paths.into_iter().find_map(|path| TrueType::load(path).filter(TrueType::kerns)) else { return };
+    let mut files = FontFiles::new(String::new(), HashMap::new());
+    for text in ["ATVYo", "ATVYoé"] {
+        let characters: Vec<_> = text.chars().map(u32::from).collect();
+        for size in [14.0, 18.71, 6.0, 80.0, 14.0] {
+            let expected = font.kerning_pairs(&characters, size);
+            let units = files.kerning_units("", &font, characters.clone(), None);
+            let actual = FontFiles::scale_pairs(&units, &font, size);
+            assert_eq!(actual.len(), expected.len());
+            for (p, (left, right, adjustment)) in actual.iter().zip(expected) {
+                assert_eq!((p.left, p.right, p.adjustment.to_bits()), (left, right, adjustment.to_bits()));
+            }
+        }
+    }
+    assert_eq!(files.kerning.len(), 2);
 }
 
 #[cfg(test)]
@@ -1841,6 +2235,83 @@ mod recolour_tests {
         assert!(doc.paint.iter().all(|cmd| doc.node_of(cmd.node).is_some()), "a command of a node the page no longer has");
         assert_eq!(fill_of(doc, c), Some(0xEEEEEEFF), "the new box drawn");
         assert_eq!(fill_of(doc, a), Some(0xFF0000FF), "the hover's colour kept");
+    }
+
+    /// Changes the scripts made one after another (`rebase`) are laid out once, by the next `layout` though nothing else
+    /// is pending, or by `settle` for an event before it: the same boxes as the page built whole.
+    #[test]
+    fn rebases_are_laid_out_once_by_the_next_layout() {
+        for settled in [false, true] {
+            let Some(mut opened) = opened(if settled { "held-settled" } else { "held" }) else { return };
+            let view = &mut opened.view;
+            let (doc, page) = (&mut view.doc, &mut view.page);
+            let a = page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).expect("#a");
+            let body = page.nodes[a].parent.unwrap();
+            for name in ["c", "d"] {
+                let at = page.nodes.len();
+                let mut node = page.nodes[a].clone();
+                node.children.clear();
+                node.name = Some(name.into());
+                node.style.set_height(Length::Points(37.0));
+                page.nodes.push(node);
+                page.nodes[body].children.push(at);
+                let change = crate::live::TreeChange {
+                    old_count: at,
+                    count: at + 1,
+                    splices: vec![crate::live::Splice { at, removed: 0, inserted: 1, to: at }],
+                    inserted_parents: vec![body],
+                    records: vec![(at, 0)],
+                    ..Default::default()
+                };
+                doc.rebase(page, &change).unwrap();
+                assert!(doc.owes_layout() && doc.pending.is_empty(), "left to the next layout");
+            }
+            let last = page.nodes.len() - 1;
+            if settled {
+                doc.settle();
+                assert!(!doc.owes_layout());
+                assert_eq!(doc.read_box(last).map(|(b, _)| b.height), Some(37.0), "placed before the next layout");
+            }
+            doc.layout(page, 400.0, 300.0).unwrap();
+            assert!(!doc.owes_layout());
+            doc.refresh_scene().unwrap();
+            let boxes = |doc: &Document| (0..=last).map(|n| doc.box_of(n).map(|b| (b.x, b.y, b.width, b.height))).collect::<Vec<_>>();
+            let changed = boxes(doc);
+            assert_eq!(changed[last].map(|b| b.3), Some(37.0));
+            doc.start_afresh().unwrap();
+            doc.layout(page, 400.0, 300.0).unwrap();
+            doc.refresh_scene().unwrap();
+            assert_eq!(boxes(doc), changed);
+        }
+    }
+
+    /// A page of more nodes than one batch carries is built in several, laid out with the last: every box is placed, those
+    /// of the first batch too, and nothing is owed to the next layout.
+    #[test]
+    fn a_page_of_several_batches_is_laid_out_with_the_last() {
+        let Some(mut opened) = opened("several-batches") else { return };
+        let (doc, page) = (&mut opened.view.doc, &mut opened.view.page);
+        let a = page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).expect("#a");
+        let body = page.nodes[a].parent.unwrap();
+        let first = page.nodes.len();
+        for _ in 0..core::MAX_OPERATIONS + 5 {
+            let mut node = page.nodes[a].clone();
+            node.children.clear();
+            node.style.set_height(Length::Points(2.0));
+            page.nodes.push(node);
+            let at = page.nodes.len() - 1;
+            page.nodes[body].children.push(at);
+        }
+        doc.start_afresh().unwrap();
+        let batches = doc.batches;
+        doc.layout(page, 400.0, 300.0).unwrap();
+        assert!(!doc.owes_layout());
+        doc.refresh_scene().unwrap();
+        assert!(doc.batches >= batches + 2);
+        let last = page.nodes.len() - 1;
+        let y = |n: usize| doc.box_of(n).map(|b| b.y).expect("placed");
+        assert_eq!((y(last) - y(first)) as f64, 2.0 * (last - first) as f64);
+        assert_eq!(doc.box_of(first).map(|b| b.height), Some(2.0));
     }
 
     /// A document made afresh (`start_afresh`) is built whole at its next layout: the same boxes, the same list, its

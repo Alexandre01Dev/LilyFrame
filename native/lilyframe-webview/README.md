@@ -17,6 +17,7 @@ PNG decoder (`src/png.rs`).
 | `src/view.rs` | a view as the host sees it, whatever the platform: source, pictures, events, the backend trait |
 | `src/webview2.rs` | WebView2 (Windows): a STA thread with its message loop, a STATIC popup at -32000, the controller, the DevTools screencast (`Page.startScreencast`), input through `Input.dispatch*`, a virtual host `lilyframe.site` for a site's files, `TrySuspend` with `MemoryUsageTargetLevel` low |
 | `src/wkwebview.rs` | WKWebView (macOS): the Objective-C runtime by hand (`objc_msgSend` cast per method, blocks laid out by hand, a delegate class made at run time), work on the main dispatch queue, a borderless window outside the screens, `takeSnapshotWithConfiguration:` drawn through Core Graphics, AppKit events; **not run** |
+| `src/wkplaced.rs` | WKWebView placed in the host's own window (macOS), drawn and given its input by AppKit: a real view beside the host's page, for a comparison (see below) |
 | `src/webkitgtk.rs` | WebKitGTK 4.1 or 4.0 (Linux, X11 and Wayland): GTK, GDK, GLib, cairo and JavaScriptCore by `dlopen`, a `GtkOffscreenWindow` on a GTK thread painted in software, its cairo surface copied, GDK events; **not run** |
 | `src/life.rs` | the life cycle: Cold, Live, Suspending, Suspended, Unloaded; commands Create, Suspend, Resume, Unload, Restore |
 | `src/png.rs`, `src/text.rs` | PNG and deflate; JSON fields, base64 |
@@ -58,7 +59,23 @@ touches and wakes it on input.
 
 The library itself is 381 KB. An unloaded view costs its last picture (a texture) and a few bytes.
 
+## A view in the window (macOS)
+
+`lfwv_view_new_in_window(NSWindow*)` makes a WKWebView above the window's content rather than off screen; `lfwv_view_place`
+gives its rectangle (points, from the top left) and shows or hides it; its languages are given as it is made, and
+`lfwv_view_set_appearance` changes its colours (the system's, light, dark) at once. Unbound Browser puts one beside FrogLight's page
+to compare the two (its window command `webview`, `froglight/src/webview.rs`).
+
+- It takes web addresses only (http, https), keeps nothing (`nonPersistentDataStore`), and the page has no way to call
+  the host: `lfwv_view_execute` asks, in a world of its own, and waits for a promise.
+- A link to another page is not followed but told (`LFWV_EVENT_LINK`): the host loads it on both sides.
+- `lfwv_view_processes` gives the processes that serve it (page, graphics, network), their memory (physical footprint)
+  and their processor time; `lfwv_process_usage` the same of any process of the user. Their identifiers come from
+  WebKit's private methods, asked for only where they exist.
+- On Windows and Linux, `lfwv_view_new_in_window` gives a view in error: "no web view in a window on this platform yet".
+
 ## Not done yet
+
 
 - macOS and Linux are written (ported from FrogEngine-Csharp's C# backends, behind the same ABI) and type-checked on
   Windows (`cargo check --features check-backends`), but never built nor run on their platforms: build there with

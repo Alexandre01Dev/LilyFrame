@@ -202,10 +202,13 @@
     getPropertyValue(property) {
       property = String(property);
       const name = property.startsWith('--') ? property : property.toLowerCase();
+      const { value } = styleState.get(this);
+      if (value) return value(name);
       const d = declarations(this).find((x) => x[0] === name);
       return d ? d[1] : '';
     }
     getPropertyPriority(property) {
+      if (styleState.get(this).readOnly) return '';
       property = String(property);
       const name = property.startsWith('--') ? property : property.toLowerCase();
       const d = declarations(this).find((x) => x[0] === name);
@@ -290,11 +293,13 @@
     if (p.startsWith('-webkit-')) CSS_NAMES.set('W' + camel(p).slice(1), p);
     if (p.includes('-')) CSS_NAMES.set(p, p);
   }
+  const INDEX = /^(0|[1-9]\d*)$/;
   const styleHandler = {
     get(t, k, r) {
       if (typeof k === 'string' && !(k in t)) {
         const p = CSS_NAMES.get(k);
         if (p) return CSSStyleDeclaration.prototype.getPropertyValue.call(r, p);
+        if (INDEX.test(k)) return declarations(declarationOfTarget.get(t))[k]?.[0];
       }
       return Reflect.get(t, k, r);
     },
@@ -359,62 +364,247 @@
     };
   }
   const styleOf = (id) => perNode(styles, id, () => makeDeclaration({ element: id, text: null, dirty: true, writing: false, decls: [] }));
+  // getComputedStyle's resolved values. A host that compiles the page answers each longhand (`computed`: the compiler's
+  // resolved.rs), one property at a time (a script reads a few of an element's 200), kept until something changes, as the
+  // boxes are; the shorthands, the logical properties and the aliases are written here from the longhands. Another host's
+  // answers (`style`, `overflow`) are read as before (`computedDeclarations`).
+  const PHYSICAL = ['top', 'right', 'bottom', 'left'];
+  const CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
+  // Each logical property's physical one, left to right then right to left (the lines are laid out horizontal).
+  const LOGICAL = new Map();
+  for (const [axis, start, end] of [['inline', 'left', 'right'], ['block', 'top', 'bottom']]) {
+    const mirrored = axis === 'inline';
+    for (const [edge, a, b] of [['start', start, end], ['end', end, start]]) {
+      const put = (logical, write) => LOGICAL.set(logical, [write(a), write(mirrored ? b : a)]);
+      for (const box of ['margin', 'padding', 'scroll-margin', 'scroll-padding']) put(`${box}-${axis}-${edge}`, (s) => `${box}-${s}`);
+      put(`inset-${axis}-${edge}`, (s) => s);
+      put(`border-${axis}-${edge}`, (s) => `border-${s}`);
+      for (const part of ['width', 'style', 'color']) put(`border-${axis}-${edge}-${part}`, (s) => `border-${s}-${part}`);
+    }
+    const size = mirrored ? 'width' : 'height';
+    for (const limit of ['', 'min-', 'max-', 'contain-intrinsic-']) LOGICAL.set(`${limit}${axis}-size`, [limit + size, limit + size]);
+    LOGICAL.set(`overscroll-behavior-${axis}`, Array(2).fill(`overscroll-behavior-${mirrored ? 'x' : 'y'}`));
+  }
+  for (const [block, y] of [['start', 'top'], ['end', 'bottom']]) {
+    for (const [inline, x, mirror] of [['start', 'left', 'right'], ['end', 'right', 'left']]) {
+      LOGICAL.set(`border-${block}-${inline}-radius`, [`border-${y}-${x}-radius`, `border-${y}-${mirror}-radius`]);
+    }
+  }
+  const ALIASES = new Map([['word-wrap', 'overflow-wrap'], ['grid-gap', 'gap'], ['grid-row-gap', 'row-gap'], ['grid-column-gap', 'column-gap'],
+    ['page-break-before', 'break-before'], ['page-break-after', 'break-after'], ['page-break-inside', 'break-inside'], ['line-clamp', '-webkit-line-clamp']]);
+  // (Their own properties, and the two Chromium has no such alias of.)
+  const PREFIXED = new Set(['-webkit-text-fill-color', '-webkit-line-clamp', '-webkit-font-smoothing', '-webkit-tap-highlight-color', '-webkit-backdrop-filter',
+    '-webkit-hyphens', '-webkit-text-stroke', '-webkit-text-stroke-width', '-webkit-text-stroke-color', '-webkit-box-orient', '-webkit-box-align',
+    '-webkit-box-pack', '-webkit-box-flex', '-webkit-overflow-scrolling', '-webkit-user-drag']);
+  // A value taken apart at its spaces, or its commas, outside parentheses and strings.
+  function splitValue(text, at) {
+    const out = [];
+    let depth = 0, quote = '', from = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quote) {
+        if (c === '\\') i++;
+        else if (c === quote) quote = '';
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (c === at && depth === 0) { out.push(text.slice(from, i).trim()); from = i + 1; }
+    }
+    out.push(text.slice(from).trim());
+    return out;
+  }
+  const pairOf = (a, b) => (a === b ? a : `${a} ${b}`);
+  const sidesOf = ([top, right, bottom, left]) => (right !== left ? `${top} ${right} ${bottom} ${left}`
+    : top !== bottom ? `${top} ${right} ${bottom}` : pairOf(top, right));
+  const present = (...parts) => parts.filter(Boolean).join(' ');
+  const SHORTHANDS = new Map();
+  const shorthand = (names, write) => { for (const name of names.split(' ')) SHORTHANDS.set(name, (v) => write(v, name)); };
+  shorthand('margin padding scroll-margin scroll-padding', (v, name) => sidesOf(PHYSICAL.map((s) => v(`${name}-${s}`))));
+  shorthand('inset', (v) => sidesOf(PHYSICAL.map(v)));
+  shorthand('border-width border-style border-color', (v, name) => sidesOf(PHYSICAL.map((s) => v(`border-${s}-${name.slice(7)}`))));
+  shorthand('border-top border-right border-bottom border-left column-rule', (v, name) => present(v(`${name}-width`), v(`${name}-style`), v(`${name}-color`)));
+  const same = (values) => (values.every((x) => x === values[0]) ? values[0] : '');
+  shorthand('border', (v) => same(PHYSICAL.map((s) => v(`border-${s}`))));
+  shorthand('border-inline border-block', (v, name) => same([v(`${name}-start`), v(`${name}-end`)]));
+  shorthand('margin-inline margin-block padding-inline padding-block inset-inline inset-block scroll-margin-inline scroll-margin-block ' +
+    'scroll-padding-inline scroll-padding-block', (v, name) => pairOf(v(`${name}-start`), v(`${name}-end`)));
+  shorthand('border-inline-width border-inline-style border-inline-color border-block-width border-block-style border-block-color',
+    (v, name) => { const [, axis, part] = name.split('-'); return pairOf(v(`border-${axis}-start-${part}`), v(`border-${axis}-end-${part}`)); });
+  shorthand('border-radius', (v) => {
+    const corners = CORNERS.map((c) => splitValue(v(`border-${c}-radius`), ' '));
+    const x = sidesOf(corners.map((c) => c[0])), y = sidesOf(corners.map((c) => c[1] ?? c[0]));
+    return x === y ? x : `${x} / ${y}`;
+  });
+  shorthand('border-image', (v) => (v('border-image-source') === 'none' ? 'none'
+    : `${v('border-image-source')} ${v('border-image-slice')} / ${v('border-image-width')} / ${v('border-image-outset')} ${v('border-image-repeat')}`));
+  shorthand('overflow overscroll-behavior', (v, name) => pairOf(v(`${name}-x`), v(`${name}-y`)));
+  shorthand('gap', (v) => pairOf(v('row-gap'), v('column-gap')));
+  shorthand('place-content place-items place-self', (v, name) => pairOf(v(`align-${name.slice(6)}`), v(`justify-${name.slice(6)}`)));
+  shorthand('outline', (v) => present(v('outline-color'), v('outline-style'), v('outline-width')));
+  shorthand('flex', (v) => present(v('flex-grow'), v('flex-shrink'), v('flex-basis')));
+  shorthand('flex-flow', (v) => present(v('flex-direction'), v('flex-wrap')));
+  shorthand('columns', (v) => {
+    const width = v('column-width'), count = v('column-count');
+    return present(width !== 'auto' && width, count !== 'auto' && count) || 'auto';
+  });
+  shorthand('list-style', (v) => present(v('list-style-position'), v('list-style-image'), v('list-style-type')));
+  shorthand('container', (v) => (v('container-type') === 'normal' ? v('container-name') : `${v('container-name')} / ${v('container-type')}`));
+  shorthand('-webkit-text-stroke', (v) => present(v('-webkit-text-stroke-width'), v('-webkit-text-stroke-color')));
+  shorthand('text-decoration', (v) => {
+    const thickness = v('text-decoration-thickness'), style = v('text-decoration-style'), color = v('text-decoration-color');
+    return present(v('text-decoration-line'), thickness !== 'auto' && thickness, style !== 'solid' && style, color !== v('color') && color);
+  });
+  shorthand('text-wrap', (v) => (v('text-wrap-mode') === 'nowrap' ? 'nowrap' : v('text-wrap-style') === 'auto' ? 'wrap' : v('text-wrap-style')));
+  const STRETCHES = { '50%': 'ultra-condensed', '62.5%': 'extra-condensed', '75%': 'condensed', '87.5%': 'semi-condensed', '112.5%': 'semi-expanded',
+    '125%': 'expanded', '150%': 'extra-expanded', '200%': 'ultra-expanded' };
+  shorthand('font', (v) => {
+    const style = v('font-style'), caps = v('font-variant-caps'), weight = v('font-weight'), line = v('line-height');
+    // (What the shorthand cannot say makes it say nothing.)
+    if (!['normal', 'small-caps'].includes(caps) || v('font-variant-numeric') !== 'normal' || v('font-variant-ligatures') !== 'normal') return '';
+    return present(style !== 'normal' && style, caps === 'small-caps' && caps, weight !== '400' && weight, STRETCHES[v('font-stretch')],
+      v('font-size') + (line === 'normal' ? '' : ` / ${line}`), v('font-family'));
+  });
+  shorthand('background', (v) => {
+    const layers = Object.fromEntries(['image', 'repeat', 'attachment', 'position', 'size', 'origin', 'clip'].map((p) => [p, splitValue(v(`background-${p}`), ',')]));
+    return layers.image.map((image, i) => present(i === layers.image.length - 1 && v('background-color'), image, layers.repeat[i], layers.attachment[i],
+      `${layers.position[i]} / ${layers.size[i]}`, layers.origin[i], layers.clip[i])).join(', ');
+  });
+  shorthand('background-position-x background-position-y', (v, name) => splitValue(v('background-position'), ',')
+    .map((p) => splitValue(p, ' ')[name.endsWith('x') ? 0 : 1] ?? '50%').join(', '));
+  shorthand('transition', (v) => {
+    const [durations, easings, delays] = ['duration', 'timing-function', 'delay'].map((p) => splitValue(v(`transition-${p}`), ','));
+    return splitValue(v('transition-property'), ',').map((property, i) => {
+      const duration = durations[i % durations.length], easing = easings[i % easings.length], delay = delays[i % delays.length];
+      const times = present((duration !== '0s' || delay !== '0s') && duration, easing !== 'ease' && easing, delay !== '0s' && delay);
+      return present((property !== 'all' || !times) && property, times);
+    }).join(', ');
+  });
+  shorthand('animation', (v) => {
+    const parts = [['duration', '0s'], ['timing-function', 'ease'], ['delay', '0s'], ['iteration-count', '1'], ['direction', 'normal'], ['fill-mode', 'none'], ['play-state', 'running']]
+      .map(([p, initial]) => [splitValue(v(`animation-${p}`), ','), initial]);
+    return splitValue(v('animation-name'), ',').map((name, i) => {
+      const [duration, ...rest] = parts.map(([list, initial]) => { const x = list[i % list.length]; return x === initial ? '' : x; });
+      return present(duration || (rest[1] && '0s'), ...rest, name);
+    }).join(', ');
+  });
+  // The grid lines: an end left out when it is what its start says of it (CSS Grid 1 §8.4).
+  const implied = (start) => (/^-?\d|^auto$|^span\b|\s/.test(start) ? 'auto' : start);
+  const linesOf = (lines) => {
+    while (lines.length > 1 && lines[lines.length - 1] === implied(lines[lines.length === 4 ? 1 : lines.length === 3 ? 0 : 0])) lines.pop();
+    return lines.join(' / ');
+  };
+  shorthand('grid-row grid-column', (v, name) => linesOf([v(`${name}-start`), v(`${name}-end`)]));
+  shorthand('grid-area', (v) => linesOf([v('grid-row-start'), v('grid-column-start'), v('grid-row-end'), v('grid-column-end')]));
+  // What the compiler does not read, at its initial value.
+  const UNREAD = new Map(Object.entries({ 'text-decoration-skip-ink': 'auto', 'transition-behavior': 'normal', 'animation-composition': 'replace',
+    'text-size-adjust': 'auto', 'text-emphasis-style': 'none', 'text-orientation': 'mixed',
+    'scrollbar-gutter': 'auto', 'column-fill': 'balance', 'column-span': 'none', 'math-style': 'normal', 'image-orientation': 'from-image',
+    'box-decoration-break': 'slice', 'forced-color-adjust': 'auto' }));
+  // How a property is written from the longhands (`v` gives each); undefined for a longhand.
+  function composed(name) {
+    const write = SHORTHANDS.get(name);
+    if (write) return write;
+    const logical = LOGICAL.get(name);
+    if (logical) return (v) => v(logical[v('direction') === 'rtl' ? 1 : 0]);
+    const alias = ALIASES.get(name) ?? (name.startsWith('-webkit-') && !PREFIXED.has(name) ? name.slice(8) : undefined);
+    return alias && ((v) => v(alias));
+  }
+  // The addresses in a value against the page's own, as the browser has them.
+  const withAddresses = (value, id) => (value.includes('url("') ? value.replace(/url\("((?:[^"\\]|\\.)*)"\)/g, (whole, address) => {
+    if (address.startsWith('#') || /^data:/i.test(address)) return whole;
+    try { return `url("${new URL(address, documentBaseURL(N.owner(id))).href}")`; } catch { return whole; }
+  }) : value);
+  function resolvedStyle(id, pseudo) {
+    const ask = (name) => { const h = N.hostId(id); return numberIsNaN(h) ? undefined : hostJson('computed', `${h}\t${pseudo}\t${name}`); };
+    // The values known since the last change; `own`: a host that does not resolve them, whose answers are these declarations.
+    const kept = () => {
+      if (!layoutCacheOn || shadowIncludingRoot(id) !== N.main()) return { values: new Map(), own: null };
+      let of = computedDeclsCache.get(id);
+      if (!of) computedDeclsCache.set(id, of = new Map());
+      let known = of.get(pseudo);
+      if (!known) of.set(pseudo, known = { values: new Map(), own: null });
+      return known;
+    };
+    const older = (known) => known.own ?? (known.own = pseudo ? [] : computedDeclarations(id));
+    const valueIn = (known, name) => {
+      const hit = known.values.get(name);
+      if (hit !== undefined) return hit;
+      const write = composed(name);
+      if (write && !known.own) valueIn(known, 'display'); // (Whether the host answers.)
+      let found;
+      if (write && !known.own) found = write((longhand) => valueIn(known, longhand));
+      else {
+        found = known.own ? undefined : ask(name);
+        if (typeof found !== 'string') return older(known).find((d) => d[0] === name)?.[1] ?? '';
+        found = found === '' ? UNREAD.get(name) ?? '' : withAddresses(found, id);
+      }
+      known.values.set(name, found);
+      return found;
+    };
+    const value = (name) => {
+      if (!isConnected(id)) return '';
+      forceLayout();
+      return valueIn(kept(), name);
+    };
+    const computed = () => {
+      if (!isConnected(id)) return [];
+      forceLayout();
+      const all = ask('');
+      if (!all || typeof all !== 'object') return older(kept());
+      return Object.entries(all).map(([name, v]) => [name, withAddresses(v, id), false]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    };
+    return { readOnly: true, computed, value };
+  }
+  // By the element's wrapper, each pseudo-element's under its name.
   const computedStyles = new WeakMap();
-  function computedStyle(id) {
-    let cachedDecl = computedStyles.get(wrap(id));
-    if (cachedDecl) return cachedDecl;
-    const decl = makeDeclaration({
-      readOnly: true,
-      computed: () => {
-        // What the host's layout resolves (used margins, borders, paddings: the page laid out first, as for the boxes)
-        // wins over the element's own style, which says the rest.
-        forceLayout();
-        const canCache = layoutCacheOn && shadowIncludingRoot(id) === N.main();
-        if (canCache) {
-          const hit = computedDeclsCache.get(id);
-          if (hit !== undefined) return hit;
-        }
-        const answer = hostJson('style', String(N.hostId(id)));
-        const own = getA(id, 'style') ? parseDeclarations(getA(id, 'style')) : [];
-        if (answer && typeof answer === 'object') {
-          for (const [k, v] of Object.entries(answer)) {
-            const at = own.findIndex((d) => d[0] === k);
-            if (at >= 0) own[at] = [k, String(v), false];
-            else own.push([k, String(v), false]);
-          }
-        }
-        if (!own.some((d) => d[0] === 'display')) own.push(['display', defaultDisplay(id), false]);
-        if (!own.some((d) => d[0] === 'visibility')) own.push(['visibility', 'visible', false]);
-        // Zoom: 1, Chromium's initial value, whatever the style says: the core applies none (the compiler leaves `zoom`
-        // out), so 1 is what the page is drawn at and what its boxes measure. VS Code multiplies a menu's anchor by every
-        // ancestor's zoom unless it reads '1' (getDomNodeZoomLevel): with '' its gear's menu opened at 0,0.
-        const zoomAt = own.findIndex((d) => d[0] === 'zoom');
-        if (zoomAt >= 0) own[zoomAt] = ['zoom', '1', false];
-        else own.push(['zoom', '1', false]);
-        // Overflow as the element's style computes it, both axes (the core keeps one value): the host's `overflow`, known
-        // before any layout (the core's number); from a host without it, the layout's: visible for a box that does not
-        // scroll, auto for one that does. Bootstrap's ScrollSpy watches the viewport when its element's overflow-y is
-        // visible, the element otherwise.
-        const overflow = ['overflow', 'overflow-x', 'overflow-y'].filter((p) => !own.some((d) => d[0] === p));
-        if (overflow.length) {
-          const h = N.hostId(id);
-          const kind = numberIsNaN(h) ? undefined : hostJson('overflow', String(h));
-          const l = typeof kind === 'number' ? null : layoutOf(id);
-          const laid = typeof kind === 'number' ? ['visible', 'hidden', 'scroll', 'auto', 'clip'][kind] ?? 'visible' : l && l.flags & 1 ? 'auto' : 'visible';
-          const ownValue = (p) => own.find((d) => d[0] === p)?.[1];
-          const both = ownValue('overflow')?.trim().split(/\s+/);
-          const x = ownValue('overflow-x') ?? both?.[0] ?? laid;
-          const y = ownValue('overflow-y') ?? both?.[1] ?? both?.[0] ?? laid;
-          for (const p of overflow) own.push([p, p === 'overflow-x' ? x : p === 'overflow-y' ? y : x === y ? x : x + ' ' + y, false]);
-        }
-        if (canCache) computedDeclsCache.set(id, own);
-        return own;
-      },
-    });
+  function computedStyle(id, pseudo = '') {
     const w = wrap(id);
-    computedStyles.set(w, decl);
-    pins.set(decl, w);
+    let of = computedStyles.get(w);
+    if (!of) computedStyles.set(w, of = new Map());
+    let decl = of.get(pseudo);
+    if (!decl) {
+      of.set(pseudo, decl = makeDeclaration(resolvedStyle(id, pseudo)));
+      pins.set(decl, w);
+    }
     return decl;
+  }
+  function computedDeclarations(id) {
+    // What the host's layout resolves (used margins, borders, paddings: the page laid out first, as for the boxes)
+    // wins over the element's own style, which says the rest.
+    const answer = hostJson('style', String(N.hostId(id)));
+    const own = getA(id, 'style') ? parseDeclarations(getA(id, 'style')) : [];
+    if (answer && typeof answer === 'object') {
+      for (const [k, v] of Object.entries(answer)) {
+        const at = own.findIndex((d) => d[0] === k);
+        if (at >= 0) own[at] = [k, String(v), false];
+        else own.push([k, String(v), false]);
+      }
+    }
+    if (!own.some((d) => d[0] === 'display')) own.push(['display', defaultDisplay(id), false]);
+    if (!own.some((d) => d[0] === 'visibility')) own.push(['visibility', 'visible', false]);
+    // Zoom: 1, Chromium's initial value, whatever the style says: the core applies none (the compiler leaves `zoom`
+    // out), so 1 is what the page is drawn at and what its boxes measure. VS Code multiplies a menu's anchor by every
+    // ancestor's zoom unless it reads '1' (getDomNodeZoomLevel): with '' its gear's menu opened at 0,0.
+    const zoomAt = own.findIndex((d) => d[0] === 'zoom');
+    if (zoomAt >= 0) own[zoomAt] = ['zoom', '1', false];
+    else own.push(['zoom', '1', false]);
+    // Overflow as the element's style computes it, both axes (the core keeps one value): the host's `overflow`, known
+    // before any layout (the core's number); from a host without it, the layout's: visible for a box that does not
+    // scroll, auto for one that does. Bootstrap's ScrollSpy watches the viewport when its element's overflow-y is
+    // visible, the element otherwise.
+    const overflow = ['overflow', 'overflow-x', 'overflow-y'].filter((p) => !own.some((d) => d[0] === p));
+    if (overflow.length) {
+      const h = N.hostId(id);
+      const kind = numberIsNaN(h) ? undefined : hostJson('overflow', String(h));
+      const l = typeof kind === 'number' ? null : layoutOf(id);
+      const laid = typeof kind === 'number' ? ['visible', 'hidden', 'scroll', 'auto', 'clip'][kind] ?? 'visible' : l && l.flags & 1 ? 'auto' : 'visible';
+      const ownValue = (p) => own.find((d) => d[0] === p)?.[1];
+      const both = ownValue('overflow')?.trim().split(/\s+/);
+      const x = ownValue('overflow-x') ?? both?.[0] ?? laid;
+      const y = ownValue('overflow-y') ?? both?.[1] ?? both?.[0] ?? laid;
+      for (const p of overflow) own.push([p, p === 'overflow-x' ? x : p === 'overflow-y' ? y : x === y ? x : x + ' ' + y, false]);
+    }
+    return own;
   }
   const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite', 'code', 'data', 'dfn', 'em', 'i', 'img', 'kbd', 'label', 'mark', 'q',
     's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr', 'input', 'button', 'select', 'textarea', 'svg']);
@@ -505,12 +695,7 @@
       return focusableByDefault(this[ID]) ? 0 : -1;
     }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
-    click() {
-      const id = this[ID];
-      if (isDisabledControl(id) || clicking.has(id)) return;
-      clicking.add(id);
-      try { fireSyntheticClick(this); } finally { clicking.delete(id); }
-    }
+    click() { clickElement(this, false); }
     focus(options) { focusElement(this[ID], options); }
     blur() { if (focused === this[ID]) focusElement(0); }
     get isContentEditable() {
@@ -564,9 +749,17 @@
     }
     get accessKeyLabel() { return ''; }
     attachInternals() { return attachInternals(this[ID]); }
-    showPopover() { setPopover(this, true); }
-    hidePopover() { setPopover(this, false); }
-    togglePopover(force) { const open = force === undefined ? !popoverOpen.has(this[ID]) : !!force; setPopover(this, open); return open; }
+    showPopover(options) { showPopover(this[ID], idOf(options?.source ?? null) || 0, 'showPopover'); }
+    hidePopover() { if (popoverReady(this[ID], true, 'hidePopover')) hidePopover(this[ID], true, true, null); }
+    togglePopover(options) {
+      const id = this[ID], given = typeof options === 'object' && options !== null;
+      const force = given ? options.force : options;
+      const shown = popoverOpen.has(id);
+      popoverReady(id, shown, 'togglePopover');
+      if (shown && !force) hidePopover(id, true, true, null);
+      else if (!shown && (force === undefined || force)) showPopover(id, given ? idOf(options.source ?? null) || 0 : 0, 'togglePopover');
+      return popoverOpen.has(id);
+    }
     get autofocus() { return getA(this[ID], 'autofocus') !== null; }
     set autofocus(v) { if (v) setA(this[ID], 'autofocus', ''); else removeA(this[ID], 'autofocus'); }
   }
@@ -601,40 +794,6 @@
     set(v) { setA(this[ID], 'spellcheck', v ? 'true' : 'false'); },
     enumerable: true, configurable: true,
   });
-  const popoverOpen = new Set();
-  const STATE_POPOVER_OPEN = 1 << 13;
-  function autoPopover() {
-    for (const id of [...popoverOpen].reverse()) {
-      if (!isConnected(id)) { popoverOpen.delete(id); continue; }
-      if (asciiLower(getA(id, 'popover') || 'auto') !== 'manual') return id;
-    }
-    return 0;
-  }
-  function activatePopover(id) {
-    const name = getA(id, 'popovertarget');
-    if (!name) return;
-    const target = N.elements(N.root(id), 3, name)[0];
-    if (!target || getA(target, 'popover') === null) return;
-    const action = asciiLower(getA(id, 'popovertargetaction') || 'toggle');
-    setPopover(wrap(target), action === 'show' || (action !== 'hide' && !popoverOpen.has(target)));
-  }
-  function setPopover(element, open) {
-    const id = element[ID];
-    if (getA(id, 'popover') === null) throw fail('NotSupportedError', 'The element is not a popover.');
-    if (open === popoverOpen.has(id)) return;
-    const before = new ToggleEvent('beforetoggle', { cancelable: open, oldState: open ? 'closed' : 'open', newState: open ? 'open' : 'closed' });
-    if (!element.dispatchEvent(before)) return;
-    if (open) {
-      const current = autoPopover();
-      if (current && !N.contains(current, id) && asciiLower(getA(id, 'popover') || 'auto') !== 'manual') {
-        setPopover(wrap(current), false);
-      }
-      popoverOpen.add(id);
-    } else popoverOpen.delete(id);
-    N.setState(id, STATE_POPOVER_OPEN, open);
-    hostProperty(id, 'popoverOpen', open);
-    element.dispatchEvent(new ToggleEvent('toggle', { oldState: open ? 'closed' : 'open', newState: open ? 'open' : 'closed' }));
-  }
   const internals = new WeakMap(); // element's wrapper -> its ElementInternals
   function attachInternals(id) {
     if (internals.has(wrap(id))) throw fail('NotSupportedError', 'ElementInternals were already attached.');
@@ -698,17 +857,35 @@
     const local = N.string(id, 0);
     if (FOCUSABLE.has(local)) return !(local === 'input' && asciiLower(getA(id, 'type') ?? '') === 'hidden');
     if ((local === 'a' || local === 'area') && getA(id, 'href') !== null) return true;
-    return false;
+    // (By a press or a script; Tab goes to what it holds: focusNext, 09-host.js.)
+    return local === 'dialog' && getA(id, 'open') !== null;
   }
   function isFocusable(id) {
     if (!id || N.kind(id) !== 1 || !isConnected(id)) return false;
+    return takesFocus(id) && !isInert(id);
+  }
+  function takesFocus(id) {
     if (isDisabledControl(id)) return false;
     if (getA(id, 'tabindex') !== null && parseInteger(getA(id, 'tabindex')) !== null) return true;
     if (focusableByDefault(id)) return true;
     const v = getA(id, 'contenteditable');
     return v !== null && asciiLower(v) !== 'false';
   }
-  function focusElement(id, options) {
+  // Whether what a script focuses matches `:focus-visible` (its ring), as Blink: unless a press (`pressed`) was the last
+  // of the user's to move the focus, with no key since (`keyed`).
+  const focusRing = { pressed: false, keyed: false };
+  const isEdited = (id) => N.ns(id) === 1 && ['input', 'textarea', 'select'].includes(N.string(id, 0));
+  // A key pressed: what has the focus shows it from now on.
+  function keyShowsFocus({ key, ctrlKey, altKey, metaKey }) {
+    if (ctrlKey || altKey || metaKey || ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(key)) return;
+    focusRing.keyed = true;
+    if (!focused || N.matches(focused, ':focus-visible')) return;
+    N.setState(focused, STATE_FOCUS_VISIBLE, true);
+    const h = N.hostId(focused);
+    if (!numberIsNaN(h)) hostCall('focus', `${h} visible`);
+  }
+  // (`by`: 'press' or 'tab' when the user moves the focus; a script does otherwise.)
+  function focusElement(id, options, by) {
     void options;
     if (id) {
       const sr = shadowOf.get(id);
@@ -719,28 +896,45 @@
       if (!isFocusable(id)) return;
     }
     if (id === focused) return;
+    if (by) focusRing.pressed = by === 'press';
     if (selectPopup && selectPopup.id !== id) closeSelectPopup();
     invalidateLayoutCache();
     const old = focused;
     if (old) {
       N.setState(old, STATE_FOCUS | STATE_FOCUS_VISIBLE, false);
       focused = 0;
+      // (The host's focus goes too, its :focus and :focus-within with it: before the events, whose handlers may focus
+      // something else. Nothing to say when another element of the host's takes it.)
+      if (!id || numberIsNaN(N.hostId(id))) hostCall('blur', '');
+      commitTyped(old);
       fireFocus(old, 'blur', id);
       fireFocus(old, 'focusout', id);
     }
     if (id) {
       focused = id;
       N.setState(id, STATE_FOCUS, true);
-      if (N.ns(id) === 1 && ['input', 'textarea', 'select'].includes(N.string(id, 0))) N.setState(id, STATE_FOCUS_VISIBLE, true);
+      const edited = isEdited(id), ring = by !== 'press' && (!focusRing.pressed || focusRing.keyed);
+      if (edited || ring) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
-      if (!numberIsNaN(h)) hostCall('focus', String(h));
+      // (A field always shows it: for the host, `visible` is one that Tab reached, whose text it selects.)
+      if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
     }
   }
+  // The text control the user types in and its value before the first edit (09-host.js's editText). Left, or its form sent
+  // by Enter, it has its change event, as Blink's DispatchFormControlChangeEvent: not when its value is again what it
+  // was, whoever set it.
+  let typing = null;
+  function commitTyped(id) {
+    if (!typing || typing.id !== id) return;
+    const { from } = typing;
+    typing = null;
+    if (wrap(id).value !== from) fireSimple(id, 'change', { bubbles: true });
+  }
   function fireFocus(id, type, related) {
     const bubbles = type === 'focusin' || type === 'focusout';
-    wrap(id).dispatchEvent(new FocusEvent(type, { bubbles, composed: true, relatedTarget: related ? wrap(related) : null }));
+    fireEvent(wrap(id), new FocusEvent(type, { bubbles, composed: true, relatedTarget: related ? wrap(related) : null }));
   }
   retargetedActive = (root) => {
     if (!focused) return null;
@@ -986,18 +1180,18 @@
           },
         };
       }
-      if (type === 'button') return { run() { if (!isDisabledControl(id)) activatePopover(id); } };
+      if (type === 'button') return { run() { if (!isDisabledControl(id)) activateTarget(id); } };
       if (type === 'submit' || type === 'image') return { run() { if (!isDisabledControl(id)) submitForm(formOwner(id), id); } };
       if (type === 'reset') return { run() { const f = formOwner(id); if (f) wrap(f).reset(); } };
       return null;
     }
     if (local === 'button') {
-      const type = asciiLower(getA(id, 'type') ?? 'submit');
+      const type = asciiLower(getA(id, 'type') ?? (commands(id) ? 'button' : 'submit'));
       return {
         run() {
           if (isDisabledControl(id)) return;
           const f = formOwner(id);
-          if (!f || type === 'button') activatePopover(id);
+          if (!f || type === 'button') activateTarget(id);
           if (type === 'submit' || !['reset', 'button'].includes(type)) submitForm(f, id);
           else if (type === 'reset' && f) wrap(f).reset();
         },
@@ -1048,31 +1242,67 @@
     return N.elements(label, 0, '').find((e) => N.ns(e) === 1 && LABELABLE.has(N.string(e, 0)) && !(isHtml(e, 'input') && inputType(e) === 'hidden')) || 0;
   }
   function fireSimple(id, type, init) {
-    const event = new Event(type, init || {});
-    eventTrusted.add(event);
-    return wrap(id).dispatchEvent(event);
+    return fireEvent(wrap(id), new Event(type, init || {}));
   }
   function submitForm(form, submitter) {
     if (!form || submitting.has(form) || !isConnected(form)) return;
     submitting.add(form);
     try {
       const event = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter ? wrap(submitter) : null });
-      eventTrusted.add(event);
-      if (!wrap(form).dispatchEvent(event)) return;
+      if (!fireEvent(wrap(form), event)) return;
+      const method = asciiLower(getA(submitter, 'formmethod') ?? getA(form, 'method') ?? 'get');
+      if (method === 'dialog') {
+        // It goes nowhere: the dialog it is in closes, its value the button's.
+        let dialog = N.parent(form);
+        while (dialog && !isHtml(dialog, 'dialog')) dialog = N.parent(dialog);
+        if (dialog) closeDialog(dialog, submitter ? getA(submitter, 'value') : null, null);
+        return;
+      }
       const action = getA(submitter, 'formaction') ?? getA(form, 'action') ?? '';
-      hostCall('submit', JSON.stringify({ action, method: asciiLower(getA(form, 'method') ?? 'get') }));
+      sendForm(form, submitter, action, asciiLower(getA(form, 'method') ?? 'get'));
     } finally {
       submitting.delete(form);
     }
   }
   const submitting = new Set();
+  // A form that goes: told to the host, and to the script the host put before the page's own (a browser's preload, which
+  // sends it: `lilyframe:form`, at the window, trusted as no event of the page is).
+  function sendForm(form, submitter, action, method) {
+    hostCall('submit', JSON.stringify({ action, method }));
+    fireEvent(G, new CustomEvent('lilyframe:form', { detail: { form: wrap(form), submitter: submitter ? wrap(submitter) : null } }));
+  }
+  // Enter in a control that is no button (HTML's implicit submission, as Blink's HTMLFormElement::SubmitImplicitly): the
+  // form's first submit button is clicked, and one that is disabled lets nothing go; a form without one goes when this
+  // text field is its only one. From a control that holds no text (`fromText` false: a check box, a slider), the first
+  // submit button that is not disabled, and nothing without one.
+  function submitImplicitly(form, fromText) {
+    let texts = 0;
+    for (const e of N.elements(N.root(form), 0, '')) {
+      const input = isHtml(e, 'input');
+      if ((!input && !isHtml(e, 'button')) || formOwner(e) !== form) continue;
+      const type = input ? inputType(e) : asciiLower(getA(e, 'type') ?? '');
+      if (input ? type === 'submit' || type === 'image' : type !== 'reset' && type !== 'button') {
+        if (!isDisabledControl(e)) { clickElement(wrap(e), true); return; }
+        if (fromText) return;
+      } else if (input && TEXT_INPUTS.has(type)) texts++;
+    }
+    if (fromText && texts === 1) submitForm(form, 0);
+  }
   let followHyperlink = () => {};
 
+  // A click without a pointer: the click() method's, or the user's own with a key (`byUser`: trusted, as Blink's
+  // simulated click from the user agent).
+  function clickElement(element, byUser) {
+    const id = element[ID];
+    if (isDisabledControl(id) || clicking.has(id)) return;
+    clicking.add(id);
+    try { fireSyntheticClick(element, byUser); } finally { clicking.delete(id); }
+  }
   // The click() method: a synthetic MouseEvent with the activation behavior.
-  function fireSyntheticClick(element) {
+  function fireSyntheticClick(element, byUser) {
     const event = new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: 0, pointerId: -1 });
     syntheticClicks.add(event);
-    element.dispatchEvent(event);
+    if (byUser) fireEvent(element, event); else element.dispatchEvent(event);
   }
   const syntheticClicks = new WeakSet();
 
@@ -1243,7 +1473,7 @@
   // (image/svg+xml, as Blink takes an SVG image), at most MAX_REMOTE_IMAGE_BYTES. A revoked URL's image stays with the
   // host: what was shown of it stays shown (its FIFO lets it go). `record`: blobData's { bytes, type }.
   function putBlobImage(url, record) {
-    if (!record || !record.bytes || !record.bytes.length || record.bytes.length > MAX_REMOTE_IMAGE_BYTES) return;
+    if (!record || !record.length || record.length > MAX_REMOTE_IMAGE_BYTES) return;
     if (record.type !== 'image/svg+xml' && !imageInfoOf(record.bytes)) return;
     putHostImage(url, record.bytes);
   }
@@ -1457,14 +1687,9 @@
       default: return null;
     }
   }
-  // The URL an img's src and srcset choose (the HTML Standard's selection of a source, simplified): with density
-  // descriptors the nearest at or above the device's pixel ratio (src counting as 1x when no candidate is), else the
-  // largest; with width descriptors the smallest at or above the viewport's width in device pixels (`sizes` is not
-  // parsed: 100vw), else the largest. As written; "" for none.
-  function chosenImageURL(src, srcset) {
-    if (srcset === null || srcset.trim() === '') return src === null ? '' : src;
+  // A srcset's candidates, [url, kind, value]: `w` a width, `x` a density (1 without a descriptor).
+  function srcsetCandidates(text) {
     const found = [];
-    const text = srcset;
     let i = 0;
     while (i < text.length) {
       while (i < text.length && /[\s,]/.test(text[i])) i++;
@@ -1483,22 +1708,109 @@
         i = k + 1;
       }
       let m;
-      if ((m = /^(\d+)w$/.exec(descriptor))) found.push({ url, w: +m[1] });
-      else if ((m = /^((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)x$/i.exec(descriptor))) found.push({ url, d: +m[1] });
-      else if (descriptor === '') found.push({ url, d: 1 });
+      if ((m = /^(\d+)w$/.exec(descriptor))) found.push([url, 'w', +m[1]]);
+      else if ((m = /^((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)x$/i.exec(descriptor))) found.push([url, 'x', +m[1]]);
+      else if (descriptor === '') found.push([url, 'x', 1]);
     }
-    const ratio = +G.devicePixelRatio || 1;
-    const widths = found.filter((c) => c.w !== undefined);
-    if (widths.length) {
-      const want = (+G.innerWidth || 0) * ratio;
-      widths.sort((a, b) => a.w - b.w);
-      return (widths.find((c) => c.w >= want) || widths[widths.length - 1]).url;
-    }
-    if (src !== null && src !== '' && !found.some((c) => c.d === 1)) found.push({ url: src, d: 1 });
-    if (!found.length) return '';
-    found.sort((a, b) => a.d - b.d);
-    return (found.find((c) => c.d >= ratio) || found[found.length - 1]).url;
+    return found;
   }
+  // A sizes attribute's length in CSS px (the compiler's `source_size`): its first entry whose condition holds, 100vw
+  // without one.
+  function sourceSize(sizes) {
+    const w = +G.innerWidth || 0, h = +G.innerHeight || 0;
+    const entries = [];
+    let depth = 0, from = 0;
+    const text = sizes ?? '';
+    for (let k = 0; k < text.length; k++) {
+      if (text[k] === '(') depth++;
+      else if (text[k] === ')') depth = Math.max(0, depth - 1);
+      else if (text[k] === ',' && depth === 0) { entries.push(text.slice(from, k)); from = k + 1; }
+    }
+    entries.push(text.slice(from));
+    for (const entry of entries) {
+      const item = entry.trim();
+      if (item === '') continue;
+      // Its length is its last part, a function's call whole.
+      let start = item.length;
+      depth = 0;
+      while (start > 0 && (depth > 0 || !/\s/.test(item[start - 1]))) {
+        const c = item[--start];
+        if (c === ')') { if (depth === 0 && start < item.length - 1) { start++; break; } depth++; } else if (c === '(') depth--;
+      }
+      const condition = item.slice(0, start).trim();
+      if (condition !== '' && !evaluateMedia(condition)) continue;
+      const px = mediaLength(item.slice(start), w, h);
+      if (px !== null && px >= 0) return px;
+    }
+    return w;
+  }
+  // The image of a srcset, of its sizes and of a src for this screen, [url, density], as Blink picks it
+  // (HTMLSrcsetParser's SelectionLogic; the compiler's `Compilation::pick`); null for none.
+  function pickImage(srcset, sizes, src) {
+    const parsed = srcset === null ? [] : srcsetCandidates(srcset);
+    const widths = parsed.some((c) => c[1] === 'w');
+    const size = widths ? sourceSize(sizes) : 0;
+    const found = [];
+    for (const [url, kind, value] of parsed) {
+      const density = kind === 'w' ? (size > 0 ? value / size : 0) : value;
+      if (density > 0 && Number.isFinite(density)) found.push([url, density]);
+    }
+    if (src !== null && src.trim() !== '' && !widths && !found.some((c) => c[1] === 1)) found.push([src, 1]);
+    if (!found.length) return null;
+    found.sort((a, b) => a[1] - b[1]);
+    const each = found.filter((c, k) => k === 0 || found[k - 1][1] !== c[1]);
+    const ratio = +G.devicePixelRatio || 1;
+    let i = 0;
+    while (i + 1 < each.length) {
+      const next = each[i + 1][1];
+      if (next < ratio) { i++; continue; }
+      const current = each[i][1];
+      if ((ratio <= 1 && ratio > current) || ratio >= Math.sqrt(current * next)) i++;
+      break;
+    }
+    return each[i];
+  }
+  const pictureOf = (id) => {
+    const parent = N.parent(id);
+    return parent && N.kind(parent) === 1 && isHtml(parent, 'picture') ? parent : 0;
+  };
+  // The image an img shows, [url as written, density]: its picture's first source that is for this window and of a type
+  // drawn here, else its own src and srcset. (The sources were not looked at: `currentSrc`, `naturalWidth`, and the
+  // load events of a page's lazy pictures were those of the img's own src, when it had one.)
+  function chosenImage(id) {
+    const picture = pictureOf(id);
+    if (picture) for (let s = N.first(picture); s && s !== id; s = N.next(s)) {
+      if (N.kind(s) !== 1 || !isHtml(s, 'source')) continue;
+      const srcset = N.getAttr(s, 'srcset');
+      if (srcset === null || srcset.trim() === '') continue;
+      if (/^image\/(?:jxl|heic)$/i.test((N.getAttr(s, 'type') ?? '').trim())) continue;
+      const media = (N.getAttr(s, 'media') ?? '').trim();
+      if (media !== '' && !evaluateMedia(media)) continue;
+      const chosen = pickImage(srcset, N.getAttr(s, 'sizes'), null);
+      if (chosen) return chosen;
+    }
+    return pickImage(N.getAttr(id, 'srcset'), N.getAttr(id, 'sizes'), N.getAttr(id, 'src')) ?? ['', 1];
+  }
+  // An img whose choice may be another one now (its sizes, its picture or a source of it changed): the image asked
+  // again when it is; its density alone, when only that is.
+  function chooseImageAgain(id) {
+    const state = imageStates.get(id);
+    const [url, density] = chosenImage(id);
+    if ((state ? state.raw : '') !== url.trim()) return updateImageData(id);
+    if (!state || state.density === density) return;
+    state.density = density;
+    if (imageNaturals.has(id)) imageNaturals.set(id, naturalsOf(state.rec, density));
+  }
+  const choosePictureAgain = (picture) => {
+    if (picture && N.kind(picture) === 1 && isHtml(picture, 'picture'))
+      for (let c = N.first(picture); c; c = N.next(c)) if (N.kind(c) === 1 && isHtml(c, 'img')) chooseImageAgain(c);
+  };
+  {
+    const previous = childrenChanged;
+    childrenChanged = (parent) => { previous(parent); choosePictureAgain(parent); };
+  }
+  // An image's natural size in CSS px: its file's over its density.
+  const naturalsOf = (rec, density) => (density === 1 ? [rec.w, rec.h] : [Math.floor(rec.w / density + 1e-6), Math.floor(rec.h / density + 1e-6)]);
   // decode() calls waiting on an img: each settled as its request settled (EncodingError when it is broken or its
   // pixels cannot be had), or rejected all when another request replaces it.
   const decodeRefused = () => fail('EncodingError', 'The source image cannot be decoded.');
@@ -1517,7 +1829,10 @@
     const before = imageStates.get(id);
     imageStates.delete(id);
     if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
-    if (src === null && srcset === null) return;
+    if (src === null && srcset === null && !pictureOf(id)) return;
+    const [chosen, density] = chosenImage(id);
+    // (A picture whose sources are none for this window yet, and an img that has nothing itself: no image, no event.)
+    if (src === null && srcset === null && chosen === '') return;
     // (Numbered across the images: a request of an img freed since finds its id given to another img, whose own
     // request has another number.)
     const n = ++imageRequestCount;
@@ -1525,10 +1840,10 @@
     // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,
     // still loads and fires, its listeners kept with its wrapper.)
     const pin = liveWrapper(id);
-    const raw = chosenImageURL(src, srcset).trim();
+    const raw = chosen.trim();
     let href = '';
     if (raw !== '') try { href = new URL(raw, documentBaseURL(doc)).href; } catch { href = ''; }
-    const state = { url: href, rec: undefined, failed: false, waiters: [] };
+    const state = { url: href, raw, density, rec: undefined, failed: false, waiters: [] };
     imageStates.set(id, state);
     // A blob's bytes as the request starts (the URL may be revoked before its task runs: the image still loads).
     const blobRecord = href.startsWith('blob:') && blobURLs.has(href) ? blobData.get(blobURLs.get(href)) : null;
@@ -1538,7 +1853,7 @@
       imageRequests.delete(id);
       state.rec = rec;
       state.failed = !rec && href !== '';
-      if (rec && (rec.w || rec.h)) imageNaturals.set(id, [rec.w, rec.h]);
+      if (rec && (rec.w || rec.h)) imageNaturals.set(id, naturalsOf(rec, state.density));
       if (rec && rec.shown) hostImageReady(id);
       const waiting = state.waiters;
       state.waiters = [];
@@ -1560,10 +1875,31 @@
       });
       return;
     }
-    queueTask(() => {
+    const request = () => {
       if (imageRequests.get(id) !== n) return;
+      if (href !== '' && imageComing(href)) return imageLater(request);
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));
-    });
+    };
+    queueTask(request);
+  }
+  // Whether an image of the web is still to come: the host asks for it (an Electron app's main process, for a page from
+  // the web) and answers at once, "1" while it has no answer. Asked for without it, its size kept the whole page
+  // waiting for it.
+  function imageComing(href) {
+    return /^https?:/i.test(href) && !imageResources.has(href) && hostCall('image.coming', sitePath(href)) === '1';
+  }
+  // The requests of images still to come, made again together a little later, less often while none has come.
+  let imagesLate = [];
+  let imagesLateEvery = 50;
+  function imageLater(request) {
+    imagesLate.push(request);
+    if (imagesLate.length > 1) return;
+    addTimer(() => {
+      const due = imagesLate;
+      imagesLate = [];
+      for (const again of due) again();
+      imagesLateEvery = imagesLate.length === due.length ? Math.min(imagesLateEvery * 2, 800) : 50;
+    }, imagesLateEvery, [], false);
   }
   // The pictures of the web an element's style attribute names (a background's, a mask's, a border's image): asked of
   // the network as an img's are (the main process first, then the bridge's own `net`), each once, then every element of
@@ -1590,11 +1926,40 @@
       if (style !== null && style.includes(raw)) hostImageReady(e);
     }
   }
+  // The picture of the web an svg's `image` names (its href, xlink:href without one), asked of the network as an img's
+  // is, then the image and those of the same address drawn again. (Speedtest's gauge: its colours are a picture cut by
+  // the needle's path; asked by nothing, the gauge stayed grey.) Its address as written is the one the svg's markup
+  // gives the host, so a picture of the page's own origin, which the host has as the page's files, is not asked again.
+  const svgImagesAsked = new Set();
+  function svgImageURL(e) {
+    const href = N.getAttr(e, 'href');
+    return (href !== null ? href : N.getAttrNS(e, XLINK_NS, 'href') ?? '').trim();
+  }
+  function loadSvgImage(e) {
+    if (N.kind(e) !== 1 || N.ns(e) !== 2 || N.string(e, 0) !== 'image' || N.owner(e) !== N.main()) return;
+    const raw = svgImageURL(e);
+    if (raw === '' || svgImagesAsked.has(raw) || /^(?:data|blob):/i.test(raw)) return;
+    let href;
+    try { href = new URL(raw, documentBaseURL(N.main())).href; } catch { return; }
+    svgImagesAsked.add(raw);
+    const done = (rec) => queueTask(() => {
+      if (!rec) return;
+      for (const other of N.elements(N.main(), 2, 'image')) if (svgImageURL(other) === raw) hostImageReady(other);
+    });
+    if (otherOriginImageLater(href, raw, null, done)) return;
+    if (!imageResources.has(href) && netRoute(href)) fetchRemoteImage(raw, href).then(done, () => {});
+  }
+  const IMAGE_SOURCE_ATTRIBUTES = new Set(['srcset', 'sizes', 'media', 'type']);
   {
     const previous = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
       previous(e, local, ns, old, value);
       if (ns === null && (local === 'src' || local === 'srcset') && isHtml(e, 'img')) updateImageData(e);
+      if (ns === null && old !== value) {
+        if (local === 'sizes' && isHtml(e, 'img')) chooseImageAgain(e);
+        else if (IMAGE_SOURCE_ATTRIBUTES.has(local) && isHtml(e, 'source')) choosePictureAgain(N.parent(e));
+      }
+      if (local === 'href' && value !== null) loadSvgImage(e);
       if (ns === null && local === 'style' && value !== null) loadStyleImages(e, value);
     };
   }
@@ -1860,25 +2225,12 @@
   iface('HTMLDialogElement', 'dialog', (c) => {
     reflect(c, 'open:b');
     Object.defineProperty(c.prototype, 'returnValue', { get() { return control(this[ID]).returnValue ?? ''; }, set(v) { control(this[ID]).returnValue = String(v); }, configurable: true });
-    c.prototype.show = function () { if (!this.open) setA(this[ID], 'open', ''); };
-    c.prototype.showModal = function () {
-      if (!isConnected(this[ID])) throw fail('InvalidStateError', 'The dialog is not connected.');
-      if (!this.open) setA(this[ID], 'open', '');
-      control(this[ID]).modal = true;
-    };
-    c.prototype.close = function (value) {
-      if (!this.open) return;
-      removeA(this[ID], 'open');
-      if (value !== undefined) this.returnValue = value;
-      control(this[ID]).modal = false;
-      const id = this[ID];
-      // (The dialog held until its close event fired, its listeners with it.)
-      const pin = this;
-      queueTask(() => { if (pin) fireSimple(id, 'close'); });
-    };
-    c.prototype.requestClose = function (value) {
-      if (fireSimple(this[ID], 'cancel', { cancelable: true })) this.close(value);
-    };
+    Object.defineProperty(c.prototype, 'closedBy', { get() { return closedByOf(this[ID]); }, set(v) { setA(this[ID], 'closedby', String(v)); }, enumerable: true, configurable: true });
+    // (0896-top-layer.js)
+    c.prototype.show = function () { openDialog(this[ID], false, null); };
+    c.prototype.showModal = function () { openDialog(this[ID], true, null); };
+    c.prototype.close = function (value) { closeDialog(this[ID], value, null); };
+    c.prototype.requestClose = function (value) { requestClose(this[ID], value, null, true); };
   });
   iface('HTMLScriptElement', 'script', (c) => {
     reflect(c, 'src:u type noModule:b:nomodule defer:b integrity charset event htmlFor:s:for referrerPolicy:s:referrerpolicy fetchPriority:s:fetchpriority blocking:t');
@@ -2092,7 +2444,7 @@
       length: { get() { return formElements(this[ID]).length; }, configurable: true },
     });
     Object.assign(c.prototype, {
-      submit() { const action = getA(this[ID], 'action') ?? ''; hostCall('submit', JSON.stringify({ action, method: this.method })); },
+      submit() { if (isConnected(this[ID])) sendForm(this[ID], 0, getA(this[ID], 'action') ?? '', this.method); },
       requestSubmit(submitter) {
         if (submitter !== undefined && submitter !== null) {
           const s = idOf(submitter);
@@ -2197,6 +2549,11 @@
   iface('HTMLButtonElement', 'button', (c) => {
     reflect(c, 'disabled:b formAction:u:formaction formNoValidate:b:formnovalidate formTarget:s:formtarget name value popoverTargetAction:s:popovertargetaction');
     enumerated(c, 'type', 'type', ['submit', 'reset', 'button'], 'submit', 'submit');
+    const { get: typeOf, set: setType } = Object.getOwnPropertyDescriptor(c.prototype, 'type');
+    Object.defineProperty(c.prototype, 'type', {
+      get() { return getA(this[ID], 'type') === null && commands(this[ID]) ? 'button' : typeOf.call(this); },
+      set: setType, enumerable: true, configurable: true,
+    });
     enumerated(c, 'formEnctype', 'formenctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], '', 'application/x-www-form-urlencoded');
     enumerated(c, 'formMethod', 'formmethod', ['get', 'post', 'dialog'], '', 'get');
     controlCommon(c);

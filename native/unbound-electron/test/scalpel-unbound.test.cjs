@@ -130,17 +130,17 @@ test('FrogLight said as what it runs: native, or unbound-electron (FrogLight); o
     items.map((i) => [i.kindLabel, i.tags, i.unbound]),
     [
       ['unbound-electron (FrogLight)', ['JS bridge'], false],
-      ['FrogLight', ['native', 'no JS bridge'], false],
+      ['FrogLight', ['native', 'without the JS bridge library'], false],
       ['unbound-electron (FrogLight)', ['JS bridge'], false],
       ['Electron', [], true],
     ],
   );
   assert.equal(ui.frogLightAs(trees[0]), 'unbound-electron (FrogLight) · JS bridge');
-  assert.equal(ui.frogLightAs(trees[1]), 'FrogLight · native · no JS bridge');
+  assert.equal(ui.frogLightAs(trees[1]), 'FrogLight · native · without the JS bridge library');
   assert.equal(ui.frogLightAs(trees[3]), null);
   // (The terminal: the kind, then the tags; an app that the option can start says so.)
   const lines = ui.renderText(ui.view(ui.initial({ trees })), { cols: 140 });
-  assert.ok(lines.some((l) => /FrogLight\s+300\s+1\s+7\.8 RSS\s+\[native, no JS bridge\] s\/web · app\.html$/.test(l)), lines.join('\n'));
+  assert.ok(lines.some((l) => /FrogLight\s+300\s+1\s+7\.8 RSS\s+\[native, without the JS bridge library\] s\/web · app\.html$/.test(l)), lines.join('\n'));
   assert.ok(lines.some((l) => /Electron\s+500 .*Slack\s+\(x: unbound\)$/.test(l)), lines.join('\n'));
   // (In a tree, its FrogLight processes are said so too.)
   const sample = scalpel.dissect([{ pid: 201, role: 'window', label: 'froglight' }], new Map([[201, { name: 'froglight', pid: 201, footprint: MB, categories: [{ category: 'Malloc Small', dirty: MB, clean: 0, reclaimable: 0, regions: 1 }] }]]), []);

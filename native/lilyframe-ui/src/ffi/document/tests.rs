@@ -1,3 +1,4 @@
+use crate::text::{LineBreak, TabSize};
 use std::ptr::{null, null_mut};
 
 use super::*;
@@ -343,7 +344,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 50);
+    assert_eq!(lf_ui_document_abi_version(), 51);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -359,10 +360,12 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // transformation none and no outlines, 43 operations 32 bytes shorter (no columns), 44 styles 8 bytes shorter (no
     // `orphans`, `widows` or baseline flags), 45 boxes 32 bytes shorter (no drawn box), 46 the core's lot of 45 before its audit's
     // follow-ups, 47 no text-align-last, overflow-y or the lot of fields of 48, 48 no compressible form controls, 49 columns records 8 bytes
-    // shorter (lot 49: column-height, scrollbar-gutter, overflow-clip-margin, text ABI 3).
+    // shorter (lot 49: column-height, scrollbar-gutter, overflow-clip-margin, text ABI 3), 50 no `min()`, `max()` nor
+    // `clamp()` lengths.
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
         26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+        50,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -373,6 +376,25 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     assert_eq!(handle.addr(), 0x10);
     // SAFETY: null destroy is documented as harmless.
     unsafe { lf_ui_document_destroy(null_mut()) };
+}
+
+#[test]
+fn idle_trim_releases_operation_storage_and_preserves_the_next_edit() {
+    let mut doc = Doc::new(0);
+    let mut ops = vec![insert_op(RawNodeRef::default(), 2000.0, 40.0, ROW, 0)];
+    for _ in 0..192 {
+        ops.push(insert_op(inserted_ref(0), 4.0, 6.0, ROW, 1));
+    }
+    let initial = doc.apply_ok(&ops);
+    let child = doc.inserted[1];
+    // SAFETY: this test owns the handle and no call or callback is in progress.
+    let handle = unsafe { &mut *doc.handle };
+    assert!(handle.state_mut().operations.capacity() >= ops.len());
+    handle.trim_idle();
+    assert!(handle.state_mut().operations.capacity() <= 64);
+    assert_eq!(doc.info().scene_revision, initial.scene_revision);
+    let updated = doc.apply_ok(&[color_op(existing(child), 0x1122_3344)]);
+    assert_eq!(updated.document_revision, initial.document_revision + 1);
 }
 
 #[test]
@@ -1816,13 +1838,28 @@ fn the_compressible_flag_round_trips_through_the_abi() {
         assert_eq!((style.layout.contain, style.layout.compressible), (bits, compressible), "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
-    for word in [4, 0x80, 0x200, CONTAIN_COMPRESSIBLE | 4, 1 << 31, u32::MAX] {
+    for word in [4, 0x80, 0x400, CONTAIN_COMPRESSIBLE | 4, 1 << 31, u32::MAX] {
         let raw = RawStyle { contain: word, ..base };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{word:#x}");
     }
     let raw = RawStyle { contain: CONTAIN_COMPRESSIBLE, ..RawStyle::default() };
     assert!(decode_style(&raw, 0, 0).is_none());
     assert!(decode_style(&raw, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_none());
+}
+
+/// Its `LF_UI_CONTAIN_ANONYMOUS` (bit 9) decodes into `anonymous`, beside the others, and encodes back.
+#[test]
+fn the_anonymous_flag_round_trips_through_the_abi() {
+    assert_eq!(CONTAIN_ANONYMOUS, 0x200);
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (word, anonymous, compressible) in
+        [(0, false, false), (CONTAIN_ANONYMOUS, true, false), (CONTAIN_ANONYMOUS | CONTAIN_COMPRESSIBLE | 1, true, true)]
+    {
+        let raw = RawStyle { contain: word, ..base };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!((style.layout.anonymous, style.layout.compressible), (anonymous, compressible), "{word:#x}");
+        assert_eq!(raw_style(&style).contain, word);
+    }
 }
 
 /// A text's `font-kerning` decodes under the content mask and encodes back (document ABI 39); an unknown value or a
@@ -2374,6 +2411,74 @@ fn calc_lengths_round_trip_through_the_abi() {
     }
 }
 
+/// `min()`, `max()` and `clamp()` of a percentage and lengths (document ABI 51) decode wherever a `calc()` does, the
+/// percentage from the float bits in `reserved` and the two lengths from `value`'s, and encode back; evaluated in
+/// floats, truncated to 1/64 px as Chromium's `LayoutUnit`, never below 0 but in a margin or an inset.
+#[test]
+fn bounded_lengths_round_trip_through_the_abi() {
+    use crate::flex::{Bound, Length};
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let bounded = |unit: u32, px: f32, percent: f32, limit: f32| RawLength {
+        unit,
+        reserved: percent.to_bits(),
+        value: f64::from_bits(u64::from(limit.to_bits()) << 32 | u64::from(px.to_bits())),
+    };
+    let raw = RawStyle {
+        width: bounded(8, -32.0, 100.0, 1200.0),
+        row_gap: bounded(10, 16.0, 5.0, 40.0),
+        padding: RawEdgeLengths {
+            left: bounded(9, -600.0, 50.0, 24.0),
+            ..base.padding
+        },
+        margin: RawEdgeLengths {
+            left: bounded(8, 0.0, 10.0, -40.0),
+            ..base.margin
+        },
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    let layout = &style.layout;
+    let expected = |bound, px, percent, limit, nonnegative| Length::Bounded { bound, px, percent, limit, nonnegative };
+    assert_eq!(layout.width, expected(Bound::Min, -32.0, 100.0, 1200.0, true));
+    assert_eq!(layout.row_gap, expected(Bound::Clamp, 16.0, 5.0, 40.0, true));
+    assert_eq!(layout.padding.left, expected(Bound::Max, -600.0, 50.0, 24.0, true));
+    assert_eq!(layout.margin.left, expected(Bound::Min, 0.0, 10.0, -40.0, false));
+    // (length, reference, its size)
+    for (length, reference, size) in [
+        (layout.width, 1400.0, 1200.0),
+        (layout.width, 1000.0, 968.0),
+        (layout.width, 20.0, 0.0),
+        (layout.row_gap, 100.0, 16.0),
+        (layout.row_gap, 500.0, 25.0),
+        (layout.row_gap, 1000.0, 40.0),
+        (layout.padding.left, 1400.0, 100.0),
+        (layout.padding.left, 1000.0, 24.0),
+        (layout.margin.left, 100.0, -40.0),
+        // The least wins over the most.
+        (expected(Bound::Clamp, 50.0, 10.0, 20.0, true), 300.0, 50.0),
+        // 33.3 % of 100 in floats, truncated to 1/64 px; a bound that is not on 1/64 px too.
+        (expected(Bound::Min, 0.0, 33.3, 90.0, true), 100.0, 33.296875),
+        (expected(Bound::Min, 0.0, 90.0, 33.3, true), 100.0, 33.296875),
+    ] {
+        assert_eq!(length.resolve(Some(reference)), Some(size), "{length:?} of {reference}");
+    }
+    // Indefinite without its reference, as a percentage; definite without a percentage.
+    assert_eq!(layout.width.resolve(None), None);
+    assert!(layout.width.has_percent());
+    assert_eq!(expected(Bound::Min, 12.5, 0.0, 9.0, false).resolve(None), Some(9.0));
+    assert_eq!(raw_style(&style), raw);
+    for malformed in [
+        RawStyle { width: bounded(8, f32::INFINITY, 1.0, 1.0), ..raw },
+        RawStyle { width: bounded(9, 1.0, f32::NAN, 1.0), ..raw },
+        RawStyle { width: bounded(10, 1.0, 1.0, f32::NEG_INFINITY), ..raw },
+        RawStyle { width: bounded(11, 1.0, 1.0, 1.0), ..raw },
+        // Not taken where a `calc()` is not.
+        RawStyle { text_indent: bounded(8, 1.0, 1.0, 1.0), ..raw },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+}
+
 #[test]
 fn size_keywords_round_trip_through_the_abi() {
     use crate::flex::Length;
@@ -2416,8 +2521,8 @@ fn size_keywords_round_trip_through_the_abi() {
             ..raw
         },
         RawStyle {
-            // Past the last unit (7, `calc()`, document ABI 41).
-            width: keyword(8),
+            // Past the last unit (10, `clamp()`, document ABI 51).
+            width: keyword(11),
             ..raw
         },
         RawStyle {
@@ -2718,7 +2823,19 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
         assert_eq!((set.orientation, set.combine_upright), (orientation, combine), "{flags:#x}");
         assert_eq!(raw_style(&style).text_flags, flags);
     }
-    for malformed in [3u32 << 16, 3 << 19, 1 << 21, 1 << 31] {
+    // line-break (bits 21 to 23) and tab-size (24 to 31: spaces and one, or pixels and 128).
+    for (flags, line_break, tab) in [
+        (1u32 << 21, LineBreak::Loose, TabSize::Spaces(8)),
+        (4 << 21 | 5 << 24, LineBreak::Anywhere, TabSize::Spaces(4)),
+        (3 << 21 | 1 << 24, LineBreak::Strict, TabSize::Spaces(0)),
+        (1 << 31 | 40 << 24, LineBreak::Auto, TabSize::Pixels(40)),
+    ] {
+        let style = decode(&RawStyle { text_flags: flags, ..text }).unwrap();
+        let wrap = style.strut.unwrap().style.wrap;
+        assert_eq!((wrap.line_break, wrap.tab), (line_break, tab), "{flags:#x}");
+        assert_eq!(raw_style(&style).text_flags, flags);
+    }
+    for malformed in [3u32 << 16, 3 << 19, 5 << 21, 7 << 21] {
         assert!(decode(&RawStyle { text_flags: malformed, ..text }).is_none(), "{malformed:#x}");
     }
     // column-height and column-wrap.

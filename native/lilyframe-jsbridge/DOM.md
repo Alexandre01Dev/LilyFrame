@@ -129,6 +129,13 @@ FrogLight). Layout answers (`getBoundingClientRect`, `offset*`, `client*`, `scro
 `elementFromPoint`, ResizeObserver and IntersectionObserver entries) come from the LilyFrame core's layout through the
 host (`box`, and the new questions listed in the core's ABI request).
 
+`getComputedStyle` gives the resolved values of CSSOM §9 as Chromium writes them (`rgb()`, px, `normal`, `matrix()`), a
+pseudo-element's too. The host answers a longhand at a time from its compiled page (`computed`: the compiler's
+`resolved.rs`, the used sizes, margins and insets the layout's), kept until something changes; the bridge writes the
+shorthands, the logical properties and the aliases from them. A host that does not answer is asked its `style` as before.
+Not as Chromium: `oklch()`, `lab()`, `color()` and `color-mix()` are given as the `rgb()` drawn, a transform in 3D as its
+`matrix()`, a grid's tracks as declared, a transition's value at its end.
+
 ## Phases, each measured with WPT and the todo apps
 
 1. The Rust core (arena, atoms, tree primitives, serialization) and the C glue; the JavaScript surface rewritten over

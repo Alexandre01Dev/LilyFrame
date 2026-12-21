@@ -7,7 +7,8 @@ use crate::number::{format_double, parse_double};
 
 impl Compilation {
     pub(crate) fn hints(&mut self, element: ElementId) -> Vec<Declaration> {
-        hints(&self.dom, element)
+        let sized_by = self.sized_by(element);
+        hints(&self.dom, element, sized_by)
     }
 
     pub(crate) fn pixels(&self, value: Option<&str>) -> Option<i32> {
@@ -19,7 +20,9 @@ fn add(hints: &mut Vec<Declaration>, property: &str, value: String) {
     hints.push(Declaration { property: property.to_string(), value, important: false });
 }
 
-pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
+/// The declarations of an element's attributes; an image's width and height are those of `sized_by`
+/// (`Compilation::sized_by`), itself for every other element.
+pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declaration> {
     let e = &dom[element];
     let attribute = |id: ElementId, name: &str| dom[id].attr(name).map(|v| v.trim().to_string());
     // MathML's attributes (MathML Core §2.1.3).
@@ -32,7 +35,7 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
         for name in ["width", "height"] {
             // An svg's are lengths with their units (SVG 2 §8.1: Bootstrap's icons, width="1em": read as an HTML
             // dimension, a number of pixels, they were 1 px wide); the others' are HTML dimensions.
-            let size = if e.tag == "svg" { svg_dimension(attribute(element, name).as_deref()) } else { dimension(attribute(element, name).as_deref()) };
+            let size = if e.tag == "svg" { svg_dimension(attribute(element, name).as_deref()) } else { dimension(attribute(sized_by, name).as_deref()) };
             if let Some(size) = size {
                 add(&mut dimensions, name, size);
             }
@@ -325,7 +328,7 @@ mod tests {
         let clear = |attribute: &str| {
             let dom = crate::html::parse(&format!("<p>a<br {attribute}>b</p>"), false);
             let br = dom.find(0, "br").expect("a br");
-            hints(&dom, br).into_iter().map(|d| format!("{}: {}", d.property, d.value)).collect::<Vec<_>>()
+            hints(&dom, br, br).into_iter().map(|d| format!("{}: {}", d.property, d.value)).collect::<Vec<_>>()
         };
         assert_eq!(clear("clear=ALL"), ["clear: both"]);
         assert_eq!(clear("clear=left"), ["clear: left"]);

@@ -13,7 +13,7 @@ fn list(rows: usize) -> (LiveStates, Vec<String>) {
     let page = compile(&html, CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, states: true, keep_compilation: true, ..Default::default() });
     let root = page.root.unwrap();
     let order = page.tree.descendants_and_self(root);
-    let names = order.iter().map(|&n| page.tree[n].name.clone().unwrap_or_default()).collect();
+    let names = order.iter().map(|&n| page.tree[n].name.as_deref().unwrap_or_default().to_string()).collect();
     (LiveStates::new(page, order, 0), names)
 }
 

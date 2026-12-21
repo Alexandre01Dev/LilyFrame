@@ -18,10 +18,11 @@ pub const PAINT: &[&str] = &[
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
     "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
-    "background-size", "background-position", "background-repeat", "background-origin", "scrollbar-color", "z-index", "user-select", "appearance",
+    "background-size", "background-position", "background-position-x", "background-position-y", "background-repeat", "background-origin", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "accent-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
-    "mask-position", "mask-repeat", "-webkit-text-fill-color", "text-overflow", "unicode-bidi",
+    "mask-position", "mask-repeat", "mask-origin", "-webkit-mask-origin", "mask-clip", "-webkit-mask-clip", "mask-composite",
+    "-webkit-mask-composite", "-webkit-text-fill-color", "text-overflow", "unicode-bidi",
     // Multi-column layout (document ABI 44), applied here for their keywords and colour (see `apply_multicol`).
     "columns", "column-count", "column-width", "column-fill", "column-span", "column-rule", "column-rule-width",
     "column-rule-style", "column-rule-color", "break-before", "break-after", "break-inside", "page-break-before",
@@ -30,6 +31,7 @@ pub const PAINT: &[&str] = &[
     "isolation", "transform-style", "view-transition-name", "will-change", "orphans", "widows",
     // Document ABI 48: integers and keywords the core keeps, applied here as orphans are.
     "flex-line-count", "initial-letter",
+    "-webkit-border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat",
 ];
 
 const BORDER_STYLE_WORDS: &[&str] = &["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"];
@@ -40,6 +42,10 @@ impl Compilation {
     pub(crate) fn apply_paint(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str, cased: &str, not_drawn: &mut HashSet<String>) {
         let wide = WIDE_KEYWORDS.contains(&value);
         let inherit = value == "inherit";
+        if super::compute::foreign_gradient(value) {
+            self.invalid(property, value);
+            return;
+        }
         match property {
             "color" => {
                 if matches!(value, "inherit" | "unset" | "currentcolor" | "revert" | "revert-layer") {
@@ -102,7 +108,7 @@ impl Compilation {
                 }
                 c.background_image = false;
                 for l in &layers {
-                    c.background_image |= image_of(l, not_drawn);
+                    c.background_image |= image_of(l);
                 }
                 c.background = found;
                 c.background_url = url(cased, not_drawn);
@@ -146,7 +152,7 @@ impl Compilation {
                     (Some(images), Some(sizes), Some(positions), Some(repeats));
             }
             "background-image" => {
-                c.background_image = if wide { inherit && parent.background_image } else { image_of(value, not_drawn) };
+                c.background_image = if wide { inherit && parent.background_image } else { image_of(value) };
                 c.background_url = if wide {
                     if inherit { parent.background_url.clone() } else { None }
                 } else {
@@ -366,6 +372,34 @@ impl Compilation {
                 } else {
                     Some(self.units_of(value, c))
                 };
+            }
+            // One axis of each layer's position, the other kept (CSS Backgrounds 4 §2.5): Google's list icons are
+            // `background-position-y: center`.
+            "background-position-x" | "background-position-y" => {
+                let y = property.ends_with('y');
+                let list = |positions: &Option<Vec<String>>, first: &str| positions.clone().unwrap_or_else(|| vec![first.to_string()]);
+                let own = list(&c.background_positions, c.background_position.as_str());
+                let given: Vec<String> = if wide {
+                    if inherit {
+                        list(&parent.background_positions, parent.background_position.as_str())
+                            .iter()
+                            .map(|p| if y { position_axes(p).1 } else { position_axes(p).0 })
+                            .collect()
+                    } else {
+                        vec!["0%".into()]
+                    }
+                } else {
+                    self.units_of(value, c)
+                };
+                let positions: Vec<String> = (0..own.len().max(given.len()))
+                    .map(|i| {
+                        let (kept_x, kept_y) = position_axes(&own[i % own.len()]);
+                        let new = &given[i % given.len()];
+                        if y { format!("{kept_x} {new}") } else { format!("{new} {kept_y}") }
+                    })
+                    .collect();
+                c.background_position = positions[0].as_str().into();
+                c.background_positions = Some(positions);
             }
             "background-repeat" => {
                 c.background_repeat = if wide {
@@ -870,51 +904,83 @@ impl Compilation {
                     self.invalid(property, value);
                 }
             }
+            "border-image" | "-webkit-border-image" | "border-image-source" | "border-image-slice" | "border-image-width"
+            | "border-image-outset" | "border-image-repeat" => self.apply_border_image(c, parent, property, value, cased),
             "mask-image" | "-webkit-mask-image" => {
-                // Its first layer drawn (the others reported): a url() or a gradient, through which the background shows.
-                let layers = split_top_level(cased, ',');
-                c.mask_image = if wide || value == "none" { None } else { Some(layers[0].trim().to_string()) };
-                if !wide && layers.len() > 1 {
-                    not_drawn.insert("mask-image: its layers past the first".into());
-                }
+                // Each layer a url() or a gradient, through which the element shows (`mask_of`).
+                c.mask_image = if wide || value == "none" { None } else { Some(cased.trim().to_string()) };
             }
             "mask-size" | "-webkit-mask-size" => {
-                c.mask_size = if wide { None } else { Some(self.units(split_top_level(value, ',')[0].trim(), c)) };
+                c.mask_size = if wide { None } else { Some(self.units_of(value, c).join(",")) };
             }
             "mask-position" | "-webkit-mask-position" => {
-                c.mask_position = if wide { None } else { Some(self.units(split_top_level(value, ',')[0].trim(), c)) };
+                c.mask_position = if wide { None } else { Some(self.units_of(value, c).join(",")) };
             }
             "mask-repeat" | "-webkit-mask-repeat" => {
-                c.mask_repeat = if wide { None } else { Some(split_top_level(value, ',')[0].trim().to_string()) };
+                c.mask_repeat = if wide { None } else { Some(value.trim().to_string()) };
             }
-            "mask" | "-webkit-mask" => {
-                if wide || value == "none" {
-                    (c.mask_image, c.mask_size, c.mask_position, c.mask_repeat) = (None, None, None, None);
+            "mask-origin" | "-webkit-mask-origin" | "mask-clip" | "-webkit-mask-clip" | "mask-composite" | "-webkit-mask-composite" => {
+                let words: Vec<&str> = if wide { Vec::new() } else { value.split(',').map(str::trim).collect() };
+                let known = |w: &&str| match property.trim_start_matches("-webkit-") {
+                    "mask-composite" => mask_composite(w).is_some(),
+                    "mask-clip" => matches!(*w, "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box" | "no-clip" | "border" | "padding" | "content" | "text"),
+                    _ => matches!(*w, "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box" | "border" | "padding" | "content"),
+                };
+                if !words.iter().all(known) {
+                    self.invalid(property, value);
                     return;
                 }
-                let layers = split_top_level(cased, ',');
-                let first = &layers[0];
-                c.mask_image = tokens(first).into_iter().find(|t| {
-                    let lower = t.to_ascii_lowercase();
-                    lower.contains("url(") || lower.contains("gradient(")
-                });
-                // Its position, size and repeat as a background layer's (its mode, composite and boxes left out).
-                let words: Vec<String> = tokens(&super::lower_invariant(first))
-                    .into_iter()
-                    .filter(|t| {
-                        !t.contains('(')
-                            && !matches!(
-                                t.as_str(),
-                                "alpha" | "luminance" | "match-source" | "add" | "subtract" | "intersect" | "exclude" | "border-box"
-                                    | "padding-box" | "content-box" | "no-clip"
-                            )
-                    })
-                    .collect();
-                let (position, size, repeat) = layer(&words.join(" "));
-                (c.mask_position, c.mask_size, c.mask_repeat) = (Some(self.units(&position, c)), Some(self.units(&size, c)), Some(repeat));
-                if layers.len() > 1 {
-                    not_drawn.insert("mask-image: its layers past the first".into());
+                let list = (!wide).then(|| words.join(","));
+                match property.trim_start_matches("-webkit-") {
+                    "mask-origin" => c.mask_origin = list,
+                    "mask-clip" => c.mask_clip = list,
+                    _ => c.mask_composite = list.map(|_| words.iter().filter_map(|w| mask_composite(w)).collect::<Vec<_>>().join(",")),
                 }
+            }
+            "mask" | "-webkit-mask" => {
+                (c.mask_image, c.mask_size, c.mask_position, c.mask_repeat) = (None, None, None, None);
+                (c.mask_origin, c.mask_clip, c.mask_composite) = (None, None, None);
+                if wide || value == "none" {
+                    return;
+                }
+                // A layer at a time: its picture, its position, size and repeat as a background layer's, its boxes (one
+                // for both, or its origin and then its clip) and how it is put with the ones under it. (Its mode is left
+                // out: its alpha, always.)
+                let mut lists: [Vec<String>; 7] = Default::default();
+                for written in split_top_level(cased, ',') {
+                    let picture = tokens(&written).into_iter().find(|t| {
+                        let lower = t.to_ascii_lowercase();
+                        lower.contains("url(") || lower.contains("gradient(")
+                    });
+                    let (mut boxes, mut composite) = (Vec::new(), "add");
+                    let words: Vec<String> = tokens(&space_slashes(&super::lower_invariant(&written)))
+                        .into_iter()
+                        .filter(|t| match t.as_str() {
+                            "border-box" | "padding-box" | "content-box" | "no-clip" => {
+                                boxes.push(t.clone());
+                                false
+                            }
+                            "add" | "subtract" | "intersect" | "exclude" => {
+                                composite = mask_composite(t).unwrap_or("add");
+                                false
+                            }
+                            t => !matches!(t, "none" | "alpha" | "luminance" | "match-source") && (!t.contains('(') || crate::values::MATH_FUNCTIONS.iter().any(|f| t.starts_with(f))),
+                        })
+                        .collect();
+                    let (position, size, repeat) = layer(&words.join(" "));
+                    let clip = boxes.last().cloned().unwrap_or_else(|| "border-box".into());
+                    let origin = boxes.into_iter().find(|b| b != "no-clip").unwrap_or_else(|| "border-box".into());
+                    let (position, size) = (self.units(&position, c), self.units(&size, c));
+                    let layer = [picture.unwrap_or_else(|| "none".into()), size, position, repeat, origin, clip, composite.into()];
+                    lists.iter_mut().zip(layer).for_each(|(list, v)| list.push(v));
+                }
+                // (Without a picture, what it says of its place still holds: `mask: none center/1em no-repeat`, the picture
+                // given by another rule, is how svelte.dev draws its icons.)
+                let pictured = lists[0].iter().any(|p| p != "none");
+                let [image, size, position, repeat, origin, clip, composite] = lists.map(|list| Some(list.join(",")));
+                let image = image.filter(|_| pictured);
+                (c.mask_image, c.mask_size, c.mask_position, c.mask_repeat) = (image, size, position, repeat);
+                (c.mask_origin, c.mask_clip, c.mask_composite) = (origin, clip, composite);
             }
             "clip-path" => {
                 // A shape that leaves nothing (inset(50%) or more across, a polygon of no area): nothing of the box
@@ -1134,7 +1200,7 @@ impl Compilation {
         }
     }
 
-    fn invalid(&mut self, property: &str, value: &str) {
+    pub(super) fn invalid(&mut self, property: &str, value: &str) {
         self.warnings.insert(format!("{INVALID_PREFIX}{property}: {value}"));
     }
 
@@ -1359,6 +1425,10 @@ impl Compilation {
                     color = read;
                 }
             }
+        }
+        // The shorthand resets the border's picture too (CSS Backgrounds 3 §3.4).
+        if property == "border" {
+            c.border_image = None;
         }
         if property == "border" || property == "border-left" {
             c.border_color_left = color;
@@ -1714,17 +1784,14 @@ pub fn fade(rgba: u32, alpha: f64) -> u32 {
     (rgba & 0xFFFFFF00) | ((rgba & 0xFF) as f64 * alpha.clamp(0.0, 1.0)).round_ties_even() as u32
 }
 
-/// Whether a background layer has an image (a URL, a gradient), recorded as not drawn.
-fn image_of(layer: &str, not_drawn: &mut HashSet<String>) -> bool {
+/// Whether a background layer has an image (a URL, a gradient).
+fn image_of(layer: &str) -> bool {
     let gradient = layer.contains("gradient(");
     let has_url = layer.contains("url(");
-    if layer.contains("image-set(") {
-        not_drawn.insert("background image-set() (a grey fill where no colour is under it)".into());
-    }
-    gradient || has_url || layer.contains("image-set(")
+    gradient || has_url
 }
 
-/// The regex `url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)` (ignoring case): each match's address.
+/// The regex `url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)` (ignoring case): each match's address, its escapes read.
 fn url_matches(value: &str) -> Vec<String> {
     let b = value.as_bytes();
     let ws = |mut j: usize| {
@@ -1776,8 +1843,9 @@ fn url_matches(value: &str) -> Vec<String> {
             }
         };
         match attempt(Some(b'"')).or_else(|| attempt(Some(b'\''))).or_else(|| attempt(None)) {
+            // (Its escapes read: Google writes its icons `url("data:image/svg+xml,\\00003csvg ...")`.)
             Some((text, end)) => {
-                out.push(text);
+                out.push(crate::cascade::css_unescape(&text));
                 i = end;
             }
             None => i += 1,
@@ -1793,6 +1861,36 @@ pub(crate) fn url(value: &str, _not_drawn: &mut HashSet<String>) -> Option<Strin
     (!address.is_empty()).then_some(address)
 }
 
+/// A layer's position by its axes, across then down, each with its edge's offset if it has one: `top` is `center top`,
+/// `right 10px bottom 5px` is `right 10px` and `bottom 5px`.
+fn position_axes(position: &str) -> (String, String) {
+    let parts = tokens(position);
+    let down = |t: &str| matches!(t, "top" | "bottom");
+    let across = |t: &str| matches!(t, "left" | "right");
+    if parts.len() > 2 {
+        let (mut x, mut y): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        let mut of_y = false;
+        for (i, part) in parts.iter().enumerate() {
+            // (A `center` is of the axis the other word does not name.)
+            of_y = match part.as_str() {
+                t if down(t) => true,
+                t if across(t) => false,
+                "center" => i > 0 || parts[1..].iter().any(|p| across(p)),
+                _ => of_y,
+            };
+            if of_y { y.push(part.clone()) } else { x.push(part.clone()) }
+        }
+        return (x.join(" "), y.join(" "));
+    }
+    match (parts.first().map(String::as_str), parts.get(1).map(String::as_str)) {
+        (Some(a), None) if down(a) => ("center".into(), a.into()),
+        (Some(a), None) => (a.into(), "center".into()),
+        (Some(a), Some(b)) if down(a) || across(b) => (b.into(), a.into()),
+        (Some(a), Some(b)) => (a.into(), b.into()),
+        _ => ("0%".into(), "0%".into()),
+    }
+}
+
 /// A background layer's position, size and repeat (CSS's initial values for what it leaves out).
 fn layer(layer: &str) -> (String, String, String) {
     let (mut position, mut size, mut repeat) = (Vec::new(), Vec::new(), Vec::new());
@@ -1801,9 +1899,9 @@ fn layer(layer: &str) -> (String, String, String) {
         let t = token.as_str();
         if t == "/" {
             after_slash = true;
-        } else if t.contains('(')
+        } else if t.contains('(') && !crate::values::MATH_FUNCTIONS.iter().any(|f| t.starts_with(f))
             || try_color(t).is_some()
-            || matches!(t, "scroll" | "fixed" | "local" | "border-box" | "padding-box" | "content-box" | "text")
+            || matches!(t, "none" | "scroll" | "fixed" | "local" | "border-box" | "padding-box" | "content-box" | "text")
         {
             continue;
         } else if matches!(t, "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "space" | "round") {
@@ -1819,6 +1917,17 @@ fn layer(layer: &str) -> (String, String, String) {
         if size.is_empty() { "auto".into() } else { size.join(" ") },
         if repeat.is_empty() { "repeat".into() } else { repeat.join(" ") },
     )
+}
+
+/// mask-composite's word, or -webkit-mask-composite's older one, as the standard's.
+fn mask_composite(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "add" | "source-over" => "add",
+        "subtract" | "source-out" => "subtract",
+        "intersect" | "source-in" => "intersect",
+        "exclude" | "xor" => "exclude",
+        _ => return None,
+    })
 }
 
 fn space_slashes(layer: &str) -> String {
@@ -1942,6 +2051,17 @@ mod tests {
         assert_eq!(try_color("nope"), None);
         assert_eq!(tokens("1px solid rgba(0, 0, 0, .5)"), ["1px", "solid", "rgba(0, 0, 0, .5)"]);
         assert_eq!(url_matches("url( \"a b\" ), url(c.png) URL('d')"), ["a b", "c.png", "d"]);
+        assert_eq!(url_matches("url(\"data:image/svg+xml,\\00003csvg a='1'>\")"), ["data:image/svg+xml,<svg a='1'>"]);
+        let axes = |p: &str| {
+            let (x, y) = position_axes(p);
+            format!("{x} | {y}")
+        };
+        assert_eq!(axes("0% 0%"), "0% | 0%");
+        assert_eq!(axes("top"), "center | top");
+        assert_eq!(axes("10px"), "10px | center");
+        assert_eq!(axes("bottom right"), "right | bottom");
+        assert_eq!(axes("right 10px bottom 5px"), "right 10px | bottom 5px");
+        assert_eq!(axes("center bottom 5px"), "center | bottom 5px");
         assert_eq!(fade(0xFF0000FF, 0.5), 0xFF000080);
     }
 }

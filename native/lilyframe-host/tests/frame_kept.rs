@@ -13,6 +13,8 @@ use lilyframe_host::ffi::*;
 const FRAME: &str = r#"<!doctype html><html><body><p>frame</p><script>
 parent.postMessage('up', '*');
 addEventListener('message', (e) => { if (e.data === 'ping') parent.postMessage('pong', '*'); });
+// (Its new size is what its resize event reads.)
+addEventListener('resize', () => parent.postMessage('size ' + innerWidth + 'x' + innerHeight + ' ' + matchMedia('(min-width: 250px)').matches, '*'));
 </script></body></html>"#;
 
 /// The page: once the frame is up, one change after another (each given time to be drawn), the frame's starts counted
@@ -24,10 +26,11 @@ const PAGE: &str = r#"<!doctype html><html><head><title>start</title>
 <script>
 const f = document.getElementById('f'), box = document.getElementById('box');
 let loads = 0;
-const out = [];
+const out = [], sizes = [];
 addEventListener('message', (e) => {
   if (e.data === 'up') loads++;
-  if (e.data === 'pong') document.title = out.join(' ') + ' / still running';
+  if (String(e.data).startsWith('size ')) sizes.push(e.data.slice(5));
+  if (e.data === 'pong') document.title = out.join(' ') + ' / still running / ' + sizes[0];
 });
 const steps = [
   ['resize', () => { f.style.height = '150px'; f.style.width = '300px'; }],
@@ -69,7 +72,7 @@ fn an_iframes_page_is_loaded_once_whatever_the_page_changes_of_it_or_around_it()
     let host = LfhHost::new();
     let view = open(&dir, "index.html", Some(&bridge), "");
     let want = "resize:1 attributes:1 class:1 grid:1 sibling:1 removed:1 position:1 opacity:1 hidden:1 visible:1 frame-style:1 \
-                scrolling:1 name:1 sandbox:1 navigated:2 / still running";
+                scrolling:1 name:1 sandbox:1 navigated:2 / still running / 300x150 true";
     let mut got = String::new();
     for _ in 0..1500 {
         frames(view, &host, 1);

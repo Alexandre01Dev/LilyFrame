@@ -412,8 +412,8 @@
     get visibilityState() { return pageHidden ? 'hidden' : 'visible'; }
     get hidden() { return pageHidden; }
     get styleSheets() { return styleSheetsOf(this[ID]); }
-    get adoptedStyleSheets() { return documents.get(this[ID])?.sheets || []; }
-    set adoptedStyleSheets(v) { const d = documents.get(this[ID]); if (d) d.sheets = Array.from(v); adoptedSheetsChanged(this[ID]); }
+    get adoptedStyleSheets() { const d = documents.get(this[ID]); return d ? adoptedSheetsOf(this[ID], d) : []; }
+    set adoptedStyleSheets(v) { const d = documents.get(this[ID]); if (d) adoptSheets(this[ID], d, v); }
     get fonts() { return fontFaceSet; }
     get scrollingElement() { return wrap(documents.get(this[ID])?.kind === 'xml' ? 0 : N.quirks(this[ID]) === 1 ? bodyOf(this[ID]) : documentElementOf(this[ID])); }
     get fullscreenElement() { return null; }
@@ -425,10 +425,15 @@
     elementFromPoint(x, y) {
       forceLayout();
       const h = hostCall('hit', JSON.stringify([+x, +y]));
-      const n = h ? N.byHostId(+h) : 0;
+      const n = h ? pointerTarget(N.byHostId(+h)) : 0;
       return n ? wrap(n) : null;
     }
-    elementsFromPoint(x, y) { const e = this.elementFromPoint(x, y); const out = []; for (let n = e && e[ID]; n && N.kind(n) === 1; n = N.parent(n)) out.push(wrap(n)); return out; }
+    elementsFromPoint(x, y) {
+      const e = this.elementFromPoint(x, y);
+      const out = [];
+      for (let n = e && e[ID]; n && N.kind(n) === 1; n = N.parent(n)) if (n === pointerTarget(n)) out.push(wrap(n));
+      return out;
+    }
     caretPositionFromPoint(x, y) {
       const p = caretAt(x, y);
       return p ? caretPosition(p) : null;

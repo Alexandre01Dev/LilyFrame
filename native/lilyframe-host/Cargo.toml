@@ -8,6 +8,12 @@ description = "What a LilyFrame host does around the core, shared by every host:
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+default = ["inspector"]
+# The inspector (docs/inspector.md): its protocol, its UI's files, its endpoint and its C ABI. A host that offers none
+# leaves it out, and its application carries nothing of it.
+inspector = []
+
 [dependencies]
 # The core, linked in: FrogLight and the C ABI build call it directly.
 lilyframe_ui = { path = "../lilyframe-ui" }

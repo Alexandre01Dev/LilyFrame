@@ -4567,6 +4567,43 @@ fn stretch_width_limits_fill_the_room_beside_a_float() {
     }
 }
 
+/// A column's item is as high as its blocks laid out, their margins meeting, and no higher by its automatic minimum
+/// (Chromium 143: a list of two 20 high items `margin: 12px 0` is 76 high, not 88; Google's cookie dialog had its buttons
+/// 106 px too low, out of the window).
+#[test]
+fn a_columns_item_is_as_high_as_its_margins_leave_it() {
+    let mut tree = FlexTree::new(Style { display: Display::Flex, direction: FlexDirection::Column, width: p(300.0), ..Style::default() });
+    let item = tree.add(NodeId::ROOT, block(Style::default())).unwrap();
+    let list = tree.add(item, block(Style::default())).unwrap();
+    let margins = EdgeLengths { top: p(12.0), bottom: p(12.0), ..EdgeLengths::all(Length::ZERO) };
+    for _ in 0..2 {
+        tree.add(list, block(Style { margin: margins, ..leaf(100.0, 20.0, Style::default()) })).unwrap();
+    }
+    let after = tree.add(NodeId::ROOT, block(leaf(300.0, 4.0, Style::default()))).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!((bounds(&layout, item).height, bounds(&layout, after).y), (76.0, 76.0));
+}
+
+/// A block between two floats has the next one counted from nothing in the width its container shrinks to: 200 around a
+/// 120 float, a 50 block and a 200 float, 320 without the block (Chromium 143, `BlockLayoutAlgorithm::ComputeMinMaxSizes`).
+#[test]
+fn a_block_forgets_the_floats_before_it_in_a_width_shrunk_to_fit() {
+    for (with_block, expected) in [(true, 200.0), (false, 320.0)] {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(600.0), ..Style::default() });
+        let shrunk = tree
+            .add(NodeId::ROOT, Style { display: Display::Block, float: Float::Left, ..Style::default() })
+            .unwrap();
+        let float = |side: Float, width: f64| block(Style { float: side, ..leaf(width, 30.0, Style::default()) });
+        tree.add(shrunk, float(Float::Left, 120.0)).unwrap();
+        if with_block {
+            tree.add(shrunk, block(leaf(50.0, 10.0, Style::default()))).unwrap();
+        }
+        tree.add(shrunk, float(Float::Right, 200.0)).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, shrunk).width, expected);
+    }
+}
+
 // ───────────────────────────── flex-line-count, safe alignment (document ABI 48) ─────────────────────────────
 
 fn rects(layout: &FlexLayout, ids: &[NodeId]) -> Vec<(f64, f64, f64, f64)> {
@@ -5102,6 +5139,25 @@ fn a_compressible_field_s_percentage_width_resolves_against_zero_in_a_min_conten
     assert_eq!(in_flex_one_item(field(Length::Percent(50.0), true)), (100.0, 58.0));
 }
 
+/// react.dev's search field: a `flex: 1 1 0%; width: 100%` item around a `width: 100%` box, beside two others. Its
+/// automatic minimum is its content's, whose percentage is of no width known yet: it takes the room left, not the row
+/// (Chromium 158: 160 of 200, the last item at 180; it was 200, the last item past the row's end).
+#[test]
+fn an_item_as_wide_as_its_row_around_a_box_as_wide_shrinks_to_the_room_left() {
+    for display in [Display::Block, Display::Flex] {
+        let mut tree = FlexTree::new(container(200.0, 40.0));
+        let fixed = Style { width: p(20.0), shrink: 0.0, ..Style::default() };
+        tree.add(NodeId::ROOT, fixed).unwrap();
+        let whole = Style { width: Length::Percent(100.0), ..Style::default() };
+        let item = tree.add(NodeId::ROOT, Style { display, basis: Length::Percent(0.0), grow: 1.0, ..whole }).unwrap();
+        let field = tree.add(item, Style { display: Display::Flex, height: p(20.0), ..whole }).unwrap();
+        tree.add(field, fixed).unwrap();
+        let last = tree.add(NodeId::ROOT, fixed).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!((bounds(&layout, item).width, bounds(&layout, field).width, bounds(&layout, last).x), (160.0, 160.0, 180.0), "{display:?}");
+    }
+}
+
 /// Its minimum width still counts (Chromium 158: `width: 100%; min-width: 120px` in the row's `flex: 1` item: the item
 /// 128, the input 136), and a fixed width is not compressed (the item keeps it).
 #[test]
@@ -5457,4 +5513,96 @@ fn a_wrapping_row_card_in_an_overflowing_column_keeps_its_content_height() {
     let layout = measurer.lay_out(&tree, Constraints::default());
     equal(40.0, bounds(&layout, text).height);
     equal(60.0, bounds(&layout, card).height);
+}
+
+/// `justify-self` between two inline insets is on the containing block's inline axis: its start is on the right in a
+/// right-to-left one (Chromium 152, WPT css-align `abspos/justify-self-htb-rtl-htb`).
+#[test]
+fn an_absolute_box_is_justified_from_the_right_in_a_right_to_left_block() {
+    let left = |direction: Direction, value: Justify| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            text_direction: direction,
+            width: p(100.0),
+            height: p(20.0),
+            ..Style::default()
+        });
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Absolute,
+                    inset: EdgeLengths::all(p(0.0)),
+                    width: p(20.0),
+                    height: p(20.0),
+                    justify_self: JustifyAlign { value, safe: false },
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        bounds(&compute_layout(&tree, Constraints::default(), None).unwrap(), absolute).x
+    };
+    assert_eq!([Justify::Start, Justify::Center, Justify::End].map(|value| left(Direction::Ltr, value)), [0.0, 40.0, 80.0]);
+    assert_eq!([Justify::Start, Justify::Center, Justify::End].map(|value| left(Direction::Rtl, value)), [80.0, 40.0, 0.0]);
+}
+
+/// A box's content in an anonymous block (a `<button>`'s): a percentage height in it is of the box's height, given or
+/// stretched, and `auto` when the box has none (Chromium 158: svelte.dev's `<button><span style="height: 100%">`; the
+/// block's own height is no reference, being its content's).
+#[test]
+fn a_percentage_height_passes_through_an_anonymous_block() {
+    let button = |height: Length| Style {
+        display: Display::Flex,
+        direction: FlexDirection::Column,
+        justify_content: JustifyContent::Center,
+        width: p(40.0),
+        height,
+        padding: EdgeLengths::all(p(5.0)),
+        box_sizing: BoxSizing::BorderBox,
+        ..Style::default()
+    };
+    let half = Style { display: Display::Block, height: Length::Percent(50.0), ..Style::default() };
+    // In a 100 high row: a 40 high button, one stretched, one with no height to refer to.
+    for (height, align, anonymous, wanted) in [
+        (p(40.0), Align::FlexStart, true, (12.5, 15.0)),
+        (Length::Auto, Align::Stretch, true, (27.5, 45.0)),
+        (Length::Auto, Align::FlexStart, true, (5.0, 0.0)),
+        (p(40.0), Align::FlexStart, false, (20.0, 0.0)),
+    ] {
+        let mut tree = FlexTree::new(Style { align_items: align, ..container(200.0, 100.0) });
+        let outer = tree.add(NodeId::ROOT, button(height)).unwrap();
+        let block = tree.add(outer, Style { display: Display::Block, shrink: 0.0, anonymous, ..Style::default() }).unwrap();
+        let inner = tree.add(block, half.clone()).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let laid = bounds(&layout, inner);
+        assert_eq!((bounds(&layout, block).y + laid.y, laid.height), wanted, "{height:?} {align:?} {anonymous}");
+    }
+}
+
+/// A button with no line in its content is on its line by its content box's bottom, wherever the content is in it
+/// (Chromium 158: 40 high with 10 of padding below, its baseline at 30, not at its centred block's bottom); with one, by
+/// that line's.
+#[test]
+fn a_button_without_a_line_is_aligned_by_its_content_box() {
+    for (anonymous, wanted) in [(true, 30.0), (false, 17.5)] {
+        let mut tree = FlexTree::new(Style { align_items: Align::Baseline, ..container(200.0, 100.0) });
+        let tall = tree.add(NodeId::ROOT, Style { width: p(10.0), height: p(60.0), ..Style::default() }).unwrap();
+        let button = tree
+            .add(NodeId::ROOT, Style {
+                display: Display::Flex,
+                direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                width: p(40.0),
+                height: p(40.0),
+                box_sizing: BoxSizing::BorderBox,
+                padding: EdgeLengths { bottom: p(10.0), ..EdgeLengths::all(p(0.0)) },
+                ..Style::default()
+            })
+            .unwrap();
+        let block = tree.add(button, Style { display: Display::Block, shrink: 0.0, anonymous, ..Style::default() }).unwrap();
+        tree.add(block, Style { display: Display::Block, height: p(5.0), ..Style::default() }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, tall).y + 60.0 - bounds(&layout, button).y, wanted, "{anonymous}");
+    }
 }

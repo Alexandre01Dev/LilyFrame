@@ -349,6 +349,7 @@ impl UiDocument {
             let start = Spot {
                 at: (x, y),
                 clipped: false,
+                hidden: false,
             };
             hit.visit(root, start)
                 .and_then(|spot| hit.context(root, 0, spot))
@@ -752,6 +753,8 @@ type Point = (f64, f64);
 struct Spot {
     at: Point,
     clipped: bool,
+    /// In a clip with no room: only the fixed boxes in it, which are out of it, can be hit.
+    hidden: bool,
 }
 
 /// A stacking context gathered for its layer: its `z-index`, its place among those gathered with it (from the last in
@@ -812,6 +815,7 @@ impl Hit<'_> {
             Spot {
                 at: self.origin,
                 clipped: self.root_clipped,
+                hidden: false,
             }
         } else {
             spot
@@ -844,11 +848,12 @@ impl Hit<'_> {
     /// Where the walk stands among `slot`'s children: the point moved by its scroll offset, cut off when its clip does
     /// not hold it; `None` when nothing there can be hit.
     fn within(&self, slot: u32, spot: Spot) -> Option<Spot> {
-        // A clip with no room holds nothing, fixed boxes included (the display list paints nothing inside it).
-        if self.clips_away(slot) {
+        // A clip with no room holds nothing but the fixed boxes, which are out of it (as the display list paints them).
+        let hidden = spot.hidden || self.clips_away(slot);
+        if hidden && !self.document.lets_fixed_out(slot) {
             return None;
         }
-        let clipped = spot.clipped || !self.inside(slot, spot.at);
+        let clipped = hidden || spot.clipped || !self.inside(slot, spot.at);
         if clipped && !self.node(slot).is_some_and(|node| node.fixed_inside) {
             return None;
         }
@@ -856,6 +861,7 @@ impl Hit<'_> {
         Some(Spot {
             at: (spot.at.0 + x, spot.at.1 + y),
             clipped,
+            hidden,
         })
     }
 

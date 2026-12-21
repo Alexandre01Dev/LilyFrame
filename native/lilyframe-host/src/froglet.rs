@@ -999,6 +999,7 @@ enum Later {
     Focus(i32),
     Reveal(i32),
     Scroll(i32, i64, i64),
+    ScrollAxis { element: i32, horizontal: bool, value: i64 },
     /// history.back() moved a step: popstate on the window, with that step's state.
     PopState(Option<String>),
 }
@@ -1421,7 +1422,7 @@ impl FrogletWorld {
         let raw = (tag == "script" || tag == "style").then(|| node.text.clone().unwrap_or_default());
         let (tag, attrs) = (tag.clone(), node.attrs.clone());
         let children = if raw.is_some() { Vec::new() } else { node.children.clone().into_iter().map(|c| self.sent_node(c)).collect() };
-        SentNode { id, kind: NodeKind::Element { tag, attrs, raw, children } }
+        SentNode { id, kind: NodeKind::Element { tag, attrs, raw, children, tree: 0, shadow: None } }
     }
 
     /// The id the host is to know `e` by as it is sent: noted as sent, and a new one when it gave its own away.
@@ -1474,7 +1475,7 @@ impl FrogletWorld {
                 self.attach(id, parent, before);
                 self.index_one(id);
                 let children = children.iter().map(|c| self.make(c, id, None)).collect();
-                SentNode { id, kind: NodeKind::Element { tag: tag.clone(), attrs: attrs.clone(), raw: None, children } }
+                SentNode { id, kind: NodeKind::Element { tag: tag.clone(), attrs: attrs.clone(), raw: None, children, tree: 0, shadow: None } }
             }
         }
     }
@@ -1669,7 +1670,7 @@ impl FrogletWorld {
                             self.dispatch(t, "pointermove", &at)?;
                         }
                     }
-                    "wheel" => {
+                    "wheel" | "pinch" => {
                         if let Some(t) = target {
                             let detail = format!("{at}\t{}\t{}", num("deltaX").round() as i64, num("deltaY").round() as i64);
                             self.dispatch(t, "wheel", &detail)?;
@@ -1990,6 +1991,17 @@ impl FrogletWorld {
                 }
                 Later::Scroll(e, x, y) => {
                     crate::scripts::host_op("scroll", &format!("[{},{x},{y}]", self.host_id(e)));
+                }
+                Later::ScrollAxis { element, horizontal, value } => {
+                    // Resolve the other axis after layout, including any scroll
+                    // queued just before this one in the same event handler.
+                    let id = self.host_id(element);
+                    let other = crate::scripts::host_op("layout", &id.to_string())
+                        .and_then(|l| json::parse(&l))
+                        .and_then(|l| l.array().get(if horizontal { 22 } else { 21 })?.num())
+                        .unwrap_or(0.0);
+                    let (x, y) = if horizontal { (value as f64, other) } else { (other, value as f64) };
+                    crate::scripts::host_op("scroll", &format!("[{id},{x},{y}]"));
                 }
                 Later::Reveal(e) => self.reveal(e),
                 Later::PopState(state) => {
@@ -2381,6 +2393,17 @@ impl JsWorld for FrogletWorld {
         });
         self.records_counted.set((0, 0));
         Some(std::mem::take(&mut self.records))
+    }
+
+    fn take_scroll_axes(&mut self) -> Vec<(i32, bool, f64)> {
+        // Mixed batches stay ordered with reveal, focus and navigation.
+        if self.later.is_empty() || self.later.iter().any(|op| !matches!(op, Later::ScrollAxis { .. })) {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.later).into_iter().map(|op| {
+            let Later::ScrollAxis { element, horizontal, value } = op else { unreachable!() };
+            (self.host_id(element), horizontal, value as f64)
+        }).collect()
     }
 
     fn can_defer_resize_layout(&self) -> bool {

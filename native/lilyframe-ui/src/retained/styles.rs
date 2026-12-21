@@ -146,13 +146,20 @@ impl Fingerprint {
     }
 
     fn length(&mut self, length: &flex::Length) {
-        use flex::Length::{Auto, Calc, FitContent, MaxContent, MinContent, Percent, Points, Stretch};
+        use flex::Length::{Auto, Bounded, Calc, FitContent, MaxContent, MinContent, Percent, Points, Stretch};
         self.variant(length);
         match *length {
             Points(value) | Percent(value) => self.number(value),
             Calc { px, percent, nonnegative } => {
                 self.number(px.into());
                 self.number(percent.into());
+                self.word(nonnegative.into());
+            }
+            Bounded { bound, px, percent, limit, nonnegative } => {
+                self.variant(&bound);
+                self.number(px.into());
+                self.number(percent.into());
+                self.number(limit.into());
                 self.word(nonnegative.into());
             }
             Auto | MinContent | MaxContent | FitContent | Stretch => {}
@@ -198,10 +205,15 @@ impl Fingerprint {
         self.number(value);
         self.word(percent.into());
         self.variant(kerning);
-        let TextWrap { overflow, word_break, style } = wrap;
+        let TextWrap { overflow, word_break, style, line_break, tab } = wrap;
         self.variant(overflow);
         self.variant(word_break);
         self.variant(style);
+        let (pixels, tab) = match *tab {
+            crate::text::TabSize::Spaces(spaces) => (0u64, spaces),
+            crate::text::TabSize::Pixels(pixels) => (1, pixels),
+        };
+        self.word((*line_break as u64) << 9 | pixels << 8 | u64::from(tab));
         self.variant(bidi);
         self.variant(orientation);
         self.word(u64::from(*combine_upright));
@@ -254,6 +266,7 @@ impl Fingerprint {
             line_clamp,
             replaced,
             compressible,
+            anonymous,
             orphans,
             widows,
             inline_baseline,
@@ -304,6 +317,7 @@ impl Fingerprint {
             u64::from(*inline)
                 | u64::from(*replaced) << 1
                 | u64::from(*compressible) << 2
+                | u64::from(*anonymous) << 3
                 | u64::from(*margin_trim) << 8
                 | u64::from(*contain) << 16,
         );
@@ -485,6 +499,19 @@ impl StyleTable {
         super::spare(&mut self.ids, reserved);
     }
 
+    /// At rest: the room its lists doubled to given back (a style is some 900 bytes), but for a sixteenth. The release
+    /// and free lists keep a place for every style, as they must.
+    pub(crate) fn trim_idle(&mut self) {
+        super::give_back(&mut self.ids);
+        super::give_back(&mut self.unique);
+        super::give_back(&mut self.counts);
+        super::give_back(&mut self.next);
+        super::give_back(&mut self.queued);
+        let room = self.unique.capacity();
+        self.free.shrink_to(room);
+        self.released.shrink_to(room);
+    }
+
     pub(crate) fn push(&mut self, style: Style) -> Result<(), RetainedError> {
         self.ids.try_reserve(1).map_err(failed)?;
         let id = self.intern(style)?;
@@ -603,7 +630,6 @@ impl StyleTable {
     }
 
     /// Bytes it holds (a memory audit).
-    #[cfg(test)]
     pub(crate) fn heap_bytes(&self) -> usize {
         fn vec<T>(vec: &Vec<T>) -> usize {
             vec.capacity() * std::mem::size_of::<T>()

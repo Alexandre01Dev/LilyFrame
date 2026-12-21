@@ -312,6 +312,15 @@ impl View {
         Ok(())
     }
 
+    /// The window went to a screen of another scale (`lilyframe_host::set_screen_scale`): the page's lines are measured for
+    /// it, the document made afresh at its next layout, as a browser lays a page out again when its devicePixelRatio
+    /// changes.
+    pub(crate) fn fit_screen(&mut self) {
+        if self.doc.for_another_screen() {
+            self.doc_afresh();
+        }
+    }
+
     /// The core's document made afresh (`Document::start_afresh`) once most of the page is dormant: what it kept for
     /// the nodes put aside given back, the focus put back after its next layout (`refocus`).
     fn doc_afresh(&mut self) {

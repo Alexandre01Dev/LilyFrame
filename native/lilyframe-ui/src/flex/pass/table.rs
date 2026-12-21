@@ -3146,7 +3146,7 @@ fn percent_padding(style: &Style) -> bool {
     let padding = style.padding;
     [padding.left, padding.top, padding.right, padding.bottom]
         .iter()
-        .any(|side| matches!(side, Length::Percent(_) | Length::Calc { .. }))
+        .any(|side| matches!(side, Length::Percent(_) | Length::Calc { .. } | Length::Bounded { .. }))
 }
 
 /// What a cell's percentages in the inline axis are of: the table's content width less its first and last spacing.
@@ -3385,11 +3385,11 @@ fn percent_max(columns: &[Column], max: f64) -> f64 {
 
 /// A width as a table column or cell takes it (Blink's `InlineSizesFromStyle`, `table_layout_algorithm_types.cc`
 /// @158.0.8127.100, BSD): a `calc()` of a percentage and 0 px is that percentage ("crbug.com/1154376 … %+0px case"),
-/// any other `calc()` is `auto` (Edge 158, WPT css-tables `calc-percent-plus-0px-auto`, `auto-layout-calc-width-001`).
+/// any other `calc()`, `min()`, `max()` or `clamp()` is `auto` (Edge 158, WPT css-tables `calc-percent-plus-0px-auto`, `auto-layout-calc-width-001`).
 fn table_width(length: Length) -> Length {
     match length {
         Length::Calc { px, percent, .. } if px == 0.0 => Length::Percent(f64::from(percent)),
-        Length::Calc { .. } => Length::Auto,
+        Length::Calc { .. } | Length::Bounded { .. } => Length::Auto,
         other => other,
     }
 }

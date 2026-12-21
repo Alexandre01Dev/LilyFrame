@@ -7,6 +7,9 @@ pub const CSS: &str = r#"html, address, blockquote, body, center, dialog, div, f
 listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section,
 dir, dd, dl, dt, menu, ol, ul, fieldset, details, summary, optgroup { display: block; }
 li { display: list-item; }
+details > summary:first-of-type { display: list-item; counter-increment: list-item 0;
+  list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 ul, menu, dir { list-style-type: disc; }
 ol { list-style-type: decimal; }
 :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
@@ -35,13 +38,24 @@ td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
 th { font-weight: bold; text-align: center; }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title,
 [hidden]:not([hidden=until-found i]) { display: none; }
-dialog:not([open]), [popover]:not(:popover-open) { display: none; }
-[popover]:popover-open { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto;
-  padding: 4px; background: light-dark(white, #121212); color: CanvasText; border: 1px solid; z-index: 2147483647; }
+dialog:not([open]), [popover]:not(:popover-open):not(dialog[open]) { display: none; }
+dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; padding: 1em;
+  border: solid; background-color: Canvas; color: CanvasText; }
+dialog:modal { position: fixed; inset-block: 0; overflow: auto; max-width: calc(100% - 6px - 2em);
+  max-height: calc(100% - 6px - 2em); user-select: text; visibility: visible; }
+[popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; padding: 0.25em;
+  border: solid; overflow: auto; background-color: Canvas; color: CanvasText; }
+:modal::backdrop, :popover-open::backdrop { display: block; position: fixed; inset: 0; }
+:modal::backdrop { background-color: rgba(0, 0, 0, 0.1); }
+:popover-open::backdrop { pointer-events: none !important; }
+[inert] { -lilyframe-inert: inert; }
+dialog:modal:not([inert]) { -lilyframe-inert: auto; }
 audio:not([controls]) { display: none; }
 html { line-height: normal; }
 [dir]:dir(ltr), bdi:dir(ltr) { direction: ltr; }
 [dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
+q::before { content: open-quote; }
+q::after { content: close-quote; }
 address, blockquote, center, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext,
 pre, summary, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, search, table, caption, colgroup, col,
 thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output, [dir="ltr" i], [dir="rtl" i],
@@ -77,17 +91,17 @@ sub { vertical-align: sub; font-size: smaller; }
 sup { vertical-align: super; font-size: smaller; }
 pre, listing, xmp, plaintext, code, kbd, samp, tt { font-family: monospace; }
 pre, listing, xmp, plaintext { white-space: pre; }
-a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer; }
+a:any-link { color: light-dark(#0000ee, #9e9eff); text-decoration: underline; cursor: pointer; }
 hr { color: gray; }
 mark { background-color: yellow; color: black; }
-input, textarea, select, button { margin: 0; font: 13.333px Arial; color: #000000; letter-spacing: normal;
+input, textarea, select, button { margin: 0; font: 13.333px Arial; color: light-dark(#000000, #ffffff); letter-spacing: normal;
   word-spacing: normal; line-height: normal; text-transform: none; text-indent: 0; text-shadow: none;
   display: inline-block; text-align: start; appearance: auto; }
-input { padding: 1px 2px; background-color: #ffffff; border: 2px solid #767676; }
-textarea { padding: 2px; background-color: #ffffff; border: 1px solid #767676; font-family: Consolas, monospace; }
-button { padding: 1px 6px; border: 2px outset #000000; background-color: #f0f0f0; text-align: center; box-sizing: border-box; }
-input[type="submit" i], input[type="button" i], input[type="reset" i] { padding: 1px 6px; background-color: #f0f0f0;
-  border: 2px outset #000000; text-align: center; box-sizing: border-box; }
+input { padding: 1px 2px; background-color: light-dark(#ffffff, #3b3b3b); border: 2px solid light-dark(#767676, #858585); }
+textarea { padding: 2px; background-color: light-dark(#ffffff, #3b3b3b); border: 1px solid light-dark(#767676, #858585); font-family: Consolas, monospace; }
+button { padding: 1px 6px; border: 2px outset light-dark(#000000, #ffffff); background-color: light-dark(#f0f0f0, #6b6b6b); text-align: center; box-sizing: border-box; }
+input[type="submit" i], input[type="button" i], input[type="reset" i] { padding: 1px 6px; background-color: light-dark(#f0f0f0, #6b6b6b);
+  border: 2px outset light-dark(#000000, #ffffff); text-align: center; box-sizing: border-box; }
 select, button, input[type="submit" i], input[type="button" i], input[type="reset" i] { cursor: default; }
 a:any-link:focus-visible { outline-offset: 1px; }
 input[type="hidden" i] { display: none; }
@@ -100,24 +114,25 @@ input[type="file" i]::file-selector-button {
   box-sizing: border-box; border: 2px outset currentColor; padding: 1px 6px; margin-right: 4px;
 }
 input[type="date" i], input[type="datetime-local" i], input[type="month" i], input[type="time" i], input[type="week" i] { font-family: monospace; padding: 0 0 0 1px; white-space: pre; cursor: default; }
-input[type="date" i]:disabled, input[type="datetime-local" i]:disabled, input[type="month" i]:disabled, input[type="time" i]:disabled, input[type="week" i]:disabled { color: rgb(84, 84, 84); background-color: rgba(239, 239, 239, 0.3); }
-select { display: inline-block; box-sizing: border-box; padding: 0; border: 1px solid #767676; background-color: #ffffff; white-space: pre; }
+input[type="date" i]:disabled, input[type="datetime-local" i]:disabled, input[type="month" i]:disabled, input[type="time" i]:disabled, input[type="week" i]:disabled { color: light-dark(rgb(84, 84, 84), rgb(170, 170, 170)); background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3)); }
+select { display: inline-block; box-sizing: border-box; padding: 0; border: 1px solid light-dark(#767676, #858585); background-color: light-dark(#ffffff, #3b3b3b); white-space: pre; }
 select[multiple], select[size]:not([size="0"]):not([size="1"]) { padding: 0; vertical-align: text-bottom; overflow-x: hidden; overflow-y: scroll; }
 optgroup, option { display: block; line-height: normal; white-space: pre; }
 optgroup { font-weight: bold; }
 option { font-weight: normal; padding: 0 2px 1px; min-height: 1.2em; }
 option:checked { background: light-dark(#cecece, #545454); color: CanvasText; }
 optgroup > option { padding-inline-start: 20px; }
-select:disabled { color: rgba(16, 16, 16, 0.3); border-color: rgba(118, 118, 118, 0.3); }
+select:disabled { color: light-dark(rgba(16, 16, 16, 0.3), rgba(255, 255, 255, 0.3)); border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(98, 98, 98, 0.7));
+  background-color: light-dark(#ffffff, rgba(59, 59, 59, 0.7)); }
 input[type="checkbox" i] { margin: 3px 3px 3px 4px; box-sizing: border-box; padding: initial; border: initial; }
 input[type="radio" i] { margin: 3px 3px 0px 5px; box-sizing: border-box; padding: initial; border: initial; }
 input[type="range" i] { margin: 2px; padding: initial; border: initial; background-color: transparent; }
-input[type="color" i] { inline-size: 50px; block-size: 27px; border: 1px solid #767676; padding: 1px 2px; box-sizing: border-box;
-  background-color: #efefef; }
+input[type="color" i] { inline-size: 50px; block-size: 27px; border: 1px solid light-dark(#767676, #858585); padding: 1px 2px; box-sizing: border-box;
+  background-color: light-dark(#efefef, #6b6b6b); }
 progress { display: inline-block; box-sizing: border-box; inline-size: 10em; block-size: 1em; vertical-align: -0.2em; }
 meter { display: inline-block; box-sizing: border-box; inline-size: 5em; block-size: 1em; vertical-align: -0.2em; }
 marquee { display: inline-block; width: -webkit-fill-available; }
-:focus-visible { outline: auto 1px #101010; }
+:focus-visible { outline: auto 1px light-dark(#101010, #99c8ff); }
 math { direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math;
   font-size: inherit; font-style: normal; font-weight: normal; display: inline math; math-shift: normal; math-style: compact;
   math-depth: 0; }

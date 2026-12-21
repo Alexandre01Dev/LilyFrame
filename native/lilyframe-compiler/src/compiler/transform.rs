@@ -85,7 +85,8 @@ fn translate(x: Length, y: Length) -> CssTransform {
     CssTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.points, f: y.points, ew: x.fraction, fw: 0.0, eh: 0.0, fh: y.fraction }
 }
 
-/// A length as the compiler has it once units are resolved: px (or 0), or a percentage of the box.
+/// A length as the compiler has it once units are resolved: px (or 0), a percentage of the box, or a sum of both
+/// (`calc(-50% + 320px)`).
 pub fn compiled_length(value: &str) -> Option<Length> {
     if matches!(value, "0" | "-0" | "+0") {
         return Some(Length::ZERO);
@@ -96,7 +97,8 @@ pub fn compiled_length(value: &str) -> Option<Length> {
     if let Some(px) = value.strip_suffix("px").and_then(number) {
         return Some(Length { points: px, fraction: 0.0 });
     }
-    None
+    let (points, percent) = crate::values::pixels_and_percent(value)?;
+    Some(Length { points, fraction: percent / 100.0 })
 }
 
 /// The transformation of a box from its computed `transform`, `translate`, `rotate`, `scale` and `transform-origin`
@@ -132,7 +134,8 @@ pub fn primitives(value: &str, length: &dyn Fn(&str) -> Option<Length>) -> Optio
             break;
         }
         let open = i + value[i..].find('(')?;
-        let close = open + value[open..].find(')')?;
+        // (Its own parenthesis: the first one is a calc()'s in `translate(calc(-50% + 25vw))`, which dropped the list.)
+        let close = crate::filter::matching_parenthesis(value.as_bytes(), open)?;
         let name = value[i..open].trim().to_lowercase();
         let args = arguments(&value[open + 1..close]);
         list.push(primitive(&name, &args, length)?);
@@ -798,11 +801,13 @@ pub fn transform_origin(value: Option<&str>, length: &dyn Fn(&str) -> Option<Len
 }
 
 fn arguments(inside: &str) -> Vec<&str> {
-    inside.split(',').map(str::trim).filter(|s| !s.is_empty()).collect()
+    // (A comma inside a min(), a max() or a clamp() is not one between two arguments.)
+    crate::motion::top_level(inside, ',')
 }
 
 fn split(value: &str) -> Vec<&str> {
-    value.split_whitespace().collect()
+    // (A function's own spaces are not between two values: `calc(100% - 20px) 5px`.)
+    crate::values::length_parts(value)
 }
 
 fn number(s: &str) -> Option<f64> {
@@ -845,6 +850,36 @@ mod tests {
         assert!(of(Some("rotate(10deg) bogus(1)"), None, None, None, None, &compiled_length).is_none());
         assert_eq!(angle("0"), Some(0.0));
         assert_eq!(angle("0.5turn"), Some(std::f64::consts::PI));
+    }
+
+    #[test]
+    fn a_sum_of_pixels_and_a_percentage_keeps_both() {
+        let t = of(Some("translate(calc(-50% + 320px), calc(10px - 25%))"), None, None, None, None, &compiled_length).unwrap();
+        assert_eq!((t.e, t.ew, t.f, t.fh), (320.0, -0.5, 10.0, -0.25));
+        let t = of(None, Some("calc(100% - 20px) 5px"), None, None, None, &compiled_length).unwrap();
+        assert_eq!((t.e, t.ew, t.f, t.fh), (-20.0, 1.0, 5.0, 0.0));
+        let t = of(Some("scale(2)"), None, None, None, Some("calc(50% + 10px) calc(100% - 4px)"), &compiled_length).unwrap();
+        assert_eq!((t.e, t.ew, t.f, t.fh), (-10.0, -0.5, 4.0, -1.0));
+        // What the matrix cannot hold, and what is no length.
+        assert_eq!(compiled_length("min(50%, 320px)"), None);
+        assert_eq!(compiled_length("calc(2 * 3)"), None);
+    }
+
+    #[test]
+    fn a_function_inside_an_argument_keeps_its_parentheses_and_commas() {
+        // The lengths handed over whole: a calc()'s parenthesis is not the function's end, a min()'s comma no argument's.
+        let seen = std::cell::RefCell::new(Vec::new());
+        let length = |v: &str| {
+            seen.borrow_mut().push(v.to_string());
+            compiled_length("3px")
+        };
+        let read = primitives("translate(calc(-50% + 25vw)) translate(min(1px, 2px), calc((1px + 2px) * 2)) scale(2)", &length).unwrap();
+        assert_eq!(read.len(), 3, "{read:?}");
+        assert_eq!(read[2], Primitive::Scale(2.0, 2.0));
+        for whole in ["calc(-50% + 25vw)", "min(1px, 2px)", "calc((1px + 2px) * 2)"] {
+            assert!(seen.borrow().iter().any(|v| v == whole), "{whole}: {:?}", seen.borrow());
+        }
+        assert!(primitives("translate(calc(1px)", &length).is_none(), "a parenthesis left open");
     }
 
     fn list(value: &str) -> Vec<Primitive> {

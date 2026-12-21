@@ -954,7 +954,8 @@ test('the LilyFrame window tiled: a tree split into panes side by side and one a
     assert.equal(swapped.shape, 'row(3,column(2,1))', JSON.stringify(swapped));
     assert.equal(swapped.drop, null);
     assert.equal(swapped.focused, 1);
-    assert.deepEqual(zone(swapped, 1).rect, zone(nudged, 3).rect, "1 in 3's place");
+    // (Its place with the keys on 1, as now: the foot's hints are the screen's under the keys, and may take a second line.)
+    assert.deepEqual(zone(swapped, 1).rect, was3, "1 in 3's place");
     assert.equal(inserted.shape, 'row(row(2,3),1)', JSON.stringify(inserted));
     assert.equal(inserted.focused, 2);
     assert.ok(right(zone(inserted, 2).rect) < zone(inserted, 3).rect[0], '2 on the left of 3');
@@ -1009,7 +1010,7 @@ test("the window's bar drags the window but on what does something: its buttons,
     .filter((r) => r.region);
   const of = (region) => rules.filter((r) => r.region === region).flatMap((r) => r.selectors);
   assert.deepEqual(of('drag'), ['header', 'header .crumbs .crumb.last']);
-  assert.deepEqual(of('no-drag').sort(), ['.langmenu', 'header .crumb', 'header .langmenu', 'header button', 'header input']);
+  assert.deepEqual(of('no-drag').sort(), ['#webpanel', '.langmenu', 'header .crumb', 'header .langmenu', 'header button', 'header input']);
   assert.ok(!of('no-drag').some((x) => /status|pill|brand|topgap|tools/.test(x)), 'what only says something drags the window');
 });
 

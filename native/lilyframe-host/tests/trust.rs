@@ -233,9 +233,12 @@ fn the_clipboard_and_the_systems_browser_wait_for_the_user() {
     fn key(k: &str, mods: i32) -> KeyInput<'_> {
         KeyInput { kind: "keydown", key: k, code: "KeyV", key_code: 86, repeat: false, mods }
     }
-    scripts.key_event(&mut world, &mut opened.view, &key("v", 2));
+    // (macOS's paste is Cmd+V: its Ctrl+V is a plain key.)
+    let (paste, other) = if cfg!(target_os = "macos") { (8, 2) } else { (2, 8) };
+    scripts.key_event(&mut world, &mut opened.view, &key("v", paste));
     scripts.key_event(&mut world, &mut opened.view, &key("a", 0));
-    assert_eq!(*world.clipboard_during_event.borrow(), [true, false], "Ctrl+V gives the clipboard, a plain key does not");
+    scripts.key_event(&mut world, &mut opened.view, &key("v", other));
+    assert_eq!(*world.clipboard_during_event.borrow(), [true, false, false], "Ctrl+V gives the clipboard, a plain key does not");
     // A gesture now (the keys above): without the capability, a script still reads nothing.
     scripts.call_function(&mut world, &mut opened.view, "host.fetch", "{}");
     assert!(!clipboard_permitted("clipboard.read"));

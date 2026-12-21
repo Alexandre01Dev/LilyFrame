@@ -2,7 +2,7 @@
 //! HtmlCssBestEffortTests cases of 3b967bbd.
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::Node;
-use lilyframe_compiler::ui::{UiTextAlign, UiTextDirection};
+use lilyframe_compiler::ui::{UiJustify, UiTextAlign, UiTextDirection};
 
 fn page(body: &str) -> CompiledPage {
     compile(&format!("<!DOCTYPE html><html><body>{body}</body></html>"), CompileOptions { best_effort: true, ..CompileOptions::default() })
@@ -41,4 +41,16 @@ fn the_dir_attribute_gives_the_direction_as_the_html_standards_sheet_does() {
     assert_eq!(named(&p, "inside").1.style.text_direction, UiTextDirection::Rtl);
     assert_eq!(named(&p, "ltr").1.style.text_direction, UiTextDirection::Ltr);
     assert_eq!(named(&p, "plain").1.style.text_direction, UiTextDirection::Ltr);
+}
+
+/// `justify-self: self-start` is the box's own start side, `left` a side of the line; `start` the container's.
+#[test]
+fn self_start_is_the_boxs_own_side() {
+    let p = page(
+        "<div dir=\"rtl\" style=\"display: grid\"><p id=\"own\" dir=\"ltr\" style=\"justify-self: self-start\">A</p>\
+         <p id=\"same\" style=\"justify-self: self-start\">B</p><p id=\"start\" dir=\"ltr\" style=\"justify-self: start\">C</p>\
+         <p id=\"left\" style=\"justify-self: left\">D</p></div>",
+    );
+    let justified = |name: &str| named(&p, name).1.style.justify_self;
+    assert_eq!(["own", "same", "start", "left"].map(justified), [UiJustify::End, UiJustify::Start, UiJustify::Start, UiJustify::End]);
 }

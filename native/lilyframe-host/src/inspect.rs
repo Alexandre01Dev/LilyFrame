@@ -919,6 +919,14 @@ impl Inspector {
         self.prefs.get(key)
     }
 
+    /// One of the settings remembered by the host itself (device mode as a page of another process left it).
+    pub fn remember(&mut self, key: &str, value: Json) {
+        if self.prefs.get(key) != Some(&value) {
+            self.prefs.insert(key.to_string(), value);
+            self.prefs_changed = true;
+        }
+    }
+
     /// The settings to save, when they changed since the last call (a JSON object), else None.
     pub fn take_prefs(&mut self) -> Option<String> {
         if !std::mem::take(&mut self.prefs_changed) {
@@ -1041,7 +1049,7 @@ impl Inspector {
         let mut fields = vec![
             ("node", s(NodeRef::Core(c).name())),
             ("kind", s(if node.text.is_some() && node.children.is_empty() { "text" } else { "element" })),
-            ("tag", s(tag)),
+            ("tag", s(tag.to_string())),
             ("attrs", Json::Array(node.label.iter().map(|l| Json::Array(vec![s("label"), s(preview(l, 80))])).collect())),
             ("children", n(node.children.len() as f64)),
             ("shown", Json::Bool(node.style.display() != crate::style::DISPLAY_NONE)),
@@ -1121,7 +1129,7 @@ impl Inspector {
             }
         } else if let NodeRef::Core(c) = node {
             let n = t.view.page.nodes.get(c).ok_or("no such node")?;
-            fields.push(("label", s(n.tag.clone().or_else(|| n.name.clone()).unwrap_or_else(|| "box".into()))));
+            fields.push(("label", s(n.tag.as_deref().or(n.name.as_deref()).unwrap_or("box"))));
             if let Some(text) = &n.text {
                 fields.push(("text", s(preview(text, 2000))));
             }
@@ -1910,7 +1918,7 @@ impl Inspector {
         }
         let name = match (node, dom) {
             (NodeRef::Element(e), Some(d)) if e < d.nodes.len() => label_of(d, e),
-            _ => view.page.nodes[p].tag.clone().unwrap_or_else(|| "box".into()),
+            _ => view.page.nodes[p].tag.as_deref().unwrap_or("box").to_string(),
         };
         let side = |v: [f64; 4]| v.map(|x| x as f32);
         let shown = ShownBox { target, r, alpha, radii, margin: side(b.margin), border: side(b.border), padding: side(b.padding), layout, items, name };

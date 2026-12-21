@@ -81,6 +81,9 @@ uint32_t lfdom_closest(DomWorld *w, uint32_t id, const char *sel, size_t n, uint
 void lfdom_set_state(DomWorld *w, uint32_t id, uint32_t bits, uint32_t on);
 void lfdom_set_html_document(DomWorld *w, uint32_t doc, uint32_t html);
 void lfdom_set_shadow(DomWorld *w, uint32_t host, uint32_t root);
+void lfdom_resend(DomWorld *w, uint32_t id);
+void lfdom_adopt_sheets(DomWorld *w, uint32_t root, const uint32_t *sheets, size_t n);
+void lfdom_set_sheet_text(DomWorld *w, uint32_t sheet, const char *text, size_t n);
 const uint32_t *lfdom_elements(DomWorld *w, uint32_t root, uint32_t how, const char *arg, size_t n, size_t *length);
 const uint8_t *lfdom_idb(DomWorld *w, int realm, uint32_t op, const uint8_t *data, size_t n, size_t *length);
 int lilyjs_realm_kind_of(JSContext *ctx);
@@ -162,6 +165,17 @@ FN(set_data)
     if (sarg(ctx, argc, argv, 1, &s))
         return JS_EXCEPTION;
     lfdom_set_data(W, u(ctx, argc, argv, 0), s.p, s.n);
+    sfree(ctx, &s);
+    return JS_UNDEFINED;
+}
+
+FN(sheet_text)
+{
+    (void)this_val;
+    str s;
+    if (sarg(ctx, argc, argv, 1, &s))
+        return JS_EXCEPTION;
+    lfdom_set_sheet_text(W, u(ctx, argc, argv, 0), s.p, s.n);
     sfree(ctx, &s);
     return JS_UNDEFINED;
 }
@@ -590,6 +604,22 @@ FN(closest)
 FN(set_state) { (void)this_val; lfdom_set_state(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), argc > 2 && JS_ToBool(ctx, argv[2])); return JS_UNDEFINED; }
 FN(set_html_document) { (void)this_val; lfdom_set_html_document(W, u(ctx, argc, argv, 0), argc > 1 && JS_ToBool(ctx, argv[1])); return JS_UNDEFINED; }
 FN(set_shadow) { (void)this_val; lfdom_set_shadow(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
+FN(resend) { (void)this_val; lfdom_resend(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
+/* adoptSheets(root, ...numbers) */
+FN(adopt_sheets)
+{
+    (void)this_val;
+    uint32_t few[16], *sheets = few;
+    size_t n = argc > 1 ? (size_t)argc - 1 : 0;
+    if (n > sizeof few / sizeof *few) {
+        sheets = js_malloc(ctx, n * sizeof *sheets);
+        if (!sheets) return JS_EXCEPTION;
+    }
+    for (size_t i = 0; i < n; i++) sheets[i] = u(ctx, argc, argv, (int)i + 1);
+    lfdom_adopt_sheets(W, u(ctx, argc, argv, 0), sheets, n);
+    if (sheets != few) js_free(ctx, sheets);
+    return JS_UNDEFINED;
+}
 
 /* IndexedDB (src/idb): idb(op, ArrayBuffer) -> ArrayBuffer, the request's and the response's bytes. */
 FN(idb)
@@ -1044,6 +1074,9 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("setState", 3, js_set_state),
     JS_CFUNC_DEF("setHtmlDocument", 2, js_set_html_document),
     JS_CFUNC_DEF("setShadow", 2, js_set_shadow),
+    JS_CFUNC_DEF("resend", 1, js_resend),
+    JS_CFUNC_DEF("adoptSheets", 1, js_adopt_sheets),
+    JS_CFUNC_DEF("sheetText", 2, js_sheet_text),
     JS_CFUNC_DEF("parent", 1, js_parent),
     JS_CFUNC_DEF("first", 1, js_first),
     JS_CFUNC_DEF("last", 1, js_last),

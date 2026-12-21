@@ -493,6 +493,21 @@ impl Scrollbar {
         (Instant::now() < end).then_some(end)
     }
 
+    /// Whether it fades at this time: what draws a frame after the other. A bar held as it is (the pointer over it, a
+    /// drag) changes with the input alone.
+    pub fn fading(&self) -> bool {
+        !self.hot && !self.dragging && self.visibility() > 0.0 && self.held_until().is_none()
+    }
+
+    /// The pointer left the view: over no part of the bar any more, which stays its time, then fades. (Left over it, it
+    /// was held for good, and the page drew as if animated, 120 times a second, until the pointer came back.)
+    pub fn pointer_left(&mut self) {
+        if std::mem::take(&mut self.hot) {
+            self.touch();
+        }
+        (self.over_thumb, self.over_arrow) = (false, 0);
+    }
+
     pub fn visibility(&self) -> f32 {
         if self.style.hide_after <= 0.0 || self.hot || self.dragging {
             return 1.0;
@@ -704,5 +719,33 @@ mod styled_tests {
         assert_eq!((look.gutter, look.width, look.thumb_width, look.thumb_end_inset), (12.0, 12.0, 8.0, 2.0));
         assert_eq!((look.arrow_length, look.hide_after, look.thumb_radius), (0.0, 0.0, 4.0));
         assert_eq!((look.thumb, look.thumb_hover, look.thumb_active, look.track), (0x888888FF, 0x555555FF, 0x555555FF, 0));
+    }
+}
+
+#[cfg(test)]
+mod rest_tests {
+    use super::*;
+
+    #[test]
+    fn a_bar_under_the_pointer_asks_for_no_frames_and_fades_once_the_pointer_has_left_the_view() {
+        let mut bar = Scrollbar::new(ScrollbarStyle::macos());
+        assert!(bar.style.hide_after > 0.0);
+        let past = |bar: &mut Scrollbar, more: f64| bar.active -= std::time::Duration::from_secs_f64(bar.style.hide_after + more);
+        bar.touch();
+        (bar.hot, bar.over_thumb) = (true, true);
+        past(&mut bar, 5.0);
+        assert!(!bar.fading() && bar.held_until().is_none() && bar.visibility() == 1.0, "held by the pointer");
+        bar.pointer_left();
+        assert!(!bar.hot && !bar.over_thumb && !bar.fading() && bar.held_until().is_some(), "shown its time, then");
+        past(&mut bar, 0.1);
+        assert!(bar.fading() && bar.held_until().is_none(), "fading");
+        past(&mut bar, 5.0);
+        assert!(!bar.fading() && bar.visibility() == 0.0, "gone, and still");
+        // A drag holds it too, and a pointer that was not over it changes nothing when it leaves.
+        bar.dragging = true;
+        assert!(!bar.fading() && bar.visibility() == 1.0);
+        bar.dragging = false;
+        bar.pointer_left();
+        assert!(bar.visibility() == 0.0);
     }
 }

@@ -2409,3 +2409,111 @@ fn a_tree_that_shrank_gives_back_its_styles_and_layout_room() {
         assert_eq!(rect.y, k as f64, "node {i}");
     }
 }
+
+/// At rest, the records of the layouts before the committed one go, and the era goes on: what is laid out next is what
+/// a document that never rested lays out, the boxes a change does not reach kept as they are.
+#[test]
+fn a_rest_takes_out_the_records_of_earlier_layouts_and_changes_no_later_one() {
+    use super::test_documents::sized;
+    let column = |w, h| Style { layout: flex::Style { direction: flex::FlexDirection::Column, ..sized(w, h).layout }, ..sized(w, h) };
+    let build = |rested: bool| {
+        let mut document = UiDocument::new().unwrap();
+        let mut operations = vec![insert(None, None, column(400.0, 4000.0))];
+        for row in 0..300u32 {
+            let at = operations.len();
+            operations.push(insert(Some(NodeRef::Inserted(0)), None, column(200.0, 40.0)));
+            for cell in 0..4u32 {
+                operations.push(insert(Some(NodeRef::Inserted(at)), None, Style { rgba: row * 4 + cell + 1, ..sized(20.0, 9.0) }));
+            }
+        }
+        let ids: Vec<_> = apply(&mut document, &operations).inserted_ids.iter().map(|id| id.unwrap()).collect();
+        let used = |document: &UiDocument| document.heap_report().iter().find(|(n, _)| n.trim() == "records used").map_or(0, |(_, b)| *b);
+        let mut summaries = Vec::new();
+        for turn in 0..12usize {
+            // A cell's size changes, its row's and the root's layouts with it.
+            let cell = ids[1 + 5 * (turn * 23 % 300) + 1 + turn % 4];
+            let batch = apply(&mut document, &[Mutation::Patch { target: NodeRef::Existing(cell), fields: Patch { height: Some(5.0 + turn as f64), ..Patch::default() }.into() }]);
+            summaries.push((batch.document_revision, batch.scene_revision, document.commands.len()));
+            if rested && turn % 3 == 1 {
+                let before = used(&document);
+                document.trim_idle();
+                assert!(used(&document) < before, "turn {turn}: {} bytes of records after, {before} before", used(&document));
+                let once = used(&document);
+                document.trim_idle();
+                assert_eq!(used(&document), once, "nothing more to take out");
+            }
+        }
+        (summaries, document.snapshot().rects.iter().map(|r| (r.x, r.y, r.width, r.height, r.rgba)).collect::<Vec<_>>())
+    };
+    let (rested, plain) = (build(true), build(false));
+    assert_eq!(rested.0, plain.0, "the batches change the same boxes");
+    assert_eq!(rested.1, plain.1);
+}
+
+/// A change of the page as the host sends it: subtrees taken out, others put in, then what is patched. `held`: the
+/// layout of the first batches left to the last one.
+fn changed_in_batches(held: bool, last: bool) -> (UiDocument, Vec<usize>) {
+    let mut document = UiDocument::new().unwrap();
+    let mut operations = vec![insert(None, None, style(100.0, 400.0))];
+    for _ in 0..4 {
+        operations.push(insert(Some(NodeRef::Inserted(0)), None, style(20.0, 30.0)));
+    }
+    let made = apply(&mut document, &operations);
+    let id = |index: usize| NodeRef::Existing(made.inserted_ids[index].unwrap());
+    let mut placed = Vec::new();
+    document.hold_layout(held);
+    apply(&mut document, &[Mutation::RemoveSubtree { target: id(1) }, Mutation::RemoveSubtree { target: id(3) }]);
+    placed.push(document.placed);
+    apply(
+        &mut document,
+        &[
+            insert(Some(id(0)), Some(id(4)), style(10.0, 50.0)),
+            insert(Some(NodeRef::Inserted(0)), None, style(4.0, 7.0)),
+            insert(Some(id(2)), None, style(6.0, 8.0)),
+        ],
+    );
+    placed.push(document.placed);
+    document.hold_layout(false);
+    if last {
+        apply(&mut document, &[Mutation::Patch { target: id(2), fields: Patch { height: Some(60.0), ..Patch::default() }.into() }]);
+    } else {
+        apply(&mut document, &[]);
+    }
+    placed.push(document.placed);
+    (document, placed)
+}
+
+#[test]
+fn held_batches_are_laid_out_once_by_the_next_that_is_not() {
+    for last in [true, false] {
+        let (each, _) = changed_in_batches(false, last);
+        let (once, placed) = changed_in_batches(true, last);
+        assert_eq!((placed[0], placed[1]), (0, 0), "nothing placed by the held batches");
+        assert!(placed[2] > 0, "placed by the last one");
+        let (each, once) = (each.snapshot().rects.to_vec(), once.snapshot().rects.to_vec());
+        assert_eq!(each.len(), once.len());
+        for (a, b) in each.iter().zip(&once) {
+            assert_eq!((a.x, a.y, a.width, a.height), (b.x, b.y, b.width, b.height));
+        }
+    }
+}
+
+#[test]
+fn a_batch_refused_after_held_ones_leaves_their_layout_owed() {
+    let (mut document, _) = changed_in_batches(false, false);
+    assert_eq!(document.snapshot().rects.len(), 6);
+    let root = document.snapshot().rects[0].id;
+    document.hold_layout(true);
+    apply(&mut document, &[insert(Some(NodeRef::Existing(root)), None, style(5.0, 5.0))]);
+    document.hold_layout(false);
+    let revision = document.document_revision();
+    assert!(document.apply_batch(revision, &[insert(Some(NodeRef::Inserted(7)), None, style(5.0, 5.0))]).is_err());
+    assert_eq!(document.document_revision(), revision);
+    apply(&mut document, &[]);
+    assert_eq!(document.document_revision(), revision + 1);
+    // (Its root, the two boxes kept, the three put in, and the held one.)
+    assert_eq!(document.snapshot().rects.len(), 7);
+    // (Nothing owed any more: an empty batch changes nothing.)
+    apply(&mut document, &[]);
+    assert_eq!(document.document_revision(), revision + 1);
+}

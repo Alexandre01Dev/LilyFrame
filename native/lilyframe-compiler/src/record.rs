@@ -154,6 +154,15 @@ pub mod prop {
     pub const DECORATION_THICKNESS: u16 = 63;
     /// Native control palette. Scheme and mixed state flags followed by optional RGBA. Older readers skip it.
     pub const CONTROL_PALETTE: u16 = 64;
+    /// An element's border-image (see the node's `border_image`): its picture as an image's record, then its slices,
+    /// widths and outsets (each four lengths, top first: a byte, 0 auto, 1 a number, 2 pixels, 3 a percentage, and an
+    /// f32), a byte, 1 when its middle is drawn, and its two repeats (BORDER_IMAGE_*). Skipped by older readers (its
+    /// border then drawn in its own colours and styles, as when its picture is missing).
+    pub const BORDER_IMAGE: u16 = 65;
+    /// Its mask's layers (a u8 count, then a layer's origin box, clip box (BACKGROUND_CLIP_*) and composite (MASK_*), a
+    /// byte each, the top one first), when one of them is not from and in its border box, or not added to the ones under
+    /// it. Skipped by older readers.
+    pub const MASK_LAYERS: u16 = 66;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -316,6 +325,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     if let Some(sides) = &n.border_sides {
         add(prop::BORDER_SIDES, &|b| sides_of(b, sides));
     }
+    if let Some(picture) = &n.border_image {
+        add(prop::BORDER_IMAGE, &|b| border_image(b, picture));
+    }
     if n.corner_radius != 0.0 {
         add(prop::CORNER_RADIUS, &|b| b.f32(n.corner_radius));
     }
@@ -342,6 +354,17 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     // Its mask (MASK, 41): its picture as an image's record.
     if let Some(mask) = &n.mask {
         add(prop::MASK, &|b| image(b, mask));
+        let mut layers = vec![mask.as_ref()];
+        while let Some(under) = layers.last().and_then(|l| l.under.as_deref()) {
+            layers.push(under);
+        }
+        let of = |l: &&Image| [l.origin, l.clip, l.composite];
+        if !layers.iter().all(|l| of(l) == [crate::node::BACKGROUND_CLIP_BORDER_BOX, crate::node::BACKGROUND_CLIP_BORDER_BOX, crate::node::MASK_ADD]) && layers.len() < 256 {
+            add(prop::MASK_LAYERS, &|b| {
+                b.u8(layers.len() as u8);
+                layers.iter().flat_map(of).for_each(|v| b.u8(v));
+            });
+        }
     }
     if n.radii_percent != Default::default() {
         add(prop::RADII_PERCENT, &|b| write_corners(b, &crate::node::corners_of(&n.radii_percent)));
@@ -362,7 +385,7 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
             b.str(Some(&counter.many));
         });
     }
-    for (tag, value) in [(prop::NAME, &n.name), (prop::TAG, &n.tag), (prop::LABEL, &n.label), (prop::HREF, &n.href)] {
+    for (tag, value) in [(prop::NAME, n.name.as_deref()), (prop::TAG, n.tag.as_deref()), (prop::LABEL, n.label.as_deref()), (prop::HREF, n.href.as_deref())] {
         if let Some(v) = value {
             add(tag, &|b| b.raw(v.as_bytes()));
         }
@@ -667,14 +690,15 @@ fn write_media(b: &mut Writer, video: &crate::node::Media) {
     b.u8((video.controls as u8) | (video.autoplay as u8) << 1 | (video.looping as u8) << 2 | (video.muted as u8) << 3);
     // A second byte (format 13 too, read only when there): 1 its width the video's own, 2 its height, 4
     // controlslist nofullscreen, 8 noplaybackrate, 16 disablepictureinpicture (what FrogLight sizes and draws the
-    // controls by, as the C# view does).
+    // controls by, as the C# view does), 32 an address of the web asked for once it is to play.
     let token = |t: &str| video.controls_list.iter().any(|c| c == t);
     b.u8(
         (video.auto_width as u8)
             | (video.auto_height as u8) << 1
             | (token("nofullscreen") as u8) << 2
             | (token("noplaybackrate") as u8) << 3
-            | (video.no_picture_in_picture as u8) << 4,
+            | (video.no_picture_in_picture as u8) << 4
+            | (video.on_play as u8) << 5,
     );
 }
 
@@ -951,8 +975,9 @@ fn text_style(b: &mut Writer, t: &TextStyle) {
     b.u32(t.rgba);
     b.f64(t.line_height);
     b.f64(t.letter_spacing);
-    // Its lines (format 13: 1 under, 2 over, 4 through; a reader of the underline alone took any bit as it).
-    b.u8(t.underline as u8 | (t.overline as u8) << 1 | (t.line_through as u8) << 2);
+    // Its lines (format 13: 1 under, 2 over, 4 through; a reader of the underline alone took any bit as it), and 8 for no font
+    // smoothing, 16 for letters never joined (a reader without them leaves the bits).
+    b.u8(t.underline as u8 | (t.overline as u8) << 1 | (t.line_through as u8) << 2 | (t.unsmoothed as u8) << 3 | (t.unligated as u8) << 4);
     b.str(t.face.as_deref());
 }
 
@@ -962,6 +987,24 @@ fn sides_of(b: &mut Writer, sides: &BorderSides) {
         b.u32(side.rgba);
         b.u32(side.inner_rgba);
     }
+}
+
+fn border_image(b: &mut Writer, border: &crate::node::BorderImage) {
+    use crate::node::BorderImageLength::{Auto, Number, Percent, Px};
+    image(b, &border.image);
+    for length in border.slice.iter().chain(&border.width).chain(&border.outset) {
+        let (unit, value) = match *length {
+            Auto => (0, 0.0),
+            Number(v) => (1, v),
+            Px(v) => (2, v),
+            Percent(v) => (3, v),
+        };
+        b.u8(unit);
+        b.f32(value);
+    }
+    b.u8(border.fill as u8);
+    b.u8(border.repeat[0]);
+    b.u8(border.repeat[1]);
 }
 
 fn image(b: &mut Writer, image: &Image) {
@@ -1024,7 +1067,8 @@ pub fn core_tree<P: Places + ?Sized>(tree: &Tree, nodes: &[NodeId], index: &P) -
     let mut none: Vec<bool> = Vec::with_capacity(nodes.len());
     let mut refused = None;
     for &n in nodes {
-        let own = tree[n].parent.and_then(|p| index.place_of(p)).unwrap_or(-1);
+        // (One of the top layer's boxes: under the first of them, `Tree::placed`.)
+        let own = tree.placed_parent(n).and_then(|p| index.place_of(p)).unwrap_or(-1);
         let mut parent = own;
         if parent >= 0 && depths[parent as usize] >= CORE_MAX_DEPTH {
             if refused.is_none()
@@ -1046,7 +1090,7 @@ pub fn core_tree<P: Places + ?Sized>(tree: &Tree, nodes: &[NodeId], index: &P) -
 
 /// Why the tree under `root` cannot be handed to the core flattened (`core_tree`); None when it can.
 pub fn core_refusal(tree: &Tree, root: NodeId) -> Option<String> {
-    let nodes = tree.descendants_and_self(root);
+    let nodes = tree.placed(root);
     let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
     core_tree(tree, &nodes, &index).1
 }
@@ -1061,7 +1105,10 @@ pub fn core_refusal(tree: &Tree, root: NodeId) -> Option<String> {
 pub fn lost_by_flattening(node: &crate::node::Node) -> Option<&'static str> {
     use crate::ui::{UiEdgeLengths, UiLength, UiLengthUnit, UiOverflow, UiPosition};
     let s = &node.style;
-    let negative = |l: &UiLength| l.unit != UiLengthUnit::Auto && l.value < 0.0;
+    let negative = |l: &UiLength| match l.bounds() {
+        Some((a, b)) => a < 0.0 || b < 0.0,
+        None => l.unit != UiLengthUnit::Auto && l.value < 0.0,
+    };
     if s.overflow != UiOverflow::Visible {
         Some("overflow clip")
     } else if node.group_opacity.is_some_and(|o| o < 1.0) {
@@ -1096,19 +1143,19 @@ pub fn lost_by_flattening(node: &crate::node::Node) -> Option<&'static str> {
 /// audit of 2026-11-25's decision, N6). The C# LilyCoreTree.Hidden.
 pub fn core_hidden(tree: &Tree, id: NodeId) -> bool {
     let mut depth: usize = 1;
-    let mut at = tree[id].parent;
+    let mut at = tree.placed_parent(id);
     while let Some(p) = at {
         depth += 1;
-        at = tree[p].parent;
+        at = tree.placed_parent(p);
     }
     // The ancestors at CORE_MAX_DEPTH or deeper: the first depth - CORE_MAX_DEPTH up from it.
-    let mut ancestor = tree[id].parent;
+    let mut ancestor = tree.placed_parent(id);
     for _ in 0..depth.saturating_sub(CORE_MAX_DEPTH) {
         let Some(a) = ancestor else { break };
         if tree[a].style.display == crate::ui::UiDisplay::None {
             return true;
         }
-        ancestor = tree[a].parent;
+        ancestor = tree.placed_parent(a);
     }
     false
 }
@@ -1117,13 +1164,13 @@ pub fn core_hidden(tree: &Tree, id: NodeId) -> bool {
 /// 1 (`core_parents`). The C# LilyCoreTree.FlattensChildren.
 pub fn flattens_children(tree: &Tree, id: NodeId) -> bool {
     let mut depth: usize = 1;
-    let mut at = tree[id].parent;
+    let mut at = tree.placed_parent(id);
     while let Some(p) = at {
         depth += 1;
         if depth >= CORE_MAX_DEPTH {
             return true;
         }
-        at = tree[p].parent;
+        at = tree.placed_parent(p);
     }
     depth >= CORE_MAX_DEPTH
 }
@@ -1168,7 +1215,7 @@ pub fn with_flattened(tree: &Tree, patched: &std::collections::HashSet<NodeId>) 
 /// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
 /// root) and its record; no deeper than the core lays out (`core_parents`).
 pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
-    let nodes = tree.descendants_and_self(root);
+    let nodes = tree.placed(root);
     let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
     let (parents, _) = core_tree(tree, &nodes, &index);
     let mut w = Writer::default();

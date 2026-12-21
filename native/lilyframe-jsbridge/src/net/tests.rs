@@ -77,6 +77,24 @@ impl Page {
         Page::with(caps, href, false)
     }
 
+    /// A page from the web, its network every origin (an Electron app's window: its host says `network`).
+    fn web(href: &str) -> Page {
+        Page::web_with(href, "")
+    }
+
+    fn web_with(href: &str, more: &str) -> Page {
+        let caps = r#"{"net":{"allow":["*"],"localNetwork":true}}"#;
+        let log = Box::new(Mutex::new(HostLog::default()));
+        let js = unsafe { lfjs_new(Some(host), (&*log) as *const Mutex<HostLog> as *mut c_void, 128 << 20, 1 << 20, LFJS_DOM) };
+        assert!(!js.is_null());
+        unsafe { lfjs_set_budget(js, 5000) };
+        assert_eq!(unsafe { lfjs_set_capabilities(js, caps.as_ptr().cast(), caps.len()) }, 0);
+        let p = Page { js, log, started: Instant::now() };
+        p.call("__lily_load", &format!("{{\"href\":{},\"network\":true{more},\"document\":{EMPTY_DOCUMENT}}}", crate::json::quote(href)));
+        p.call("__lily_run", "");
+        p
+    }
+
     /// The same, its iframes given realms of their own (`frameScripts`) when asked.
     fn with(caps: Option<&str>, href: &str, frame_scripts: bool) -> Page {
         Page::of(caps, href, frame_scripts, EMPTY_DOCUMENT)
@@ -324,6 +342,34 @@ fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
         }
         "/image.png" => respond(&mut s, "200 OK", &[("Content-Type", "image/png".into())], &crate::image::png::encode(&IMAGE_RGBA.concat(), 2, 2)),
         "/ws" => websocket(s, &req)?,
+        // An answer under CORS, its headers the query's (`allow`, `methods`, `headers`, `expose`, `age`; `preflight`, the
+        // status of an OPTIONS), each request kept for the test (`cors_seen`).
+        "/cors" => {
+            let line = |k: &str| req.header(k).unwrap_or("-").to_string();
+            CORS_SEEN.lock().unwrap().push((
+                port,
+                format!("{} {} {} {} {}", req.method, line("origin"), line("access-control-request-method"), line("access-control-request-headers"), line("cookie")),
+            ));
+            let mut headers = vec![("X-Secret", "s".to_string()), ("X-Shown", "yes".to_string()), ("Content-Type", "text/plain".to_string())];
+            for (name, key) in [
+                ("Access-Control-Allow-Origin", "allow"),
+                ("Access-Control-Allow-Methods", "methods"),
+                ("Access-Control-Allow-Headers", "headers"),
+                ("Access-Control-Expose-Headers", "expose"),
+                ("Access-Control-Max-Age", "age"),
+                ("Location", "to"),
+            ] {
+                if let Some(v) = req.query(key) {
+                    headers.push((name, v));
+                }
+            }
+            let status = match req.method.as_str() {
+                "OPTIONS" => req.query("preflight").unwrap_or_else(|| "204".into()),
+                _ if req.query("to").is_some() => "302".into(),
+                _ => "200".into(),
+            };
+            respond(&mut s, &format!("{status} Said"), &headers, if req.method == "OPTIONS" { b"" } else { b"secret" });
+        }
         _ => respond(&mut s, "404 Not Found", &[], format!("no route {route} on {port}").as_bytes()),
     }
     Ok(())
@@ -545,7 +591,88 @@ fn allow(server: &Server) -> String {
     format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"]}}}}"#, server.port)
 }
 
+/// What `/cors` was asked, by the server's port: `<method> <origin> <method asked> <headers asked> <cookie>`.
+static CORS_SEEN: Mutex<Vec<(u16, String)>> = Mutex::new(Vec::new());
+
+fn cors_seen(s: &Server) -> Vec<String> {
+    let mut all = CORS_SEEN.lock().unwrap();
+    let mine = all.iter().filter(|(p, _)| *p == s.port).map(|(_, t)| t.clone()).collect();
+    all.retain(|(p, _)| *p != s.port);
+    mine
+}
+
 // ---- What works. ----
+
+/// A page from the web (the host's `network`, an address of the web) reads of another origin what that origin lets it,
+/// as in a browser: natively checked on each answer, a question asked first for a request no form could send, and why it
+/// was refused told to the console alone.
+#[test]
+fn security_a_page_from_the_web_reads_of_another_origin_what_it_lets_it() {
+    let (s, other) = (server(), server());
+    let p = Page::web("https://page.test/a/index.html");
+    // (`https` pages reach no http address: the page of these tests is an http one.)
+    assert_eq!(p.run(&format!("try {{ await fetch('http://127.0.0.1:{}/cors?allow=*'); return 'read'; }} catch (e) {{ return e.message; }}", s.port)), r#""Failed to fetch""#);
+    let p = Page::web("http://page.test/a/index.html");
+    let get = |url: &str, init: &str| {
+        p.run(&format!("try {{ const r = await fetch('{url}', {init}); return [r.type, r.status, await r.text(), r.headers.get('x-secret'), r.headers.get('x-shown')]; }} catch (e) {{ return e.name + ': ' + e.message; }}"))
+    };
+    let at = |query: &str| format!("http://127.0.0.1:{}/cors?{query}", s.port);
+    let said = |n: usize| p.log.lock().unwrap().console.iter().skip(n).cloned().collect::<Vec<_>>().join(" | ");
+    const REFUSED: &str = r#""TypeError: Failed to fetch""#;
+
+    // Not let in: the request went, nothing of its answer came, whatever the page says of itself.
+    assert_eq!(get(&at("x=1"), "{}"), REFUSED);
+    assert!(said(0).contains("from origin 'http://page.test' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header"), "{}", said(0));
+    assert_eq!(get(&at("allow=http://elsewhere.test"), "{ headers: { Origin: 'http://elsewhere.test' } }"), REFUSED);
+    assert_eq!(cors_seen(&s), ["GET http://page.test - - -"; 2]);
+    // Everyone, or the page: read, with the headers exposed.
+    assert_eq!(get(&at("allow=*"), "{}"), r#"["cors",200,"secret",null,null]"#);
+    assert_eq!(get(&at("allow=http://page.test&expose=X-Shown"), "{ method: 'POST', body: 'a' }"), r#"["cors",200,"secret",null,"yes"]"#);
+    assert_eq!(cors_seen(&s), ["GET http://page.test - - -", "POST http://page.test - - -"]);
+
+    // A request no form could send asks first, and does not go when it is refused.
+    assert_eq!(get(&at("allow=*"), "{ method: 'DELETE' }"), REFUSED);
+    assert_eq!(get(&at("allow=*&preflight=404"), "{ headers: { 'X-A': '1' } }"), REFUSED);
+    assert_eq!(get(&at("allow=*&headers=x-b"), "{ method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } }"), REFUSED);
+    assert_eq!(
+        cors_seen(&s),
+        ["OPTIONS http://page.test DELETE - -", "OPTIONS http://page.test GET x-a -", "OPTIONS http://page.test POST content-type -"]
+    );
+    // Let through, and not asked again while it holds.
+    let init = "{ method: 'PUT', body: 'b', headers: { 'X-A': '1' } }";
+    for _ in 0..2 {
+        assert_eq!(get(&at("allow=*&methods=PUT&headers=X-A&age=60"), init), r#"["cors",200,"secret",null,null]"#);
+    }
+    assert_eq!(cors_seen(&s), ["OPTIONS http://page.test PUT x-a -", "PUT http://page.test - - -", "PUT http://page.test - - -"]);
+
+    // A redirection is an answer too; to a third origin, the request is from nowhere.
+    let to = |allow: &str| format!("http%3A%2F%2F127.0.0.1%3A{}%2Fcors%3Fallow%3D{allow}", other.port);
+    assert_eq!(get(&at(&format!("to={}", to("*"))), "{}"), REFUSED);
+    assert!(cors_seen(&other).is_empty(), "not followed");
+    assert_eq!(get(&at(&format!("allow=*&to={}", to("http%3A%2F%2Fpage.test"))), "{}"), REFUSED);
+    assert_eq!(get(&at(&format!("allow=*&to={}", to("null"))), "{}"), r#"["cors",200,"secret",null,null]"#);
+    assert_eq!(cors_seen(&other), ["GET null - - -"; 2]);
+
+    // An XMLHttpRequest, the same; its refusal is an error event.
+    let xhr = |query: &str| {
+        p.run(&format!("return await new Promise((d) => {{ const x = new XMLHttpRequest(); x.open('GET', '{}'); x.onload = () => d([x.status, x.responseText, x.getResponseHeader('x-secret')]); x.onerror = () => d(['error', x.status, x.responseText]); x.send(); }});", at(query)))
+    };
+    assert_eq!(xhr("allow=*"), r#"[200,"secret",null]"#);
+    assert_eq!(xhr("x=1"), r#"["error",0,""]"#);
+
+    // A window whose app turned web security off reads them all (said once, as every flag of the host's).
+    let read = format!("try {{ return await (await fetch('{}')).text(); }} catch (e) {{ return e.message; }}", at("x=1"));
+    assert_eq!(Page::web_with("http://page.test/", r#","noWebSecurity":true"#).run(&read), r#""secret""#);
+    assert_eq!(Page::web_with("http://page.test/", r#","noWebSecurity":true,"noWebSecurity":true"#).run(&read), r#""Failed to fetch""#);
+
+    // With its cookies, or opaque: the host's to make, never the bridge's own network's.
+    cors_seen(&s);
+    p.run(&format!("for (const init of [{{ credentials: 'include' }}, {{ mode: 'no-cors' }}, {{ mode: 'same-origin' }}]) await fetch('{}', init).catch(() => {{}}); return 1;", at("allow=*")));
+    p.run(&format!("await new Promise((d) => {{ const x = new XMLHttpRequest(); x.withCredentials = true; x.open('GET', '{}'); x.onloadend = d; x.send(); }}); return 1;", at("allow=*")));
+    assert_eq!(p.log.lock().unwrap().fetched.len(), 4);
+    assert!(cors_seen(&s).is_empty());
+    p.assert_no_leak();
+}
 
 #[test]
 fn fetch_reaches_an_allowed_origin_with_its_method_headers_and_bodies_and_streams_the_response() {
@@ -636,6 +763,39 @@ fn fetch_through_chromiums_network_when_the_process_chose_it() {
     p.assert_no_leak();
 }
 
+/// A body made of large parts goes piece by piece (body.rs, 07-window.js's BlobRecord): what the server hears is the
+/// blob's bytes as it was made, whatever its parts became since, over a redirection too, and by fetch as by an
+/// XMLHttpRequest.
+#[test]
+fn a_blob_of_large_parts_is_sent_piece_by_piece_and_read_as_one() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let base = format!("http://127.0.0.1:{}", s.port);
+    let r = p.run(&format!(
+        "const send = (path, body) => new Promise((d) => {{ const x = new XMLHttpRequest(); x.open('POST', '{base}' + path); x.responseType = 'json'; x.onloadend = () => d([x.response.length, x.response.sum]); x.send(body); }});
+         const total = (b) => b.reduce((m, n) => m + n, 0);
+         const part = new Uint8Array(100000).fill(3), odd = Uint8Array.from({{ length: 70001 }}, (_, i) => i);
+         const blob = new Blob([part, 'ab', part, odd.subarray(1), part.buffer, new Blob([odd]), 'c']);
+         part.fill(0); odd.fill(0);
+         const whole = new Uint8Array(await blob.arrayBuffer());
+         const cut = blob.slice(99990, 200010), tail = new Uint8Array(await blob.slice(-3).arrayBuffer());
+         const sent = await send('/echo', blob), again = await send('/redirect?to=/echo&code=307', blob);
+         const partial = await send('/echo', cut), f = await (await fetch('{base}/echo', {{ method: 'POST', body: blob }})).json();
+         return [blob.size, whole.length, total(whole), whole[0], whole[100000], whole[200002], whole[200003], [...tail],
+                 sent, again, cut.size, partial, total(new Uint8Array(await cut.arrayBuffer())), f.length, f.sum, (await blob.slice(100000, 100002).text()), new Blob([]).size, (await new Blob([]).text())];"
+    ));
+    let odd: u64 = (0..70001u64).map(|i| i % 256).sum();
+    let sum = 300_000 * 3 + 97 + 98 + 99 + 2 * odd;
+    let cut = 100_010 * 3 + 97 + 98 + (0..=8u64).sum::<u64>();
+    assert_eq!(
+        r,
+        format!(
+            r#"[440004,440004,{sum},3,97,1,2,[111,112,99],[440004,{sum}],[440004,{sum}],100020,[100020,{cut}],{cut},440004,{sum},"ab",0,""]"#
+        )
+    );
+    p.assert_no_leak();
+}
+
 #[test]
 fn xml_http_request_over_the_network_with_response_types_upload_progress_timeout_and_abort() {
     let s = server();
@@ -663,6 +823,44 @@ fn xml_http_request_over_the_network_with_response_types_upload_progress_timeout
     assert_eq!(r, r#"[0,null,0,"loadstart,rs4,timeout,loadend"]"#);
     let r = p.run(&format!("return {};", xhr("GET", "/slow-head", "setTimeout(() => x.abort(), 50);", "null")));
     assert_eq!(r, r#"[0,null,0,"loadstart,rs4,abort,loadend"]"#);
+    // Aborted once some of its body came: a network error, nothing of the body kept, by the page nor by the bridge.
+    let r = p.run(&format!(
+        "const x = new XMLHttpRequest(); x.open('GET', '{base}/big?n=9000000');
+         const before = await new Promise((d) => {{ x.onprogress = () => {{ if (x.readyState === 3) d(x.responseText.length); }}; x.send(); }});
+         const seen = []; x.onabort = () => seen.push(x.status, x.responseText, x.getResponseHeader('content-length'));
+         x.abort();
+         await new Promise((d) => setTimeout(d, 50));
+         return [before > 0, seen, x.readyState, x.status, x.response, x._state.parts];"
+    ));
+    assert_eq!(r, r#"[true,[0,"",null],0,0,"",null]"#);
+    {
+        let world = crate::world::World::of(p.js).unwrap();
+        let inbox = world.slot::<super::Net>().shared.inbox.lock().unwrap();
+        assert_eq!((inbox.bytes, inbox.events.len()), (0, 0));
+    }
+    // As a blob: the same bytes; an address of a blob's gives a copy the page may write, the blob left as it was.
+    let r = p.run(&format!(
+        "const get = (url, type) => new Promise((d) => {{ const x = new XMLHttpRequest(); x.open('GET', url); x.responseType = type; x.onloadend = () => d(x.response); x.send(); }});
+         const a = new Uint8Array(await get('{base}/pattern?n=200000&seed=7', 'arraybuffer')), blob = await get('{base}/pattern?n=200000&seed=7', 'blob');
+         const b = new Uint8Array(await blob.arrayBuffer()), url = URL.createObjectURL(blob);
+         const mine = new Uint8Array(await get(url, 'arraybuffer')), first = mine[0]; mine.fill(first ^ 255);
+         const after = new Uint8Array(await blob.arrayBuffer());
+         return [a.length, blob.size, b.every((v, i) => v === a[i]), mine.length, after.every((v, i) => v === a[i]), (await get('{base}/big?n=0', 'blob')).size];"
+    ));
+    assert_eq!(r, "[200000,200000,true,200000,true,0]");
+    // Every byte value both ways, one object at each read, an empty body, and nothing left of the request before it.
+    let r = p.run(&format!(
+        "const send = (method, path, type, body) => new Promise((d) => {{ x.open(method, '{base}' + path); x.responseType = type; x.onloadend = () => d(x.response); x.send(body); }});
+         const x = new XMLHttpRequest();
+         const a = await send('GET', '/pattern?n=3000&seed=7', 'arraybuffer', null), same = a === x.response;
+         const b = new Uint8Array(await (await fetch('{base}/pattern?n=3000&seed=7')).arrayBuffer());
+         const every = Uint8Array.from({{ length: 512 }}, (_, i) => i), sum = every.reduce((m, n) => m + n, 0);
+         const e = await send('POST', '/echo', 'json', every);
+         const none = await send('GET', '/big?n=0', 'arraybuffer', null);
+         const text = await send('GET', '/text', '', null);
+         return [a.byteLength, same, new Uint8Array(a).every((v, i) => v === b[i]), new Set(b).size > 200, e.length, e.sum === sum, none && none.byteLength, text, x.responseText === text];"
+    ));
+    assert_eq!(r, r#"[3000,true,true,true,512,true,0,"hello",true]"#);
     // Synchronous to the network: refused, the thread never blocks.
     let r = p.run(&format!("const x = new XMLHttpRequest(); x.open('GET', '{base}/text', false); try {{ x.send(); return 'sent'; }} catch (e) {{ return e.name; }}"));
     assert_eq!(r, r#""InvalidAccessError""#);
@@ -1169,6 +1367,17 @@ fn a_large_body_arrives_whole_and_quickly() {
     let spent = thread_cpu() - cpu;
     eprintln!("10 MB fetched and read in {:?}, the page's thread busy {spent:?}", t.elapsed());
     assert!(spent < Duration::from_millis(1500), "{spent:?}");
+    // An XMLHttpRequest nobody reads before its end: joined once, not at each chunk (a speed test froze its page so).
+    let cpu = thread_cpu();
+    let r = p.run(&format!(
+        "const x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:{}/big?n=24000000'); x.responseType = 'arraybuffer'; let told = 0;
+         x.onprogress = () => told++; await new Promise((d) => {{ x.onloadend = d; x.send(); }}); return [x.response.byteLength, told > 0];",
+        s.port
+    ));
+    assert_eq!(r, "[24000000,true]");
+    let spent = thread_cpu() - cpu;
+    eprintln!("24 MB by XMLHttpRequest: the page's thread busy {spent:?}");
+    assert!(spent < Duration::from_millis(1500), "{spent:?}");
     // Bytes the other way: a 1 MB binary body, every byte value.
     let r = p.run(&format!(
         "const body = new Uint8Array(1 << 20); for (let i = 0; i < body.length; i++) body[i] = i * 7; const e = await (await fetch('http://127.0.0.1:{}/echo', {{ method: 'POST', body }})).json(); return [e.length, e.sum === body.reduce((a, b) => a + b, 0)];",
@@ -1177,6 +1386,29 @@ fn a_large_body_arrives_whole_and_quickly() {
     assert_eq!(r, "[1048576,true]");
 }
 
+
+/// A page that measures its upload: a body of the same part many times over, a Blob of Blobs, sent and read back.
+#[test]
+fn blobs_share_their_bytes_and_give_them_every_way() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let r = p.run(&format!(
+        "const part = Uint8Array.from({{ length: 1 << 16 }}, (_, i) => i * 7), one = new Blob([part]);
+         part[0] = 99; // (A blob keeps the bytes it was made with.)
+         const body = new Blob(Array(64).fill(one)), same = new Blob([one], {{ type: 'Text/Plain' }}), cut = body.slice(-3, -1, 'a/b');
+         const sum = (b) => b.reduce((m, n) => m + n, 0), bytes = new Uint8Array(await body.arrayBuffer());
+         const e = await (await fetch('http://127.0.0.1:{}/echo', {{ method: 'POST', body }})).json();
+         const taken = new Uint8Array(await one.arrayBuffer()); taken[1] = 200;
+         const again = new Uint8Array(await same.arrayBuffer());
+         const read = (how, b) => new Promise((d) => {{ const r = new FileReader(); r.onload = () => d(r.result); r[how](b); }});
+         const url = await read('readAsDataURL', body);
+         const reader = body.stream().getReader(); let streamed = 0; for (;;) {{ const c = await reader.read(); if (c.done) break; streamed += c.value.length; }}
+         return [body.size, e.length, e.sum === sum(bytes), again[0], again[1], same.type, cut.size, cut.type, sum(new Uint8Array(await cut.arrayBuffer())) === bytes.at(-3) + bytes.at(-2),
+           url.length, url.slice(0, 40), (await read('readAsBinaryString', cut)).length, streamed];",
+        s.port
+    ));
+    assert_eq!(r, r#"[4194304,4194304,true,0,7,"text/plain",2,"a/b",true,5592445,"data:application/octet-stream;base64,AAc",2,4194304]"#);
+}
 
 #[test]
 fn security_iframes_are_granted_no_network() {
@@ -1265,7 +1497,28 @@ fn security_tls_validation_refuses_a_self_signed_certificate() {
     assert!(socket.contains("TLS failed") && socket.contains("\"code\":1006") && !socket.contains("\"e\":\"open\""), "{socket}");
 }
 
+/// The bound itself, with no request ended: none counts past `maxRequests`, whatever the system's library.
 #[test]
+fn security_a_world_has_no_more_requests_at_once_than_its_declaration_says() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{port}"],"maxRequests":3}}}}"#));
+    // (No answer: the connections wait in the listener's queue.)
+    let slow = format!("{{\"url\":\"http://127.0.0.1:{port}/slow-head\",\"method\":\"GET\"}}\n");
+    let ids: Vec<String> = (0..3).map(|_| raw.op("net.fetch", &slow).unwrap()).collect();
+    assert!(raw.op("net.fetch", &slow).unwrap_err().contains("maxRequests"));
+    // One aborted, its place is free once its thread has ended, and it is one place.
+    raw.op("net.abort", &ids[0]).unwrap();
+    let started = Instant::now();
+    while raw.op("net.fetch", &slow).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(10), "the aborted request's place is not given back");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(raw.op("net.fetch", &slow).unwrap_err().contains("maxRequests"));
+}
+
+#[test]
+#[cfg_attr(not(windows), ignore = "WinHTTP's own: elsewhere an aborted request's thread ends at once, its place free")]
 fn security_a_world_has_a_bounded_number_of_requests_at_once() {
     // A server of its own that counts the requests it holds (their heads read, no answer for 3 s).
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

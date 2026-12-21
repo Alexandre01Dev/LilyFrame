@@ -264,6 +264,8 @@ pub mod mac {
         fn objc_allocateClassPair(superclass: Id, name: *const c_char, extra: usize) -> Id;
         fn class_addMethod(class: Id, name: Sel, imp: *const c_void, types: *const c_char) -> bool;
         fn objc_registerClassPair(class: Id);
+        fn objc_getAssociatedObject(object: Id, key: *const c_void) -> Id;
+        fn objc_setAssociatedObject(object: Id, key: *const c_void, value: Id, policy: usize);
     }
 
     #[link(name = "AppKit", kind = "framework")]
@@ -281,6 +283,10 @@ pub mod mac {
     unsafe extern "C" {
         fn CGMainDisplayID() -> u32;
         fn CGDisplayBounds(display: u32) -> NSRect;
+        fn CGDisplayCopyDisplayMode(display: u32) -> *const c_void;
+        fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
+        fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
+        fn CGDisplayModeRelease(mode: *const c_void);
         fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
         static kCGWindowIsOnscreen: *const c_void;
         static kCGWindowAlpha: *const c_void;
@@ -338,10 +344,235 @@ pub mod mac {
         (!ns.is_null()).then_some(ns)
     }
 
+    /// Create the shared AppKit object on the main thread while a worker is
+    /// reading a packed site. GLFW still installs its delegate and finishes launch.
+    pub fn prepare_application() {
+        if !msg![bool; objc_getClass(c"NSThread".as_ptr()), "isMainThread"] {
+            return;
+        }
+        let pool = msg![Id; objc_getClass(c"NSAutoreleasePool".as_ptr()), "new"];
+        msg![Id; objc_getClass(c"NSApplication".as_ptr()), "sharedApplication"];
+        msg![(); pool, "drain"];
+    }
+
+    // LilyFrame installs a complete menu (including Services) before showing
+    // the first window. Avoid having AppKit create and customize a throwaway
+    // GLFW menu. GLFW couples this hint to activation policy, restored below.
+    type InitHint = unsafe extern "C" fn(i32, i32);
+    const GLFW_COCOA_MENUBAR: i32 = 0x0005_1002;
+
+    pub fn use_app_menu() -> bool {
+        let Some(hint) = crate::engine::symbol(b"glfwInitHint\0") else { return false };
+        // SAFETY: GLFW's init hint on the main thread, before glfwInit.
+        unsafe { std::mem::transmute::<*mut c_void, InitHint>(hint)(GLFW_COCOA_MENUBAR, 0) };
+        true
+    }
+
+    pub fn finish_app_init() {
+        if let Some(hint) = crate::engine::symbol(b"glfwInitHint\0") {
+            unsafe { std::mem::transmute::<*mut c_void, InitHint>(hint)(GLFW_COCOA_MENUBAR, 1) };
+        }
+        let app = msg![Id; objc_getClass(c"NSApplication".as_ptr()), "sharedApplication"];
+        if msg![isize; app, "activationPolicy"] != 0 {
+            msg![bool; app, "setActivationPolicy:", 0isize => isize];
+        }
+    }
+
+    // The app already requested overlay controls. Avoid creating a system
+    // title bar just to discard it on the next AppKit layout.
+    const DECORATED: i32 = 0x0002_0005;
+    const RESIZABLE: i32 = 0x0002_0003;
+    type WindowHint = unsafe extern "C" fn(i32, i32);
+    type ResizeEdges = unsafe extern "C" fn(Id, i32) -> i32;
+
+    type WindowAttrib = unsafe extern "C" fn(Id, i32, i32);
+    pub struct OverlayHint(WindowHint, ResizeEdges, WindowAttrib);
+
+    impl OverlayHint {
+        pub fn begin() -> Option<Self> {
+            let hint = crate::engine::symbol(b"glfwWindowHint\0")?;
+            let resize = crate::engine::symbol(b"frog_macos_set_borderless_resizable\0")?;
+            let set = crate::engine::symbol(b"glfwSetWindowAttrib\0")?;
+            // SAFETY: the initialized engine's own GLFW ABI and its Cocoa
+            // bridge. Both are called only from the main window thread.
+            unsafe {
+                let hint = std::mem::transmute::<*mut c_void, WindowHint>(hint);
+                hint(DECORATED, 0);
+                Some(Self(hint, std::mem::transmute::<*mut c_void, ResizeEdges>(resize),
+                          std::mem::transmute::<*mut c_void, WindowAttrib>(set)))
+            }
+        }
+
+        pub fn finish(self, e: &crate::engine::Engine, window: i32) -> bool {
+            if window <= 0 { return false; }
+            let Some(get) = e.optional.glfw_get_window_attrib else { return false };
+            // SAFETY: verify the resulting window. A fallback backend can
+            // have restored the default hints.
+            unsafe {
+                let gl = (e.window_get_glfw_handle)(window);
+                if gl.is_null() || get(gl, DECORATED) != 0 { return false; }
+                if (self.1)(gl.cast(), get(gl, RESIZABLE)) == 0 {
+                    // The normal chrome pass can retry once the Cocoa peer is ready.
+                    (self.2)(gl.cast(), DECORATED, 1);
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    impl Drop for OverlayHint {
+        fn drop(&mut self) {
+            // Restore GLFW's default for later windows, including after a
+            // failed creation or transparency retry.
+            unsafe { (self.0)(DECORATED, 1) };
+        }
+    }
+
+    /// A fast first order-in only. Later minimize, fullscreen and close animations
+    /// keep the window's previous behavior. GLFW's show honors focusOnShow.
+    pub fn show_first(glfw: *mut c_void, fast_default: bool) -> bool {
+        let fast = match std::env::var("FROGLIGHT_OPEN_ANIMATION").as_deref() {
+            Ok("0") => true,
+            Ok("1") => false,
+            _ => fast_default,
+        };
+        if !fast || glfw.is_null() || !msg![bool; objc_getClass(c"NSThread".as_ptr()), "isMainThread"] {
+            return false;
+        }
+        let Some(ns) = ns_window(glfw) else { return false };
+        let Some(show) = crate::engine::symbol(b"glfwShowWindow\0") else { return false };
+        let old = msg![isize; ns, "animationBehavior"];
+        flush();
+        msg![(); ns, "setAnimationBehavior:", 2isize => isize]; // NSWindowAnimationBehaviorNone
+        // SAFETY: GLFW's window on its UI thread, after a frame was presented.
+        unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Id)>(show)(glfw) };
+        flush();
+        msg![(); ns, "setAnimationBehavior:", old => isize];
+        true
+    }
+
+    /// Opt in after window chrome is installed. Metal draws directly into GLFW's content view's layer.
+    /// Put the material *behind that view* so GLFW keeps its responders, drag regions and window buttons.
+    /// Safe to repeat after the window frame or its corner radius changes.
+    pub fn install_glass(glfw: *mut c_void, style: &str) -> bool {
+        if glfw.is_null() || !matches!(style, "regular" | "clear" | "sidebar" | "transparent") {
+            return false;
+        }
+        if !msg![bool; objc_getClass(c"NSThread".as_ptr()), "isMainThread"] {
+            return false;
+        }
+        let Some(window) = ns_window(glfw) else { return false };
+        let content = msg![Id; window, "contentView"];
+        let parent = msg![Id; content, "superview"];
+        let layer = msg![Id; content, "layer"];
+        if parent.is_null() || layer.is_null() || !msg![bool; layer, "isKindOfClass:", objc_getClass(c"CAMetalLayer".as_ptr()) => Id] {
+            return false;
+        }
+
+        static BACKDROP: u8 = 0;
+        const RETAIN_NONATOMIC: usize = 1;
+        const WIDTH_HEIGHT_SIZABLE: usize = 2 | 16;
+        const BELOW: isize = -1;
+        let key = std::ptr::addr_of!(BACKDROP).cast::<c_void>();
+        let nil = std::ptr::null_mut::<c_void>();
+        // SAFETY: the association is private to this function. The window retains the effect even if
+        // AppKit replaces the frame view, in which case we attach it to the new frame below.
+        let mut effect = unsafe { objc_getAssociatedObject(window, key) };
+        let workspace = msg![Id; objc_getClass(c"NSWorkspace".as_ptr()), "sharedWorkspace"];
+        let reduce = msg![bool; workspace, "accessibilityDisplayShouldReduceTransparency"];
+        // NSGlassEffectView is available from macOS 26. Look up the class at runtime on older systems.
+        let glass = unsafe { objc_getClass(c"NSGlassEffectView".as_ptr()) };
+        let class = if reduce || style == "transparent" {
+            nil
+        } else if style != "sidebar" && !glass.is_null() {
+            glass
+        } else {
+            unsafe { objc_getClass(c"NSVisualEffectView".as_ptr()) }
+        };
+        if !effect.is_null() && (class.is_null() || !msg![bool; effect, "isKindOfClass:", class => Id]) {
+            msg![(); effect, "removeFromSuperview"];
+            unsafe { objc_setAssociatedObject(window, key, nil, RETAIN_NONATOMIC) };
+            effect = nil;
+        }
+        if !class.is_null() {
+            let frame = unsafe { rect_msg(content, b"frame\0", None) };
+            if effect.is_null() {
+                effect = msg![Id; msg![Id; class, "alloc"], "initWithFrame:", frame => NSRect];
+                if !effect.is_null() {
+                    msg![(); effect, "setAutoresizingMask:", WIDTH_HEIGHT_SIZABLE => usize];
+                    if class != glass {
+                        msg![(); effect, "setMaterial:", 7 => isize];     // Sidebar
+                        msg![(); effect, "setBlendingMode:", 0 => isize]; // BehindWindow
+                        msg![(); effect, "setState:", 1 => isize];        // Active
+                        msg![(); effect, "setWantsLayer:", true => bool];
+                    }
+                    unsafe { objc_setAssociatedObject(window, key, effect, RETAIN_NONATOMIC) };
+                    msg![(); effect, "release"];
+                }
+            }
+            if !effect.is_null() {
+                let radius = msg![f64; layer, "cornerRadius"];
+                if class == glass {
+                    msg![(); effect, "setStyle:", (style == "clear") as isize => isize];
+                    msg![(); effect, "setCornerRadius:", radius => f64];
+                } else {
+                    let backdrop = msg![Id; effect, "layer"];
+                    msg![(); backdrop, "setCornerRadius:", radius => f64];
+                    msg![(); backdrop, "setMasksToBounds:", radius > 0.0 => bool];
+                }
+                if msg![Id; effect, "superview"] != parent {
+                    msg![(); effect, "removeFromSuperview"];
+                    msg![(); parent, "addSubview:positioned:relativeTo:", effect => Id, BELOW => isize, content => Id];
+                }
+                msg![(); effect, "setFrame:", frame => NSRect];
+            }
+        }
+        let enabled = !reduce && (style == "transparent" || !effect.is_null());
+        let color = unsafe { objc_getClass(c"NSColor".as_ptr()) };
+        let background = if enabled { msg![Id; color, "clearColor"] } else { msg![Id; color, "windowBackgroundColor"] };
+        // Even the opaque fallback composites the page's translucent pixels onto that solid system color.
+        msg![(); window, "setBackgroundColor:", background => Id];
+        msg![(); window, "setOpaque:", !enabled => bool];
+        msg![(); layer, "setOpaque:", false => bool];
+        enabled
+    }
+
     /// The primary screen's height in points (Cocoa's coordinates are flipped against it).
     pub fn primary_height() -> f64 {
         // SAFETY: plain CoreGraphics calls.
         unsafe { CGDisplayBounds(CGMainDisplayID()).height }
+    }
+
+    /// The primary screen's pixels a point (2 on a Retina one; 1 when there is none): what a window's page is laid out
+    /// for before the window is there to ask.
+    pub fn primary_scale() -> f64 {
+        // SAFETY: plain CoreGraphics calls; the mode is a copy, released here.
+        unsafe {
+            let mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+            if mode.is_null() {
+                return 1.0;
+            }
+            let (width, pixels) = (CGDisplayModeGetWidth(mode), CGDisplayModeGetPixelWidth(mode));
+            CGDisplayModeRelease(mode);
+            if width == 0 { 1.0 } else { pixels as f64 / width as f64 }
+        }
+    }
+
+    /// The frames a second the screen a window is on shows (120 on a ProMotion display; `NSScreen.maximumFramesPerSecond`,
+    /// macOS 12); None for a window on no screen.
+    pub fn refresh_rate(window: Id) -> Option<f32> {
+        let screen = msg![Id; window, "screen"];
+        if screen.is_null() {
+            return None;
+        }
+        // SAFETY: a selector's name.
+        let sel = unsafe { sel_registerName(c"maximumFramesPerSecond".as_ptr()) };
+        if !msg![bool; screen, "respondsToSelector:", sel => Sel] {
+            return None;
+        }
+        let hz = msg![isize; screen, "maximumFramesPerSecond"];
+        (1..=1000).contains(&hz).then_some(hz as f32)
     }
 
     /// Glides the window's content to `content` (Cocoa's coordinates) as AppKit animates a frame: blocks until the

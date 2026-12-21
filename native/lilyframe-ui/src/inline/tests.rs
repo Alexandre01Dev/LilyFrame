@@ -172,6 +172,7 @@ impl Source for Tree {
 /// The test font at 16 px as its children align to it: content area 12 above the baseline and 4 below.
 const EM: Em = Em {
     size: 16.0,
+    x_height: 8.0,
     ascent: 12.0,
     descent: 4.0,
 };
@@ -1648,4 +1649,53 @@ fn a_text_of_a_zero_width_space_is_an_opportunity_of_no_width() {
     let (_, collect) = lay_out(&tree, 20.0, None, TextAlign::Start);
     assert_eq!(collect.words, [word(ab, "ab", 0.0, 13.0), word(cd, "cd", 0.0, 31.0)]);
     assert_eq!(collect.edges, [(span, true, 16.0, 13.0), (span, false, 16.0, 13.0)]);
+}
+
+/// The words on each line of runs that touch, with where the hyphens are drawn.
+fn lines_of(texts: &[(&'static str, TextStyle)], width: f64) -> Vec<String> {
+    let mut tree = Tree::new();
+    for &(text, style) in texts {
+        tree.add(0, Node::Text(text, style));
+    }
+    let (_, collect) = lay_out(&tree, width, None, TextAlign::Start);
+    let mut lines: Vec<(f64, String)> = Vec::new();
+    for (_, text, _, baseline) in collect.words {
+        match lines.last_mut() {
+            Some((at, line)) if *at == baseline => line.push_str(&text),
+            _ => lines.push((baseline, text)),
+        }
+    }
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
+/// `overflow-wrap` breaks a word where its line overflows, not at its first text's end: the texts of one word are read
+/// together (`<b>aaaa</b>aaaa` in Chromium 152, WPT css-text `overflow-wrap-anywhere-span-001`).
+#[test]
+fn an_overflowing_word_of_several_texts_breaks_where_the_line_ends() {
+    let breaks = TextStyle { wrap: crate::text::TextWrap { overflow: crate::text::OverflowWrap::BreakWord, ..crate::text::TextWrap::NORMAL }, ..STYLE };
+    assert_eq!(lines_of(&[("aaaa", breaks), ("bbbb", breaks)], 48.0), ["aaaabb", "bb"]);
+    assert_eq!(lines_of(&[("aaaa", breaks), ("bbbb", breaks)], 32.0), ["aaaa", "bbbb"]);
+    assert_eq!(lines_of(&[("aaaa", STYLE), ("bbbb", STYLE)], 32.0), ["aaaabbbb"]);
+}
+
+/// A line that breaks at a soft hyphen has room for the hyphen (WPT css-text `hyphens-manual-*`): the font below has a
+/// hyphen of 8, and a syllable goes to the next line when its hyphen does not fit.
+#[test]
+fn a_soft_hyphen_leaves_room_for_its_hyphen() {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    let font = FONT.get_or_init(|| {
+        let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0), ('-' as u32, 8.0)];
+        glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+        let metrics = FontMetrics { x_height: 0.0, pixel_size: 16.0, ascent: 12.0, descent: -4.0, line_gap: 2.0, missing_advance: 0.0 };
+        Font::new(metrics, &glyphs).unwrap()
+    });
+    let width = |text: &str, width: f64| {
+        let axis = |mode, size| crate::flex::MeasureAxis::new(mode, size);
+        let request = crate::flex::MeasureRequest { width: axis(crate::flex::MeasureMode::AtMost, width), height: axis(crate::flex::MeasureMode::Undefined, 0.0) };
+        let size = crate::text::measure(font, text, &STYLE, request).unwrap();
+        (size.width, size.height / 18.0)
+    };
+    // Whole when it fits; else "ab-" and "cd".
+    assert_eq!(width("ab\u{AD}cd", 32.0), (32.0, 1.0));
+    assert_eq!(width("ab\u{AD}cd", 31.0).1, 2.0);
 }

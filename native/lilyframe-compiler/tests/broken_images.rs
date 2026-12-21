@@ -33,7 +33,7 @@ fn image(p: &CompiledPage, id: &str) -> (UiDisplay, Option<(f64, f64)>, UiLength
     let kids = n
         .children
         .iter()
-        .map(|&c| p.tree[c].text.as_ref().map(|t| format!("{t:?}")).unwrap_or_else(|| p.tree[c].name.clone().unwrap_or_default()))
+        .map(|&c| p.tree[c].text.as_ref().map(|t| format!("{t:?}")).unwrap_or_else(|| p.tree[c].name.as_deref().unwrap_or_default().to_string()))
         .collect::<Vec<_>>()
         .join(" ");
     (n.style.display, n.natural.as_deref().copied(), n.style.width, n.style.height, kids)

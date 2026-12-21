@@ -13,7 +13,7 @@ pub(crate) mod pass;
 mod style;
 
 pub use style::{
-    Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
+    Align, AlignContent, Bound, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
 };
 pub use style::{
@@ -158,8 +158,10 @@ pub struct Strut {
     /// The font's content area (ascent above the baseline, descent below; zero without a font): an inline box's
     /// background and borders go around it.
     pub area: (f64, f64),
-    /// The font's size (zero without a font): sub- and superscripts and `middle` refer to it.
+    /// The font's size (zero without a font): sub- and superscripts refer to it.
     pub size: f64,
+    /// Its x-height (`text::x_height`): `middle` refers to it.
+    pub x_height: f64,
     /// The container's `text-indent` (its first line's).
     pub indent: crate::text::TextIndent,
     /// An inline box's `unicode-bidi` (document ABI 41).

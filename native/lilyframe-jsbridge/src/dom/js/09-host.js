@@ -35,11 +35,13 @@
           if (s) { keepNode(s.sn); keepNode(s.en); }
         }
         keepNode(focused); keepNode(pointerCapture); keepNode(targetElement); keepNode(input.hovered); keepNode(input.down);
+        keepNode(pressed.popover); keepNode(pressed.dialog);
       },
       forget(freed) {
         for (const id of freed) {
           scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
-          computedDeclsCache.delete(id); manualAssigned.delete(id); popoverOpen.delete(id); controls.delete(id);
+          computedDeclsCache.delete(id); manualAssigned.delete(id); controls.delete(id);
+          popoverOpen.delete(id); modals.delete(id); dialogs.delete(id); queuedToggles.delete(id); targetElements.delete(id);
           clicking.delete(id); submitting.delete(id); imageRequests.delete(id); imageNaturals.delete(id); imageStates.delete(id);
           pendingToggles.delete(id); parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id);
           assignedCache.delete(id); ceStates.delete(id); isValues.delete(id); opaqueOf.delete(id);
@@ -202,7 +204,7 @@
   // 0865-workers.js's frameMessage), as a page of another origin would; the host gives it to the page around only when
   // that page's origin is the target's.
   let frameWorld = false;
-  const frameParent = {
+  const pageAround = {
     postMessage(message, targetOrigin, transfer) {
       postMessageArity(arguments.length, 'Window');
       const target = postTarget(targetOrigin, transfer);
@@ -212,10 +214,86 @@
       m.carried(answer);
     },
     focus() {}, blur() {}, close() {},
-    closed: false, length: 0, opener: null, frameElement: null,
+    closed: false, opener: null, frameElement: null,
   };
-  for (const k of ['window', 'self', 'parent', 'top', 'frames']) Object.defineProperty(frameParent, k, { get: () => frameParent, enumerable: true });
-  Object.freeze(frameParent);
+  for (const k of ['window', 'self', 'parent', 'top', 'frames']) Object.defineProperty(pageAround, k, { get: () => frameParent, enumerable: true });
+  const frameCount = () => +hostCall('frame.count', '') || 1;
+  Object.defineProperty(pageAround, 'length', { get: frameCount, enumerable: true });
+  Object.freeze(pageAround);
+  // The other iframes of the page around, each in a world of its own: reached as the page around is, by posting to them
+  // (`frame.side`), and found by name or place in it (`frame.find`), as a widget made of two frames finds its other
+  // half (`parent.frames['c-…']`). One of another origin is HTML's cross-origin WindowProxy; one of this origin tells
+  // its address and that its document is there (reCAPTCHA's halves look at each other's before they go on), a document
+  // whose nodes are not reached from here (its world is another).
+  const siblings = { __proto__: null }; // serial and relation -> its window
+  function siblingDocument(windowOf, location) {
+    const d = { __proto__: null };
+    const reads = {
+      nodeType: 9, nodeName: '#document', readyState: 'complete', compatMode: 'CSS1Compat', contentType: 'text/html',
+      hidden: false, visibilityState: 'visible',
+    };
+    for (const k of Object.keys(reads)) Object.defineProperty(d, k, { value: reads[k], enumerable: true });
+    Object.defineProperties(d, {
+      URL: { get: () => location.href, enumerable: true }, documentURI: { get: () => location.href, enumerable: true },
+      location: { get: () => location, enumerable: true }, defaultView: { get: windowOf, enumerable: true },
+      [Symbol.toStringTag]: { value: 'HTMLDocument' },
+    });
+    return Object.freeze(d);
+  }
+  function siblingWindow(serial, relation, address) {
+    const known = siblings[serial + relation];
+    if (known) return known;
+    const post = (message, targetOrigin, transfer) => {
+      const target = postTarget(targetOrigin, transfer);
+      const m = frameMessage(message, target.transfer);
+      let answer;
+      try { answer = hostCall('frame.side', serial + '\n' + target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }
+      m.carried(answer);
+    };
+    let proxy;
+    const self = { get: () => proxy }, around = { get: () => parentWindow() };
+    let location;
+    if (relation === 'same') {
+      let at = null;
+      try { at = new URL(address); } catch { /* a page without an address */ }
+      const part = (k) => ({ get: () => at ? at[k] : '', enumerable: true });
+      location = { toString() { return this.href; }, assign(url) { blockedNavigation(url); }, replace(url) { blockedNavigation(url); }, reload() {} };
+      for (const k of ['origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) Object.defineProperty(location, k, part(k));
+      Object.defineProperty(location, 'href', { ...part('href'), set: blockedNavigation });
+      Object.freeze(location);
+    } else {
+      location = crossOriginObject('Location', {
+        href: { set: blockedNavigation },
+        replace: { value: function replace(url) { blockedNavigation(url); } },
+      });
+    }
+    const members = {
+      window: self, self, frames: self, parent: around, top: around,
+      location: { get: () => location, set: blockedNavigation },
+      postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); post(message, targetOrigin, transfer); } },
+      close: { value: function close() {} },
+      focus: { value: function focus() {} },
+      blur: { value: function blur() {} },
+      closed: { get: () => false },
+      length: { get: () => 0 },
+      opener: { get: () => null, set() {} },
+    };
+    if (relation === 'same') members.document = { value: siblingDocument(() => proxy, location), enumerable: true };
+    proxy = relation === 'same' ? Object.freeze(Object.defineProperties({}, members)) : crossOriginObject('Window', members);
+    return (siblings[serial + relation] = proxy);
+  }
+  function siblingFrame(key) {
+    const found = hostCall('frame.find', key);
+    if (typeof found !== 'string' || found === '') return undefined;
+    const nl = S.apply(S.indexOf, found, ['\n']);
+    const rest = S.apply(S.slice, found, [nl + 1]), end = S.apply(S.indexOf, rest, ['\n']);
+    const relation = end < 0 ? rest : S.apply(S.slice, rest, [0, end]);
+    return relation === 'self' ? G : siblingWindow(S.apply(S.slice, found, [0, nl]), relation, end < 0 ? '' : S.apply(S.slice, rest, [end + 1]));
+  }
+  const frameParent = new Proxy(pageAround, {
+    get: (page, k) => typeof k !== 'string' || k in page ? page[k] : siblingFrame(k),
+    has: (page, k) => k in page || typeof k === 'string' && siblingFrame(k) !== undefined,
+  });
   // The page around, when it is of another origin (`__lily_load`'s crossOrigin, the host's word: this page's origin
   // opaque, or not the page around's): HTML's cross-origin WindowProxy (086-frames.js's crossOriginObject), whose
   // document, or anything else off its list, is a SecurityError, as Blink's v8_cross_origin_property_support.cc has
@@ -243,9 +321,9 @@
       blur: { value: function blur() {} },
       closed: { get: () => false },
       // (This frame is one of its frames.)
-      length: { get: () => 1 },
+      length: { get: frameCount },
       opener: { get: () => null, set() {} },
-    });
+    }, siblingFrame);
     return proxy;
   })();
   // The page around as this world reaches it.
@@ -261,7 +339,7 @@
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
     document: documentObject, location, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
     performance: performanceObject, crypto: cryptoObject, customElements: (() => { allowConstruct++; try { return new CustomElementRegistry(); } finally { allowConstruct--; } })(),
-    localStorage: makeStorage('local'), sessionStorage: makeStorage('session'), CSS, visualViewport: null, isSecureContext: true,
+    localStorage: makeStorage('local'), sessionStorage: makeStorage('session'), CSS, visualViewport: visualViewportObject, isSecureContext: true,
     crossOriginIsolated: false, origin: undefined, clientInformation: navigatorObject, styleMedia: { type: 'screen', matchMedium: (q) => evaluateMedia(q) },
     setTimeout: (handler, delay, ...args) => addTimer(handler, delay, args, false),
     setInterval: (handler, delay, ...args) => addTimer(handler, delay, args, true),
@@ -296,7 +374,7 @@
     scroll: (x, y) => scrollWindow(x, y, false), scrollTo: (x, y) => scrollWindow(x, y, false), scrollBy: (x, y) => scrollWindow(x, y, true),
     moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
     EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, FocusEvent, ErrorEvent, PromiseRejectionEvent,
-    MessageEvent, HashChangeEvent, PopStateEvent, StorageEvent, ProgressEvent, SubmitEvent, ToggleEvent, PageTransitionEvent,
+    MessageEvent, HashChangeEvent, PopStateEvent, StorageEvent, ProgressEvent, SubmitEvent, ToggleEvent, CommandEvent, PageTransitionEvent,
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
     Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
     HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
@@ -678,6 +756,10 @@
       const item = batch[i];
       if (!powers.isArray(item)) continue;
       const name = item[0], payload = item[1];
+      // (The main process's word on the page's localStorage is the DOM's, not the preload's: 07-window.js.)
+      if (name === 'electron' && powers.isArray(payload)) {
+        for (let k = 0; k < payload.length; k++) if (payload[k] && payload[k].t === 'storage') storageChanged(payload[k]);
+      }
       const fn = typeof name === 'string' ? powers.pluginListener(name) : undefined;
       if (fn) { try { fn(payload); } catch (e) { reportException(e); } }
     }
@@ -925,7 +1007,9 @@
   }
   for (const [name, axis] of [['scrollX', 'x'], ['scrollY', 'y'], ['pageXOffset', 'x'], ['pageYOffset', 'y']])
     Object.defineProperty(G, name, { get: () => windowScroll[axis], configurable: true });
-  for (const name of ['screenX', 'screenY', 'screenLeft', 'screenTop']) Object.defineProperty(G, name, { get: () => 0, configurable: true });
+  // (Where the host says its window is: '12 34'.)
+  const windowAt = (axis) => { const at = hostCall('window.at', ''); return typeof at === 'string' ? Math.round(+at.split(' ')[axis]) || 0 : 0; };
+  for (const [name, axis] of [['screenX', 0], ['screenY', 1], ['screenLeft', 0], ['screenTop', 1]]) Object.defineProperty(G, name, { get: () => windowAt(axis), configurable: true });
 
   // ---- Scripts: those of the page (run as the page is put in) and those script inserts. ----
 
@@ -1135,6 +1219,10 @@
     try { url = new URL(href.trim(), documentBaseURL(mainDocument)).href; } catch { return; }
     scriptsAhead([url]);
   }
+  // An icon a script gave the loaded document (a page counting its messages on its icon): said anew.
+  function iconMoved(id) {
+    if (readyState !== 'loading' && /(^|\s)icon(\s|$)/i.test(N.getAttr(id, 'rel') || '') && inDocument(id) === mainDocument) reportIcons();
+  }
   function runScriptElement(id, module, errorNow) {
     const previous = currentScript;
     currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
@@ -1176,6 +1264,33 @@
     currentScript = previous;
     return src !== null;
   }
+  // The scripts with a src a page from the web inserted, their files on their way (`script.coming`): each runs in a task
+  // of its own once its file is there, the page going on meanwhile, as in a browser; those the page made not `async`
+  // in the order they were inserted. (Elsewhere a file is read at once: the script runs in the next task.)
+  function runInsertedScript(id, module) {
+    const run = () => { if (runScriptElement(id, module)) fireEvent(wrap(id), new Event('load')); };
+    const ordered = wrap(id).async === false;
+    const src = N.getAttr(id, 'src').trim();
+    if (/^https?:/i.test(currentURL()) && src !== '' && !/^(blob|data):/i.test(src)) {
+      const name = src.startsWith('/') || /^https?:/i.test(src) ? src : sitePath(scriptAddress(src) || src);
+      const coming = hostJson('script.coming', [name]);
+      if ((coming && coming[0]) || (ordered && comingScripts.some((s) => s.ordered))) {
+        comingScripts.push({ name, ordered, run });
+        return;
+      }
+    }
+    queueTask(run);
+  }
+  comingScriptsPoll = () => {
+    const coming = hostJson('script.coming', comingScripts.map((s) => s.name));
+    let held = false;
+    comingScripts = comingScripts.filter((s, i) => {
+      const waits = !!(coming && coming[i]) || (s.ordered && held);
+      if (waits) held ||= s.ordered;
+      else queueTask(s.run);
+      return waits;
+    });
+  };
   // A script element inserted by script runs (once) when it is connected, unless the page's parse put it there.
   {
     const previous = connectedSteps;
@@ -1195,11 +1310,8 @@
       if (N.getAttr(id, 'src') === null && N.string(id, 4) === '') return;
       alreadyStarted.add(id);
       if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) return;
-      if (N.getAttr(id, 'src') !== null) {
-        queueTask(() => {
-          if (runScriptElement(id, kind === 'module')) fireEvent(wrap(id), new Event('load'));
-        });
-      } else runScriptElement(id, kind === 'module');
+      if (N.getAttr(id, 'src') !== null) runInsertedScript(id, kind === 'module');
+      else runScriptElement(id, kind === 'module');
     };
     const previousChildren = childrenChanged;
     childrenChanged = (parent) => {
@@ -1217,14 +1329,32 @@
       if (ns === null && local === 'value' && isHtml(e, 'input')) hostProperty(e, 'value', inputValue(e));
     };
   }
+  // A link the page's source holds, once it is in its place; and the events of those, which the window's own `load` waits
+  // for, once the page is read.
+  let linkInserted = () => {};
+  let settlePageLinks = () => {};
   // A style sheet link fires `load` once its sheet is fetched and `error` when it cannot be, as Chromium's does: when it
   // is connected to the page's document with an href and `stylesheet` among its rel, and again when its href or rel
   // changes while it is. Scripts wait for it: rspack's and webpack's CSS chunk loading settles a chunk's promise in its
   // link's onload (Fluxer's app never mounted, its chunks' promises pending), and Vite's preload helper. The host lays the
   // sheet out itself; the bridge only asks it whether it has the file (`resource.exists`), as for an image.
+  // A link of the page's own source has its event too (`linkInserted`): `media="print" onload="this.media='all'"` is how
+  // many sites have a sheet not hold their page back (Google's « Gmail » and « Images » stayed hidden without it), and
+  // `rel="preload" as="style" onload="this.rel='stylesheet'"` the other one.
   {
     const sheetRequests = new Map();
-    const sheetLink = (id) => isHtml(id, 'link') && /(^|\s)stylesheet(\s|$)/i.test(N.getAttr(id, 'rel') || '') && inDocument(id) === mainDocument;
+    const relOf = (id) => ` ${(N.getAttr(id, 'rel') || '').toLowerCase().replace(/[\t\n\f\r]/g, ' ')} `;
+    const sheetLink = (id) => {
+      if (!isHtml(id, 'link') || inDocument(id) !== mainDocument) return false;
+      const rel = relOf(id);
+      if (rel.includes(' stylesheet ')) return N.getAttr(id, 'disabled') === null;
+      return rel.includes(' preload ') && /^(audio|document|embed|fetch|font|image|object|script|style|track|video|worker)$/i.test(N.getAttr(id, 'as') || '');
+    };
+    // (A sheet of another medium, or one only asked ahead, the host has not read: it is not asked to for the event.)
+    const readNow = (id) => {
+      const media = N.getAttr(id, 'media');
+      return relOf(id).includes(' stylesheet ') && (!media || !media.trim() || matchMedia(media).matches);
+    };
     const sheetExists = (href) => {
       let url, page;
       try {
@@ -1246,8 +1376,19 @@
       queueTask(() => {
         if (sheetRequests.get(id) !== n) return;
         sheetRequests.delete(id);
-        if (sheetLink(id)) fireEvent(wrap(id), new Event(sheetExists(href) ? 'load' : 'error'));
+        if (sheetLink(id)) fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));
       });
+    };
+    const pageLinks = [];
+    linkInserted = (id) => { if (sheetLink(id)) pageLinks.push(id); };
+    settlePageLinks = () => {
+      for (const id of pageLinks.splice(0)) {
+        // (One a script changed meanwhile has asked for its event by itself.)
+        const href = N.getAttr(id, 'href');
+        if (href === null || href.trim() === '' || sheetRequests.has(id) || !sheetLink(id)) continue;
+        fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));
+        checkpoint();
+      }
     };
     const previousConnected = connectedSteps;
     connectedSteps = (id) => {
@@ -1257,7 +1398,7 @@
     const previousAttribute = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
       previousAttribute(e, local, ns, old, value);
-      if (ns === null && (local === 'href' || local === 'rel') && old !== value && isConnected(e)) loadSheet(e);
+      if (ns === null && (local === 'href' || local === 'rel' || (local === 'disabled' && value === null)) && old !== value && isConnected(e)) loadSheet(e);
     };
   }
   // A `<link rel=modulepreload>` a script adds (Vite's preload helper, before a dynamic import: the modules it will
@@ -1266,12 +1407,12 @@
     const previousConnected = connectedSteps;
     connectedSteps = (id) => {
       previousConnected(id);
-      if (isHtml(id, 'link')) elementAhead(id);
+      if (isHtml(id, 'link')) { elementAhead(id); iconMoved(id); }
     };
     const previousAttribute = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
       previousAttribute(e, local, ns, old, value);
-      if (ns === null && (local === 'href' || local === 'rel' || local === 'as') && old !== value && isHtml(e, 'link') && isConnected(e)) elementAhead(e);
+      if (ns === null && (local === 'href' || local === 'rel' || local === 'as') && old !== value && isHtml(e, 'link') && isConnected(e)) { elementAhead(e); iconMoved(e); }
     };
   }
 
@@ -1293,7 +1434,11 @@
   let pageSource = null;
   let parsing = false;
   const parseInsertedByScript = [];
+  // What the attributes of the element `buildNode` made ask for besides being set (buildChildren): a name the window
+  // gives (1), pictures (2), a handler's text (4), a customized built-in (8).
+  let modelAsks = 0;
   function buildNode(n, ns) {
+    modelAsks = 0;
     if (!('t' in n)) {
       const t = N.createText(mainDocument, 3, String(n.x ?? ''));
       N.setHostId(t, n.i);
@@ -1306,8 +1451,15 @@
     if (elementNs === SVG_NS) tag = SVG_TAG_CASE.get(tag) || tag;
     const e = N.createElement(mainDocument, elementNs, tag);
     N.setHostId(e, n.i);
-    for (const [k, v] of Object.entries(n.a || {})) {
-      if (elementNs === SVG_NS && SVG_ATTR_CASE.has(k)) N.setAttrNS(e, '', SVG_ATTR_CASE.get(k), String(v));
+    const attributes = n.a || {};
+    for (const k of Object.keys(attributes)) {
+      const v = attributes[k];
+      if (k === 'id' || k === 'name') modelAsks |= 1;
+      else if (k === 'style') modelAsks |= 2;
+      else if (k === 'is') modelAsks |= 8;
+      else if (k.charCodeAt(0) === 111 && k.charCodeAt(1) === 110) modelAsks |= 4;
+      if (elementNs === HTML_NS && k.charCodeAt(0) !== 120) N.setAttr(e, k, String(v));
+      else if (elementNs === SVG_NS && SVG_ATTR_CASE.has(k)) N.setAttrNS(e, '', SVG_ATTR_CASE.get(k), String(v));
       else if (k.startsWith('xlink:')) N.setAttrNS(e, XLINK_NS, k, String(v));
       else if (k === 'xmlns' || k.startsWith('xmlns:')) { if (elementNs !== HTML_NS) N.setAttrNS(e, XMLNS_NS, k, String(v)); else N.setAttr(e, k, String(v)); }
       else if (k.startsWith('xml:') && elementNs !== HTML_NS) N.setAttrNS(e, XML_NS, k, String(v));
@@ -1321,66 +1473,108 @@
     if (ns === MATHML_NS && N.string(e, 0) === 'annotation-xml' && /^(text\/html|application\/xhtml\+xml)$/i.test(N.getAttr(e, 'encoding') || '')) return HTML_NS;
     return N.ns(e) === 2 ? SVG_NS : N.ns(e) === 3 ? MATHML_NS : HTML_NS;
   };
+  // A shadow root its host's template declares, attached where the parser reads the template (the scripts after it see
+  // it); the host has the template as the page is written, and is told once the page is read.
+  const declaredHosts = [];
+  function declaredWhileRead(template, host) {
+    N.setRecording(false);
+    const root = declaredShadow(template, host);
+    N.setRecording(true);
+    if (root) declaredHosts.push(host);
+    return root;
+  }
   // Puts the model's children into parent one by one, running each classic script as it is put in.
   // In tree order from a stack of the lists being built, not a call a level: a page 500 levels deep took 500 frames of
   // the scripts' stack before any of them ran (the audit's counter-check of 2026-11-25, C-1).
+  // What a node asks for besides its place (a script, a picture, a name, a handler) is known from the model: the native
+  // side, which has the same, is asked only when there is something to ask (some thirty calls a node, half the time a
+  // Wikipedia article's 20,000 nodes took).
   function buildChildren(model, root, rootNs, later) {
     const lists = [[model.c || [], 0, root, rootNs]];
-    while (lists.length) {
-      const top = lists[lists.length - 1];
-      if (top[1] >= top[0].length) { lists.pop(); continue; }
-      const c = top[0][top[1]++], parent = top[2], ns = top[3];
-      if (c.t === '#comment') {
-        const comment = N.createText(mainDocument, 8, String(c.x ?? ''));
-        N.setRecording(false);
-        N.insert(parent, comment, 0);
-        N.setRecording(true);
-        if (registered.size) queueChildList(parent, [comment], [], N.prev(comment), 0);
-        continue;
-      }
-      const id = buildNode(c, ns);
-      N.setRecording(false);
-      N.insert(parent, id, 0);
-      N.setRecording(true);
-      if (registered.size) queueChildList(parent, [id], [], N.prev(id), 0);
-      if (N.kind(id) !== 1) continue;
-      materializeHandlersOf(id);
-      trackNamed(id);
-      if (isHtml(id, 'img')) updateImageData(id);
-      loadStyleImages(id);
-      if (definitions.size || validCustomElementName(N.string(id, 0))) tryUpgrade(id);
-      if (isHtml(id, 'iframe')) { loadFrame(id, true); syncFrameIndices(); }
-      if (isHtml(id, 'link')) elementAhead(id);
-      if (isHtml(id, 'script')) {
-        parserInserted.add(id);
-        const kind = scriptKind(id);
-        if (kind === 'importmap') { addImportMap(N.string(id, 4)); continue; }
-        if (!kind) continue;
-        alreadyStarted.add(id);
-        if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) continue;
-        const external = N.getAttr(id, 'src') !== null;
-        if (kind === 'module' || (external && (N.getAttr(id, 'defer') !== null || N.getAttr(id, 'async') !== null))) {
-          if (external) elementAhead(id);
-          later.push([id, kind === 'module']);
+    // (What is put in from the model, the host has: no change to say. What the page's own code does meanwhile is.)
+    let quiet = false;
+    const quieten = (on) => { if (quiet !== on) { quiet = on; N.setRecording(!on); } };
+    try {
+      while (lists.length) {
+        const top = lists[lists.length - 1];
+        if (top[1] >= top[0].length) { lists.pop(); continue; }
+        const c = top[0][top[1]++], parent = top[2], ns = top[3];
+        quieten(true);
+        if (c.t === '#comment') {
+          const comment = N.createText(mainDocument, 8, String(c.x ?? ''));
+          N.insert(parent, comment, 0);
+          if (registered.size) queueChildList(parent, [comment], [], N.prev(comment), 0);
+          continue;
         }
-        else {
+        const id = buildNode(c, ns), asks = modelAsks;
+        const tag = 't' in c ? String(c.t) : null;
+        if (tag === 'template' && isHtml(id, 'template')) {
+          quieten(false);
+          const declared = declaredWhileRead(id, parent);
+          if (declared) { lists.push([c.c || [], 0, declared, HTML_NS]); continue; }
+          quieten(true);
+        }
+        N.insert(parent, id, 0);
+        if (registered.size) queueChildList(parent, [id], [], N.prev(id), 0);
+        if (tag === null) continue;
+        // (Scanned otherwise as the element is first wrapped.)
+        if (asks & 4) materializeHandlersOf(id);
+        if (asks & 1) trackNamed(id);
+        const more = BUILT_WITH_MORE.has(tag), custom = tag.includes('-') || (asks & 8) !== 0;
+        if (more || custom) quieten(false);
+        if (more && isHtml(id, 'img')) updateImageData(id);
+        if (asks & 2) loadStyleImages(id);
+        if (custom && (definitions.size || validCustomElementName(N.string(id, 0)))) tryUpgrade(id);
+        if (!more) {
+          if (c.c && c.c.length) lists.push([c.c, 0, id, ns === HTML_NS && tag !== 'svg' && tag !== 'math' ? HTML_NS : childNs(id, namespaceOf(id))]);
+          continue;
+        }
+        loadSvgImage(id);
+        if (isHtml(id, 'iframe')) { loadFrame(id, true); syncFrameIndices(); }
+        if (isHtml(id, 'link')) elementAhead(id);
+        if (isHtml(id, 'link')) linkInserted(id);
+        if (isHtml(id, 'script')) {
+          parserInserted.add(id);
+          const kind = scriptKind(id);
+          if (kind === 'importmap') { addImportMap(N.string(id, 4)); continue; }
+          if (!kind) continue;
+          alreadyStarted.add(id);
+          if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) continue;
+          const external = N.getAttr(id, 'src') !== null;
+          if (kind === 'module' || (external && (N.getAttr(id, 'defer') !== null || N.getAttr(id, 'async') !== null))) {
+            if (external) elementAhead(id);
+            later.push([id, kind === 'module']);
+          }
+          else {
+            checkpoint();
+            if (runScriptElement(id, false)) fireEvent(wrap(id), new Event('load'));
+          }
           checkpoint();
-          if (runScriptElement(id, false)) fireEvent(wrap(id), new Event('load'));
+          continue;
         }
-        checkpoint();
-        continue;
+        if (isHtml(id, 'template')) lists.push([c.c || [], 0, N.templateContent(id), HTML_NS]);
+        else lists.push([c.c || [], 0, id, childNs(id, namespaceOf(id))]);
       }
-      if (N.ns(id) === 1 && N.string(id, 0) === 'template') {
-        lists.push([c.c || [], 0, N.templateContent(id), HTML_NS]);
-        continue;
-      }
-      lists.push([c.c || [], 0, id, childNs(id, N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS)]);
+    } finally {
+      quieten(false);
     }
   }
+  const namespaceOf = (id) => (N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS);
+  // The tags whose elements do more than take their place as the page is read.
+  const BUILT_WITH_MORE = new Set(['img', 'image', 'iframe', 'link', 'script', 'template']);
   // The page as HTML source: the native parser builds it apart, then each node moves in as a parser would put it in
   // (its children after it), scripts running as they are reached.
   function moveChildren(nodes, parent, later) {
     for (const c of nodes) {
+      if (isHtml(c, 'template')) {
+        const declared = declaredWhileRead(c, parent);
+        if (declared) {
+          const content = N.templateContent(c), kids = content ? childIds(content) : [];
+          for (const k of kids) N.remove(k);
+          moveChildren(kids, declared, later);
+          continue;
+        }
+      }
       const kids = childIds(c);
       for (const k of kids) N.remove(k);
       N.setRecording(false);
@@ -1392,9 +1586,10 @@
       trackNamed(c);
       if (isHtml(c, 'img')) updateImageData(c);
       loadStyleImages(c);
+      loadSvgImage(c);
       if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
       if (isHtml(c, 'iframe')) { loadFrame(c, true); syncFrameIndices(); }
-      if (isHtml(c, 'link')) elementAhead(c);
+      if (isHtml(c, 'link')) { elementAhead(c); linkInserted(c); }
       if (isHtml(c, 'script')) {
         for (const k of kids) N.insert(c, k, 0);
         // Its text, put in after it as the parser does (observers see it).
@@ -1504,7 +1699,7 @@
     const i = m.init || {};
     return Object.assign({
       bubbles: true, cancelable: true, composed: true, view: G,
-      clientX: input.x, clientY: input.y, screenX: input.x, screenY: input.y, pageX: input.x, pageY: input.y,
+      clientX: input.x, clientY: input.y, screenX: +(i.screenX ?? input.x), screenY: +(i.screenY ?? input.y),
       shiftKey: !!i.shiftKey, ctrlKey: !!i.ctrlKey, altKey: !!i.altKey, metaKey: !!i.metaKey,
       button: 0, buttons: input.buttons, detail: 0, movementX: input.dx || 0, movementY: input.dy || 0,
     }, extra);
@@ -1555,7 +1750,7 @@
     input.x = +i.x || 0;
     input.y = +i.y || 0;
     [input.dx, input.dy] = m.type === 'move' ? [input.x - px, input.y - py] : [0, 0];
-    const hit = m.target === undefined || m.target === null || m.target === 'none' ? 0 : N.byHostId(+m.target);
+    const hit = m.target === undefined || m.target === null || m.target === 'none' ? 0 : pointerTarget(N.byHostId(+m.target));
     const under = isElementId(hit) ? hit : bodyId();
     const captured = pointerCapture && isConnected(pointerCapture) ? pointerCapture : 0;
     const target = captured || under;
@@ -1564,7 +1759,9 @@
     switch (m.type) {
       case 'move': {
         if (!captured) hoverTo(under, m);
-        const ok = fireEvent(wrap(target), pointerEvent('pointermove', m));
+        const ev = pointerEvent('pointermove', m);
+        coalescedMoves.set(ev, pointerEvent('pointermove', m));
+        const ok = fireEvent(wrap(target), ev);
         if (ok && !input.suppressMouse) fireEvent(wrap(target), mouseEvent('mousemove', m));
         captureEvents(m);
         return ok ? '' : 'prevented';
@@ -1576,6 +1773,8 @@
         const again = button === input.downButton && now - input.downAt < 500 && Math.abs(input.x - input.downX) < 5 && Math.abs(input.y - input.downY) < 5;
         input.clicks = again ? input.clicks + 1 : 1;
         Object.assign(input, { down: target, downButton: button, downAt: now, downX: input.x, downY: input.y });
+        focusRing.keyed = false;
+        pressStarts(target, input.x, input.y);
         const okPointer = fireEvent(wrap(target), pointerEvent('pointerdown', m, { button }));
         // A cancelled pointerdown keeps the mouse events (not click) from the page until the button goes up.
         input.suppressMouse = !okPointer;
@@ -1583,13 +1782,14 @@
         if (ok && button === 0) {
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
-          focusElement(f && N.kind(f) === 1 ? f : 0);
+          focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
         }
         captureEvents(m);
         return ok ? '' : 'prevented';
       }
       case 'up': {
         input.buttons &= ~(BUTTON_BITS[button] || 0);
+        pressEnds(target, input.x, input.y);
         fireEvent(wrap(target), pointerEvent('pointerup', m, { button }));
         if (!input.suppressMouse) fireEvent(wrap(target), mouseEvent('mouseup', m, { button, detail: input.clicks }));
         // click on what the press's target and the release's share (the release's own when nothing was pressed here).
@@ -1646,14 +1846,19 @@
     if (local !== 'textarea' && !(local === 'input' && TEXT_INPUTS.has(inputType(id)))) return false;
     return getA(id, 'readonly') === null && !isDisabledControl(id);
   }
+  // What the user's edit of a text control asks first: false when the page cancelled it.
+  function beforeInput(id, inputKind, data) {
+    return fireEvent(wrap(id), new G.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: inputKind, data: data ?? null }));
+  }
   // The user's edit of a text control: beforeinput (cancelable), the value changed, the caret after the text, input.
   function editText(id, start, end, text, inputKind, data) {
     const el = wrap(id);
-    if (!fireEvent(el, new G.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: inputKind, data: data ?? null }))) return true;
+    if (!beforeInput(id, inputKind, data)) return true;
     const v = el.value;
     el.value = v.slice(0, start) + text + v.slice(end);
     const caret = start + text.length;
     el.setSelectionRange(caret, caret);
+    if (!typing || typing.id !== id) typing = { id, from: v };
     fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: inputKind, data: data ?? null }));
     return true;
   }
@@ -1761,18 +1966,73 @@
     return n === null ? 0 : n;
   }
   // Tab: the next (or previous) focusable element, those with a positive tabindex first, then document order.
+  // Under a modal dialog, in it alone; what a popover holds just after the button that opened it; not what is not shown.
   function focusNext(from, back) {
-    const all = N.elements(mainDocument, 0, '').filter((e) => isFocusable(e) && tabIndexOf(e) >= 0);
+    const modal = modals.size ? activeModal(mainDocument) : 0;
+    const elements = modal ? flatDescendants(modal) : N.elements(mainDocument, 0, '');
+    for (const [popover, { invoker }] of popoverOpen) {
+      const start = invoker ? elements.indexOf(popover) : -1;
+      if (start < 0 || flatWithin(popover, idOf(invoker)) || !elements.includes(idOf(invoker))) continue;
+      let end = start + 1;
+      while (end < elements.length && N.contains(popover, elements[end])) end++;
+      const held = elements.splice(start, end - start);
+      elements.splice(elements.indexOf(idOf(invoker)) + 1, 0, ...held);
+    }
+    const all = elements.filter((e) => takesFocus(e) && tabIndexOf(e) >= 0 && !(isHtml(e, 'dialog') && getA(e, 'tabindex') === null));
     all.sort((a, b) => { const x = tabIndexOf(a), y = tabIndexOf(b); return (x === 0) - (y === 0) || (x - y); });
-    if (!all.length) return;
-    const at = all.indexOf(from);
-    const next = at < 0 ? (back ? all.length - 1 : 0) : (at + (back ? all.length - 1 : 1)) % all.length;
-    focusElement(all[next]);
+    const step = back ? all.length - 1 : 1;
+    let at = all.indexOf(from);
+    if (at < 0) {
+      // (From what Tab does not stop at, a dialog or a press's element: what follows it, or comes before.)
+      const after = new Set(elements.slice(elements.indexOf(from) + 1));
+      at = elements.includes(from) ? all.findIndex((e) => after.has(e)) : 0;
+      if (at < 0) at = 0;
+      if (!back) at += all.length - 1;
+    }
+    for (let i = 0; i < all.length; i++) {
+      at = (at + step) % all.length;
+      if (!isFocusable(all[at]) || !isRendered(all[at])) continue;
+      focusElement(all[at], null, 'tab');
+      return;
+    }
   }
+  // A key's keypress, on what has the focus (its body when nothing has): false when the page cancelled it.
+  function keypress(id, key, code, i) {
+    return fireEvent(id ? wrap(id) : (documentObject.body || documentObject), new KeyboardEvent('keypress', {
+      key, code: i.code || '', charCode: code, keyCode: code, bubbles: true, cancelable: true, composed: true, view: G,
+      ctrlKey: !!i.ctrlKey, shiftKey: !!i.shiftKey, altKey: !!i.altKey, metaKey: !!i.metaKey,
+    }));
+  }
+  // The inputs a key clicks, as it does a button.
+  const BUTTON_INPUTS = new Set(['submit', 'image', 'reset', 'button', 'color', 'file']);
   // A key's default action (the page did not cancel its keydown): true when it did something.
   function keyDefault(m, id) {
     const i = m.init || {};
     const key = i.key, ctrl = !!(i.ctrlKey || i.metaKey), shift = !!i.shiftKey;
+    // Enter is a character too: its keypress comes first, and what Enter does is that event's default action (a new
+    // line, a button's click, the form's submission), as in Blink; a link acts on the keydown, without one, and so does a
+    // list here (it opens; Chromium's sends its form).
+    if (key === 'Enter' && !i.metaKey && !i.isComposing && !(isElementId(id) && (isHtml(id, 'select') || (isHtml(id, 'a') && getA(id, 'href') !== null)))) {
+      // (To what has the focus now: the keydown's handlers may have moved it.)
+      if (m.target === 'active') id = focused;
+      const code = ctrl ? 10 : 13; // (Blink's: a line feed with Ctrl, which sends no form.)
+      if (!keypress(id, key, code, i)) return true;
+      if (code === 13 && isElementId(id) && isHtml(id, 'input') && !isDisabledControl(id)) {
+        const type = inputType(id);
+        if (BUTTON_INPUTS.has(type)) { clickElement(wrap(id), true); return true; }
+        // (A field of one line takes no new line, but is asked: a page that refuses it keeps the form too.)
+        if (editable(id) && !beforeInput(id, 'insertLineBreak')) return true;
+        commitTyped(id);
+        const form = formOwner(id);
+        if (form) submitImplicitly(form, TEXT_INPUTS.has(type));
+        return true;
+      }
+    }
+    // (From a text field too: what is open closes, and Tab stays in a modal dialog.)
+    if (!ctrl && !i.altKey && !i.isComposing && !(selectPopup && selectPopup.id === id)) {
+      if (key === 'Escape' && closeWatched()) return true;
+      if (key === 'Tab' && modals.size && editable(id)) { focusNext(id, shift); return true; }
+    }
     if (editable(id)) {
       const el = wrap(id);
       const v = el.value;
@@ -1838,13 +2098,9 @@
       if (!isDisabledControl(id) && !i.repeat) wrap(id).click();
       return true;
     }
-    if (key === 'Escape' && !ctrl && !i.altKey) {
-      const open = autoPopover();
-      if (open) { setPopover(wrap(open), false); return true; }
-    }
     if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(id, shift); return true; }
     if ((key === 'Enter' || key === ' ') && isElementId(id) && (isHtml(id, 'button') || (key === 'Enter' && isHtml(id, 'a') && getA(id, 'href') !== null))) {
-      wrap(id).click();
+      clickElement(wrap(id), true);
       return true;
     }
     return false;
@@ -1859,12 +2115,7 @@
     // terminal's characters there (and cancels it, which keeps the character out of its text area); cancelled, it is
     // not inserted. (Not for several characters at once: an input method's text has none.)
     if (Array.from(data).length === 1) {
-      const code = data.codePointAt(0);
-      const press = new KeyboardEvent('keypress', {
-        key: data, code: init.code || '', charCode: code, keyCode: code, bubbles: true, cancelable: true, composed: true, view: G,
-        ctrlKey: !!init.ctrlKey, shiftKey: !!init.shiftKey, altKey: !!init.altKey, metaKey: !!init.metaKey,
-      });
-      if (!fireEvent(id ? wrap(id) : (documentObject.body || documentObject), press)) return 'handled';
+      if (!keypress(id, data, data.codePointAt(0), init)) return 'handled';
     }
     // (Into what has the focus now: keypress's handlers may have moved it.)
     const into = focused;
@@ -1922,7 +2173,10 @@
         }
         // (The user agent the host gives this page: navigator's, and its requests'.)
         if (typeof m.userAgent === 'string' && m.userAgent.trim()) pageUserAgent = m.userAgent;
-        if (typeof m.language === 'string' && /^[a-z]{2,8}(-[a-z0-9]{1,8})*$/i.test(m.language)) pageLanguages = languagesOf(m.language);
+        if (typeof m.language === 'string' && /^[a-z]{2,8}(-[a-z0-9]{1,8})*$/i.test(m.language)) {
+          pageLanguages = languagesOf(m.language);
+          if (!frameWorld) hostCall('net.language', m.language);
+        }
         if (Array.isArray(m.standardSchemes)) {
           for (const scheme of m.standardSchemes) if (typeof scheme === 'string' && /^[a-z][a-z0-9+.-]*$/.test(scheme)) standardSchemes.add(scheme + ':');
         }
@@ -1954,7 +2208,6 @@
           for (const n of nodes) N.remove(n);
           for (const n of nodes) N.adopt(n, mainDocument);
           moveChildren(nodes, mainDocument, later);
-          attachDeclarativeShadows(mainDocument);
         } else {
           N.insert(mainDocument, N.createDoctype(mainDocument, 'html', '', ''), 0);
           N.setHostId(mainDocument, model.i ?? 0);
@@ -1965,8 +2218,10 @@
         parsing = false;
       }
       reorderParseInserted();
+      for (const host of declaredHosts.splice(0)) N.resend(host);
       updateTarget();
       readyState = 'interactive';
+      timePage('domInteractive');
       for (const [id, module] of later) {
         if (runScriptElement(id, module) || module) fireEvent(wrap(id), new Event('load'));
         checkpoint();
@@ -1975,13 +2230,19 @@
       fireEvent(documentObject, new Event('readystatechange'));
       checkpoint();
       reportTitle();
+      reportIcons();
+      timePage('domContentLoadedEventStart');
       fireEvent(documentObject, new Event('DOMContentLoaded', { bubbles: true }));
       checkpoint();
+      settlePageLinks();
+      timePage('domContentLoadedEventEnd', 'domComplete');
       readyState = 'complete';
       fireEvent(documentObject, new Event('readystatechange'));
       checkpoint();
+      timePage('loadEventStart');
       fireEvent(G, new Event('load'), true);
       checkpoint();
+      timePage('loadEventEnd');
       // The document loaded: the page's powers no script took are gone (a script added later finds none).
       withdrawLilyframe();
       fireEvent(G, new PageTransitionEvent('pageshow', { persisted: false }), true);
@@ -1996,6 +2257,7 @@
       // The user's own paste or copy (Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X, Ctrl+Insert, Shift+Delete), for this call only:
       // the clipboard is theirs to give or take, with no capability (07-window.js; trust.rs checks the same natively).
       const k = m.class === 'keyboard' && m.type === 'keydown' ? (m.init || {}) : null;
+      if (k) keyShowsFocus(k);
       const keyName = k ? String(k.key || '') : '', lowerKey = keyName.toLowerCase(), command = !!(k && (k.ctrlKey || k.metaKey));
       const clipboardKeyBefore = userClipboardKey;
       userClipboardKey = !k ? null
@@ -2051,7 +2313,8 @@
       if (ok && m.class === 'mouse' && m.type === 'mousedown' && id !== undefined) {
         let f = id;
         while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
-        focusElement(f && N.kind(f) === 1 ? f : 0);
+        focusRing.keyed = false;
+        focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
       }
       // A key the page did not cancel: its default action (in a text control, Tab, Enter on a button…).
       const handled = ok && m.class === 'keyboard' && m.type === 'keydown' && keyDefault(m, id || 0);
@@ -2059,6 +2322,10 @@
       return ok && !handled ? '' : 'prevented';
       } finally { userClipboardKey = clipboardKeyBefore; }
     },
+    // The time between two frames of the screen the page is on, in milliseconds.
+    __lily_frame_step(text) { setFrameStep(+text); return ''; },
+    // The page's clock now, before a script runs outside a pump (an event, a message of the main process).
+    __lily_clock(text) { setClock(+text || 0); return ''; },
     __lily_pump(text) { invalidateLayoutCache(); return pump(+text || 0); },
     __lily_next() { return nextDue(); },
     __lily_net_close() { netCloseRealm(); return ''; },
@@ -2074,6 +2341,17 @@
       const nl = S.apply(S.indexOf, text, ['\n']);
       if (nl < 0) return '';
       fireFrameMessage(S.apply(S.slice, text, [0, nl]), S.apply(S.slice, text, [nl + 1]), parentWindow());
+      return '';
+    },
+    // A message from another iframe of the page around (siblingWindow): its serial, the origin of its page (the host's
+    // word), then the message; its source is that iframe's window.
+    __lily_side_message(text) { // NOSONAR: an entry point: the engine reads its answer as a string, empty here
+      const nl = S.apply(S.indexOf, text, ['\n']);
+      const nl2 = nl < 0 ? -1 : S.apply(S.indexOf, text, ['\n', nl + 1]);
+      if (!frameWorld || nl2 < 0) return '';
+      const origin = S.apply(S.slice, text, [nl + 1, nl2]);
+      const same = origin !== 'null' && origin === G.location.origin;
+      fireFrameMessage(origin, S.apply(S.slice, text, [nl2 + 1]), siblingWindow(S.apply(S.slice, text, [0, nl]), same ? 'same' : 'other'));
       return '';
     },
     // A message one of this page's iframes posted (`parent.postMessage` in its world): the iframe element's host id,
@@ -2120,7 +2398,7 @@
       viewport = JSON.parse(text);
       mediaChanged();
       layoutChanged();
-      queueTask(() => fireEvent(G, new Event('resize')));
+      queueTask(() => { fireEvent(G, new Event('resize')); fireEvent(visualViewportObject, new Event('resize')); });
     },
     __lily_window(text) { applyWindowState(JSON.parse(text), false); return ''; },
     __lily_visibility(text) {
@@ -2151,6 +2429,8 @@
   // queue of jobs for all the realms of a world): reported here, to this realm's error event, never to the realm that
   // ran the checkpoint (lilyjs.c, microtasks_call).
   hostFunctions.__lily_report_exception = (e) => { reportException(e); };
+  // A promise of this realm rejected with no handler, or handled after that (the engine's tracker, 05-events.js).
+  hostFunctions.__lily_rejection = rejection;
   // The resolver for a host that asks with one string (`[specifier, base]`): its tests.
   hostFunctions.__lily_resolve_pair = (text) => { const [s, b] = JSON.parse(text); return resolveModule(s, b); };
   // A worker's scope: the entries the realm that made it calls (0865-workers.js).

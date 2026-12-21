@@ -19,6 +19,19 @@ pub struct DomWorld {
     pub idb: crate::idb::IdbWorld,
 }
 
+impl DomWorld {
+    /// The world at rest (`lfjs_trim`).
+    pub fn trim(&mut self) {
+        self.dom.trim();
+        // (The last answer to the script side, valid until its next call: none is being made.)
+        if self.text.capacity() > 1 << 16 {
+            self.text = String::new();
+        }
+        shrink(&mut self.ids);
+        shrink(&mut self.keep);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn lfdom_new() -> *mut DomWorld {
     Box::into_raw(Box::new(DomWorld {
@@ -231,7 +244,7 @@ pub unsafe extern "C" fn lfdom_attr_at(w: *mut DomWorld, id: u32, index: u32, wh
             0 => w.dom.attr_namespace(a).to_string(),
             1 => w.dom.atoms.get(a.prefix).to_string(),
             2 => w.dom.atoms.get(a.local).to_string(),
-            3 => a.value.clone(),
+            3 => a.value.to_string(),
             _ => w.dom.qualified(a).into_owned(),
         },
         None => String::new(),
@@ -863,4 +876,39 @@ pub unsafe extern "C" fn lfdom_set_html_document(w: *mut DomWorld, doc: u32, htm
 pub unsafe extern "C" fn lfdom_set_shadow(w: *mut DomWorld, host: u32, root: u32) {
     let w = world!(w);
     w.dom.attach_shadow(host, root);
+}
+
+/// An element sent to the host again, whole, as it is now.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_resend(w: *mut DomWorld, id: u32) {
+    let w = world!(w);
+    if valid(w, id) {
+        w.dom.resend(id);
+    }
+}
+
+/// The constructed style sheets a shadow root or the main document adopted (`adoptedStyleSheets`), in order: `n`
+/// numbers.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `sheets` has `n` numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_adopt_sheets(w: *mut DomWorld, root: u32, sheets: *const u32, n: usize) {
+    let w = world!(w);
+    if valid(w, root) {
+        w.dom.adopt_sheets(root, if n == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(sheets, n) }.to_vec() });
+    }
+}
+
+/// The text of the constructed style sheet numbered `sheet`.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `text` has `n` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_set_sheet_text(w: *mut DomWorld, sheet: u32, text: *const c_char, n: usize) {
+    let w = world!(w);
+    w.dom.set_sheet_text(sheet, &unsafe { s(text, n) });
 }

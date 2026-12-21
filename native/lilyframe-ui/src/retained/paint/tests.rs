@@ -1044,51 +1044,55 @@ pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
             _ => Kind::Flow,
         }
     };
+    // Each held box with its owner, and whether it is in a clip with no room (out of which only a fixed box is).
+    #[allow(clippy::too_many_arguments)]
     fn members(
         slot: u32,
         owner: u32,
-        out: &mut Vec<(u32, u32)>,
+        hidden: bool,
+        out: &mut Vec<(u32, u32, bool)>,
         children: &dyn Fn(u32) -> Vec<u32>,
         shown: &dyn Fn(u32) -> bool,
         clips_away: &dyn Fn(u32) -> bool,
+        fixed: &dyn Fn(u32) -> bool,
         kind: &dyn Fn(u32) -> Kind,
     ) {
+        let hidden = hidden || clips_away(slot);
         for child in children(slot) {
             if !shown(child) {
                 continue;
             }
-            out.push((child, owner));
+            out.push((child, owner, hidden && !fixed(child)));
             match kind(child) {
                 Kind::Context(_) => {}
-                _ if clips_away(child) => {}
-                Kind::Positioned => members(child, child, out, children, shown, clips_away, kind),
-                Kind::Flow => members(child, owner, out, children, shown, clips_away, kind),
+                Kind::Positioned => members(child, child, hidden, out, children, shown, clips_away, fixed, kind),
+                Kind::Flow => members(child, owner, hidden, out, children, shown, clips_away, fixed, kind),
             }
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn order(
         context: u32,
+        hidden: bool,
         out: &mut Vec<u32>,
         children: &dyn Fn(u32) -> Vec<u32>,
         shown: &dyn Fn(u32) -> bool,
         clips_away: &dyn Fn(u32) -> bool,
+        fixed: &dyn Fn(u32) -> bool,
         kind: &dyn Fn(u32) -> Kind,
     ) {
-        out.push(context);
-        if clips_away(context) {
-            return;
-        }
+        out.extend((!hidden).then_some(context));
         let mut held = Vec::new();
         members(
-            context, context, &mut held, children, shown, clips_away, kind,
+            context, context, hidden, &mut held, children, shown, clips_away, fixed, kind,
         );
         let sorted = |negative: bool| {
-            let mut layer: Vec<(i32, usize, u32)> = held
+            let mut layer: Vec<(i32, usize, u32, bool)> = held
                 .iter()
                 .enumerate()
-                .filter_map(|(index, &(slot, _))| match kind(slot) {
+                .filter_map(|(index, &(slot, _, hidden))| match kind(slot) {
                     Kind::Context(z) if (negative && z < 0) || (!negative && z > 0) => {
-                        Some((z, index, slot))
+                        Some((z, index, slot, hidden))
                     }
                     _ => None,
                 })
@@ -1096,36 +1100,41 @@ pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
             layer.sort();
             layer
         };
-        for (_, _, slot) in sorted(true) {
-            order(slot, out, children, shown, clips_away, kind);
+        for (_, _, slot, hidden) in sorted(true) {
+            order(slot, hidden, out, children, shown, clips_away, fixed, kind);
         }
         let owned = |owner: u32, out: &mut Vec<u32>| {
-            for &(slot, by) in &held {
-                if by == owner && kind(slot) == Kind::Flow {
+            for &(slot, by, hidden) in &held {
+                if by == owner && kind(slot) == Kind::Flow && !hidden {
                     out.push(slot);
                 }
             }
         };
         owned(context, out);
-        for &(slot, _) in &held {
+        for &(slot, _, hidden) in &held {
             match kind(slot) {
                 Kind::Positioned => {
-                    out.push(slot);
+                    out.extend((!hidden).then_some(slot));
                     owned(slot, out);
                 }
-                Kind::Context(0) => order(slot, out, children, shown, clips_away, kind),
+                Kind::Context(0) => order(slot, hidden, out, children, shown, clips_away, fixed, kind),
                 _ => {}
             }
         }
-        for (_, _, slot) in sorted(false) {
-            order(slot, out, children, shown, clips_away, kind);
+        for (_, _, slot, hidden) in sorted(false) {
+            order(slot, hidden, out, children, shown, clips_away, fixed, kind);
         }
     }
+    // The root clips the fixed boxes too: nothing is out of it.
+    let fixed = |slot: u32| {
+        document.styles[slot as usize].layout.position == Position::Fixed
+            && !document.root.is_some_and(clips_away)
+    };
     let mut out = Vec::new();
     if let Some(root) = document.root
         && shown(root)
     {
-        order(root, &mut out, &children, &shown, &clips_away, &kind);
+        order(root, false, &mut out, &children, &shown, &clips_away, &fixed, &kind);
     }
     out
 }
@@ -6053,6 +6062,117 @@ fn fixed_boxes_stay_where_the_root_puts_them() {
     assert_eq!(document.hit_test(10.0, 10.0), Some(ids[1]));
 }
 
+/// A fixed box in a clip with no room is painted and hit as in one with room (Chromium 152; Google's consent dialog, in
+/// a `height: 0; overflow: hidden` box): in the flow, in a positioned box, in a context, at every layer, and through
+/// boxes that are clipped away themselves, whose clips are not pushed for it. What is not fixed there is not, nor is a
+/// fixed box a transformed box in the clip contains.
+#[test]
+fn a_fixed_box_is_out_of_a_clip_with_no_room() {
+    use crate::flex::{Display, Overflow, Position};
+    use crate::retained::{PaintCommand, Transform};
+    let page = || {
+        let mut page = sized(400.0, 300.0);
+        page.layout.display = Display::Block;
+        page.layout.overflow = Overflow::Auto;
+        page
+    };
+    let collapsed = |position: Position, z: Option<i32>| {
+        let mut style = sized(400.0, 0.0);
+        style.layout.overflow = Overflow::Hidden;
+        style.layout.position = position;
+        style.z_index = z;
+        style
+    };
+    let filled = |position: Position, z: Option<i32>| {
+        let mut style = sized(50.0, 40.0);
+        style.layout.position = position;
+        style.layout.inset.left = Length::Points(100.0);
+        style.layout.inset.top = Length::Points(60.0);
+        style.rgba = INK;
+        style.z_index = z;
+        style
+    };
+    let drawn = |document: &UiDocument, ids: &[NodeId]| -> Vec<(char, usize)> {
+        let at = |node: &NodeId| ids.iter().position(|id| id == node).unwrap();
+        document
+            .display_list()
+            .commands
+            .iter()
+            .map(|command| match command {
+                PaintCommand::Fill { node, .. } => ('f', at(node)),
+                PaintCommand::PushClip { node, .. } => ('(', at(node)),
+                PaintCommand::PopClip { node } => (')', at(node)),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    for (around, around_z) in [
+        (Position::Static, None),
+        (Position::Relative, None),
+        (Position::Relative, Some(0)),
+        (Position::Absolute, Some(2)),
+        (Position::Relative, Some(-1)),
+    ] {
+        for z in [None, Some(-3), Some(0), Some(7)] {
+            let (mut document, _) = super::tests::document();
+            let ids = apply(
+                &mut document,
+                &[
+                    insert(None, page()),
+                    insert(Some(0), collapsed(around, around_z)),
+                    // Not fixed: clipped away, and so is what it holds but the fixed box.
+                    insert(Some(1), filled(Position::Relative, z)),
+                    insert(Some(2), filled(Position::Fixed, z)),
+                    insert(Some(3), filled(Position::Static, None)),
+                ],
+                "",
+            );
+            let what = format!("{around:?} {around_z:?} {z:?}");
+            assert_eq!(drawn(&document, &ids), [('(', 0), ('f', 3), ('f', 4), (')', 0)], "{what}");
+            assert_eq!(document.hit_test(110.0, 70.0), Some(ids[4]), "{what}");
+            assert_eq!(document.hit_test(10.0, 10.0), Some(ids[0]), "{what}");
+        }
+    }
+    // Between two clips with room: closed around it, and opened again after for what follows; the empty one never pushed.
+    let (mut document, _) = super::tests::document();
+    let mut roomy = sized(80.0, 80.0);
+    roomy.layout.display = Display::Block;
+    roomy.layout.overflow = Overflow::Hidden;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, page()),
+            insert(Some(0), roomy),
+            insert(Some(1), collapsed(Position::Relative, None)),
+            insert(Some(2), filled(Position::Fixed, None)),
+            insert(Some(1), filled(Position::Relative, None)),
+        ],
+        "",
+    );
+    assert_eq!(
+        drawn(&document, &ids),
+        [('(', 0), ('(', 1), (')', 1), ('f', 3), ('(', 1), ('f', 4), (')', 1), (')', 0)]
+    );
+    // The empty box transformed, or a transformed box in it: the containing block of the fixed box, clipped away with it.
+    for transformed in [1, 2] {
+        let (mut document, _) = super::tests::document();
+        let mut styles = [collapsed(Position::Relative, None), filled(Position::Relative, None)];
+        styles[transformed - 1].transform = Some(Transform { e: 1.0, ..Transform::IDENTITY });
+        let [outer, inner] = styles;
+        let ids = apply(
+            &mut document,
+            &[insert(None, page()), insert(Some(0), outer), insert(Some(1), inner), insert(Some(2), filled(Position::Fixed, None))],
+            "",
+        );
+        assert_eq!(drawn(&document, &ids), [('(', 0), (')', 0)], "{transformed}");
+        for x in (0..400).step_by(20) {
+            for y in (0..300).step_by(20) {
+                assert_eq!(document.hit_test(x as f64, y as f64), Some(ids[0]), "{transformed} at {x}, {y}");
+            }
+        }
+    }
+}
+
 /// An absolute box whose containing block is a grid but whose parent is not (a static box between them) takes the
 /// area its lines name all the same (CSS Grid 1 §9.1, Taffy's `grid_absolute_hoisted_descendant_grid_area`, boxes from
 /// Edge 158): rows 2 / 3 and columns 2 / 4 of 40-point tracks, the grid's padding 10 20 30 40, insets 1 2 3 4.
@@ -6742,6 +6862,40 @@ fn lines_are_shortened_beside_floats() {
 
 fn at_of(rects: &[(f64, f64, f64, f64)], index: usize) -> (f64, f64) {
     (rects[index].0, rects[index].1)
+}
+
+/// A column's item is as high as its layout when it holds floats, however deep: they go beside its blocks (Chromium:
+/// lobste.rs' list, a float in each item, is not higher than its items), and end below the last one or not.
+#[test]
+fn a_column_item_is_not_higher_for_the_floats_beside_its_blocks() {
+    use crate::flex::{Float, Position};
+    let boxed = |width: Option<f64>, height: Option<f64>, float: Float| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.width = width.map_or(Length::Auto, Length::Points);
+        style.layout.height = height.map_or(Length::Auto, Length::Points);
+        style.layout.float = float;
+        style
+    };
+    let block = |height| boxed(None, height, Float::None);
+    let float = |height| boxed(Some(30.0), Some(height), Float::Left);
+    for (last, height) in [(15.0, 90.0), (45.0, 105.0)] {
+        let (mut document, _) = document();
+        let mut column = block(None);
+        column.layout.display = Display::Flex;
+        column.layout.direction = FlexDirection::Column;
+        // The column, its item, a list in it, and three rows of a float beside 30 high.
+        let mut operations =
+            vec![insert(None, sized(1000.0, 600.0)), insert(Some(0), column), insert(Some(1), block(None)), insert(Some(2), block(None))];
+        for float_height in [15.0, 15.0, last] {
+            let row = operations.len();
+            operations.extend([insert(Some(3), block(None)), insert(Some(row), float(float_height)), insert(Some(row), block(Some(30.0)))]);
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].3, rects[2].3, rects[3].3), (height, height, 90.0), "{last}");
+    }
 }
 
 /// A float's shrink-to-fit width with floats in it, as Edge 158 sizes it: floats side by side add up (50 and 60 make
@@ -8724,6 +8878,48 @@ fn boxes_read_as_the_cssom_view_reads_them() {
         "",
     );
     assert_eq!(document.node_boxes(ids[3]), None);
+}
+
+/// What overflows a box that is no scroll container counts in its scroll size, without its end padding, up to a box that
+/// clips it (measured in Chromium 149: `scrollWidth` and `scrollHeight`).
+#[test]
+fn what_overflows_a_visible_box_counts_in_its_scroll_size() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut visible = sized(200.0, 100.0);
+    visible.layout.display = Display::Block;
+    visible.layout.border = edges(2.0);
+    visible.layout.padding = EdgeLengths {
+        left: Length::Points(5.0),
+        top: Length::Points(5.0),
+        right: Length::Points(5.0),
+        bottom: Length::Points(5.0),
+    };
+    let mut content = sized(300.0, 400.0);
+    content.layout.display = Display::Block;
+    content.layout.position = crate::flex::Position::Static;
+    let mut clipping = visible;
+    clipping.layout.overflow = Overflow::Hidden;
+    let (mut document, _) = document();
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), visible),
+            insert(Some(1), content),
+            insert(Some(0), clipping),
+            insert(Some(3), content),
+        ],
+        "",
+    );
+    let sizes = |index: usize| document.node_boxes(ids[index]).map(|boxes| (boxes.client, boxes.scroll_size)).unwrap();
+    assert_eq!(sizes(1), ((196.0, 96.0), (305.0, 405.0)));
+    assert_eq!(sizes(3), ((196.0, 96.0), (310.0, 410.0)));
+    // (The visible box's 400 from 7 down, more than the clipping one's 100 from 100 down.)
+    assert_eq!(sizes(0), ((1000.0, 600.0), (1000.0, 600.0)));
+    // Nothing of it scrolls.
+    let state = document.scroll(ids[1]).unwrap();
+    assert_eq!((state.max_x, state.max_y), (0.0, 0.0));
 }
 
 /// A transformed box is read where it is drawn (document ABI 37), as Edge 158's `getBoundingClientRect` gives it: moved,
@@ -19959,6 +20155,49 @@ fn cached_runs_paint_what_the_block_holds_now() {
 
 
 #[test]
+fn new_font_sizes_and_row_edits_keep_unrelated_runs() {
+    let (mut doc, face) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    let first = inline_level(text_leaf(Style::default(), face, &mut text, "abc"));
+    let second = inline_level(text_leaf(Style::default(), face, &mut text, "def"));
+    let ids = apply(
+        &mut doc,
+        &[insert(None, block), insert(Some(0), block), insert(Some(1), first),
+          insert(Some(0), block), insert(Some(3), second)],
+        &text,
+    );
+    let before = doc.display_list();
+    let valid = |d: &UiDocument, index: usize| {
+        d.run_cache.borrow().get(&ids[index].slot()).is_some_and(|runs| runs.valid)
+    };
+    assert!(valid(&doc, 1) && valid(&doc, 3));
+    let other = doc.add_font(font()).unwrap();
+    doc.replace_font(other, font()).unwrap();
+    assert!(valid(&doc, 1) && valid(&doc, 3));
+    apply(&mut doc, &[Mutation::RemoveSubtree { target: NodeRef::Existing(ids[4]) }], "");
+    assert!(valid(&doc, 1) && !valid(&doc, 3));
+    let shorter = doc.display_list();
+    assert!(shorter.glyphs.len() < before.glyphs.len());
+    let mut replacement = inline_level(text_leaf(Style::default(), other, &mut text, "xyz"));
+    replacement.text.as_mut().unwrap().style.font_size = 24.0;
+    let added = apply(&mut doc, &[Mutation::Insert {
+        parent: Some(NodeRef::Existing(ids[3])),
+        before: None,
+        style: replacement,
+    }], &text);
+    assert_eq!(ids[4].slot(), added[0].slot());
+    assert!(valid(&doc, 1) && !valid(&doc, 3));
+    let incremental = doc.display_list();
+    doc.run_cache.get_mut().clear();
+    let fresh = doc.display_list();
+    assert_eq!(incremental.commands, fresh.commands);
+    assert_eq!(incremental.glyphs, fresh.glyphs);
+}
+
+#[test]
 fn a_leaf_of_white_space_alone_at_a_line_s_start_has_its_run() {
     // A code line's indent in a span of its own (`white-space: pre`, Tadpole's underlined code lines): a run of its own
     // covers it, so the host draws its decorations under it as Edge does.
@@ -20160,5 +20399,103 @@ fn stretched_column_grid_counts_auto_tracks_at_its_layout_width() {
         let rects = rects_of(&document, &ids);
         assert_eq!(rects[1].3, height);
         assert_eq!(rects[5].1 + rects[5].3, height);
+    }
+}
+
+/// `min()`, `max()` and `clamp()` of a percentage and lengths (document ABI 51) are resolved at layout, against what
+/// the percentage is of, and followed when that changes: `width: min(100% - 32px, 600px)`, `margin-left:
+/// max((100% - 600px) / 2, 16px)` and `padding-top: clamp(10px, 5%, 40px)` in a containing block of three widths.
+#[test]
+fn bounded_lengths_follow_their_containing_block() {
+    use crate::flex::Bound;
+    let bounded = |bound, px, percent, limit, nonnegative| Length::Bounded { bound, px, percent, limit, nonnegative };
+    // (the containing block's width, the box's left, width and height)
+    for (room, left, width, height) in
+        [(1000.0, 200.0, 600.0, 90.0), (500.0, 16.0, 468.0, 75.0), (100.0, 16.0, 68.0, 60.0)]
+    {
+        let (mut document, _) = document();
+        let mut root = sized(room, 600.0);
+        root.layout.display = Display::Block;
+        let mut child = static_block(0.0, 50.0);
+        child.layout.width = bounded(Bound::Min, -32.0, 100.0, 600.0, true);
+        child.layout.margin.left = bounded(Bound::Max, -300.0, 50.0, 16.0, false);
+        child.layout.padding.top = bounded(Bound::Clamp, 10.0, 5.0, 40.0, true);
+        child.layout.box_sizing = crate::flex::BoxSizing::ContentBox;
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), child)], "");
+        assert_eq!(rects_of(&document, &ids)[1], (left, 0.0, width, height), "in {room}");
+    }
+}
+
+/// Without a size to resolve against, a bounded length does as a percentage: as a height it is `auto`, as a padding its
+/// percentage is of nothing (`max(5%, 20px)` is 20, `min(5%, 20px)` 0), as a column's width it is `auto`.
+#[test]
+fn bounded_lengths_of_an_indefinite_size() {
+    use crate::flex::Bound;
+    let bounded = |bound, percent, limit| Length::Bounded { bound, px: 0.0, percent, limit, nonnegative: true };
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut auto = static_block(0.0, 0.0);
+    auto.layout.width = Length::Auto;
+    auto.layout.height = Length::Auto;
+    let mut child = static_block(100.0, 0.0);
+    child.layout.height = bounded(Bound::Min, 100.0, 300.0);
+    let mut inside = static_block(20.0, 40.0);
+    inside.layout.width = Length::Points(20.0);
+    let mut shrunk = static_block(0.0, 0.0);
+    shrunk.layout.width = Length::MinContent;
+    shrunk.layout.height = Length::Auto;
+    let mut padded = static_block(50.0, 10.0);
+    padded.layout.padding.left = bounded(Bound::Max, 5.0, 20.0);
+    padded.layout.padding.right = bounded(Bound::Min, 5.0, 20.0);
+    padded.layout.box_sizing = crate::flex::BoxSizing::ContentBox;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), auto),
+            insert(Some(1), child),
+            insert(Some(2), inside),
+            insert(Some(0), shrunk),
+            insert(Some(4), padded),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[2].3, 40.0, "the height of its content");
+    // The width is the content's (50) and the paddings of nothing (20 and 0); then they are of that width: 20 and 3.5.
+    assert_eq!((rects[4].2, rects[5].2), (70.0, 73.5));
+}
+
+/// `repeat(auto-fit, minmax(min(100%, 250px), 1fr))`, the usual responsive grid, and tracks of `calc()`: as many
+/// columns as fit, one no wider than the grid under 250 (Edge 158 gives these widths).
+#[test]
+fn grid_tracks_take_math_functions() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let lines = (GridLine::Auto, GridLine::Auto);
+    // (the columns, the grid's width, its first items' left and width)
+    for (columns, width, items) in [
+        ("repeat(auto-fit, minmax(min(100% + 0px, 250px), 1fr))", 800.0, [(0.0, 260.0), (270.0, 260.0), (540.0, 260.0)]),
+        ("repeat(auto-fit, minmax(min(100% + 0px, 250px), 1fr))", 600.0, [(0.0, 295.0), (305.0, 295.0), (0.0, 295.0)]),
+        ("repeat(auto-fit, minmax(min(100% + 0px, 250px), 1fr))", 200.0, [(0.0, 200.0), (0.0, 200.0), (0.0, 200.0)]),
+        ("calc(50% + -20px) 1fr clamp(30px, 10%, 50px)", 400.0, [(0.0, 180.0), (190.0, 160.0), (360.0, 40.0)]),
+        ("max(10% + 0px, 80px) fit-content(min(50% + 0px, 60px)) 1fr", 400.0, [(0.0, 80.0), (90.0, 0.0), (100.0, 300.0)]),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(width, 600.0);
+        root.layout.display = Display::Block;
+        let mut grid = grid_container(&mut text, width, (10.0, 10.0), &[(grid_part::TEMPLATE_COLUMNS, columns)]);
+        grid.layout.width = Length::Auto;
+        grid.layout.height = Length::Auto;
+        let mut ops = vec![insert(None, root), insert(Some(0), grid)];
+        for _ in 0..3 {
+            ops.push(insert(Some(1), grid_item(60.0, lines, lines)));
+        }
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        let found: Vec<_> = rects[2..5].iter().map(|rect| (rect.0, rect.2)).collect();
+        assert_eq!(found, items, "{columns} in {width}");
     }
 }

@@ -109,6 +109,42 @@ pub fn read(dir: &Path, name: &str, max: u64) -> Read {
     sys::read(dir, name, max)
 }
 
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Comparison {
+    Missing,
+    Equal,
+    /// A mismatch, a read failure or a file we must not trust.
+    Refused,
+}
+
+/// Check a large cached image against the complete trusted input without
+/// keeping a second copy. Only a genuinely missing file can be created.
+#[cfg(unix)]
+pub fn compare(dir: &Path, name: &str, expected: &[u8]) -> Comparison {
+    use std::io::Read as _;
+    if !claim(dir) {
+        return Comparison::Refused;
+    }
+    let mut file = match sys::open_checked(dir, name, expected.len() as u64) {
+        Ok(file) => file,
+        Err(Read::Missing) => return Comparison::Missing,
+        Err(_) => return Comparison::Refused,
+    };
+    let mut buf = [0; 64 * 1024];
+    for chunk in expected.chunks(buf.len()) {
+        let part = &mut buf[..chunk.len()];
+        if file.read_exact(part).is_err() || part != chunk {
+            return Comparison::Refused;
+        }
+    }
+    // Check EOF as well, even if the file grew after the metadata check.
+    match file.read(&mut buf[..1]) {
+        Ok(0) => Comparison::Equal,
+        _ => Comparison::Refused,
+    }
+}
+
 /// Puts a new file in a claimed folder, whole (written under a name of its own, flushed to the disk, then put in place
 /// unless one is there already): false when it could not, or one was there.
 pub fn create(dir: &Path, name: &str, bytes: &[u8]) -> bool {
@@ -530,24 +566,33 @@ mod sys {
         (!name.contains('/')).then(|| CString::new(Path::new(name).as_os_str().as_bytes()).ok()).flatten()
     }
 
-    pub fn read(dir: &Path, name: &str, max: u64) -> Read {
-        let (Some(fd), Some(n)) = (folder_fd(dir), c(name)) else { return Read::Refused };
+    pub(super) fn open_checked(dir: &Path, name: &str, max: u64) -> Result<std::fs::File, Read> {
+        let (Some(fd), Some(n)) = (folder_fd(dir), c(name)) else { return Err(Read::Refused) };
+        // Never block on a FIFO before the regular-file check.
         // SAFETY: an open folder's descriptor and a NUL-terminated name; the file's descriptor owned by the File.
-        let opened = unsafe { libc::openat(fd, n.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        let opened = unsafe { libc::openat(fd, n.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
         if opened < 0 {
             let e = std::io::Error::last_os_error();
-            return if e.kind() == std::io::ErrorKind::NotFound { Read::Missing } else { Read::Refused };
+            return Err(if e.kind() == std::io::ErrorKind::NotFound { Read::Missing } else { Read::Refused });
         }
-        let mut file = unsafe { std::fs::File::from_raw_fd(opened) };
-        let Ok(m) = file.metadata() else { return Read::Refused };
+        let file = unsafe { std::fs::File::from_raw_fd(opened) };
+        let Ok(m) = file.metadata() else { return Err(Read::Refused) };
         // SAFETY: no arguments.
         let me = unsafe { libc::geteuid() };
         if !m.is_file() || m.uid() != me || m.mode() & 0o077 != 0 || m.len() > max {
-            return Read::Refused;
+            return Err(Read::Refused);
         }
         if m.nlink() != 1 {
-            return Read::Busy;
+            return Err(Read::Busy);
         }
+        Ok(file)
+    }
+
+    pub fn read(dir: &Path, name: &str, max: u64) -> Read {
+        let mut file = match open_checked(dir, name, max) {
+            Ok(file) => file,
+            Err(reason) => return reason,
+        };
         let mut bytes = Vec::new();
         use std::io::Read as _;
         match file.read_to_end(&mut bytes) {
@@ -603,4 +648,44 @@ pub fn is_own_folder_sddl(sddl: &str, sid: &str) -> bool {
 #[cfg(windows)]
 pub fn is_own_file_sddl(sddl: &str, sid: &str) -> bool {
     sys::is_own_file(sddl, sid)
+}
+
+#[cfg(all(test, unix))]
+mod comparison_tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn compare_checks_every_chunk_and_the_end_and_refuses_unsafe_files() {
+        let dir = std::env::temp_dir().join(temporary_name("lf-file-compare"));
+        assert!(claim(&dir));
+        let mut bytes = vec![0x5a; 2 * 65536 + 3];
+        let check = |data: &[u8]| compare(&dir, "image", data);
+        assert_eq!(check(&bytes), Comparison::Missing);
+        assert!(create(&dir, "image", &bytes));
+        assert_eq!(check(&bytes), Comparison::Equal);
+        assert_eq!(check(&bytes[1..]), Comparison::Refused);
+        bytes.push(0);
+        assert_eq!(check(&bytes), Comparison::Refused);
+        bytes.pop();
+        for i in [0, 65536, bytes.len() - 1] {
+            bytes[i] ^= 1;
+            assert_eq!(check(&bytes), Comparison::Refused);
+            bytes[i] ^= 1;
+        }
+        let path = dir.join("image");
+        symlink(&path, dir.join("alias")).unwrap();
+        assert_eq!(compare(&dir, "alias", &bytes), Comparison::Refused);
+        assert_eq!(compare(&dir, "./image", &bytes), Comparison::Refused);
+        std::fs::hard_link(&path, dir.join("other")).unwrap();
+        assert_eq!(check(&bytes), Comparison::Refused);
+        assert_eq!(read(&dir, "image", u64::MAX), Read::Busy);
+        remove(&dir, "other");
+        assert_eq!(check(&bytes), Comparison::Equal);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(check(&bytes), Comparison::Refused);
+        assert_eq!(read(&dir, "image", u64::MAX), Read::Refused);
+        release(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

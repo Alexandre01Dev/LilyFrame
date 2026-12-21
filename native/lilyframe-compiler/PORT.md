@@ -238,6 +238,13 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
 - Text ABI 3: `lf_ui_font_metrics` is 48 bytes, `x_height` at 40 (from `OS/2.sxHeight` when its version is 2 or
   more, else the ink height of "x"; 0 when unknown). Text ABI 2 is refused with document ABI 50.
 
+## Written: document ABI 51 (the Rust compiler alone)
+
+`min()`, `max()` and `clamp()` of a percentage and lengths are `UiLength::Min`, `Max` and `Clamp` (units 8 to 10), kept
+through every step of a `calc()` by `MathValue`'s `least` and `most`; what the units do not hold is refused as invalid
+(`values.rs`, `bounded_as`). A grid's tracks take the canonical text of the four functions (`compiler/grid.rs`, `math`).
+The C# interop reads the units (`UiLength.Bounded`); its compiler writes none.
+
 ## Written: document ABI 47 (compiler-rs on `lily/compilers-abi45`, the C# on `lf-lily-compilers-abi45`; the core's `lily/core-abi47`; it was numbered 45)
 
 The core reads four new members of `lf_ui_style` (976 bytes; `lf_ui_op` 1160: `semantics` 1056, `extras` 1060,

@@ -13,6 +13,7 @@
 //   node scripts/lily-dev.mjs --site <folder> [--page index.html]
 //   node scripts/lily-dev.mjs --site <folder> --logic <logic.flet> --fletvm <fletvm_page library>
 //   node scripts/lily-dev.mjs --project <folder> [--out <folder>] [--frog <frog>] [--moss-classes atomic]
+//   node scripts/lily-dev.mjs --site <folder> --both <folder> [--unbound <unbound-browser>]
 //   options: [--froglight <exe>] [--size 1100x760] [--capture <shot.bmp>] [--hidden] [--app] [--verbose]
 //
 // --site: a folder FrogLight opens as it is. --project: a Froglet project, built with `frog build --target web` at the
@@ -26,6 +27,11 @@
 // running: a `tier` event says when (`native`, with `functions` and `buildMs`), or that a newer build made one
 // `stale`. The inspector's endpoint is always on (--inspect-port 0): its address is in `ready`, and the MCP bridge
 // (scripts/inspector-mcp.py) finds it, `inspect_hot_reload` waiting for each change. Node only, no package.
+//
+// --both, with --site: the site written for a server too, at the start and after each change of its files, each page
+// naming its logic twice: the JavaScript frog makes of its .flet, for the browsers, and the .flet itself, which
+// unbound-browser runs on FletVm in place of the JavaScript (`unbound-browser --double`, whose `build` events have
+// `"both"`: the folder).
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -60,6 +66,14 @@ export function findFroglight(given = arg("--froglight", process.env.FROGLIGHT))
     const exe = process.platform === "win32" ? "froglight.exe" : "froglight";
     const installed = path.join(os.homedir(), ".frog", "bin", exe);
     return fs.existsSync(installed) ? installed : exe;
+}
+
+/// unbound-browser, whose --double writes both versions of a site: --unbound, else UNBOUND_BROWSER, else the one its
+/// install puts in ~/.frog/bin, else the PATH's.
+export function findUnbound(given = arg("--unbound", process.env.UNBOUND_BROWSER)) {
+    if (given) return given;
+    const installed = path.join(os.homedir(), ".frog", "bin", "unbound-browser");
+    return fs.existsSync(installed) ? installed : "unbound-browser";
 }
 
 /// A HOTRELOAD line of FrogLight's as the event this script says; null for any other line.
@@ -187,6 +201,11 @@ async function main() {
         process.exit(2);
     }
     const bytecode = logic && bytecodeOf(site, logic);
+    const both = arg("--both") && path.resolve(arg("--both"));
+    if (both && !siteArg) {
+        process.stderr.write("lily dev: --both goes with --site\n");
+        process.exit(2);
+    }
     // The build's own folder: never the one FrogLight watches.
     const staging = path.join(os.tmpdir(), `lily-dev-build-${process.pid}`);
 
@@ -205,6 +224,12 @@ async function main() {
                 // the CSS alone, and FrogLight restyles the page instead of reloading it. A frog without it ignores it.
                 const env = { ...process.env, FROGLET_MOSS_CLASSES: arg("--moss-classes", "stable") };
                 let r, changed;
+                if (both) {
+                    r = await run(findUnbound(), ["--double", site, "-o", staging], { env: { UNBOUND_FROG: frog, ...env } });
+                    changed = r.code === 0 ? syncInto(staging, both) : [];
+                    say({ event: "build", both, status: r.code === 0 ? "ok" : "failed", ms: r.ms, changed, output: r.lines.slice(-30) });
+                }
+                if (!logic && !project) continue;
                 if (logic) {
                     // (frog writes the bytecode beside and moves it over: FrogLight never reads half of it.)
                     const before = fs.existsSync(bytecode) ? fs.readFileSync(bytecode) : null;
@@ -223,11 +248,11 @@ async function main() {
         building = null;
     };
 
-    if (project || logic) {
+    if (project || logic || both) {
         await build();
         let timer = null;
-        const folder = project ?? path.dirname(logic);
-        const asks = (file) => (project ? isSource(project, site, file) : isLogicSource(file));
+        const folder = project ?? (both ? site : path.dirname(logic));
+        const asks = (file) => (project ? isSource(project, site, file) : both ? isSource(site, both, file) : isLogicSource(file));
         fs.watch(folder, { recursive: true }, (_, file) => {
             if (!file || !asks(String(file))) return;
             clearTimeout(timer);

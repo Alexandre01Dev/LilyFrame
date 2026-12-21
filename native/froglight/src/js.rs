@@ -240,7 +240,7 @@ pub fn available() -> bool {
     api().is_some()
 }
 
-fn api() -> Option<&'static Api> {
+pub(crate) fn api() -> Option<&'static Api> {
     *API.get_or_init(|| {
         let path = find()?;
         match lilyframe_host::jsbridge::load(&path) {
@@ -424,5 +424,9 @@ impl JsWorld for JsBridge {
     /// building 60,000 rows again at each hover wrote 3.7 MB of JSON there for the host to parse back.
     fn take_records(&mut self) -> Option<Vec<lilyframe_host::record::Record>> {
         self.world().take_records()
+    }
+
+    fn take_scroll_axes(&mut self) -> Vec<(i32, bool, f64)> {
+        self.world().take_scroll_axes()
     }
 }

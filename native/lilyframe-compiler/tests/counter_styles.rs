@@ -136,3 +136,17 @@ fn a_content_url_is_an_inline_block_of_the_images_natural_size_among_the_text() 
     assert!(page.tree[missing].children.is_empty());
     assert!(page.elements.iter().any(|e| e.unsupported.iter().any(|r| r.starts_with("generated content: url("))));
 }
+
+/// A counter an element makes is its later siblings' too, not its parent's (CSS Lists 3 §4.4), and an unknown style is
+/// decimal where `symbols()`, which Chromium does not have, makes the declaration invalid.
+#[test]
+fn counters_are_scoped_to_their_parents_children() {
+    let page = page(
+        "<style>.r { counter-reset: n 5 } p::before { content: '[' counters(n, '.') ']' } q { quotes: none } \
+         #u::before { content: counter(n, unheard-of) } #s::before { content: counter(n, symbols('*')) }</style>\
+         <div><i class=r></i><p>a</p></div><p>b</p><div class=r><u id=u></u><u id=s></u></div>",
+        options(),
+    );
+    let text = text_under(&page, page.root.unwrap());
+    assert_eq!(text.split_whitespace().collect::<String>(), "[5]a[0]b5");
+}

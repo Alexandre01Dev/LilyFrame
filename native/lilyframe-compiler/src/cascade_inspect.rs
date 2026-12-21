@@ -149,7 +149,7 @@ fn overridden(found: &[(&str, usize)]) -> Vec<bool> {
 
 /// A matched rule as the inspector shows it, the edits in force (`table`) shown on its declarations, and its place among
 /// the others (the precedence of a normal declaration of it).
-fn rule_of(entry: &super::Entry, table: Option<&EditTable>) -> (MatchedRule, Found) {
+fn rule_of(entry: &super::Entry, order: i32, table: Option<&EditTable>) -> (MatchedRule, Found) {
     let s = entry.selector.specificity;
     let mut declarations: Vec<MatchedDeclaration> = entry
         .declarations
@@ -166,10 +166,10 @@ fn rule_of(entry: &super::Entry, table: Option<&EditTable>) -> (MatchedRule, Fou
         })
         .collect();
     if let Some(table) = table {
-        show_edits(&mut declarations, table, entry);
+        show_edits(&mut declarations, table, entry, order);
     }
     let rule = MatchedRule {
-        order: entry.order,
+        order,
         sheet: entry.sheet.to_string(),
         selectors: entry.selectors.to_string(),
         specificity: (s.ids, s.classes, s.types),
@@ -181,10 +181,11 @@ fn rule_of(entry: &super::Entry, table: Option<&EditTable>) -> (MatchedRule, Fou
     };
     let key = Found {
         rank: if entry.origin == Origin::UserAgent { 0 } else { 1 },
+        context: entry.context(),
         layer: entry.layer.clone(),
         reverse: false,
         specificity: s,
-        order: entry.order,
+        order,
         index: 0,
         entry: u32::MAX,
         value: super::Cascaded { declaration: Rc::new(Declaration { property: String::new(), value: String::new(), important: false }), source: entry.sheet.clone() },
@@ -193,8 +194,8 @@ fn rule_of(entry: &super::Entry, table: Option<&EditTable>) -> (MatchedRule, Fou
 }
 
 /// The rule's edits in `table` on its declarations: switched off, changed, or added.
-fn show_edits(declarations: &mut Vec<MatchedDeclaration>, table: &EditTable, entry: &super::Entry) {
-    for (index, edit) in rule_edits(table, entry.order, &entry.selectors, &entry.sheet) {
+fn show_edits(declarations: &mut Vec<MatchedDeclaration>, table: &EditTable, entry: &super::Entry, order: i32) {
+    for (index, edit) in rule_edits(table, order, &entry.selectors, &entry.sheet) {
         let at = declarations.iter().position(|d| d.index == index);
         match (at, edit) {
             (Some(at), DeclarationEdit::Disabled) => declarations[at].disabled = true,
@@ -236,6 +237,7 @@ fn inline_rule(inline: &str) -> (MatchedRule, Found) {
     };
     let key = Found {
         rank: 2,
+        context: 0,
         layer: unlayered(),
         reverse: false,
         specificity: Default::default(),
@@ -297,6 +299,7 @@ impl Cascade {
                 self.index = Some(Rc::new(super::RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
             }
             let candidates = self.index.as_ref().unwrap().candidates(dom, element);
+            let within = self.trees.around(dom, element);
             let mut rules: Vec<(MatchedRule, Found)> = Vec::new();
             for candidate in candidates {
                 let entry = self.entries[candidate].clone();
@@ -307,10 +310,10 @@ impl Cascade {
                     continue;
                 }
                 let mut why = None;
-                if selector::matches(dom, &entry.selector, element, &mut why) != Match::Yes || entry.unknown.is_some() {
+                if entry.matches(dom, element, &within, &mut why) != Match::Yes || entry.unknown.is_some() {
                     continue;
                 }
-                let (rule, key) = rule_of(&entry, edits.as_deref());
+                let (rule, key) = rule_of(&entry, self.orders[candidate], edits.as_deref());
                 // A selector list matched by several of its selectors: once, with the highest specificity.
                 match rules.iter_mut().find(|(r, _)| r.order == rule.order && r.selectors == rule.selectors && r.pseudo == rule.pseudo) {
                     Some(known) if precedence(&known.1, &key) == std::cmp::Ordering::Less => *known = (rule, key),

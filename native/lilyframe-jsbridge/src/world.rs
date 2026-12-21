@@ -42,6 +42,10 @@ pub struct World {
     /// The page is one from the web whose network is its app's main process (the host's `__lily_load` says `network`
     /// for an http(s) address, lilyframe-host's electron.rs): its navigations to the web stay in the app (trust.rs).
     pub network_page: Cell<bool>,
+    /// Such a page's origin, from the address the host gave (`null`: an opaque one): what its requests of the bridge's
+    /// own network are from, and CORS's to let through (net/cors.rs). None for any other page, and for a
+    /// window whose app turned web security off.
+    pub web_origin: RefCell<Option<String>>,
     /// A worker's world (workers.rs): what links it to the world that made it, on another thread; None for a page's.
     /// Its realm is a worker's (`crate::calling_realm`): trust.rs checks it as one, and it is granted nothing.
     pub link: RefCell<Option<std::sync::Arc<crate::workers::Link>>>,
@@ -78,6 +82,7 @@ impl World {
             paste: Cell::new(false),
             copy: Cell::new(false),
             network_page: Cell::new(false),
+            web_origin: RefCell::new(None),
             link: RefCell::new(None),
             serving: Cell::new(None),
             served: RefCell::new(None),
@@ -215,7 +220,7 @@ impl World {
     }
 
     /// The bridge's own operations, asked by realm `realm` of kind `kind`: None when `op` is the host's.
-    fn native_op(&self, realm: i32, kind: i32, op: &str, arg: &str) -> Option<Result<String, String>> {
+    fn native_op(&self, realm: i32, kind: i32, op: &str, arg: &str, body: crate::net::Body) -> Option<Result<String, String>> {
         let (prefix, _) = op.split_once('.')?;
         if prefix == "lily" || prefix == "net" {
             self.seal();
@@ -235,7 +240,7 @@ impl World {
             }),
             // The network is the page's capability: a worker's or an iframe's realm is refused it, naming it.
             "net" if kind != crate::trust::REALM_MAIN => Some(Err(crate::caps::refusal("net", "A worker's or an iframe's request to another origin"))),
-            "net" => Some(crate::net::op(self, op, arg)),
+            "net" => Some(crate::net::op(self, op, arg, body)),
             _ => None,
         }
     }
@@ -260,8 +265,29 @@ pub unsafe extern "C" fn shim(user: *mut c_void, js: *mut Lfjs, op: *const c_cha
     let (realm, kind) = crate::calling_realm(js);
     let Ok(op_text) = std::str::from_utf8(op_bytes) else { return answer("NotSupportedError: an operation's name", 1) };
     if op_text.starts_with("lily.") || op_text.starts_with("net.") {
-        let arg_text = String::from_utf8_lossy(arg_bytes);
-        if let Some(result) = world.native_op(realm, kind, op_text, &arg_text) {
+        // The bytes a poll told, an ArrayBuffer (net/mod.rs): the page's realm only, as every operation of the network.
+        if op_text == "net.bytes" && kind == crate::trust::REALM_MAIN {
+            return match crate::net::take_bytes(world) {
+                // SAFETY: inside the engine's host call.
+                Some(bytes) => unsafe {
+                    crate::lilyjs_result_bytes(js, bytes);
+                    0
+                },
+                None => answer("InvalidStateError: no bytes wait", 1),
+            };
+        }
+        // A request's body follows its head's line as bytes, never made text.
+        let line = if op_text == "net.send" { arg_bytes.iter().position(|&b| b == b'\n').unwrap_or(arg_length) } else { arg_length };
+        let body = arg_bytes.get(line + 1..).unwrap_or_default();
+        // (Its pieces, when they were given as an array: read where they are, copied nowhere.)
+        #[cfg(feature = "v8")]
+        // SAFETY: inside the engine's host call.
+        let pieces = if op_text == "net.send" { unsafe { crate::lilyjs_body(js) } } else { None };
+        #[cfg(not(feature = "v8"))]
+        let pieces: Option<crate::net::Body> = None;
+        let body = pieces.unwrap_or_else(|| body.to_vec().into());
+        let arg_text = String::from_utf8_lossy(&arg_bytes[..line]);
+        if let Some(result) = world.native_op(realm, kind, op_text, &arg_text, body) {
             return match result {
                 Ok(t) => answer(&t, 0),
                 Err(e) => answer(&e, 1),

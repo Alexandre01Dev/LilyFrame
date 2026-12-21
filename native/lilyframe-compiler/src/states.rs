@@ -147,7 +147,7 @@ fn width_edges(page: &mut CompiledPage, h0: f64) -> (Vec<f64>, bool) {
 }
 
 fn sections(page: &mut CompiledPage, root: NodeId, width: f64, height: f64, budget: u64) -> StateSections {
-    let nodes = page.tree.descendants_and_self(root);
+    let nodes = page.tree.placed(root);
     let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
     let rest: Vec<Vec<u8>> = nodes.iter().map(|&n| record(&page.tree, n, &index)).collect();
     let mut s = StateSections {

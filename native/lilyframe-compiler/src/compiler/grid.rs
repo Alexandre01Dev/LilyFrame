@@ -3,13 +3,12 @@
 //! reaches it.
 
 use crate::node::GridLine;
-use crate::ui::{UiGridFlow, UiGridLineKind};
+use crate::ui::{UiGridFlow, UiGridLineKind, UiLength, UiLengthUnit};
 
 /// A grid area's inline size for container queries evaluated before layout.
 /// Only resolve lengths and flexible tracks with no content-dependent sizes.
 /// An auto-placed item has a known width here only if every column is equal.
 pub(super) fn query_area_width(grid: &crate::computed::Computed, item: &crate::computed::Computed, width: f64) -> Option<f64> {
-    use crate::ui::UiLengthUnit;
     if !matches!(grid.display.as_str(), "grid" | "inline-grid")
         || matches!(item.position.as_str(), "absolute" | "fixed")
         || grid.writing_mode != "horizontal-tb"
@@ -18,13 +17,7 @@ pub(super) fn query_area_width(grid: &crate::computed::Computed, item: &crate::c
     }
     let columns = grid.grid_columns.as_deref()?;
     let gap = grid.style.column_gap;
-    let gap = match gap.unit {
-        UiLengthUnit::Auto => 0.0,
-        UiLengthUnit::Points => gap.value,
-        UiLengthUnit::Percent => gap.value * width / 100.0,
-        UiLengthUnit::Calc => gap.value + f64::from(gap.calc_percent()) * width / 100.0,
-        _ => return None,
-    };
+    let gap = if gap.unit == UiLengthUnit::Auto { 0.0 } else { gap.resolve(width)? };
     // Keep a fixed upper bound even when CSS uses very large repeat counts.
     const LIMIT: usize = 1000;
     let mut tracks = Vec::new();
@@ -238,8 +231,12 @@ fn size(token: &str) -> Option<(String, bool)> {
     None
 }
 
-/// A length the core reads: a decimal without sign or exponent and px, % or fr; a bare 0 is 0px.
+/// A length the core reads: a decimal without sign or exponent and px, % or fr; a bare 0 is 0px; a math function of a
+/// percentage and lengths as the core takes it (document ABI 51).
 fn length(token: &str, allow_fr: bool) -> Option<String> {
+    if let Some(l) = crate::values::calc_length(token) {
+        return math(&l);
+    }
     if token == "0" {
         return Some("0px".into());
     }
@@ -257,6 +254,22 @@ fn length(token: &str, allow_fr: bool) -> Option<String> {
         number.pop();
     }
     Some(number + unit)
+}
+
+/// A `calc()`, `min()`, `max()` or `clamp()` in the core's grid syntax (`lilyframe-ui/src/grid.rs`).
+fn math(l: &UiLength) -> Option<String> {
+    let number = |v: f32| crate::values::format(f64::from(v));
+    let percent = number(l.calc_percent());
+    if l.unit == UiLengthUnit::Calc {
+        return Some(format!("calc({percent}% + {}px)", number(l.value as f32)));
+    }
+    let (a, b) = l.bounds()?;
+    let (a, b) = (number(a), number(b));
+    Some(match l.unit {
+        UiLengthUnit::Min => format!("min({percent}% + {a}px, {b}px)"),
+        UiLengthUnit::Max => format!("max({percent}% + {a}px, {b}px)"),
+        _ => format!("clamp({a}px, {percent}%, {b}px)"),
+    })
 }
 
 /// Where a length's number ends (`\d+\.?\d*|\.\d+` at its start); None when it does not start with one.

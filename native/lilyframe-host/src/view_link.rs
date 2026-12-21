@@ -43,6 +43,9 @@ pub mod kind {
     /// `{regions: [[x, y, w, h, kind]…]}`: the page's draggable regions in the view's points (kind 1 drags the
     /// window, 0 keeps a part of a drag region the page's), in tree order.
     pub const REGIONS: u8 = 18;
+    /// `{surfaces: […]}`: the surfaces the page host let go of with no frame to say it in (a page at rest, or hidden):
+    /// their memory is the page's until the window lets go of them too.
+    pub const DROP: u8 = 19;
 }
 
 /// The longest frame a view link takes (a page's regions, at most).
@@ -63,13 +66,17 @@ pub struct Layout {
     pub visible: bool,
     pub focused: bool,
     pub background: u32,
+    /// The frames a second of the screen the window is on (0: not said).
+    pub hz: f32,
+    /// Where the view is on the screen, in points (`session::screen_origin`).
+    pub origin: (f32, f32),
 }
 
 impl Layout {
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"width\":{},\"height\":{},\"scale\":{},\"visible\":{},\"focused\":{},\"background\":{}}}",
-            self.width, self.height, self.scale, self.visible, self.focused, self.background
+            "{{\"width\":{},\"height\":{},\"scale\":{},\"visible\":{},\"focused\":{},\"background\":{},\"hz\":{},\"left\":{},\"top\":{}}}",
+            self.width, self.height, self.scale, self.visible, self.focused, self.background, self.hz, self.origin.0, self.origin.1
         )
     }
 
@@ -83,6 +90,8 @@ impl Layout {
             visible: j.get("visible").and_then(Json::boolean).unwrap_or(true),
             focused: j.get("focused").and_then(Json::boolean).unwrap_or(false),
             background: num("background").map_or(crate::view_pages::DEFAULT_BACKGROUND, |b| b as u32),
+            hz: num("hz").filter(|h| (1.0..=1000.0).contains(h)).unwrap_or(0.0) as f32,
+            origin: (num("left").unwrap_or(0.0) as f32, num("top").unwrap_or(0.0) as f32),
         })
     }
 
@@ -201,6 +210,17 @@ impl Frame {
             dropped: j.get("dropped").map_or(&[][..], Json::array).iter().filter_map(Json::num).map(|v| v as u32).collect(),
         })
     }
+}
+
+/// `kind::DROP`'s text, and the surfaces it names.
+pub fn drop_to_json(surfaces: &[u32]) -> String {
+    let ids: Vec<String> = surfaces.iter().map(u32::to_string).collect();
+    format!("{{\"surfaces\":[{}]}}", ids.join(","))
+}
+
+pub fn parse_drop(text: &str) -> Vec<u32> {
+    let j = json::parse(text);
+    j.as_ref().and_then(|j| j.get("surfaces")).map_or(&[][..], Json::array).iter().filter_map(Json::num).map(|v| v as u32).collect()
 }
 
 /// A draggable region of a view's page, in the view's points: `kind` 1 drags the window, 0 does not.
@@ -575,7 +595,7 @@ mod tests {
 
     #[test]
     fn a_layout_a_frame_and_regions_go_across() {
-        let layout = Layout { width: 400.0, height: 300.5, scale: 2.0, visible: true, focused: false, background: 0x1C19_17FF };
+        let layout = Layout { width: 400.0, height: 300.5, scale: 2.0, visible: true, focused: false, background: 0x1C19_17FF, hz: 120.0, origin: (-30.0, 95.5) };
         assert_eq!(Layout::parse(&layout.to_json()), Some(layout));
         assert_eq!(layout.pixels(), (800, 601));
         let empty = Layout { width: 0.0, height: 0.0, ..layout };

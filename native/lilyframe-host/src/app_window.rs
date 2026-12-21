@@ -24,6 +24,9 @@ pub struct AppManifest {
     /// `layout_width` (LilyFrame's, not the Web App Manifest's): on a phone or a tablet, the app laid out at this desktop
     /// width in CSS px and shown scaled to the screen (the "desktop scaled" mode, docs/mobile.md); 200 to 10000, else None.
     pub layout_width: Option<f64>,
+    /// `inspector` (LilyFrame's too): what opens the inspector in the app's window, `true` (its keys, F12 among them),
+    /// `"program"` or `false` (docs/inspector.md, "An optional module"); None: not said, the host's own choice.
+    pub inspector: Option<crate::json::Json>,
 }
 
 /// One of a manifest's `icons` (Web App Manifest, ImageResource: `src`, `sizes`, `type`, `purpose`).
@@ -122,6 +125,7 @@ impl AppManifest {
                 .get("icons")
                 .map(|v| v.array().iter().take(MAX_MANIFEST_ICONS).filter_map(ManifestIcon::parse).collect())
                 .unwrap_or_default(),
+            inspector: json.get("inspector").cloned(),
             layout_width: json.get("layout_width").and_then(|v| v.num()).filter(|w| w.is_finite() && (200.0..=10000.0).contains(w)),
         })
     }
@@ -669,13 +673,15 @@ impl ThemeWatch {
         self.dark
     }
 
-    /// Some(dark) when the system's theme changed since the last look (at most a look a second).
+    /// Some(dark) when the pages' theme changed since the last look: the system's (looked at once a second), or the one
+    /// chosen for them (`set_color_scheme`), at once.
     pub fn changed(&mut self) -> Option<bool> {
-        if self.checked.elapsed() < std::time::Duration::from_secs(1) {
-            return None;
-        }
-        self.checked = std::time::Instant::now();
-        let dark = lilyframe_compiler::site::platform_dark_now();
+        let dark = if self.checked.elapsed() < std::time::Duration::from_secs(1) {
+            lilyframe_compiler::site::platform_dark()
+        } else {
+            self.checked = std::time::Instant::now();
+            lilyframe_compiler::site::platform_dark_now()
+        };
         (dark != self.dark).then(|| {
             self.dark = dark;
             dark
@@ -1114,6 +1120,14 @@ mod tests {
         assert_eq!(SystemBars::parse("hidden"), Some(SystemBars::AllHidden));
         assert_eq!(SystemBars::parse("navigationx"), None);
         assert_eq!([SystemBars::Shown.code(), SystemBars::NavigationHidden.code(), SystemBars::AllHidden.code()], [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_manifest_says_what_opens_the_inspector() {
+        let read = |text: &str| AppManifest::parse(&format!("{{\"name\":\"A\"{text}}}")).unwrap().inspector.map(|j| crate::json::stringify(&j));
+        assert_eq!(read(""), None, "not said: the host's choice");
+        assert_eq!(read(",\"inspector\":true").as_deref(), Some("true"));
+        assert_eq!(read(",\"inspector\":\"program\"").as_deref(), Some("\"program\""));
     }
 
     /// A manifest's `fullscreen`, through `display_override` as Chrome on Android reads it: the first mode a phone

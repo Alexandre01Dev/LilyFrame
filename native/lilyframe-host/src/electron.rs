@@ -33,6 +33,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use lilyframe_compiler::site::PictureAnswer;
+
 /// Frame kinds, main process to window.
 pub const TO_PAGE: u8 = 1;
 pub const COMMAND: u8 = 2;
@@ -67,6 +69,8 @@ pub struct Init {
     /// is a renderer's. Its other files, its fetches and its cookies are asked of it (`answers`, `cookie`), so that they go
     /// through the window's session: its webRequest listeners, its interception, its cookies.
     pub network: bool,
+    /// The app turned its window's web security off (`webPreferences.webSecurity: false`): no CORS for its page.
+    pub no_web_security: bool,
     /// The page's user agent (its webContents' as the main process says it: the one set on it, its session's, or
     /// `app.userAgentFallback`), navigator's in the page; none from an older main process.
     pub user_agent: Option<String>,
@@ -85,6 +89,8 @@ struct State {
     /// Requests answered later whose asker went before their answer (`Later` dropped): their answers are dropped as
     /// they come, never kept.
     abandoned: HashSet<u64>,
+    /// The requests for pictures a page was built without (`picture_file`), by id, until their answers come.
+    pictures: HashSet<u64>,
     /// The connection ended (the main process went): the window closes.
     closed: bool,
 }
@@ -421,10 +427,16 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 if network {
                     // (A page from the web, its folder whatever the main process could keep it in: no native logic.)
                     crate::froglet::mark_network_page();
+                    lilyframe_compiler::site::web_page();
                 }
+                let no_web_security = json.get("noWebSecurity").and_then(|n| n.boolean()).unwrap_or(false);
                 let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
                 let locale = json.get("locale").and_then(|l| l.str()).and_then(crate::language::tag);
-                break Init { text, preload, url, standard_schemes, secure_schemes, network, user_agent, locale };
+                // (The app's `nativeTheme.themeSource`, when it is not the system's.)
+                if let Some(dark) = json.get("colorScheme").and_then(|s| s.str()).and_then(color_scheme) {
+                    crate::set_color_scheme(dark);
+                }
+                break Init { text, preload, url, standard_schemes, secure_schemes, network, no_web_security, user_agent, locale };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -452,6 +464,7 @@ fn listen(link: Arc<Link>, reader: Box<dyn Read + Send>) -> Result<(), String> {
         crate::plugins::register_builtin("electron", &PAGE_PLUGIN)?;
         lilyframe_compiler::site::set_scheme_files(scheme_file);
         lilyframe_compiler::site::set_scheme_files_ahead(scheme_file_ahead);
+        lilyframe_compiler::site::set_scheme_pictures(picture_file);
     }
     Ok(())
 }
@@ -466,6 +479,16 @@ const WEB_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "file", "data", "bl
 pub fn page_schemes(href: &str) -> String {
     let Some(link) = link() else { return String::new() };
     page_schemes_of(&link.init, href)
+}
+
+/// The theme an app names (`nativeTheme.themeSource`): dark or not, `Some(None)` the system's; None for another word.
+pub fn color_scheme(name: &str) -> Option<Option<bool>> {
+    match name {
+        "light" => Some(Some(false)),
+        "dark" => Some(Some(true)),
+        "system" => Some(None),
+        _ => None,
+    }
 }
 
 /// The language of the window's page (navigator's): the app's locale as its main process says it, else the system's.
@@ -486,6 +509,9 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
     // (A page from the web: its navigations and its document.cookie are the main process's, as its network.)
     if init.network && web_address(href) {
         out.push_str(",\"network\":true");
+        if init.no_web_security {
+            out.push_str(",\"noWebSecurity\":true");
+        }
     }
     // (Its webContents' user agent, navigator's: a Chromium renderer takes its frame's at commit, an iframe's included.)
     if let Some(agent) = &init.user_agent {
@@ -495,7 +521,7 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
 }
 
 /// Whether `url` is an address of the web (http or https), which the main process answers for a page from the web.
-fn web_address(url: &str) -> bool {
+pub(crate) fn web_address(url: &str) -> bool {
     url.trim().split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
 }
 
@@ -558,6 +584,26 @@ pub fn cookie(url: &str, set: Option<&str>) -> Option<String> {
         }
         Some(line) => request(&format!("{{\"t\":\"cookie-set\",\"url\":{},\"cookie\":{}{frame}}}", crate::json::quote(url), crate::json::quote(line))),
     }
+}
+
+/// What the page at `url` keeps in its localStorage or its sessionStorage (`kind`: `local` or `session`), as the main
+/// process has it: its items (`[[key, value]]`). None outside an Electron window, for a page the main process keeps
+/// nothing for (an opaque origin), and from an older one.
+pub fn storage(kind: &str, url: &str) -> Option<String> {
+    let (kind, url) = (crate::json::quote(kind), crate::json::quote(url));
+    let answer = request(&format!("{{\"t\":\"storage-get\",\"kind\":{kind},\"url\":{url}{}}}", frame_member()))?;
+    storage_items(&answer).map(str::to_owned)
+}
+
+/// The items in the main process's answer to `storage`, as it wrote them; None for a refusal.
+fn storage_items(answer: &str) -> Option<&str> {
+    answer.strip_prefix("{\"items\":")?.strip_suffix('}')
+}
+
+/// A change the page made to its storage (`{kind, url, key, value}`, the bridge's), sent to the main process, the page
+/// not waiting: what it sends after it (a navigation, a request) comes after it. Whether it was sent.
+pub fn storage_set(change: &str) -> bool {
+    send_from_page(&format!("{{\"t\":\"storage-set\",\"change\":{change}{}}}", frame_member()))
 }
 
 /// A page from the web asked to go elsewhere (`{url, replace}` or `{url, reload}`, the bridge's): the main process's to
@@ -636,7 +682,7 @@ fn not_a_picture(url: &str) -> bool {
 }
 
 /// The most requests for files sent ahead (`scheme_file_ahead`) whose answer was not taken yet, for a page.
-const AHEAD_MOST: usize = 64;
+const AHEAD_MOST: usize = 512;
 
 /// Asks the main process now for the file an address of the app's own scheme is, its answer taken when the page asks
 /// for it (`scheme_file`, which waits then only for what has not come): what the page will ask for soon (a module's
@@ -666,6 +712,70 @@ pub fn scheme_file_ahead(url: &str) {
     if let Some(id) = send_request(&link, &protocol_request(url)) {
         ahead.insert(url.to_owned(), id);
     }
+}
+
+/// Whether a page from the web is shown before its pictures (`show_before_pictures`).
+static BEFORE_PICTURES: AtomicBool = AtomicBool::new(false);
+/// How many answers came for pictures a page was built without (`picture_file`).
+static PICTURES_COME: AtomicU64 = AtomicU64::new(0);
+
+/// Shows the pages of this process before their pictures, each brought in as it comes, as a browser does. (Not for one
+/// captured or measured at its first frame, which waits for them.)
+pub fn show_before_pictures() {
+    BEFORE_PICTURES.store(true, Ordering::Relaxed);
+}
+
+/// How many answers came for pictures a page was built without: what a view looks for them at.
+pub fn pictures_come() -> u64 {
+    PICTURES_COME.load(Ordering::Relaxed)
+}
+
+/// The file a picture of the web is, not waited for: asked now unless it was, and to come until the main process has
+/// answered. One of an app's own scheme (its handler answers at once), or in a process that shows its pages with their
+/// pictures, waited for (`scheme_file`).
+pub fn picture_file(url: &str) -> PictureAnswer {
+    if !BEFORE_PICTURES.load(Ordering::Relaxed) || !web_address(url) || !answers(url) {
+        return PictureAnswer::Known(scheme_file(url));
+    }
+    let Some(link) = link() else { return PictureAnswer::Known(None) };
+    if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
+        return PictureAnswer::Known(known.clone());
+    }
+    let mut ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner());
+    let id = match ahead.get(url) {
+        Some(&id) => id,
+        None => {
+            let Some(id) = send_request(&link, &protocol_request(url)) else { return PictureAnswer::Known(None) };
+            ahead.insert(url.to_owned(), id);
+            id
+        }
+    };
+    let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(answer) = state.replies.remove(&id) else {
+        if state.closed {
+            return PictureAnswer::Known(None);
+        }
+        state.pictures.insert(id);
+        return PictureAnswer::Coming;
+    };
+    drop(state);
+    ahead.remove(url);
+    drop(ahead);
+    let file = file_of(&answer);
+    remember_file(&link, url, file.clone());
+    PictureAnswer::Known(file)
+}
+
+/// Whether the main process answered for a picture a page was built without (`picture_file`) or a file asked ahead
+/// (`scheme_file_ahead`), or will not any more.
+pub fn picture_come(url: &str) -> bool {
+    let Some(link) = link() else { return true };
+    if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
+        return true;
+    }
+    let Some(id) = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).get(url).copied() else { return true };
+    let state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.closed || state.replies.contains_key(&id)
 }
 
 /// The answers come of the requests sent ahead, kept as the files they name (a page that never asks for one does not
@@ -746,6 +856,9 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
             COMMAND => state.commands.push_back(String::from_utf8_lossy(&body).into_owned()),
             REPLY if body.len() >= 8 => {
                 let id = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
+                if state.pictures.remove(&id) {
+                    PICTURES_COME.fetch_add(1, Ordering::Relaxed);
+                }
                 // (A request answered later whose asker went: its answer is nobody's.)
                 if !state.abandoned.remove(&id) {
                     state.replies.insert(id, String::from_utf8_lossy(&body[8..]).into_owned());
@@ -872,8 +985,18 @@ struct PagePlugin;
 
 static PAGE_PLUGIN: PagePlugin = PagePlugin;
 
+/// Whether a page may ask this of its window. The inspector is not its to open or to serve: those commands are the main
+/// process's alone.
+fn page_may(arg: &str) -> bool {
+    let op = crate::json::parse(arg).and_then(|c| c.get("op").and_then(crate::json::Json::str).map(str::to_owned)).unwrap_or_default();
+    !op.starts_with("inspector") && !op.ends_with("DevTools")
+}
+
 /// What the page asked of its window (`window` op): applied by the host's loop with the main process's commands.
 fn page_command(arg: &str) {
+    if !page_may(arg) {
+        return;
+    }
     if let Some(link) = link() {
         link.state.lock().unwrap_or_else(|e| e.into_inner()).commands.push_back(arg.to_owned());
         crate::plugins::wake();
@@ -963,6 +1086,23 @@ fn open(endpoint: &str) -> Result<Opened, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_cannot_command_the_inspector() {
+        for op in ["openDevTools", "closeDevTools", "toggleDevTools", "inspectorAccess", "inspectorPages", "inspectorConnect", "inspectorServe"] {
+            assert!(!page_may(&format!(r#"{{"op":"{op}"}}"#)), "{op}");
+            assert!(!page_may(&format!(r#"{{"op":"\u00{:x}{}"}}"#, op.as_bytes()[0], &op[1..])), "{op}, escaped");
+        }
+        assert!(page_may(r#"{"op":"close"}"#));
+    }
+
+    /// The page's storage as the main process answers it: the items as they are written, nothing of a refusal.
+    #[test]
+    fn a_pages_storage_is_the_items_of_the_answer() {
+        assert_eq!(super::storage_items(r#"{"items":[["a","}"]]}"#), Some(r#"[["a","}"]]"#));
+        assert_eq!(super::storage_items(r#"{"items":[]}"#), Some("[]"));
+        assert_eq!(super::storage_items(r#"{"error":"no storage"}"#), None);
+    }
 
     #[test]
     fn frames_round_trip() {
@@ -1057,6 +1197,9 @@ mod tests {
         assert_eq!(page_schemes_of(&init, "HTTP://127.0.0.1:8080/"), r#","network":true"#);
         assert_eq!(page_schemes_of(&init, "app-x://h/"), "");
         assert_eq!(page_schemes_of(&Init::default(), "https://claude.ai/"), "");
+        let init = Init { no_web_security: true, ..init };
+        assert_eq!(page_schemes_of(&init, "https://claude.ai/new"), r#","network":true,"noWebSecurity":true"#);
+        assert_eq!(page_schemes_of(&init, "app-x://h/"), "");
         assert!(web_address(" https://x/") && web_address("http:x") && !web_address("app://x") && !web_address("/a.js") && !web_address("httpx://y"));
     }
 

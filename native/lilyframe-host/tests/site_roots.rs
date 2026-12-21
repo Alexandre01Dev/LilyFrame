@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use lilyframe_compiler::site::full_path;
 use lilyframe_host::files::{inside_site, page_of_site, site_page, site_root, within_site};
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::live::{LiveSite, read_site_file};
@@ -43,9 +44,9 @@ fn without_drive(p: &Path) -> String {
 #[test]
 fn a_sites_root_is_an_absolute_folder_below_a_drive() {
     for root in ["", " ", ".", "..", "./site", "site", "\\", "/", "\\site", "/site", "C:", "c:", "C:\\", "C:/", "C:\\.", "C:\\site\\..", "C:site", r"\\server\share", r"\\server\share\site", "//server/share", r"\\?\C:\site", r"\\.\C:\site", "C:\\si\0te"] {
-        if cfg!(windows) || !root.starts_with('/') || root == "/" || root.starts_with("//") {
-            assert_eq!(site_root(root), None, "{root:?}");
-        }
+        // Off Windows a folder below `/`, in the system's form or the compiler's, is one.
+        let site = matches!(root, "/site" | "\\site") && !cfg!(windows);
+        assert_eq!(site_root(root).as_deref(), site.then_some("\\site"), "{root:?}");
     }
     assert_eq!(site_root("C:\\site").as_deref(), Some("C:\\site"));
     assert_eq!(site_root("c:/site/sub/../pages/").as_deref().map(|s| s.trim_end_matches('\\').to_ascii_lowercase()), Some("c:\\site\\pages".to_string()));
@@ -55,8 +56,9 @@ fn a_sites_root_is_an_absolute_folder_below_a_drive() {
 #[test]
 fn nothing_is_read_under_a_root_that_is_no_sites_folder() {
     let (base, site, outside) = folders("r1");
-    let inside = plain(&site.join("frame.html"));
-    let out = plain(&outside.join("frame.html"));
+    // (Files as the host names them to `read_site_file`: the compiler's form.)
+    let inside = full_path(&plain(&site.join("frame.html")));
+    let out = full_path(&plain(&outside.join("frame.html")));
     // The site's own root: its file is read, the one beside it is not.
     assert!(read_site_file(&plain(&site), &inside).is_ok());
     assert!(read_site_file(&plain(&site), &out).is_err());

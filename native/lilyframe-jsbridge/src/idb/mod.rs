@@ -331,9 +331,31 @@ pub fn origin_of(url: &str) -> Option<String> {
     Some(if port.is_empty() || default { format!("{scheme}://{}", host.to_lowercase()) } else { format!("{scheme}://{}:{port}", host.to_lowercase()) })
 }
 
-/// The top-level `href` of a `__lily_load` message (its first level only; none when it is given twice: one reader
-/// must not see another address than the other).
-pub fn load_href(json: &str) -> Option<String> {
+/// What a `__lily_load` message says to the native side, at its first level.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct LoadSaid {
+    /// The page's address; none when it is given twice (one reader must not see another address than the other).
+    pub href: Option<String>,
+    /// `"network": true`: the page is one from the web whose network is its app's (an Electron app's main process,
+    /// lilyframe-host's electron.rs). False when it is said twice, as the two below.
+    pub network: bool,
+    /// `"noWebSecurity": true`: the page's app turned its window's web security off (Electron's `webSecurity: false`),
+    /// CORS with it (net/cors.rs).
+    pub no_web_security: bool,
+    /// `"opaque": true`: the page's origin is opaque (an iframe's page in a sandbox without allow-same-origin, a data:
+    /// page; lilyframe-host's scripts.rs), whatever its address says. Its world then has no storage
+    /// (`IdbWorld::host_loaded` given no address).
+    pub opaque: bool,
+}
+
+/// What a `__lily_load` message says, read in one pass that decodes no string but the first level's: the message has the
+/// whole document (1.5 MB for an article of 20,000 nodes, a third of a second when each field read it all again).
+/// Nothing when it is not an object JSON allows.
+pub fn load_said(json: &str) -> LoadSaid {
+    read_said(json).unwrap_or_default()
+}
+
+fn read_said(json: &str) -> Option<LoadSaid> {
     let b = json.as_bytes();
     let mut p = 0;
     let ws = |p: &mut usize| {
@@ -346,11 +368,12 @@ pub fn load_href(json: &str) -> Option<String> {
         return None;
     }
     p += 1;
-    let mut href = None;
+    // (Each time a field is said: once, or it says nothing.)
+    let (mut hrefs, mut flags) = (Vec::new(), [(0, false); 3]);
     loop {
         ws(&mut p);
         if b.get(p) == Some(&b'}') {
-            return href;
+            break;
         }
         let k = json_string(b, &mut p)?;
         ws(&mut p);
@@ -360,76 +383,36 @@ pub fn load_href(json: &str) -> Option<String> {
         p += 1;
         ws(&mut p);
         if k == "href" {
-            if href.is_some() {
-                return None;
-            }
-            href = Some(json_string(b, &mut p)?);
-        } else {
-            skip_json(b, &mut p)?;
+            let mut at = p;
+            hrefs.push(json_string(b, &mut at));
+        } else if let Some(i) = ["network", "noWebSecurity", "opaque"].iter().position(|f| *f == k) {
+            flags[i] = (flags[i].0 + 1, b[p..].starts_with(b"true"));
         }
+        skip_json(b, &mut p)?;
         ws(&mut p);
         match b.get(p) {
             Some(b',') => p += 1,
-            Some(b'}') => return href,
+            Some(b'}') => break,
             _ => return None,
         }
     }
+    let [network, no_web_security, opaque] = flags.map(|(times, said)| times == 1 && said);
+    Some(LoadSaid { href: hrefs.pop().filter(|_| hrefs.is_empty()).flatten(), network, no_web_security, opaque })
 }
 
-/// Whether a `__lily_load` message says, at its first level, `"network": true`: the page is one from the web whose
-/// network is its app's (an Electron app's main process, lilyframe-host's electron.rs). False when it says it twice.
-pub fn load_network(json: &str) -> bool {
-    load_flag(json, "network")
-}
-
-/// Whether a `__lily_load` message says, at its first level, `"opaque": true`: the page's origin is opaque (an iframe's
-/// page in a sandbox without allow-same-origin, a data: page; lilyframe-host's scripts.rs), whatever its address says.
-/// Its world then has no storage (`IdbWorld::host_loaded` given no address). False when it says it twice.
-pub fn load_opaque(json: &str) -> bool {
-    load_flag(json, "opaque")
-}
-
-/// Whether a `__lily_load` message says `"<key>": true` at its first level, once.
-fn load_flag(json: &str, key: &str) -> bool {
-    let b = json.as_bytes();
-    let mut p = 0;
-    let ws = |p: &mut usize| {
-        while *p < b.len() && (b[*p] as char).is_ascii_whitespace() {
-            *p += 1;
-        }
-    };
-    ws(&mut p);
-    if b.get(p) != Some(&b'{') {
-        return false;
-    }
-    p += 1;
-    let mut network = None;
+/// Skips a JSON string, as strict as `json_string` on what it escapes, decoding nothing.
+fn skip_string(b: &[u8], p: &mut usize) -> Option<()> {
+    *p += 1;
     loop {
-        ws(&mut p);
-        if b.get(p) == Some(&b'}') {
-            return network == Some(true);
+        *p += b.get(*p..)?.iter().position(|c| matches!(c, b'"' | b'\\'))?;
+        if b[*p] == b'"' {
+            *p += 1;
+            return Some(());
         }
-        let Some(k) = json_string(b, &mut p) else { return false };
-        ws(&mut p);
-        if b.get(p) != Some(&b':') {
-            return false;
-        }
-        p += 1;
-        ws(&mut p);
-        if k == key {
-            if network.is_some() {
-                return false;
-            }
-            network = Some(b[p..].starts_with(b"true"));
-        }
-        if skip_json(b, &mut p).is_none() {
-            return false;
-        }
-        ws(&mut p);
-        match b.get(p) {
-            Some(b',') => p += 1,
-            Some(b'}') => return network == Some(true),
-            _ => return false,
+        match *b.get(*p + 1)? {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => *p += 2,
+            b'u' if b.get(*p + 2..*p + 6)?.iter().all(u8::is_ascii_hexdigit) => *p += 6,
+            _ => return None,
         }
     }
 }
@@ -487,9 +470,7 @@ fn skip_json(b: &[u8], p: &mut usize) -> Option<()> {
             *p += 1;
         }
         match *b.get(*p)? {
-            b'"' => {
-                json_string(b, p)?;
-            }
+            b'"' => skip_string(b, p)?,
             b'{' | b'[' => {
                 depth += 1;
                 *p += 1;
@@ -1850,12 +1831,27 @@ mod tests {
 
     #[test]
     fn the_load_message_gives_its_own_href_not_a_nested_one() {
+        let load_href = |m: &str| load_said(m).href;
         let m = r#"{"document":{"a":{"href":"https://evil.example/"}},"href":"https://good.example/p","name":"x"}"#;
         assert_eq!(load_href(m).as_deref(), Some("https://good.example/p"));
         assert_eq!(load_href(r#"{"href":"file:\/\/\/C:\/s\/p.html"}"#).as_deref(), Some("file:///C:/s/p.html"));
         assert_eq!(load_href(r#"{"name":"x"}"#), None);
         // (F3) given twice: neither (JSON.parse would take the last)
         assert_eq!(load_href(r#"{"href":"https://a.example/","href":"https://b.example/"}"#), None);
+        assert_eq!(load_href(r#"{"href":"https://a.example/","href":5}"#), None);
+        assert_eq!(load_href(r#"{"href":5}"#), None);
+        // What is passed over is read as strictly as what is kept: a message JSON refuses says nothing.
+        let said = LoadSaid { href: Some("https://a.example/".into()), opaque: true, ..Default::default() };
+        let with = |text: &str| format!(r#"{{"href":"https://a.example/","document":{{"x":["{text}",{{"a":-1.5e3}},null]}},"opaque":true}}"#);
+        for text in ["", "é \u{1f438}", r#"\"\\\/\b\f\n\r\t\u00e9\\"#, r#"\\\"}],\"opaque\":false"#] {
+            assert_eq!(load_said(&with(text)), said, "{text}");
+        }
+        for text in [r"\x", r"\u12g4", r"\u12"] {
+            assert_eq!(load_said(&with(text)), LoadSaid::default(), "{text}");
+        }
+        for cut in [r#"{"href":"https://a.example/""#, r#"{"href":"https://a.example/","document":"x"#, r#"{"href":"https://a.example/","document":[}"#] {
+            assert_eq!(load_said(cut), LoadSaid::default(), "{cut}");
+        }
     }
 
     /// M2: an application's folder holds its owner's key; another application whose name would give the same folder

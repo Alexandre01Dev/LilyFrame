@@ -465,7 +465,7 @@ impl UiDocument {
         let mut measuring = Measuring {
             slots: &self.slots,
             styles: &self.styles,
-            texts: self.texts.staged_all(),
+            texts: &self.texts,
             fonts: &self.fonts,
             epoch: self.epoch,
             host: measurer,

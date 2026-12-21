@@ -178,6 +178,10 @@ test("a page of the app's scheme answered with bytes: its scripts streamed or ad
   assert.equal(seen.href, 'app-z://site/?v=2');
   assert.equal(seen.text, 'scheme page');
   assert.deepEqual(seen.echo, { status: 201, body: { method: 'POST', body: 'ping' } });
+  assert.deepEqual(seen.bytes.slice(0, 2), ['0a1800ff8001', '0a1800ff8001'], 'a binary body is the bytes the page gave');
+  const form = Buffer.from(seen.bytes[2], 'hex').toString('latin1');
+  assert.match(form, /name="a %22b%22"\r\n\r\nx\r\ny\r\n--/);
+  assert.ok(form.includes('filename="p.bin"\r\nContent-Type: application/octet-stream\r\n\r\n\x0a\x18\x00\xff\x80\x01\r\n--'), "a form's file is its bytes");
   assert.equal(seen.late, true, "a script a script adds is the handler's");
   assert.deepEqual(seen.sheets, ['load', 'error'], "a style sheet it adds loads when the handler has it, fails when not");
   assert.equal(seen.module, 42, "a module the page imports is the handler's");
@@ -185,6 +189,6 @@ test("a page of the app's scheme answered with bytes: its scripts streamed or ad
   assert.deepEqual(seen.secure, [true, 'object'], "a secure scheme's page is a secure context");
   assert.equal(seen.moved, 'app-z://site/moved?x=1', "its path changes through the history API, as Fluxer's router changes it");
   assert.equal(seen.elsewhere, 'SecurityError', 'another host is another origin');
-  assert.deepEqual(seen.asked, ['GET /?v=2', 'GET /js/main%20file.js', 'POST /api/echo', 'GET /js/late.js', 'GET /css/late.css', 'GET /css/missing.css', 'GET /js/mod.js']);
+  assert.deepEqual(seen.asked, ['GET /?v=2', 'GET /js/main%20file.js', 'POST /api/echo', 'POST /api/bytes', 'POST /api/bytes', 'POST /api/bytes', 'GET /js/late.js', 'GET /css/late.css', 'GET /css/missing.css', 'GET /js/mod.js']);
   assert.equal(code, 0, stderr);
 });

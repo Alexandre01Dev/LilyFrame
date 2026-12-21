@@ -1004,10 +1004,10 @@ fn pre_keeps_spaces_and_newlines_and_never_wraps() {
     let (glyphs, lines) = set_lines(text, &styled(WhiteSpace::Pre), 20.0);
     assert_eq!(xs(&glyphs), [0.0, 8.0, 24.0, 32.0, 8.0, 16.0]);
     assert_eq!(lines, [(0.0, 40.0), (0.0, 28.0)]);
-    // A tab is one space's advance for now; \r\n and \r are newlines.
+    // A tab goes to the next stop, every eight spaces (32); \r\n and \r are newlines.
     assert_eq!(
         measured_in("a\tb", WhiteSpace::Pre, MeasureMode::Undefined, 0.0),
-        (20.0, 18.0)
+        (40.0, 18.0)
     );
     assert_eq!(
         measured_in("ab\r\ncd\re", WhiteSpace::Pre, MeasureMode::Undefined, 0.0),
@@ -1015,24 +1015,25 @@ fn pre_keeps_spaces_and_newlines_and_never_wraps() {
     );
 }
 
-/// `pre-wrap` wraps after spaces, and the spaces at a line's end hang; an empty line between two newlines is a
-/// line of its own.
+/// `pre-wrap` wraps after spaces, and the spaces at a line's end hang, but those before a forced break or the text's
+/// end count where they fit (CSS Text 3 §4.1.3; Chromium 152, WPT css-text `white-space-intrinsic-size-004`: a float of
+/// "X" and two spaces is three advances wide); an empty line between two newlines is a line of its own.
 #[test]
 fn pre_wrap_wraps_lets_trailing_spaces_hang_and_keeps_empty_lines() {
     let text = "ab  cd  \n\nef";
-    // One line each: "ab  cd" (40, its trailing spaces hang), an empty line, "ef".
+    // One line each: "ab  cd  " (48), an empty line, "ef".
     assert_eq!(
         measured_in(text, WhiteSpace::PreWrap, MeasureMode::Undefined, 0.0),
-        (40.0, 54.0)
+        (48.0, 54.0)
     );
-    // At 30, "cd" wraps: four lines.
+    // At 30, "cd  " wraps: four lines; the spaces "ab" wraps after hang.
     assert_eq!(
         measured_in(text, WhiteSpace::PreWrap, MeasureMode::AtMost, 30.0),
-        (16.0, 72.0)
+        (24.0, 72.0)
     );
     let (glyphs, lines) = set_lines(text, &styled(WhiteSpace::PreWrap), 30.0);
     assert_eq!(xs(&glyphs), [0.0, 8.0, 0.0, 8.0, 0.0, 8.0]);
-    assert_eq!(lines, [(0.0, 16.0), (0.0, 16.0), (0.0, 0.0), (0.0, 16.0)]);
+    assert_eq!(lines, [(0.0, 16.0), (0.0, 24.0), (0.0, 0.0), (0.0, 16.0)]);
     // Kept spaces at a paragraph's start indent it.
     let (glyphs, _) = set_lines("  ab", &styled(WhiteSpace::PreWrap), 100.0);
     assert_eq!(xs(&glyphs), [8.0, 16.0]);
@@ -1069,7 +1070,7 @@ fn pre_line_collapses_spaces_and_break_spaces_counts_them() {
     );
     assert_eq!(
         measured_in("ab  ", WhiteSpace::PreWrap, MeasureMode::Undefined, 0.0),
-        (16.0, 18.0)
+        (24.0, 18.0)
     );
     // A line of kept spaces only is a line (its spaces taking room in pre).
     assert_eq!(
@@ -1367,4 +1368,56 @@ fn spaces_parted_by_zero_width_spaces_do_not_collapse() {
     assert!(words.next().is_none());
     assert_eq!(words.trailing_collapsed(), 8.0);
     assert!(words.broke());
+}
+
+/// On a Retina screen the half-leading is floored to a pixel of that screen, half a CSS pixel. Measured in Chromium 158
+/// on macOS on 2026-12-21, 20 px Arial (an ascent of 18 and a descent of 4 at both scales), the baseline from the
+/// line's top at a device pixel ratio of 1, then of 2.
+#[test]
+fn the_half_leading_is_floored_to_the_screens_pixels() {
+    for (line_height, one, two) in [(20.0, 17.0, 17.0), (21.0, 17.0, 17.5), (23.0, 18.0, 18.5), (24.0, 19.0, 19.0), (25.0, 19.0, 19.5), (31.0, 22.0, 22.5)] {
+        assert_eq!(18.0 + half_leading(line_height - 22.0, 1.0), one, "{line_height} at 1");
+        assert_eq!(18.0 + half_leading(line_height - 22.0, 2.0), two, "{line_height} at 2");
+    }
+}
+
+/// The lines and widest line of `text` set in `width` with `wrap`.
+fn wrapped(text: &str, wrap: TextWrap, white_space: WhiteSpace, width: f64) -> (f64, f64) {
+    let style = TextStyle { wrap, white_space, ..STYLE };
+    let size = measure(font(), text, &style, request(MeasureMode::AtMost, width)).unwrap();
+    (size.width, size.height / 18.0)
+}
+
+/// UAX #14 past ASCII as ICU's rules have it (Chromium 152): after a soft hyphen, an en dash or an ellipsis, on both
+/// sides of an em dash; not before closing punctuation nor next to a no-break space.
+#[test]
+fn a_line_breaks_at_dashes_and_soft_hyphens_past_ascii() {
+    let lines = |text: &str| wrapped(text, TextWrap::NORMAL, WhiteSpace::Normal, 1.0).1;
+    assert_eq!(lines("ab\u{AD}cd"), 2.0);
+    assert_eq!(lines("10\u{2013}20"), 2.0);
+    assert_eq!(lines("wait\u{2026}what"), 2.0);
+    assert_eq!(lines("ab\u{2014}cd"), 3.0);
+    assert_eq!(lines("ab\u{2014}, cd"), 3.0);
+    assert_eq!(lines("ab\u{2013}\u{A0}cd"), 1.0);
+    // A line wide enough keeps the word whole, its soft hyphen taking no room.
+    assert_eq!(wrapped("ab\u{AD}cd", TextWrap::NORMAL, WhiteSpace::Normal, 100.0), (32.0, 1.0));
+}
+
+/// `line-break: anywhere` breaks between any two characters, spaces and punctuation included (CSS Text 3 §5.3).
+#[test]
+fn line_break_anywhere_breaks_between_any_characters() {
+    let anywhere = TextWrap { line_break: LineBreak::Anywhere, ..TextWrap::NORMAL };
+    assert_eq!(wrapped("abcdef", anywhere, WhiteSpace::Normal, 16.0), (16.0, 3.0));
+    assert_eq!(wrapped("abcdef", TextWrap::NORMAL, WhiteSpace::Normal, 16.0).1, 1.0);
+}
+
+/// A kept tab goes to the next tab stop, at least half a space on (CSS Text 3 §4.2, `tab-size`).
+#[test]
+fn kept_tabs_go_to_the_next_tab_stop() {
+    let width = |text: &str, tab: TabSize| wrapped(text, TextWrap { tab, ..TextWrap::NORMAL }, WhiteSpace::Pre, 1000.0).0;
+    // Stops every eight spaces of 4.
+    assert_eq!(width("a\tb", TabSize::default()), 32.0 + 8.0);
+    assert_eq!(width("abcde\tb", TabSize::default()), 64.0 + 8.0);
+    assert_eq!(width("a\tb", TabSize::Spaces(4)), 16.0 + 8.0);
+    assert_eq!(width("a\t\tb", TabSize::Pixels(50)), 100.0 + 8.0);
 }

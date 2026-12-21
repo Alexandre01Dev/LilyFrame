@@ -87,13 +87,62 @@ fn calc_of_a_length_and_a_percentage_is_sent_as_one() {
 #[test]
 fn calc_stays_refused_where_the_core_takes_none() {
     // text-indent, the vertical-align value and contain-intrinsic-size take no calc() of both (the core refuses them),
-    // nor does a min() or max() of a length and a percentage reduce to one sum: unsupported, as before.
-    let p = page("p { text-indent: calc(10px + 5%) } span { vertical-align: calc(2px + 10%) } #m { width: min(100%, 500px) }", "<p>x <span>y</span></p><div id=m>m</div>");
+    // nor does a min() of two percentages that depends on what they are of reduce to one bounded sum: unsupported.
+    let p = page("p { text-indent: calc(10px + 5%) } span { vertical-align: calc(2px + 10%) } #m { width: min(90%, 100% - 20px) }", "<p>x <span>y</span></p><div id=m>m</div>");
     assert_eq!(node(&p, "p").style.text_indent, UiLength::Auto);
     assert_eq!(node(&p, "m").style.width, UiLength::Auto);
     assert!(p.unsupported.iter().any(|u| u.starts_with("text-indent: calc(")), "{:?}", p.unsupported);
     assert!(p.unsupported.iter().any(|u| u.starts_with("vertical-align: calc(")), "{:?}", p.unsupported);
     assert!(p.unsupported.iter().any(|u| u.starts_with("width: min(")), "{:?}", p.unsupported);
+}
+
+/// min(), max() and clamp() of a percentage and lengths (document ABI 51) wherever a calc() of both is taken, units as
+/// lengths; what they are for bases from 0 to 2000 is what CSS math makes of them.
+#[test]
+fn min_max_and_clamp_of_a_length_and_a_percentage_are_sent_as_one() {
+    let p = page(
+        "#a { width: min(100% - 2rem, 75em); height: max(50%, 10px); max-width: clamp(100px, 50%, 20em) }
+         #b { margin: 0 max(16px, (100% - 600px) / 2); padding: clamp(1rem, 5%, 3rem) min(5%, 24px) }
+         #c { position: absolute; left: calc(-1 * min(10%, 40px)); right: calc(50% - min(50%, 300px)) }
+         #d { display: flex; gap: min(2%, 1em) } #e { flex: 0 1 max(25%, 80px) }",
+        "<div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d><div id=e>e</div></div>",
+    );
+    let a = *node(&p, "a").style;
+    assert_eq!((a.width, a.height, a.max_width), (UiLength::Min(-32.0, 100.0, 1200.0), UiLength::Max(0.0, 50.0, 10.0), UiLength::Clamp(100.0, 50.0, 320.0)));
+    let b = *node(&p, "b").style;
+    assert_eq!((b.margin.left, b.margin.right, b.margin.top), (UiLength::Max(-300.0, 50.0, 16.0), UiLength::Max(-300.0, 50.0, 16.0), UiLength::Zero));
+    assert_eq!((b.padding.top, b.padding.left), (UiLength::Clamp(16.0, 5.0, 48.0), UiLength::Min(0.0, 5.0, 24.0)));
+    let c = *node(&p, "c").style;
+    assert_eq!(c.inset.left, UiLength::Max(0.0, -10.0, -40.0));
+    // Two percentages in one sum: `50% - min(50%, 300px)` is no bounded sum of one.
+    assert_eq!(c.inset.right, UiLength::Auto);
+    assert_eq!(p.unsupported.len(), 1, "{:?}", p.unsupported);
+    assert_eq!(node(&p, "d").style.column_gap, UiLength::Min(0.0, 2.0, 16.0));
+    assert_eq!(node(&p, "e").style.basis, UiLength::Max(0.0, 25.0, 80.0));
+    // The percentage's float bits in the reserved word; the pixels' and the limit's in the value's halves.
+    assert_eq!((a.width.unit, a.width.reserved), (UiLengthUnit::Min, 100f32.to_bits()));
+    assert_eq!(a.width.value.to_bits(), u64::from(1200f32.to_bits()) << 32 | u64::from((-32f32).to_bits()));
+    assert_eq!((a.width.bounds(), a.width.calc_percent()), (Some((-32.0, 1200.0)), 100.0));
+    assert_eq!((calc(1.0, 2.0).bounds(), UiLength::Points(3.0).calc_percent()), (None, 0.0));
+}
+
+#[test]
+fn grid_tracks_take_math_of_a_length_and_a_percentage() {
+    let p = page(
+        "#a { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)) }
+         #b { display: grid; grid-template-columns: [x] calc(50% - 1em) minmax(0, max(20%, 100px)) [y] fit-content(clamp(10px, 5%, 2em)); grid-auto-rows: min(10% + 4px, 40px) }
+         #c { display: grid; grid-template-columns: min(90%, 100% - 20px) 1fr }",
+        "<div id=a>a</div><div id=b>b</div><div id=c>c</div>",
+    );
+    let grid = |id: &str| node(&p, id).grid.clone().unwrap_or_default();
+    assert_eq!(grid("a").columns.as_deref(), Some("repeat(auto-fit, minmax(min(100% + 0px, 256px), 1fr))"));
+    assert_eq!(
+        grid("b").columns.as_deref(),
+        Some("[x] calc(50% + -16px) minmax(0px, max(20% + 0px, 100px)) [y] fit-content(clamp(10px, 5%, 32px))")
+    );
+    assert_eq!(grid("b").auto_rows.as_deref(), Some("min(10% + 4px, 40px)"));
+    assert_eq!(grid("c").columns, None);
+    assert_eq!(p.unsupported.len(), 1, "{:?}", p.unsupported);
 }
 
 #[test]
@@ -108,6 +157,9 @@ fn calc_out_of_a_floats_domain_is_refused_without_a_panic() {
         "calc(100% - 1e400px)",
         "calc(50% / 0 + 1px)",
         "calc((100% - 20px) * 1e300 * 1e300)",
+        "min(100%, 1e39px)",
+        "clamp(-1e39px, 5%, 10px)",
+        "max(5% - 1e400px, 10px)",
     ] {
         let p = page(&format!("#a {{ width: {value} }}"), "<div id=a>a</div>");
         let w = node(&p, "a").style.width;
@@ -325,6 +377,9 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
     assert_eq!(core::mem::size_of::<UiLength>(), 16);
     assert!(header.contains("#define LF_UI_LENGTH_CALC 7u"));
     assert_eq!(UiLengthUnit::Calc.0, 7);
+    assert!(header.contains("#define LF_UI_LENGTH_MIN 8u") && header.contains("#define LF_UI_LENGTH_MAX 9u"));
+    assert!(header.contains("#define LF_UI_LENGTH_CLAMP 10u"));
+    assert_eq!((UiLengthUnit::Min.0, UiLengthUnit::Max.0, UiLengthUnit::Clamp.0), (8, 9, 10));
     assert!(header.contains("#define LF_UI_PAINT_FLAG_OUTLINE (1u << 0)"));
     assert_eq!(UiPaintFlags::Outline.0, 1);
     assert!(header.contains("#define LF_UI_PAINT_FLAG_STACKING_CONTEXT (1u << 1)"));

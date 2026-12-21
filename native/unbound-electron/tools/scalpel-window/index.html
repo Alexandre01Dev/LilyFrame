@@ -241,7 +241,97 @@
   .glow.instant { transition: none; }
   .langmenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 200px; padding: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 30px rgba(16, 22, 36, 0.14), 0 1px 3px rgba(16, 22, 36, 0.08); app-region: no-drag; -webkit-app-region: no-drag; }
   :root[data-theme="dark"] .langmenu { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4); }
-  .langmenu[hidden] { display: none; }
+  .langmenu[hidden], #webbtn[hidden], #webpanel[hidden] { display: none; }
+  #webbtn { flex: none; }
+  #webpanel {
+    position: absolute; z-index: 80; top: 0; left: 0; width: 100%; height: 100%;
+    display: flex; align-items: center; justify-content: center; padding: 28px 16px 16px;
+    background: rgba(8, 14, 28, 0.48); app-region: no-drag; -webkit-app-region: no-drag;
+  }
+  .webdialog {
+    width: 594px; max-width: 100%; max-height: 100%; overflow: auto;
+    border-radius: 17px; background: var(--panel); border: 1px solid var(--line);
+    box-shadow: 0 22px 65px rgba(0,0,0,0.28);
+  }
+  .webintro, .webrow, .webradios, .webfoot, .websummary, .weboption { display: flex; align-items: center; }
+  .webintro { gap: 13px; padding: 22px 24px 18px; border-bottom: 1px solid var(--line-2); }
+  .webicon {
+    width: 43px; height: 43px; flex: none; display: flex; align-items: center; justify-content: center;
+    border-radius: 12px; color: var(--accent); background: var(--accent-soft);
+  }
+  .webhead { flex: 1; }
+  .webhead strong { display: block; font-size: 19px; line-height: 1.3; letter-spacing: -0.02em; }
+  .webhead span { display: block; color: var(--muted); font: 12px var(--mono); margin-top: 3px; }
+  #webclose { display: flex; padding: 6px; cursor: pointer; border: 0; border-radius: 6px; background: transparent; color: var(--muted); }
+  #webclose:hover { color: var(--text); background: var(--line-2); }
+  .webbody { padding: 19px 24px; }
+  .webrow { gap: 14px; align-items: flex-start; margin: 15px 0 19px; }
+  .webfield { display: block; min-width: 0; flex: 1; }
+  .webfield label, #webjslabel { display: block; font-weight: 600; margin-bottom: 6px; }
+  .websize { flex: none; width: 102px; }
+  .webfield input {
+    width: 100%; height: 36px; border: 1px solid var(--line); background: var(--panel-2);
+    border-radius: 7px; color: var(--text); font: inherit; outline: none; padding: 6px 10px;
+  }
+  .webfield input:focus, .webdialog button:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .webfield input[aria-invalid="true"] { border-color: var(--up); }
+  .webnumber { position: relative; }
+  .webnumber input { padding-right: 32px; font: 13px var(--mono); }
+  .webnumber span { position: absolute; right: 10px; top: 9px; color: var(--muted); pointer-events: none; }
+  .webradios { gap: 8px; }
+  .weboption {
+    justify-content: center; flex: 1; gap: 8px; padding: 10px 6px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 8px; font-weight: 600; cursor: pointer;
+  }
+  .weboption:hover { border-color: var(--muted); }
+  .weboption .radio { width: 14px; height: 14px; flex: none; border: 1px solid var(--faint); border-radius: 50%; }
+  .weboption.selected { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .weboption.selected .radio { background: var(--panel); border: 4px solid var(--accent); }
+  #webexplain { margin: 9px 0 18px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+  #webexplain.warning, #webwarning { color: var(--warn); }
+  .webwatch { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  .webwatch .webcheck { display: flex; align-items: center; gap: 8px; padding: 4px 0; border: 0; border-radius: 3px; cursor: pointer; background: transparent; font-weight: 600; text-align: left; }
+  #webcheck { color: white; width: 16px; height: 16px; line-height: 14px; text-align: center; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--faint); }
+  #webwatch.selected #webcheck { background: #355cd6; border-color: #355cd6; }
+  .webwatch .webfield { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .webwatch .webnumber { width: 94px; }
+  #webwatchhelp { color: var(--muted); font-size: 12.5px; margin: -7px 0 16px; }
+  .webwatch .webfield label { color: var(--muted); font-weight: 400; margin: 0; }
+  #webbtn.watching { color: var(--down); border-color: var(--down); }
+  #webbuild.stop { background: var(--panel); border-color: var(--up); color: var(--up); }
+  #webbuild.stop:hover { background: var(--panel-2); }
+  .websummary { padding: 13px 15px; gap: 11px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; }
+  .websummary svg { color: var(--muted); flex: none; }
+  .webdetails { flex: 1; min-width: 0; }
+  #webfilename { font-size: 13.5px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #webspec { margin-top: 2px; color: var(--muted); font-size: 12px; }
+  #weboffline { color: var(--down); font-weight: 600; font-size: 12px; }
+  #webstatus, #webwarning { font-size: 12.5px; overflow-wrap: anywhere; }
+  #webstatus { color: var(--down); }
+  #webstatus.error { color: var(--up); }
+  #webstatus:not(:empty), #webwarning:not(:empty) { margin-top: 12px; }
+  .webfoot { gap: 9px; justify-content: flex-end; padding: 15px 24px; border-top: 1px solid var(--line-2); }
+  .webfoot button { font-size: 13px; font-weight: 600; height: 34px; padding: 5px 15px; border-radius: 7px; }
+  #webbuild { color: #fff; background: #355cd6; border-color: #355cd6; }
+  #webbuild:hover { background: #294dbd; }
+  .webdialog [disabled] { opacity: 0.58; cursor: default; }
+  @media (max-height: 695px) {
+    .webintro, .webbody, .webfoot { padding: 11px 16px; }
+    .webrow { margin: 9px 0 11px; }
+    .weboption { padding: 7px 5px; }
+    #webexplain { margin: 6px 0 10px; }
+    .webwatch { margin-bottom: 9px; }
+    .websummary { padding: 8px 11px; }
+  }
+  @media (max-width: 525px) {
+    .webrow, .webwatch { flex-wrap: wrap; }
+    .webrow .webfield { flex: 1 1 35%; }
+    .webrow .webfield:first-child { flex-basis: 100%; }
+    .webintro, .webbody, .webfoot { padding: 11px 14px; }
+    .websummary svg { display: none; }
+    .weboption { gap: 4px; font-size: 12px; }
+    .webfoot { flex-wrap: wrap; }
+  }
   .langmenu button { display: flex; width: 100%; align-items: center; gap: 10px; border: 0; background: none; padding: 6px 9px; border-radius: 6px; cursor: pointer; text-align: left; }
   .langmenu button:hover, .langmenu button:focus { background: var(--line-2); outline: none; }
   .langmenu button.on { color: var(--accent); font-weight: 600; }
@@ -779,12 +869,70 @@
     <div class="crumbs" data-r="crumbs"></div>
     <div class="status" data-r="status"></div>
     <span class="topgap"></span>
+    <button class="langbtn" id="webbtn" aria-haspopup="dialog" aria-controls="webpanel" aria-expanded="false" hidden>unbound-web</button>
     <div class="splits" id="splits"><button data-split="row" title="Split side by side"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M8 2.7v10.6"/></svg></button><button data-split="column" title="Split one above the other"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M1.7 8h12.6"/></svg></button></div>
     <div class="seg theme" id="theme" title="The window's theme (d)"><button data-theme="auto"><span class="disc"></span><span>Auto</span></button><button data-theme="light"><span class="disc"></span><span>Light</span></button><button data-theme="dark"><span class="disc"></span><span>Dark</span></button></div>
     <div class="lang"><button class="langbtn" id="langbtn" aria-haspopup="menu" aria-expanded="false" title="The interface's language (L)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class="code" id="langcode">EN</span><span class="caret">▼</span></button><div class="langmenu" id="langmenu" role="menu" hidden></div></div>
   </div>
   <div class="tools" data-r="tools"></div>
 </header>
+<section id="webpanel" role="dialog" aria-modal="true" aria-labelledby="webtitle" hidden>
+  <div class="webdialog">
+    <div class="webintro">
+      <div class="webicon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="17" rx="3"/><path d="M2 8h20M6 5.5h.2M9 5.5h.2M12 11v6M9 14l3 3 3-3"/></svg></div>
+      <div class="webhead"><strong id="webtitle"></strong><span>unbound-web</span></div>
+      <button id="webclose"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13"/></svg></button>
+    </div>
+    <div class="webbody">
+      <div class="webfield">
+        <label id="weburllabel" for="weburl"></label>
+        <input id="weburl" placeholder="https://example.org/" autocomplete="off" spellcheck="false" maxlength="8192" aria-describedby="webstatus">
+      </div>
+      <div class="webrow">
+        <div class="webfield">
+          <label id="webnamelabel" for="webname"></label>
+          <input id="webname" maxlength="120" autocomplete="off" spellcheck="false" aria-describedby="webstatus">
+        </div>
+        <div class="webfield websize">
+          <label id="webwidthlabel" for="webwidth"></label>
+          <div class="webnumber"><input id="webwidth" inputmode="numeric" value="1200" aria-describedby="webstatus"><span>px</span></div>
+        </div>
+        <div class="webfield websize">
+          <label id="webheightlabel" for="webheight"></label>
+          <div class="webnumber"><input id="webheight" inputmode="numeric" value="800" aria-describedby="webstatus"><span>px</span></div>
+        </div>
+      </div>
+      <div id="webjslabel"></div>
+      <div class="webradios" role="radiogroup" aria-labelledby="webjslabel" aria-describedby="webexplain">
+        <button class="weboption" role="radio" data-engine="none"><span class="radio"></span><span id="webnone"></span></button>
+        <button class="weboption" role="radio" data-engine="quickjs"><span class="radio"></span>QuickJS</button>
+        <button class="weboption" role="radio" data-engine="v8"><span class="radio"></span>V8</button>
+      </div>
+      <div id="webexplain"></div>
+      <div class="webwatch">
+        <button class="webcheck" id="webwatch" role="checkbox" aria-checked="false" aria-describedby="webwatchhelp">
+          <span id="webcheck" aria-hidden="true"></span><span id="webwatchlabel"></span>
+        </button>
+        <div class="webfield">
+          <label for="webinterval" id="webintervallabel"></label>
+          <div class="webnumber"><input id="webinterval" inputmode="numeric" value="60" aria-describedby="webstatus"><span>s</span></div>
+        </div>
+      </div>
+      <div id="webwatchhelp" hidden></div>
+      <div class="websummary">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="M2 8h20M6 5.5h.2M9 5.5h.2M6 12h12M6 16h7"/></svg>
+        <div class="webdetails"><div id="webfilename"></div><div id="webspec"></div></div>
+        <span id="weboffline"></span>
+      </div>
+      <div id="webstatus" role="status" aria-live="polite"></div>
+      <div id="webwarning" role="status"></div>
+    </div>
+    <div class="webfoot">
+      <button class="tool" id="webcancel"></button>
+      <button class="tool" id="webbuild"></button>
+    </div>
+  </div>
+</section>
 <div id="tiling"></div>
 <footer><div class="keys" id="keys"></div></footer>
 <script>
@@ -2361,6 +2509,8 @@ function report(z, v) {
     measure: v.tree && !v.tree.loading ? v.tree.measure : null,
     theme: document.documentElement.dataset.theme,
     themeChosen: theme.theme,
+    web: { visible: !$('webbtn').hidden, open: !$('webpanel').hidden, busy: webBusy(), error: Boolean(webStatus.error),
+      status: $('webstatus').textContent, settings: $('webspec').textContent, engine: webEngine, watch: webWatch, summary: $('webexplain').textContent },
     background: getComputedStyle(document.body).backgroundColor,
     about: (one('.about') || {}).textContent || null,
     columns: all('.columns dt').map((d) => d.textContent),
@@ -2449,8 +2599,158 @@ applyTheme();
 if (window.scalpel.onTheme) window.scalpel.onTheme((t) => { theme = t; applyTheme(); });
 
 // ---- the language: the model's; the page is sent its dictionary when it changes, before the view that speaks it ----
+// The builder is independent of the profiler panes. Never persist URLs or an opt-in to scripts.
+const webFields = ['url', 'name', 'width', 'height', 'interval'];
+const webEngines = [...document.querySelectorAll('#webpanel [data-engine]')];
+let webStatus = {};
+let webEngine = 'none';
+let webWatch = false;
+const webBusy = () => Boolean(webStatus.building || webStatus.choosing || webStatus.watching || webStatus.stopping);
+const webCanStop = () => webWatch && !webStatus.stopping && (webStatus.building || webStatus.watching);
+function webSettings() {
+  return {
+    url: $('weburl').value, name: $('webname').value,
+    width: $('webwidth').value, height: $('webheight').value,
+    js: webEngine, watch: webWatch, interval: webWatch ? $('webinterval').value : '60',
+  };
+}
+function drawWeb() {
+  const values = webSettings();
+  const busy = webBusy();
+  $('webbtn').title = $('webtitle').textContent = tr('Create a macOS app');
+  $('webbtn').classList.toggle('watching', Boolean(webStatus.watching));
+  $('webclose').setAttribute('aria-label', tr('close'));
+  $('webcancel').textContent = busy || webStatus.output ? tr('Close') : tr('Cancel');
+  $('weburllabel').textContent = tr('Public page URL');
+  $('webnamelabel').textContent = tr('App name');
+  $('webname').placeholder = tr('Page title');
+  $('webwidthlabel').textContent = tr('Width');
+  $('webheightlabel').textContent = tr('Height');
+  $('webjslabel').textContent = tr('JavaScript engine');
+  $('webnone').textContent = tr('None');
+  $('webwatchlabel').textContent = tr('Watch for changes');
+  $('webintervallabel').textContent = tr('Every');
+  $('webwatchhelp').textContent = tr('Scalpel checks the page online and rebuilds the app when it changes.');
+  $('webwatchhelp').hidden = !webWatch;
+  $('webwatch').disabled = busy;
+  $('webwatch').classList.toggle('selected', webWatch);
+  $('webwatch').setAttribute('aria-checked', String(webWatch));
+  $('webcheck').textContent = webWatch ? '✓' : '';
+  for (const key of webFields) {
+    const field = $('web' + key);
+    field.disabled = busy || (key === 'interval' && !webWatch);
+    field.setAttribute('aria-invalid', String(webStatus.field === key));
+  }
+  for (const b of webEngines) {
+    const selected = b.dataset.engine === webEngine;
+    b.classList.toggle('selected', selected);
+    b.setAttribute('aria-checked', String(selected));
+    b.setAttribute('tabindex', selected ? '0' : '-1');
+    b.disabled = busy;
+  }
+  const engine = webEngine === 'v8' ? 'V8' : webEngine === 'quickjs' ? 'QuickJS' : tr('None');
+  $('webexplain').classList.toggle('warning', webEngine !== 'none');
+  $('webexplain').textContent = webEngine === 'none'
+    ? tr('The app opens an offline copy. Page scripts are disabled.')
+    : tr('{engine} will run the downloaded scripts offline. Only enable this for a site you trust.', { engine });
+  $('weboffline').textContent = tr('Offline');
+  const host = /^https?:\/\/([a-z0-9.-]+)(?:[:/?#]|$)/i.exec(values.url.trim());
+  const name = values.name.trim().replace(/\.app$/i, '') || (host && host[1]) || tr('Page title');
+  $('webfilename').textContent = name + '.app';
+  const dim = (v) => /^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 8192 ? String(Number(v)) : '–';
+  const interval = webWatch ? ' · ' + (/^\d+$/.test(values.interval) ? values.interval : '–') + ' s' : '';
+  $('webspec').textContent = dim(values.width) + ' × ' + dim(values.height) + ' px · ' + (webEngine === 'none' ? tr('No scripts') : engine) + interval;
+  $('webbuild').disabled = busy && !webCanStop();
+  $('webbuild').classList.toggle('stop', Boolean(webCanStop()));
+  $('webbuild').textContent = webCanStop() ? tr('Stop watching') : tr('Choose destination…');
+  $('webstatus').classList.toggle('error', Boolean(webStatus.error));
+  const path = webStatus.output;
+  $('webstatus').textContent = webStatus.error ? tr(webStatus.message)
+    : webStatus.stopping ? tr('Stopping…')
+    : webStatus.stopped ? tr('Monitoring stopped. The saved app is unchanged.')
+    : webStatus.building ? tr('Building the app…')
+    : webStatus.phase === 'updated' ? tr('App updated at {path}', { path })
+    : webStatus.watching ? tr('Watching for changes to {path}', { path })
+    : path ? tr('App saved to {path}', { path }) : '';
+  $('webwarning').textContent = webStatus.omitted ? tr('Some resources, scripts or updates could not be included.') : '';
+}
+function resetWeb() {
+  $('weburl').value = $('webname').value = '';
+  $('webwidth').value = '1200';
+  $('webheight').value = '800';
+  $('webinterval').value = '60';
+  webEngine = 'none';
+  webWatch = false;
+}
+function toggleWeb(open) {
+  $('webpanel').hidden = !open;
+  $('webbtn').setAttribute('aria-expanded', String(open));
+  if (open) {
+    drawWeb();
+    ($('weburl').disabled ? $('webclose') : $('weburl')).focus();
+  } else {
+    if (!webBusy()) {
+      resetWeb();
+      webStatus = {};
+      drawWeb();
+    }
+    $('webbtn').focus();
+  }
+}
+function editWeb() {
+  if (webBusy()) return;
+  webStatus = {};
+  drawWeb();
+}
+function buildWeb() {
+  if (webCanStop()) {
+    webStatus.stopping = true;
+    drawWeb();
+    window.scalpel.stopWeb();
+  } else if (!webBusy()) {
+    const settings = webSettings();
+    webStatus = { choosing: true };
+    drawWeb();
+    window.scalpel.buildWeb(settings);
+  }
+}
+function webKey(e) {
+  const target = e.target;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    toggleWeb(false);
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    const available = [...$('webpanel').querySelectorAll('button, input')].filter((b) => !b.disabled && b.getAttribute('tabindex') !== '-1');
+    const index = available.indexOf(target);
+    available[(index + (e.shiftKey ? -1 : 1) + available.length) % available.length].focus();
+  } else if (target && target.dataset && target.dataset.engine && ARROWS[e.key] && !webBusy()) {
+    e.preventDefault();
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+    const next = webEngines[(webEngines.indexOf(target) + step + webEngines.length) % webEngines.length];
+    clickOn(next);
+    next.focus();
+  } else if (target && target.tagName === 'INPUT' && e.key === 'Enter' && !e.isComposing && !webBusy()) {
+    e.preventDefault();
+    buildWeb();
+  }
+}
+if (window.scalpel.webAvailable) {
+  $('webbtn').hidden = false;
+  window.scalpel.onWebStatus((result) => {
+    webStatus = result;
+    if ($('webpanel').hidden && !webBusy()) resetWeb();
+    drawWeb();
+    if (!$('webpanel').hidden && (result.canceled || result.error)) {
+      const field = $('web' + (result.field || 'url'));
+      (field || $('weburl')).focus();
+    }
+  });
+}
+
 const THEME_WORDS = { auto: 'Auto', light: 'Light', dark: 'Dark' };
 function applyLang() {
+  drawWeb();
   document.documentElement.lang = lang.lang;
   for (const b of document.querySelectorAll('#theme button')) b.lastChild.textContent = tr(THEME_WORDS[b.dataset.theme]);
   $('theme').title = tr("The window's theme (d)");
@@ -2488,6 +2788,8 @@ const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 
 const ARROWS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 document.addEventListener('keydown', (e) => {
   const target = e.target;
+  if (!$('webpanel').hidden) return webKey(e);
+  if (target && target.id === 'webbtn' && [' ', 'Enter'].includes(e.key)) return;
   if (moving && e.key === 'Escape') {
     e.preventDefault();
     moveEnd(true);
@@ -2636,6 +2938,20 @@ function clickOn(target) {
   }
   if (at('#langmenu')) return;
   closeLangMenu();
+  if (at('#webbtn')) return toggleWeb($('webpanel').hidden);
+  if (!$('webpanel').hidden) {
+    if (at('#webclose, #webcancel') || target === $('webpanel')) return toggleWeb(false);
+    if (at('#webbuild')) return buildWeb();
+    if (!webBusy() && at('#webwatch')) {
+      webWatch = !webWatch;
+      editWeb();
+    }
+    if (!webBusy() && (el = at('#webpanel [data-engine]'))) {
+      webEngine = el.dataset.engine;
+      editWeb();
+    }
+    return;
+  }
   // (A click in a pane is that pane's, given the keys first if it had not them; elsewhere, the keys' pane's.)
   const clicked = zoneOf(target);
   if (clicked) focusZone(clicked.id);
@@ -2688,6 +3004,7 @@ document.addEventListener('dblclick', (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target && e.target.closest && e.target.closest('#webpanel')) return editWeb();
   if (e.target && e.target.id === 'filter') sendTo(zoneOf(e.target), { type: 'filter', text: e.target.value });
   if (e.target && e.target.classList && e.target.classList.contains('stext')) sendTo(zoneOf(e.target), { type: 'setting-text', id: e.target.dataset.text, text: e.target.value });
 });
@@ -2766,6 +3083,17 @@ window.scalpel.onTest &&
   window.scalpel.onTest((what) => {
     testing = true;
     if (what === 'lang-menu') openLangMenu();
+    else if (what === 'stop-web') clickOn($('webbuild'));
+    else if (what && (what.webUrl || what.web)) {
+      if ($('webpanel').hidden) clickOn($('webbtn'));
+      const settings = what.web || { url: what.webUrl, submit: true };
+      for (const key of webFields) if (settings[key] !== undefined) $('web' + key).value = String(settings[key]);
+      if (settings.js) clickOn(webEngines.find((b) => b.dataset.engine === settings.js));
+      if (settings.watch && !webWatch) clickOn($('webwatch'));
+      drawWeb();
+      if (settings.submit) clickOn($('webbuild'));
+      if (settings.close) clickOn($('webclose'));
+    }
     else if (what && what.drag) testDrag(what.drag);
     else if (what === 'move-end' && moving) moveEnd();
     else if (what === 'move-cancel' && moving) moveEnd(true);

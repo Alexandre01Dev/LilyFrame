@@ -24,6 +24,8 @@ macro_rules! println {
 }
 
 mod app;
+mod aot;
+mod aot_scripts;
 // (The attribute below is cpuprof's: a module added above it must not take it, or FrogLight stops building elsewhere.)
 mod batch;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -45,11 +47,14 @@ mod heapprof;
 mod host;
 /// `--watch`: the page brought up to date at each save of its site's files.
 mod hotreload;
+mod launch;
 /// `--hot <froglight_core.dll>`: FrogLight's code reloaded in this process after each build.
 mod hot;
 mod identity;
+#[cfg_attr(not(feature = "inspector"), path = "inspector_off.rs")]
 mod inspector;
 mod js;
+mod kept_pages;
 mod media;
 mod memmap;
 mod memory_budget;
@@ -75,6 +80,8 @@ mod frames_out;
 mod view_out;
 #[cfg(target_os = "macos")]
 mod view_surface;
+#[cfg(target_os = "macos")]
+mod window_rest;
 mod window_motion;
 mod window_stats;
 mod win_polish;
@@ -365,6 +372,8 @@ struct Args {
     capture: Option<String>,
     /// `--watch`: the site's files watched, the page brought up to date at each save (hotreload.rs).
     watch: bool,
+    launch: launch::Options,
+    build: Option<String>,
     /// `--watch-capture <shot.bmp>`: after each change brought up, the window captured there.
     watch_capture: Option<String>,
     /// `--fletvm <runner library>` (else FROGLIGHT_FLETVM): a Froglet page's logic run from its bytecode
@@ -372,8 +381,15 @@ struct Args {
     /// (`frog build --lib Tools/FletVm/PageLogic.flet --name fletvm_page`), in place of its native library: with
     /// --watch, each new build of the logic is reloaded in the window. For development.
     fletvm: Option<String>,
+    /// `--fletvm-only <runner library>`: the same runner, and nothing else: the logic runs from its bytecode or not at
+    /// all, never as native code, and is given none of the user's grants. So it needs no `froglet-native`: what it may do
+    /// is what the runner lets it. A browser's, whose runner has no files, environment, processes or network
+    /// (unbound-web's flet:// pages).
+    fletvm_only: bool,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
+    /// `--keep-compiled`: where what the page's compilation leaves for its next load is kept (kept_pages.rs).
+    keep_compiled: Option<kept_pages::Page>,
     /// `--channel <transport>` (else FROGLIGHT_CHANNEL): where a Froglet page's sends go, in place of its script's
     /// `data-channel` (lilyframe-host's froglet_fetch.rs): `fetch:http://127.0.0.1:<port>/<path>` for the server of
     /// the tool that opened it. Its token, when the page's `data-fetch-token` names a header for one, comes from the
@@ -478,6 +494,9 @@ struct Args {
     /// --inspector-window: this FrogLight is another's inspector in a window of its own (inspector.rs's `RemoteUi`),
     /// started by it with its endpoint in LILY_INSPECTOR_REMOTE.
     inspector_window: bool,
+    /// `--inspector off|program|keys`: what opens the inspector in the window (inspector.rs `Access`), whatever the app's
+    /// manifest or its program says.
+    inspector: Option<inspector::Access>,
     self_test: bool,
     exit_after: Option<f64>,
     bench: Option<(BenchKind, usize)>,
@@ -499,6 +518,7 @@ struct Args {
     /// its main process over that link (electron.rs; the token in UNBOUND_ELECTRON_TOKEN).
     electron: Option<String>,
     electron_window: u64,
+    prepare_window: bool,
     /// `--view-out <socket>` (macOS): this window is a WebContentsView's page host, its page shown by the window its view
     /// is in, which connects to that socket (view_out.rs); its own window is never shown.
     view_out: Option<String>,
@@ -806,6 +826,17 @@ struct OpenedElsewhere<T>(T);
 // no Rc is shared with anything still running on the other side, and the join orders the two threads' accesses.
 unsafe impl<T> Send for OpenedElsewhere<T> {}
 
+// Only a directly file-backed BrowserWindow. The app can name a local file through its own
+// protocol (e.g. vscode-file). A handler's spool, the network and older, ambiguous INITs stay serial.
+fn local_electron_init(init: &lilyframe_host::json::Json) -> bool {
+    use lilyframe_host::json::Json;
+    init.get("network").and_then(Json::boolean) == Some(false)
+        && init.get("schemeSite").is_none_or(Json::is_null)
+        && init.get("url").and_then(Json::str).is_some_and(|url| {
+            url.starts_with("file:///") || lilyframe_host::electron::own_scheme(url)
+        })
+}
+
 /// A site's page opened and compiled (an app's window with its manifest's title bar, `--app`; an Electron window's with
 /// the title bar its main process gave): what `run` waits for before the window shows the page.
 #[allow(clippy::too_many_arguments)]
@@ -848,6 +879,8 @@ fn open_page(
 /// `--fletvm` (else FROGLIGHT_FLETVM), for a Froglet page: FletVm's page runner, which runs the page's logic from its
 /// bytecode (`froglet_world`). Set once, by main.
 static FLETVM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// `--fletvm-only`: that runner is the only way the logic runs (`froglet_world`).
+static FLETVM_ONLY: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
 /// Where a Froglet page's sends go: its script's data-channel and data-route-* (as the web build's runtime reads them),
 /// the host's --channel (else FROGLIGHT_CHANNEL) in place of the data-channel (a relative fetch: URL has no meaning for a
@@ -873,7 +906,24 @@ fn froglet_world(
     app: bool,
     project: Option<&ProjectWindowArgs>,
 ) -> Option<js::JsBridge> {
-    if !grants.froglet_native {
+    froglet_world_on(FLETVM.get().map(String::as_str), FLETVM_ONLY.get().is_some(), script, site, grants, channels, app, project)
+}
+
+/// `froglet_world` on FletVm's page runner `runner`, if any; `only` (`--fletvm-only`): there or nowhere, with no grant.
+#[allow(clippy::too_many_arguments)]
+fn froglet_world_on(
+    runner: Option<&str>,
+    only: bool,
+    script: &lilyframe_host::froglet::Script,
+    site: Option<&str>,
+    grants: &lilyframe_host::grants::Grants,
+    channels: Option<lilyframe_host::froglet_fetch::Channels>,
+    app: bool,
+    project: Option<&ProjectWindowArgs>,
+) -> Option<js::JsBridge> {
+    let none = lilyframe_host::grants::Grants::none();
+    let grants = if only { &none } else { grants };
+    if !grants.froglet_native && !only {
         eprintln!(
             "froglet: the page's logic ({}) is native code and does not run: it needs the user's grant (--grant {})",
             script.src,
@@ -889,13 +939,16 @@ fn froglet_world(
     // or an app's protocol handler), for a page that did not come from the web: lilyframe-host's `locate`. With
     // --fletvm, the logic's bytecode there (`locate_bytecode`, refused alike) when its build wrote one, run by FletVm's
     // page runner: each new build of it is a new world, reloaded in the window (--watch, hotreload.rs).
-    let bytecode = FLETVM.get().and_then(|runner| match lilyframe_host::froglet::locate_bytecode(std::path::Path::new(site), script) {
+    let bytecode = runner.and_then(|runner| match lilyframe_host::froglet::locate_bytecode(std::path::Path::new(site), script) {
         Ok(bytecode) => Some((runner, bytecode)),
         Err(why) => {
-            eprintln!("{why}: its native library runs instead (--fletvm)");
+            eprintln!("{why}{}", if only { ": it does not run (--fletvm-only)" } else { ": its native library runs instead (--fletvm)" });
             None
         }
     });
+    if only && bytecode.is_none() {
+        return None;
+    }
     let on_fletvm = bytecode.is_some();
     let (path, opened) = match bytecode {
         Some((runner, bytecode)) => {
@@ -1136,9 +1189,13 @@ fn parse() -> Result<Args, String> {
         scroll: None,
         capture: None,
         watch: false,
+        launch: launch::Options::default(),
+        build: None,
         watch_capture: None,
         fletvm: std::env::var("FROGLIGHT_FLETVM").ok().filter(|p| !p.trim().is_empty()),
+        fletvm_only: false,
         site: None,
+        keep_compiled: None,
         channel: None,
         app: false,
         app_name: None,
@@ -1185,6 +1242,7 @@ fn parse() -> Result<Args, String> {
         inspect: false,
         inspect_port: std::env::var("LILY_INSPECT_PORT").ok().and_then(|p| p.trim().parse().ok()),
         inspector_window: false,
+        inspector: None,
         self_test: false,
         exit_after: None,
         bench: None,
@@ -1199,6 +1257,7 @@ fn parse() -> Result<Args, String> {
         batch: None,
         electron: None,
         electron_window: 0,
+        prepare_window: false,
         view_out: None,
         frames_out: None,
         frames_rate: None,
@@ -1244,9 +1303,20 @@ fn parse() -> Result<Args, String> {
             }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--watch" => a.watch = true,
+            "--live" => a.launch.set(&value(&mut i)?, launch::Mode::Hot)?,
+            "--compiled" => a.launch.set(&value(&mut i)?, launch::Mode::Compiled)?,
+            "--runtime" => a.launch.set(&value(&mut i)?, launch::Mode::Runtime)?,
+            "--prepare" => a.launch.prepare = true,
+            "--build" => {
+                a.build = Some(value(&mut i)?);
+                a.launch.prepare = true;
+            }
             "--fletvm" => a.fletvm = Some(value(&mut i)?),
+            "--fletvm-only" => {
+                a.fletvm = Some(value(&mut i)?);
+                a.fletvm_only = true;
+            }
             "--watch-capture" => {
-                a.watch = true;
                 a.watch_capture = Some(value(&mut i)?);
             }
             "--layout-width" => {
@@ -1317,6 +1387,8 @@ fn parse() -> Result<Args, String> {
                 a.grant.plugin = true;
             }
             "--electron-window" => a.electron_window = value(&mut i)?.parse().map_err(|_| "--electron-window <id>")?,
+            "--prepare-window" => a.prepare_window = true,
+            "--keep-compiled" => a.keep_compiled = Some(kept_pages::Page::parse(&value(&mut i)?)?),
             // The user's own user agent for this run's pages, as Chromium's --user-agent switch (content_switches.cc,
             // kUserAgent): the bridge reads LILYFRAME_USER_AGENT as each page starts, and a page's requests say it too.
             // Blank, the bridge says its own. It is the user's setting: FrogLight never gives it a value.
@@ -1491,9 +1563,16 @@ fn parse() -> Result<Args, String> {
             "--inspect" => a.inspect = true,
             "--inspect-port" => a.inspect_port = Some(value(&mut i)?.parse().map_err(|_| "--inspect-port <port>")?),
             "--inspector-window" => a.inspector_window = true,
+            "--inspector" => {
+                let said = lilyframe_host::json::Json::String(value(&mut i)?);
+                a.inspector = Some(inspector::Access::read(&said).ok_or("--inspector off|program|keys")?);
+            }
             "--resident" => a.resident = true,
             "--quit-resident" => a.quit_resident = true,
-            "--scripts" => a.scripts = value(&mut i)? != "off",
+            "--scripts" => {
+                a.scripts = value(&mut i)? != "off";
+                lilyframe_host::set_scripting(a.scripts);
+            }
             "--net" => a.net = Some(value(&mut i)?),
             "--net-local" => {
                 for port in net_local_ports(&value(&mut i)?)? {
@@ -1578,7 +1657,7 @@ const ELECTRON_NET: &str = "*,localNetwork=true,maxResponseBytes=17179869184,idl
 fn inspector_window(args: &mut Args) -> Result<inspector::RemoteUi, String> {
     let url = std::env::var("LILY_INSPECTOR_REMOTE").map_err(|_| "LILY_INSPECTOR_REMOTE is not set (the inspected FrogLight sets it)")?;
     let folder = snapshot::inspector_folder().ok_or("no folder of the user's own for the inspector's UI (LILYFRAME_CACHE)")?;
-    lilyframe_host::inspect::write_ui(&folder, &lilyframe_host::inspect::plugin_dirs())
+    inspector::write_ui(&folder)
         .map_err(|e| format!("its UI could not be written to {}: {e}", folder.display()))?;
     let remote = inspector::RemoteUi::connect(&url).map_err(|e| format!("the inspected window could not be reached: {e}"))?;
     args.site = Some(folder.to_string_lossy().into_owned());
@@ -1731,12 +1810,21 @@ fn froglight_main() {
             eprintln!(
                 "       an app: froglight --site <folder> --page <page> --app --grant froglet-native[,system][,project][,unbound] [--project-frog <frog>] [--unbound-launcher <bin/unbound-electron.js> [--unbound-node <node>]]"
             );
+            eprintln!("       --prepare | --live <html,styling,render|all> --compiled <parts> --runtime <parts>");
+            eprintln!("       --site dist --build app.lfb   |   froglight app.lfb");
             std::process::exit(64);
         }
     };
+    if args.launch.prepare {
+        if let Err(e) = prepare_page(&args) {
+            eprintln!("froglight: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Frames handed to another process (`--frames-out`): the page's canvas transparent where it paints none, as a CEF
     // windowless browser's, which the app composites (OBS's browser source over its scene).
-    if args.frames_out.is_some() || win_polish::glass_requested() {
+    if args.frames_out.is_some() || win_polish::glass_requested() || app::window_effect().is_some() {
         lilyframe_host::live::set_window_canvas(0);
     }
     if let Some(plan) = args.batch.clone() {
@@ -2191,8 +2279,95 @@ fn trim_gpu(e: &engine::Engine, window: i32) {
     }
 }
 
+/// Prepare the initial document before opening a window. No JS, native app logic or GPU required.
+fn prepare_page(args: &Args) -> Result<(), String> {
+    let launch = args.launch.resolve(args.site.as_deref(), args.watch || args.watch_capture.is_some())?;
+    let site = args.site.as_deref().ok_or("--prepare needs --site <folder>")?;
+    let (w, h) = args.size.unwrap_or((1000, 1000));
+    if w <= 0 || h <= 0 || w > 32768 || h > 32768 {
+        return Err("--prepare needs a positive window size".into());
+    }
+    let build = args.build.as_ref().map(|_| aot::Build::new());
+    if build.is_some() && (!lilyframe_host::files::page_of_site(site, &args.page) || !launch.fully_compiled()) {
+        return Err("--build needs a local HTML entry point and all components compiled".into());
+    }
+    let store: lilyframe_host::prepared::Cache = match &build {
+        Some(archive) => archive.clone(),
+        None => launch.cache().ok_or("no compiled components or no private build cache")?,
+    };
+    let mut device = lilyframe_host::device::get();
+    if let Some(form) = args.device {
+        (device.form_factor, device.touch) = (form, form != "desktop");
+    }
+    if let Some(platform) = args.platform {
+        device.platform = platform;
+    }
+    device.marks_root = true;
+    lilyframe_host::device::set(device);
+    let mut options = ViewOptions { states: args.states, ..ViewOptions::default() };
+    if let Some(bar) = args.scrollbar.clone() {
+        options.scrollbar = bar;
+        options.page_scrollbar = false;
+    }
+    let _scope = lilyframe_host::prepared::enter(Some(store.clone()));
+    let mut page = open_page(site, &args.page, (w, h), args.app, true, (args.overlay_color, args.overlay_symbol_color), options, None)?;
+    page.view.use_prepared_plan(store.clone());
+    page.view.prepare_plan(w as f64, h as f64).map_err(|e| format!("paint order: {e:?}"))?;
+    store.check()?;
+    if let (Some(archive), Some(output)) = (build, args.build.as_deref()) {
+        if let Some(dom) = page.dom.as_ref() && lilyframe_host::froglet::script_of(&dom.document)?.is_none() {
+            match aot_scripts::prepare(dom, site, &args.page) {
+                Ok(n) => eprintln!("froglight: {n} scripts prepared for the local bridge"),
+                Err(e) => eprintln!("froglight: JS preparation unavailable ({e}), retaining the scripts"),
+            }
+        }
+        return archive.write(std::path::Path::new(output), site, &args.page, args.app, (w,h), &page);
+    }
+    println!("froglight: prepared {} at {w}x{h} ({} nodes)", args.page, page.view.page.nodes.len());
+    Ok(())
+}
+
 fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> Result<(), String> {
     let started = Instant::now();
+    let (application, early_engine) = if args.site.is_none() && args.bundle.is_some() {
+        let open = || aot::Application::open(std::path::Path::new(bundle), args.grant.froglet_native);
+        #[cfg(target_os = "macos")]
+        let parallel = args.app && args.electron.is_none() && !args.hidden && args.capture.is_none()
+            && std::env::var_os("FROGLIGHT_SERIAL_START").is_none();
+        #[cfg(not(target_os = "macos"))]
+        let parallel = false;
+        if parallel {
+            std::thread::scope(|scope| {
+                // Discovery checks the export name on disk. Keep that scan
+                // beside validation so AppKit can start immediately. All
+                // library loading still happens on the main thread below.
+                let discover = || open().map(|app| (app, Some(engine::find())));
+                let Ok(packed) = std::thread::Builder::new().name("open app".into()).spawn_scoped(scope, discover) else {
+                    return Ok::<_, String>((open()?, None));
+                };
+                #[cfg(target_os = "macos")]
+                window_motion::mac::prepare_application();
+                trace("application prepared");
+                packed.join().map_err(|_| "app bundle worker failed")?
+            })?
+        } else {
+            (open()?, None)
+        }
+    } else {
+        (None, None)
+    };
+    let packaged = application.is_some();
+    if let Some(app) = &application {
+        if args.electron.is_some() || args.watch || args.watch_capture.is_some() || args.launch.overridden() {
+            return Err("use --site to change launch modes, watch files or load an Electron page".into());
+        }
+        args.site = Some(app.site());
+        args.page = app.page.clone();
+        args.app |= app.app;
+        args.size.get_or_insert(app.size);
+    }
+    // A re-open, viewport change, or live script can need the original sheets after startup.
+    let _packed_scope = application.as_ref().map(|app| lilyframe_host::prepared::enter(Some(app.store())));
     // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
     cpuprof::start();
     #[cfg(windows)]
@@ -2200,7 +2375,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         return cpu::run(args, bundle);
     }
     trace("start");
-    let path = engine::find()
+    let path = early_engine.unwrap_or_else(engine::find)
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
     // The black box (the engine's): a panic writes a report; the report names this build and the page.
@@ -2272,14 +2447,39 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if let Some(profile) = e.optional.engine_set_ui_memory_profile {
             profile(args.memory_profile as i32);
         }
-        if let Some(prepare) = e.optional.engine_prepare_context {
-            prepare();
+    }
+    let prepared_context = e.optional.prepare_context();
+    trace("graphics device asked for");
+    // A packaged app may start one renderer before it knows the first BrowserWindow's
+    // URL and bounds. Only start the engine here. Do not connect, open a page or
+    // create a window until the parent adopts this child via its private stdin.
+    if args.prepare_window {
+        use std::io::{Read, Write};
+        if args.electron.is_none() || args.site.is_none() || args.electron_window != 1 {
+            return Err("--prepare-window requires a local first Electron window".into());
+        }
+        println!("froglight: preparing window");
+        std::io::stdout().flush().map_err(|err| err.to_string())?;
+        if unsafe { (e.engine_init)() } == 0 {
+            return Err("the engine did not start".into());
+        }
+        trace("engine initialized early");
+        // The parent is still preparing the window. Index system fonts during
+        // this wait, independent of the site, document and its access grants.
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("FROGLIGHT_SERIAL_START").is_none() {
+            lilyframe_host::prepare_platform_fonts();
+            trace("platform fonts indexed");
+        }
+        let mut adopt = [0];
+        if std::io::stdin().read_exact(&mut adopt).is_err() || adopt != *b"1" {
+            return Ok(());
         }
     }
-    trace("graphics device asked for");
     // An Electron app's BrowserWindow (`--electron`): its main process's link first, the window's options from it (shown
     // or not, its title, its menu), before the window exists.
     let mut init_site: Option<String> = None;
+    let mut local_electron = false;
     let electron_start = match &args.electron {
         Some(endpoint) => {
             let token = std::env::var("UNBOUND_ELECTRON_TOKEN").unwrap_or_default();
@@ -2289,6 +2489,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // the app has answered its first page): the INIT names the site's folder and the page, in place of
             // --site and --page.
             if let Some(j) = lilyframe_host::json::parse(&init.text) {
+                local_electron = local_electron_init(&j);
+                if args.prepare_window {
+                    let dimension = |key| j.get(key)?.num().map(|n| n.round() as i32).filter(|n| *n > 0);
+                    args.size = dimension("width").zip(dimension("height"));
+                }
                 let text = |k: &str| j.get(k).and_then(lilyframe_host::json::Json::str).filter(|v| !v.is_empty()).map(str::to_owned);
                 if let Some(site) = text("site") {
                     let site = whole_site(site);
@@ -2299,11 +2504,20 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     args.page = page;
                 }
             }
+            // Shown before its pictures, as a browser's page, unless its first frame is what is wanted of it.
+            if args.capture.is_none() && args.capture_steps.is_none() && args.watch_capture.is_none() && args.batch.is_none()
+                && args.bench.is_none() && !args.self_test
+            {
+                lilyframe_host::electron::show_before_pictures();
+            }
             Some(electron::StartOptions::from_init(&init.text))
         }
         None => None,
     };
     let bundle: &str = init_site.as_deref().unwrap_or(bundle);
+    // The device pages are told (docs/mobile.md): the platform's (a phone or a tablet on Android), or --device and
+    // --platform's. Pages get it on their root (data-platform, data-form-factor) unless they are compared with a browser
+    // (--batch, --capture), and its pointer in media queries (pointer: coarse, hover: none on a touch screen).
     {
         use lilyframe_host::device;
         let mut d = device::get();
@@ -2335,24 +2549,59 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 false
             }
     };
+    let mut launch = args.launch.resolve(args.site.as_deref(), args.watch)?;
+    if args.watch_capture.is_some() && !launch.watches() {
+        launch = args.launch.resolve(args.site.as_deref(), true)?;
+    }
+    let startup_cache = application.as_ref().map(aot::Application::store).or_else(|| launch.cache());
+    // An Electron window without the system's title bar (titleBarStyle, frame: false): an app window whose page draws
+    // its title bar, as `--app` opens an installed app's, its buttons and overlay as its options say (electron.rs).
+    let electron_title_bar = electron_start.as_ref().and_then(|s| s.title_bar.clone());
+    // INIT has installed the process-wide scheme resolver and started the link reader. A new
+    // thread's default route is the window's main frame (page 0). Never move a view's or an
+    // iframe's requests onto that route. Keep the same site check and prepared cache scope.
+    let local_window = local_electron
+        && args.view_out.is_none() && args.frames_out.is_none()
+        && lilyframe_host::electron::current_page() == 0 && lilyframe_host::electron::current_frame().is_none()
+        && args.site.as_deref().is_some_and(|site| lilyframe_host::files::page_of_site(site, &args.page));
+    // The page is laid out for its screen's pixels: the primary screen's until the window is on its own.
+    #[cfg(target_os = "macos")]
+    lilyframe_host::set_screen_scale(window_motion::mac::primary_scale());
     let early_page = match &args.site {
-        Some(site) if electron_start.is_none() && std::env::var_os("FROGLIGHT_SERIAL_START").is_none() => {
+        Some(site) if (electron_start.is_none() || local_window) && std::env::var_os("FROGLIGHT_SERIAL_START").is_none() => {
             let (site, page, (w, h), app) = (site.clone(), args.page.clone(), args.size.unwrap_or((1000, 1000)), args.app);
             let (color, symbol_color, page_options) = (args.overlay_color, args.overlay_symbol_color, options.clone());
             let (app_name, app_id, icons) = (args.app_name.clone(), args.app_id.clone(), args.icons.clone());
+            let title_bar = electron_title_bar.clone();
+            let electron_name = electron_start.as_ref().and_then(|s| s.app_name.clone());
+            let cache = startup_cache.clone();
+            let kept = args.keep_compiled.clone();
+            #[cfg(target_os = "macos")]
+            let prime_font = application.is_some() && app && args.grant.froglet_native && !args.hidden
+                && args.capture.is_none() && args.scripts;
             std::thread::Builder::new()
                 .name("page open".into())
                 .spawn(move || {
                     let clock = Instant::now();
-                    let opened = open_page(&site, &page, (w, h), app, overlay, (color, symbol_color), page_options, None);
+                    let opened = lilyframe_host::prepared::during_open(cache, || {
+                        kept_pages::during(kept, || open_page(&site, &page, (w, h), app, overlay, (color, symbol_color), page_options, title_bar.as_ref()))
+                    });
                     let took = clock.elapsed();
+                    // The initial HTML may contain only an app shell. Its first
+                    // dynamic text otherwise fingerprints the system font on
+                    // the UI thread after the window has already been created.
+                    #[cfg(target_os = "macos")]
+                    if prime_font && opened.is_ok() {
+                        lilyframe_host::prepare_ui_font();
+                        trace("ui font prepared");
+                    }
                     // The app's identity and its icon's images read and decoded here too, off the main thread.
                     let identity = opened.as_ref().ok().map(|opened| {
                         let request = identity::Request::resolve(
                             app_name.as_deref(),
                             app_id.as_deref(),
                             &icons,
-                            None,
+                            electron_name.as_deref(),
                             opened.view.app_window.as_ref().map(|a| &a.manifest),
                         );
                         let mut skipped = Vec::new();
@@ -2369,9 +2618,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // (the window's id and its HWND), the page opened again in it with this build's code.
     let adopted = crate::hot::kept_numbers("run.window").filter(|v| v.len() == 2);
     if adopted.is_none() {
+        #[cfg(target_os = "macos")]
+        let own_menu = application.is_some() && args.app && !args.hidden && args.capture.is_none()
+            && std::env::var_os("FROGLIGHT_SERIAL_START").is_none()
+            && std::env::var_os("FROGLIGHT_GLFW_MENU").is_none()
+            && window_motion::mac::use_app_menu();
         unsafe {
-            if (e.engine_init)() == 0 {
+            if !args.prepare_window && (e.engine_init)() == 0 {
                 return Err("the engine did not start".into());
+            }
+            #[cfg(target_os = "macos")]
+            if own_menu {
+                window_motion::mac::finish_app_init();
             }
             trace("engine initialized");
             (e.font_init)();
@@ -2394,13 +2652,32 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
     }
     trace("engine set up");
+    // A prepared, local BrowserWindow has already supplied everything needed for
+    // a hidden window on INIT. Overlap AppKit with the page worker. A manifest
+    // can supply the identity of an --app page, so leave those on the old path.
+    // No script world is made until the page and grants have been checked.
+    let early_window = if cfg!(target_os = "macos") && args.prepare_window && local_window
+        && early_page.is_some() && adopted.is_none() && !args.app && args.icons.is_empty()
+        && args.test.is_none() && !args.test_serve && args.capture.is_none() && !args.hidden
+        && app::window_effect().is_none()
+        && let Some(start) = electron_start.as_ref()
+        && let Some((w, h)) = start.width.zip(start.height)
+        && let Some(title) = start.title.as_deref()
+    {
+        let request = identity::Request::resolve(
+            args.app_name.as_deref(), args.app_id.as_deref(), &[], start.app_name.as_deref(), None,
+        );
+        let applied = identity::apply(e.optional.engine_set_app_identity, None, &request, None);
+        sys::keep_window_while_busy();
+        // SAFETY: the main thread set the hidden hint above, and the engine
+        // copies the title. No order-in until the usual frame/bounds handshake.
+        let window = unsafe { (e.window_create)(w, h, c(title).as_ptr(), 0) };
+        trace("hidden window created beside page");
+        Some((window, applied))
+    } else {
+        None
+    };
     let snapshot_options = options.clone();
-    // An Electron window without the system's title bar (titleBarStyle, frame: false): an app window whose page draws
-    // its title bar, as `--app` opens an installed app's, its buttons and overlay as its options say (electron.rs).
-    let electron_title_bar = electron_start.as_ref().and_then(|s| s.title_bar.clone());
-    // The device pages are told (docs/mobile.md): the platform's (a phone or a tablet on Android), or --device and
-    // --platform's. Pages get it on their root (data-platform, data-form-factor) unless they are compared with a browser
-    // (--batch, --capture), and its pointer in media queries (pointer: coarse, hover: none on a touch screen).
     let mut early_identity = None;
     let mut opened = match (&args.site, early_page) {
         (Some(site), Some(thread)) => {
@@ -2412,7 +2689,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         (Some(site), None) => {
             let clock = Instant::now();
-            let opened = open_page(
+            let opened = lilyframe_host::prepared::during_open(startup_cache.clone(), || kept_pages::during(args.keep_compiled.clone(), || open_page(
                 site,
                 &args.page,
                 args.size.unwrap_or((1000, 1000)),
@@ -2421,12 +2698,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 (args.overlay_color, args.overlay_symbol_color),
                 options,
                 electron_title_bar.as_ref(),
-            )?;
+            )))?;
             println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
             opened
         }
         (None, _) => lilyframe_host::open(std::path::Path::new(bundle), Some(options))?,
     };
+    if let Some(cache) = startup_cache {
+        opened.view.use_prepared_plan(cache);
+    }
+    if let Some(app) = &application {
+        app.attach(&mut opened)?;
+    }
     let mut live = opened.live.take();
     trace("bundle opened");
     // (On a phone: the strip under the status bar in the page's theme colour, the bars' icons readable over it.)
@@ -2489,6 +2772,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     };
     if let Some(t) = tester.as_ref().filter(|_| args.test_list) {
         t.list();
+        drop(application);
         std::process::exit(0);
     }
     if let Some(t) = tester.as_mut() {
@@ -2617,12 +2901,17 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes). Made before the
     // window: the bridge loaded and its world started while the engine still makes the graphics device
     // (engine_prepare_context).
-    let has_scripts =
-        !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts() || (electron_start.is_some() && args.scripts));
+    // The browser uses one watched index.html for unrelated navigations.
+    // Even a static page needs default link actions and may be followed by a scripted one.
+    let browser_navigation = cfg!(unix) && std::env::var_os("FROGLIGHT_OPEN_SOCKET").is_some();
+    let has_scripts = !bytecode.is_empty()
+        || dom.as_ref().is_some_and(|d| d.has_scripts() || ((electron_start.is_some() || browser_navigation) && args.scripts));
     // A page whose logic is Froglet (`<script type="application/froglet">`, lilyframe-host's froglet.rs) runs it from
     // the native library its site was built with, only when granted `froglet-native` (native code is the user's to
     // trust, never inferred from the files beside the page); else that logic does not run at all. No JS world then.
-    let froglet_script = match dom.as_ref().filter(|_| args.scripts).map(|d| lilyframe_host::froglet::script_of(&d.document)) {
+    // (On a page of the web, that script is one of a type unknown here, as in any browser: its JavaScript runs. The app
+    // that opens the Froglet version of such a page gives it a site of its own.)
+    let froglet_script = match dom.as_ref().filter(|_| args.scripts && !lilyframe_host::electron::network_page()).map(|d| lilyframe_host::froglet::script_of(&d.document)) {
         Some(Ok(script)) => script,
         Some(Err(why)) => {
             eprintln!("{why}");
@@ -2637,10 +2926,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     if let Some(runner) = args.fletvm.clone().filter(|_| froglet_page) {
         let _ = FLETVM.set(runner);
+        if args.fletvm_only {
+            let _ = FLETVM_ONLY.set(());
+        }
     }
     let mut world = if let Some(script) = &froglet_script {
         let channels = froglet_channels(dom.as_ref().map(|d| d.document.as_str()), &args);
-        froglet_world(script, args.site.as_deref(), &grants, Some(channels), args.app, Some(&args.project_window))
+        let logic_site = application.as_ref().and_then(|a| a.native_site(script)).or(args.site.as_deref());
+        froglet_world(script, logic_site, &grants, Some(channels), args.app, Some(&args.project_window))
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
     } else {
@@ -2660,10 +2953,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     trace("scripts' world made");
     // --watch (hotreload.rs): the site's files watched from here on, for a page compiled from its site.
-    let watcher = match (&args.site, args.watch) {
+    let watcher = match (&args.site, launch.watches()) {
         (Some(site), true) => {
             println!("froglight: watching {site}: each change brought up in this window, one HOTRELOAD line each");
-            Some(hotreload::Watcher::start(site, js::wake))
+            Some(hotreload::Watcher::start(site, js::wake, move |name| launch.includes(name)))
         }
         (None, true) => {
             eprintln!("froglight: --watch needs the page's site (--site <folder>): a bundle is not watched");
@@ -2708,7 +3001,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         for why in &skipped {
             eprintln!("froglight: icon image skipped: {why}");
         }
-        let applied = identity::apply(e.optional.engine_set_app_identity, e.optional.window_set_icon_rgba, &app_identity, icon.as_ref());
+        let applied = match &early_window {
+            Some((_, applied)) => *applied,
+            None => identity::apply(e.optional.engine_set_app_identity, e.optional.window_set_icon_rgba, &app_identity, icon.as_ref()),
+        };
         if app_identity.name.is_some() || icon.is_some() {
             println!(
                 "froglight: app {} ({}); name {}; icon {}",
@@ -2730,16 +3026,64 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
 
     #[cfg(windows)]
     let before_hwnds = win_polish::thread_windows();
-    sys::keep_window_while_busy();
+    if early_window.is_none() {
+        sys::keep_window_while_busy();
+    }
+    #[cfg(target_os = "macos")]
+    let overlay_hint = if show_at_first_frame && application.is_some() && args.app
+        && froglet_page && world.as_ref().is_some_and(|w| !w.froglet_on_fletvm())
+        && opened.view.app_window.as_ref().is_some_and(|app| app.controls.is_some())
+        && !args.inspect && args.inspect_port.is_none() && !args.inspector_window
+        && args.frames_out.is_none() && args.view_out.is_none() && !args.self_test
+        && e.optional.glfw_get_window_attrib.is_some()
+        && std::env::var_os("FROGLIGHT_SERIAL_START").is_none()
+        && std::env::var_os("FROGLIGHT_SYSTEM_FRAME").is_none()
+    {
+        window_motion::mac::OverlayHint::begin()
+    } else {
+        None
+    };
+    if adopted.is_none() && app::window_effect().is_some()
+        && let Some(hint) = e.optional.window_set_transparency_hint
+    {
+        // The engine consumes this once for the very next window.
+        unsafe { hint(1) };
+    }
     // (Android: the window is the activity's, its size the screen's; the fingers wired as the pointer, android.rs.)
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let window = android::create_window(e, &title);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let window = match &adopted {
-        Some(kept) => kept[0] as i32,
-        None => unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) },
+    // (A page host's window is never seen, but its size's pixels are kept five times by the system: a small one, the
+    // page laid out as in a window of the size asked for until its view says its own.)
+    let unseen_window = cfg!(target_os = "macos") && args.view_out.is_some() && adopted.is_none() && early_window.is_none();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let window = match (&adopted, early_window) {
+        (Some(kept), _) => kept[0] as i32,
+        (None, Some((window, _))) => window,
+        (None, None) => unsafe {
+            const UNSEEN: i32 = 32;
+            let (width, height) = if unseen_window { (UNSEEN, UNSEEN) } else { (width, height) };
+            let create = || (e.window_create)(width, height, c(&title).as_ptr(), 0);
+            trace("window creation requested");
+            let first = create();
+            if first <= 0 && app::window_effect().is_some()
+                && let Some(hint) = e.optional.window_set_transparency_hint
+            {
+                // A desktop may have no alpha-capable framebuffer format.
+                hint(0);
+                create()
+            } else {
+                first
+            }
+        },
     };
     trace("engine window made");
+    drop(prepared_context);
+    #[cfg(target_os = "macos")]
+    let direct_overlay = overlay_hint.is_some_and(|hint| hint.finish(e, window));
+    #[cfg(not(target_os = "macos"))]
+    let direct_overlay = false;
+    if direct_overlay { trace("overlay frame ready at creation"); }
     #[cfg(windows)]
     let main_hwnd = {
         let hwnd = match &adopted {
@@ -2754,7 +3098,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     #[cfg(not(windows))]
     crate::hot::keep_numbers("run.window", &[window.into(), 0]);
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
-    if window < 0 {
+    if window < 0 || (window == 0 && app::window_effect().is_some()) {
         return Err("the engine could not open a window".into());
     }
     unsafe {
@@ -2839,8 +3183,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         (e.window_get_size)(window, &mut win_w, &mut win_h);
     }
     let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+    #[cfg(target_os = "macos")]
+    if unseen_window {
+        (win_w, win_h) = (width, height);
+        (fb_w, fb_h) = ((width as f32 * scale).round() as i32, (height as f32 * scale).round() as i32);
+    }
+    lilyframe_host::set_screen_scale(f64::from(scale));
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
+    host.reuses_textures = args.view_out.is_some();
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
     host.images.set_site(opened.site.clone());
     let mut view = opened.view;
@@ -2899,6 +3250,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         js::JsBridge::with_capabilities("").map(|w| (Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>, None))
     });
     let mut inspector = inspector::Panel::new(Some(inspector_worlds), view_page_options.clone(), args.inspect, capture.is_some());
+    // What opens it: asked for on the command line, the keys; else what the window's program or the app's manifest says;
+    // else its program alone in an Electron window, nothing in a packaged app, the keys where a site is developed.
+    let asked = args.inspect || args.inspect_port.is_some();
+    let said = args.inspector.or_else(|| match electron_start.as_ref() {
+        Some(s) => s.inspector.or(Some(inspector::Access::Program)),
+        None => view.app_window.as_ref().and_then(|a| a.manifest.inspector.as_ref()).and_then(inspector::Access::read),
+    });
+    inspector.set_access(match said {
+        _ if asked && args.inspector.is_none() => inspector::Access::Keys,
+        Some(access) => access,
+        None if packaged => inspector::Access::Off,
+        None => inspector::Access::Keys,
+    });
     // Agents (--inspect-port): the endpoint's address printed with its token, which only who started FrogLight sees,
     // and written to agent.json, where the MCP bridge (scripts/inspector-mcp.py) finds it.
     if let Some(port) = args.inspect_port {
@@ -2944,7 +3308,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // the page while its scripts build it.
     let snapshot_for = |w: i32, h: i32| -> Option<std::path::PathBuf> {
         let site = args.site.as_deref()?;
-        if capture.is_some() || !snapshot::enabled() || args.inspector_window {
+        if application.is_some() || capture.is_some() || !snapshot::enabled() || args.inspector_window {
             return None;
         }
         snapshot::path(site, &args.page, w, h)
@@ -3039,6 +3403,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
+    // A frame since the trim (a page's timer, the heartbeat): what it built again is given back once it rests too.
+    let mut built_since_trim = false;
+    // Whether its view was in no window at the last turn, and when a page out of sight last collected its scripts' heap.
+    let mut was_unseen = false;
+    let mut collected_unseen = Instant::now();
     let mut steps_done = 0usize;
     // A `--shot` step's file: captured once the next frame is drawn (the step's changes laid out).
     let mut pending_shot: Option<String> = None;
@@ -3068,7 +3437,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         plans_at_start: (0, 0, 0.0),
     });
     // `--viewport`: the size the page is laid out at, in place of the window's.
-    let transparent = args.frames_out.is_some() || win_polish::glass_requested();
+    trace("window effect requested");
+    let effect = app::install_effect(e, window);
+    trace("window effect ready");
+    if let Some(style) = app::window_effect() {
+        eprintln!("froglight: window effect {style}, transparent surface: {effect}");
+    }
+    let transparent = args.frames_out.is_some() || win_polish::glass_requested() || effect;
+    // (Its own large drawable given back at rest, when its views cover its page but for a strip: window_rest.rs.)
+    #[cfg(target_os = "macos")]
+    let mut window_rest = compositor
+        .as_ref()
+        .filter(|_| !transparent && std::env::var_os("FROGLIGHT_WINDOW_REST").is_none_or(|v| v != "0"))
+        .and_then(|_| window_rest::WindowRest::new(unsafe { (e.window_get_glfw_handle)(window) }.cast()));
+    #[cfg(target_os = "macos")]
+    let mut list_scale = 1.0f32;
     let mut viewport: Option<(f32, f32)> = None;
     let mut tabs = args.tabs;
     let mut trimmed_at: Option<u64> = None;
@@ -3082,6 +3465,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // frames (SlowPresents).
     let mut slow_presents = SlowPresents::default();
     let mut spares_due = false;
+    // At startup a burst of presents fills Metal's pool with full-window
+    // surfaces. Reclaim those spares once the app really stops drawing. Keep
+    // the normal debounce for later gestures and the longer full trim for JS.
+    let mut startup_spares = cfg!(target_os = "macos") && args.trim && args.app
+        && application.is_some() && !args.hidden && args.capture.is_none()
+        && e.optional.engine_trim_working_set.is_some();
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut exit_tester = false;
@@ -3100,6 +3489,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // FROGLIGHT_STATS=<folder>: the window's frames, drops, GPU and JS heaps, written there every two seconds for
     // unbound-electron's scalpel (window_stats.rs).
     let mut window_stats = window_stats::WindowStats::from_env(started);
+    // The system's web view shown beside the pages, when the main process asks for it (`webview`).
+    let mut system_view: Option<webview::SystemView> = None;
     // FROGLIGHT_CAPTURE_EACH: every frame captured once the steps reach FROGLIGHT_CAPTURE_FROM (frame_shots.rs).
     let mut frame_shots = frame_shots::FrameShots::from_env();
     // FROG_MEMORY_MAP_AT=<s>,<s>...: FROG_MEMORY_MAP's report also at those seconds after the start (while a window is
@@ -3165,7 +3556,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             break;
         }
-        if target.is_none() {
+        // A still-hidden native window with its final geometry needs no
+        // decoration change between the empty layout and its first content.
+        // Keep events queued until the order-in, at most these two turns.
+        if direct_overlay && show_at_first_frame && view.frames < 2 && target.is_none()
+            && std::env::var_os("FROGLIGHT_POLL_ON_OPEN").is_none()
+        {
+            trace("event dispatch deferred until first content");
+        } else if target.is_none() {
             // A window resized while the events are polled is drawn from the resize callback (see `on_resize`).
             let mut redraw = || {
                 let frame_t = Instant::now();
@@ -3180,7 +3578,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 fit_desktop_layout(&mut view, desktop_width, &mut fitted, ww);
                 // Zoomed: laid out for the window over the zoom, drawn at the device's scale times it.
                 let z = view.zoom();
-                let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 } * z;
+                let pixels_per_unit = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 };
+                lilyframe_host::set_screen_scale(f64::from(pixels_per_unit));
+                let scale = pixels_per_unit * z;
                 // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
                 // fingers lifted; stretched while they move).
                 host.set_scale(scale * view.pinch_raster_scale());
@@ -3189,6 +3589,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
                 };
                 let bounds = inspector.split(bounds, z);
+                if let Some(v) = view_pages.as_mut() {
+                    v.set_room(inspector.room());
+                }
                 // (On a phone, what the system's bars leave of the window.)
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 let bounds = android::page_bounds(bounds, z);
@@ -3293,6 +3696,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 w.after_poll(e, window);
             }
         }
+        if view.frames == 0 && !direct_overlay { trace("first poll finished"); }
         if unsafe { (e.window_should_close)(window) } != 0 {
             match electron_window.as_mut() {
                 // (The main process decides: its BrowserWindow's `close` event, which an app may cancel.)
@@ -3315,6 +3719,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if let Some(z) = out.zoom {
                 view.set_zoom(z);
             }
+            if let Some(folder) = out.stats {
+                window_stats = window_stats::WindowStats::asked(std::path::Path::new(&folder), started);
+            }
+            for text in &out.webview {
+                #[cfg(target_os = "macos")]
+                let ns = window_motion::mac::ns_window(unsafe { (e.window_get_glfw_handle)(window) }.cast()).unwrap_or(std::ptr::null_mut());
+                #[cfg(not(target_os = "macos"))]
+                let ns = std::ptr::null_mut();
+                if let Some(said) = webview::SystemView::command(&mut system_view, text, ns) {
+                    lilyframe_host::electron::send_event(&said);
+                }
+            }
+            for said in system_view.iter().flat_map(|v| v.events()) {
+                lilyframe_host::electron::send_event(&said);
+            }
             // (Not where pinching is off altogether, --pinch-zoom off.)
             if let Some(on) = out.visual_zoom {
                 view.options.pinch_zoom = on && args.pinch_zoom;
@@ -3325,6 +3744,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 s.window_changed(w, &mut view);
             }
             electron_redraw = out.redraw;
+            for text in &out.inspector {
+                if let Some(said) = inspector.command(text) {
+                    lilyframe_host::electron::send_event(&said);
+                }
+            }
+            for said in inspector.take_news() {
+                lilyframe_host::electron::send_event(&said);
+            }
             if let Some(pages) = view_pages.as_mut() {
                 for text in &out.views {
                     pages.command(&mut host, text);
@@ -3333,6 +3760,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             w.watch(e, window);
             w.menu_clicks();
             w.page_title(view.document_title.as_deref());
+            w.page_icons(view.document_icons.as_deref());
         }
         // A page host: what its view's window said (its layout, the input over the view), the input given to the page as
         // its own window's (in the view's points).
@@ -3493,7 +3921,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         index += 1;
                         continue;
                     }
-                    let on_title_bar = cfg!(target_os = "macos") && button == 0 && action == 1 && app_chrome.drags_at(pointer.0 / view.zoom(), pointer.1 / view.zoom());
+                    // (Not where the inspector is over it, nor in pick mode; in device mode, where the bar is drawn.)
+                    let on_title_bar = cfg!(target_os = "macos") && button == 0 && action == 1 && !inspector.takes(pointer) && {
+                        let at = inspector.page_point(pointer);
+                        app_chrome.drags_at(at.0 / view.zoom(), at.1 / view.zoom())
+                    };
                     if button == 0 && action == 1 && !on_title_bar {
                         title_press = None;
                     }
@@ -3556,6 +3988,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         // hears neither the press nor its release.
                         if route.drag {
                             swallow_release = true;
+                            inspector.let_go();
                             if let Some(drag) = e.optional.window_begin_drag {
                                 unsafe { drag(window) };
                             }
@@ -3781,8 +4214,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             let px = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 };
             v.set_window(px, unsafe { (e.window_is_focused)(window) } != 0);
+            if let Some(hz) = window_motion::mac::ns_window(unsafe { (e.window_get_glfw_handle)(window) }.cast()).and_then(window_motion::mac::refresh_rate) {
+                v.set_refresh_rate(hz);
+            }
             let news = v.poll_remotes();
             c.update(v, news, (ww as f32, wh as f32), px);
+            // (A view moved off what the strip at rest does not show: the window's page drawn whole again.)
+            if window_rest.as_mut().is_some_and(|r| r.turn(c.uncovered_top(), Instant::now())) {
+                shown = None;
+                settle = settle.max(1);
+            }
         }
         // (Over the inspector: its look, then a WebContentsView's page's, then the window's page's.)
         let cursor_now = inspector.cursor().or_else(|| view_pages.as_ref().and_then(|v| v.cursor())).unwrap_or(view.cursor);
@@ -3848,7 +4289,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 glyph_faces: host.fonts.len(),
                 glyphs: host.glyphs.len() + host.offset_glyphs.len() + host.gray_glyphs.len(),
             };
-            let js = world.as_mut().and_then(|w| w.heap_stats());
+            let js = match world.as_mut() {
+                Some(w) if stats.light() => w.heap_used().map(|used| format!("{{\"used\":{used}}}")),
+                Some(w) => w.heap_stats(),
+                None => None,
+            };
             let (resident, footprint) = sys::memory();
             if let Err(err) = stats.write(now, (win_w, win_h, scale), &gpu, (footprint, resident), js.as_deref()) {
                 eprintln!("froglight: FROGLIGHT_STATS {}: {err}", stats.file().display());
@@ -3884,6 +4329,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // --watch: a save seen, brought up the cheapest way that shows it (hotreload.rs). A page that nothing compiles
         // again in place (no scripts' world, no reopening) is opened again.
         if let Some(files) = watcher.as_ref().filter(|_| tester.is_none() && hot.is_none()).and_then(|w| w.take()) {
+            // A new image at the same address needs fresh pixels and SVG text, even when its size did not change.
+            if files.iter().any(|f| launch::is_image(f)) {
+                let mut fresh = ImageStore::new(Default::default());
+                fresh.displayed = host.images.displayed;
+                fresh.set_site(args.site.clone());
+                fresh.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
+                let old = std::mem::replace(&mut host.images, fresh);
+                lilyframe_host::view::Host::drop_images(&mut host, old);
+            }
             // (A Froglet page on FletVm, --fletvm: its world made again on the new page, which opens its bytecode again;
             // also when the last one could not be made, the logic's top level failing.)
             let fletvm_page = froglet_page && FLETVM.get().is_some() && world.as_ref().is_none_or(|w| w.froglet_on_fletvm());
@@ -3891,7 +4345,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if kind != hotreload::Kind::Reload && reopen.is_none() && world.is_none() {
                 kind = hotreload::Kind::Reload;
             }
-            let kept = hotreload::keep(&view);
+            // A navigation is not an edit. Never copy text from the previous
+            // document into another site's fields, even if IDs/ranks match.
+            let kept = if browser_navigation {
+                kind = hotreload::Kind::Reload;
+                hotreload::Kept::scrolled(0.0)
+            } else {
+                hotreload::keep(&view)
+            };
             match kind {
                 hotreload::Kind::Reload => reload_to = args.site.clone().map(|s| (s, args.page.clone())),
                 hotreload::Kind::Restyle | hotreload::Kind::Reopen => view.recompile_wanted = true,
@@ -3900,6 +4361,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             hot = Some(hotreload::Pending::new(kind, files, restart, kept));
             settle = settle.max(3);
         }
+        // The time between two frames of the screen the page is seen on, which its scripts' animation frames follow.
+        #[cfg(target_os = "macos")]
+        let frame_step = view_out.as_ref().map_or_else(|| screen_step(e, window), |v| v.step());
+        #[cfg(not(target_os = "macos"))]
+        let frame_step = screen_step(e, window);
+        view.frame_step = Some(frame_step);
         // --hot (hot.rs): a newer build of FrogLight ready, once nothing is being brought up: the page's scroll kept, the
         // loop left, and the next build opens the page again in this window.
         if hot.is_none() && crate::hot::newer() {
@@ -3940,6 +4407,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let unseen = view_out.as_ref().is_some_and(|v| v.showing().is_none());
         #[cfg(not(target_os = "macos"))]
         let unseen = false;
+        // A view taken out of sight (another tab chosen) rests from then on, whatever it was doing: its surfaces, its
+        // pictures not drawn, its lists and its scripts' garbage given back in two seconds.
+        if unseen != std::mem::replace(&mut was_unseen, unseen) && unseen {
+            quiet_since = now;
+            trimmed = false;
+        }
         let heartbeat = now.duration_since(last_frame) >= active_heartbeat && !hidden_window && !unseen;
         let asked = if hidden_window || unseen {
             // (A page host whose view is in no window yet: laid out until its scripts have started, which wait for its
@@ -3973,7 +4446,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // (Between two frames, the last one's work done: the engine's at-rest release, which gives back the
             // drawables of the layer's pool but the one on screen; the next frame asks for one more, and at this pace no
             // third. The trim below waits for two seconds without a frame, which a blinking caret never leaves.)
-            if spares_due && args.trim && slow_presents.since_last(now) >= Duration::from_millis(100) {
+            let startup_release = startup_spares.then(|| slow_presents.startup_release()).flatten();
+            if startup_release.is_some_and(|t| now >= t)
+                || (spares_due && args.trim && slow_presents.since_last(now) >= SlowPresents::GAP)
+            {
+                startup_spares = false;
                 spares_due = false;
                 let ((gone, gone_bytes), (kept, kept_bytes)) = renderer.release_unused_targets(e);
                 if let Some(trim_ws) = e.optional.engine_trim_working_set {
@@ -3989,7 +4466,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
             }
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
+                startup_spares = false;
                 trimmed = true;
+                built_since_trim = false;
                 // What the next frame rebuilds anyway: shadows, script startup sources, V8/QuickJS garbage, VBO/layer targets,
                 // Metal spare drawables/retired resources, and malloc free pages.
                 view.trim_idle(&mut host);
@@ -3999,10 +4478,49 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if let Some(w) = world.as_mut() {
                     w.trim();
                 }
+                #[cfg(target_os = "macos")]
+                if let (Some(r), Some(c)) = (window_rest.as_mut(), compositor.as_ref()) {
+                    rest_window(e, window, r, c.uncovered_top(), &mut renderer, &list, (fb_w, win_w), list_scale);
+                }
                 renderer.release(e);
                 list = DrawList::new();
+                #[cfg(target_os = "macos")]
+                if let Some(vo) = view_out.as_mut() {
+                    vo.trim();
+                }
+                // A dismissed splash can leave full-resolution SVG textures in
+                // the cache even when the memory governor has no budget. At
+                // rest, retain the last frame and the non-reloadable rasters.
+                host.release_undrawn_images(u64::MAX);
                 // (The layer targets just released, and the textures a gesture made: the driver's memory for them.)
                 trim_gpu(e, window);
+                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                    unsafe { trim_ws() };
+                }
+                sys::trim();
+            }
+            // (A page whose timers wake it now and then never comes back to the trim above: the frame's list, vertices
+            // and targets, some 20 MB on a long page, stayed for good after the first one.)
+            const REST_AGAIN: Duration = Duration::from_millis(1500);
+            let rest_again = (trimmed && built_since_trim).then(|| last_frame + REST_AGAIN);
+            if rest_again.is_some_and(|t| now >= t) {
+                built_since_trim = false;
+                #[cfg(target_os = "macos")]
+                if let (Some(r), Some(c)) = (window_rest.as_mut(), compositor.as_ref()) {
+                    rest_window(e, window, r, c.uncovered_top(), &mut renderer, &list, (fb_w, win_w), list_scale);
+                }
+                renderer.release(e);
+                list = DrawList::new();
+                if unseen && now.duration_since(collected_unseen) >= Duration::from_secs(30) {
+                    collected_unseen = now;
+                    if let Some(w) = world.as_mut() {
+                        w.trim();
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(vo) = view_out.as_mut() {
+                    vo.trim();
+                }
                 if let Some(trim_ws) = e.optional.engine_trim_working_set {
                     unsafe { trim_ws() };
                 }
@@ -4014,11 +4532,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 settle = settle.max(1);
                 continue;
             }
+            #[cfg(target_os = "macos")]
+            if let Some(vo) = view_out.as_mut() {
+                vo.rest(now);
+            }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
             // (A pass of the memory budget waiting its turn: the loop comes round for it.)
             let memory_wake = memory.as_ref().and_then(|m| m.next_pass());
-            let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at(), memory_wake].into_iter().flatten().min();
+            #[cfg(target_os = "macos")]
+            let views_wake = [views_wake, window_rest.as_ref().and_then(|r| r.wake_at())].into_iter().flatten().min();
+            let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
+                startup_release.filter(|_| startup_spares), rest_again.filter(|_| built_since_trim)].into_iter().flatten().min();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let wake = wake.into_iter().chain(android::fling_wake()).min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
@@ -4026,23 +4551,48 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // (The window's stats are written on time while it rests.)
             let until = window_stats.as_ref().map_or(until, |s| until.min(s.until_due(now)));
             let waiting = Instant::now();
-            wait_for_input(e, until.as_millis().clamp(1, 5000) as u32);
+            wait_for_input_for(e, until.clamp(Duration::from_micros(300), Duration::from_secs(5)));
             times.waited += ms_since(waiting, Instant::now());
             continue;
         }
+        // A page host's animations on the beats of its window's screen: what else asks for a frame (an input, a change of
+        // the page's scripts, a layout) has it now.
+        #[cfg(target_os = "macos")]
+        if let Some(vo) = view_out.as_mut() {
+            let moves_only = capture.is_none() && bench.is_none() && !args.self_test && !dirty && settle == 0 && splash.is_none() && !woken && !step_due;
+            if let Some(wait) = vo.beat_in(now).filter(|_| moves_only && vo.showing().is_some()) {
+                let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
+                let wait = wake.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
+                let waiting = Instant::now();
+                wait_for_input_for(e, wait);
+                times.waited += ms_since(waiting, Instant::now());
+                continue;
+            }
+            vo.beaten(now);
+        }
         settle = settle.saturating_sub(1);
-        if view.animating() || host.images.moving() {
+        // (Out of sight, nothing moves: a page with an animation, woken by its timers, never came to rest there.)
+        if !unseen && (view.animating() || host.images.moving()) {
             quiet_since = now;
             trimmed = false;
         }
         // The frame.
+        built_since_trim |= trimmed;
         unsafe {
             (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
             (e.window_get_size)(window, &mut win_w, &mut win_h);
         }
         // A page host: laid out at its view's size, in its window's pixels.
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut view_scale: Option<f32> = None;
+        #[cfg(target_os = "macos")]
+        if unseen_window {
+            (win_w, win_h) = (width, height);
+            (fb_w, fb_h) = ((width as f32 * scale).round() as i32, (height as f32 * scale).round() as i32);
+        }
         #[cfg(target_os = "macos")]
         if let Some(l) = view_out.as_ref().and_then(|v| v.laid_out()).filter(|l| l.width > 0.0 && l.height > 0.0) {
+            view_scale = Some(l.scale);
             (fb_w, fb_h) = l.pixels();
             (win_w, win_h) = ((fb_w as f32 / l.scale).round() as i32, (fb_h as f32 / l.scale).round() as i32);
         }
@@ -4056,6 +4606,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let zoom = view.zoom();
         // (The window's pixels per unit of its size: 2 on a Retina display, where its size is in points; 1 on Windows.)
         let pixels_per_unit = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+        // (A view's own, not its pixels over its rounded size.)
+        lilyframe_host::set_screen_scale(f64::from(view_scale.unwrap_or(pixels_per_unit)));
         let scale = pixels_per_unit * zoom;
         // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
         // fingers lifted; stretched while they move).
@@ -4066,6 +4618,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         };
         // The inspector open: the page has what it leaves of the window.
         let bounds = inspector.split(bounds, zoom);
+        if let Some(v) = view_pages.as_mut() {
+            v.set_room(inspector.room());
+        }
         // On a phone, what the system's bars leave of it (drawn at its place: android::begin_page); a page laid out under
         // them (viewport-fit=cover) compiled again when their insets, its env(safe-area-inset-*), change.
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -4193,6 +4748,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
                     }
+                    Step::RightClick(x, y) if inspector.scripted_right_click(&mut host, &view, (x, y)) => println!("context: the inspector"),
+                    Step::RightClick(x, y) if view_pages.as_mut().is_some_and(|v| v.click(&mut host, (x, y), 1)) => {
+                        println!("context: the page of view {}", view_pages.as_ref().and_then(|v| v.focused()).unwrap_or(0));
+                    }
                     Step::RightClick(x, y) => scripted_click(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point((x, y)), 1),
                     Step::Drag(x0, y0, x1, y1) if inspector.scripted_drag(&mut host, &view, (x0, y0), (x1, y1)) => println!("drag: the inspector"),
                     Step::Drag(x0, y0, x1, y1) => {
@@ -4315,6 +4874,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     }
                     Step::Viewport(w, h) => viewport = Some((w, h)),
                     Step::Wait(ms) => wait_until = Instant::now() + Duration::from_secs_f64(ms / 1000.0),
+                    #[cfg(target_os = "macos")]
+                    Step::Window(w, h) => {
+                        // Queue the same native size change as BrowserWindow.
+                        // The Windows title lookup has no Cocoa implementation.
+                        if w <= 0 || h <= 0 {
+                            return Err("resize-window: expected positive dimensions".into());
+                        }
+                        let set = engine::symbol(b"window_set_size\0").ok_or("resize-window: engine lacks window_set_size")?;
+                        type SetSize = unsafe extern "C" fn(i32, i32, i32);
+                        // SAFETY: the live engine window on its main thread.
+                        unsafe { std::mem::transmute::<*mut std::ffi::c_void, SetSize>(set)(window, w, h) };
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     Step::Window(w, h) => match sys::find_window(&title) {
                         // From another thread, as the system resizes it: handled while the events are polled.
                         Some(window) => drop(std::thread::spawn(move || sys::set_client_size(window, w, h))),
@@ -4343,6 +4915,22 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // Another window the page opened on a gesture (window.open, a link with a target): a web or mail address, to the
         // system's browser or mail client (lilyframe-host's external::open checks it again).
         for url in scripts.as_mut().map(|s| s.take_opened()).unwrap_or_default() {
+            // A browser embedding this window can handle gesture-approved links itself.
+            // Fail closed if its private socket has gone away. No page-controlled path.
+            #[cfg(unix)]
+            if let Some(socket) = std::env::var_os("FROGLIGHT_OPEN_SOCKET") {
+                if lilyframe_host::external::allowed(&url).is_some()
+                    && url.split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http"))
+                {
+                    if let Err(e) = std::os::unix::net::UnixDatagram::unbound().and_then(|sender| {
+                        sender.set_nonblocking(true)?;
+                        sender.send_to(url.as_bytes(), socket)
+                    }) {
+                        eprintln!("open: browser unavailable: {e}");
+                    }
+                }
+                continue;
+            }
             if let Err(e) = lilyframe_host::external::open(&url) {
                 eprintln!("open: {e}");
             }
@@ -4359,12 +4947,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                 r.pump(&mut |name, arg| Some(s.call_function(w, &mut view, name, arg)));
             }
+            if r.take_restart() {
+                reload_to = args.site.clone().map(|site| (site, args.page.clone()));
+            }
         }
         // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
         if let Some(dark) = theme.changed() {
             view.set_color_scheme(dark);
             if let Some(v) = view_pages.as_mut() {
                 v.color_scheme(dark);
+            }
+            if let Some(w) = electron_window.as_mut() {
+                w.theme(dark);
             }
             if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                 s.color_scheme(w, &mut view, dark);
@@ -4408,10 +5002,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     // of the page's loading are seen too (inspect_panels.rs); opened later, it records from then on.
                     let preload = match (args.inspect || args.inspect_port.is_some(), preload) {
                         (false, preload) => preload.map(|p| ("unbound-electron-preload.js", p)),
-                        (true, None) => Some((lilyframe_host::inspect::panels::PANELS_FILE, lilyframe_host::inspect::panels::PANELS.to_string())),
+                        (true, None) => Some((inspector::PANELS_FILE, inspector::PANELS.to_string())),
                         (true, Some(p)) => Some((
                             "unbound-electron-preload.js",
-                            format!("try {{\n{}\n}} catch (e) {{ console.error('inspector: ' + e); }}\n{p}", lilyframe_host::inspect::panels::PANELS),
+                            format!("try {{\n{}\n}} catch (e) {{ console.error('inspector: ' + e); }}\n{p}", inspector::PANELS),
                         )),
                     };
                     let s = lilyframe_host::scripts::Scripts::start_with_preload(
@@ -4530,6 +5124,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // A capture of a page the core refuses would wait for it forever.
             if capture.is_some() {
                 unsafe { (e.window_destroy)(window) };
+                drop(application);
                 std::process::exit(4);
             }
         }
@@ -4563,7 +5158,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 list.clear();
                 host.begin_frame();
                 host.font_reporter = host::FontReporter::Snapshot;
+                if view.frames == 1 { trace("start-up snapshot drawing"); }
                 let _ = sp.frame(&mut host, &mut list, bounds, scale);
+                if view.frames == 1 { trace("start-up snapshot laid out"); }
             }
         }
         // The WebContentsViews' pages over the window's, each at its view's bounds (in the window's points: a window's
@@ -4573,9 +5170,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             v.frame(&mut host, &mut list, scale / zoom);
         }
         // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
-        {
+        if inspector.attends() {
             let (_, footprint) = sys::memory();
-            let info = lilyframe_host::inspect::HostInfo {
+            let info = inspector::HostInfo {
                 host: "FrogLight".into(),
                 title: view.document_title.clone().unwrap_or_default(),
                 url: args.site.as_ref().map_or_else(|| bundle.to_string(), |s| format!("{s}/{}", args.page)),
@@ -4601,9 +5198,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             );
             splash = None;
         }
-        // The first snapshot of this page in a window of this size, once its scripts have settled it (then again when
-        // the window closes).
+        // The first snapshot of this page in a window of this size, once its scripts have settled it and nothing in it
+        // moves (compiling the page holds an animation up; the window's close takes it otherwise, and again).
         if !snapshot_saved
+            && !view.animating()
             && splash.is_none()
             && let Some(p) = snapshot_path.as_ref()
             && scripts_started_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
@@ -4652,9 +5250,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // and, on Metal, a drawable: VS Code's window at rest, woken four times a second by timers that change nothing,
         // presented each time, so the layer kept two or three drawables (19.6 MB each at 2880x1704), and the engine's
         // at-rest release of its spares (a second without a frame) never came. Its textures are made anew for new
-        // pixels (texture_create_from_pixels: nothing is written into a texture in place), so the same list over the same
-        // textures is the same picture. What is captured, benched or tested still draws every frame.
-        let picture = picture_key(&list, fb_w, fb_h, draw_scale);
+        // pixels, or counted when one is written over (`EngineHost::rewrites`), so the same list over the same textures is
+        // the same picture. What is captured, benched or tested still draws every frame.
+        let picture = picture_key(&list, fb_w, fb_h, draw_scale) ^ host.rewrites.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         // Hidden: laid out for its scripts, not drawn (but for a change --watch brought up, until it is reported).
         if (hidden_window || unseen) && hot.is_none() {
             last_frame = Instant::now();
@@ -4671,6 +5269,24 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || args.capture_steps.is_some()
             // (A change --watch brought up: its frames counted to its report, its capture drawn.)
             || hot.is_some();
+        // A packaged native Froglet app can start with nothing but its templates. Its script
+        // needs this layout for box queries, not a clear and a swap of an empty drawable.
+        // Take the next turn immediately, retaining the normal event pump (in particular
+        // queued title-bar changes), viewport calculation and script startup order.
+        if view.frames == 1 && list.items.is_empty() && first_error.is_none()
+            && application.is_some() && args.app && froglet_page && scripts.is_none()
+            && world.as_ref().is_some_and(|w| !w.froglet_on_fletvm())
+            && !drawn_anyway && frame_shots.is_none() && tester.is_none()
+            && args.frames_out.is_none() && args.view_out.is_none() && adopted.is_none()
+            && !args.inspect && args.inspect_port.is_none() && !args.inspector_window
+            && std::env::var_os("FROGLIGHT_SERIAL_START").is_none()
+        {
+            settle = settle.max(1);
+            skipped += 1;
+            last_frame = Instant::now();
+            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            continue;
+        }
         if target.is_none() && !drawn_anyway && shown == Some(picture) {
             last_frame = Instant::now();
             skipped += 1;
@@ -4691,10 +5307,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
                 let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at()].into_iter().flatten().min();
                 let now = Instant::now();
-                let until = UNCHANGED_FRAME_PACE.saturating_sub(now.duration_since(frame_started));
+                let until = frame_step.saturating_sub(now.duration_since(frame_started));
                 let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
                 if until >= Duration::from_millis(1) {
-                    wait_for_input(e, until.as_millis() as u32);
+                    wait_for_input_for(e, until);
                     times.waited += ms_since(now, Instant::now());
                 }
             }
@@ -4720,7 +5336,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     continue;
                 }
             },
-            None => (None, 0xFFFF_FFFF),
+            None => (None, if transparent { 0 } else { 0xFFFF_FFFF }),
         };
         // (Frames handed to another process, `--frames-out`: on a transparent background, as a CEF windowless browser
         // paints a page without one, which the app composites: OBS's browser source over its scene.)
@@ -4738,6 +5354,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         let draw_started = Instant::now();
         renderer.draw(e, &list, fb_w, fb_h, draw_scale, clear);
+        #[cfg(target_os = "macos")]
+        {
+            list_scale = draw_scale;
+        }
         // The frame whole in its surface, said to the window with the page's draggable regions (the view's points). (One
         // its window was not sent, gone meanwhile: not taken as shown, drawn again for the next.)
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
@@ -4778,6 +5398,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 );
                 println!("  engine faces loaded: {} ({} glyphs cached)", host.fonts.len(), host.glyphs.len() + host.offset_glyphs.len());
                 unsafe { (e.window_destroy)(window) };
+                drop(application);
                 std::process::exit(0);
             }
         }
@@ -4870,12 +5491,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                             if sv.served >= pwserve::RECYCLE_FILES || private >= pwserve::RECYCLE_BYTES {
                                 println!("froglight test server: recycled after {} files, private {}", sv.served, sys::mb(private));
                                 unsafe { (e.window_destroy)(window) };
+                                drop(application);
                                 std::process::exit(0);
                             }
                             exit_tester = true;
                             continue;
                         }
                         unsafe { (e.window_destroy)(window) };
+                        drop(application);
                         std::process::exit(code);
                     }
                 }
@@ -4911,27 +5534,45 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // A fresh page for the next test: the site compiled again, a new view, a new JS world, nothing kept.
         if let Some((site, page)) = reload_to.take() {
             let (ww, wh) = viewport.map(|(w, h)| (w as f64, h as f64)).unwrap_or((width as f64, height as f64));
-            match lilyframe_host::open_site(&site, &page, ww, wh, Some(snapshot_options.clone())) {
+            let cache = if args.site.as_deref() == Some(site.as_str()) {
+                application.as_ref().map(aot::Application::store).or_else(|| launch.cache())
+            } else {
+                // A test server may open another site, whose preferences are its own.
+                args.launch.resolve(Some(&site), false)?.cache()
+            };
+            let opened = lilyframe_host::prepared::during_open(cache.clone(), || {
+                if hot.is_some() && (args.app || electron_title_bar.is_some()) {
+                    open_page(&site, &page, (ww as i32, wh as i32), args.app, overlay,
+                        (args.overlay_color, args.overlay_symbol_color), snapshot_options.clone(), electron_title_bar.as_ref())
+                } else {
+                    lilyframe_host::open_site(&site, &page, ww, wh, Some(snapshot_options.clone()))
+                }
+            });
+            match opened {
                 Ok(mut o) => {
                     let mut v = o.view;
+                    if let Some(store) = cache {
+                        v.use_prepared_plan(store);
+                    }
                     if let Some(bar) = args.scrollbar.clone() {
                         v.bar_style(bar);
                     }
                     let page_file = page.split(['?', '#']).next().unwrap_or(&page).to_owned();
                     v.frame_site = frame_site(Some(&site), &page_file, &site, &o.meta);
                     // (A test's fresh page runs on the virtual clock; a page brought up by --watch on the window's.)
-                    v.motion_virtual_clock = hot.is_none() || capture.is_some();
+                    v.motion_virtual_clock = hot.is_none() && remote_ui.is_none() || capture.is_some();
                     v.worlds = view.worlds.take();
                     view = v;
                     let displayed = host.images.displayed;
-                    host.images = ImageStore::new(std::mem::take(&mut o.images));
+                    let old = std::mem::replace(&mut host.images, ImageStore::new(std::mem::take(&mut o.images)));
+                    lilyframe_host::view::Host::drop_images(&mut host, old);
                     host.images.displayed = displayed;
                     host.images.set_site(o.site.clone());
                     host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
                     dom = o.dom.take();
                     bytecode = std::mem::take(&mut o.scripts);
                     live = o.live.take();
-                    let page_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
+                    let page_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts() || browser_navigation);
                     scripts = None;
                     // (A Froglet page on FletVm, --fletvm: its world made again, which opens the logic's bytecode as
                     // it is now. The last one let go first: the runner runs one page at a time.)
@@ -5060,6 +5701,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     cpuprof::report();
                     heapprof::report();
                     unsafe { (e.window_destroy)(window) };
+                    drop(application);
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });
                 }
             }
@@ -5073,6 +5715,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // (A page host's frame is in its surface: its own window shows nothing.)
         if out_fbo.is_none() {
             unsafe { (e.render_swap_buffers)(window) };
+            #[cfg(target_os = "macos")]
+            if let Some(r) = window_rest.as_mut() {
+                r.drawn(Instant::now());
+            }
         }
         presented_frames += 1;
         if slow_presents.presented(Instant::now()) {
@@ -5080,7 +5726,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"present", ms_since(present_started, Instant::now()));
         frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, Some(ms_since(present_started, Instant::now())));
-        if view.frames == 1 {
+        if presented_frames == 1 {
             trace("first frame presented");
         }
         shown = out_sent.then_some(picture);
@@ -5089,7 +5735,17 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         } else if show_at_first_frame {
             show_at_first_frame = false;
             window_motion::trace("first frame presented: show");
-            unsafe { (e.window_show)(window) };
+            #[cfg(target_os = "macos")]
+            let shown_directly = window_motion::mac::show_first(
+                unsafe { (e.window_get_glfw_handle)(window) } as *mut std::ffi::c_void,
+                application.is_some() && args.app,
+            );
+            #[cfg(not(target_os = "macos"))]
+            let shown_directly = false;
+            if !shown_directly {
+                unsafe { (e.window_show)(window) };
+            }
+            trace("first show requested");
             // (Windows: what was presented into a hidden window may never reach the screen; the next frame is drawn
             // again, whatever its picture.)
             if cfg!(windows) {
@@ -5108,6 +5764,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     if crate::hot::reloading() {
         return Ok(());
     }
+    // (Before its window.)
+    drop(system_view);
     // macOS: the window ordered out as it closes, AppKit's closing animation with it, played while the snapshot below is
     // taken (a window in full screen or in the Dock is left to AppKit's close).
     #[cfg(target_os = "macos")]
@@ -5204,13 +5862,13 @@ impl FrameTimes {
             Some(p) => format!("draw {:.1}, present {p:.1}", self.draw),
             None => "not drawn".to_string(),
         };
-        // The main thread's CPU cycles since the frame before (`sys::thread_megacycles`): the frame's own work, which a
-        // busy machine does not inflate as it does the milliseconds.
+        // The main thread's CPU cycles since the frame before (`sys::thread_megacycles`; its CPU time on macOS): the
+        // frame's own work, which a busy machine does not inflate as it does the milliseconds.
         static CYCLES_BEFORE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let cycles = crate::sys::thread_megacycles();
+        let (cycles, unit) = if cfg!(target_os = "macos") { (crate::sys::cpu_ms().1, "ms of CPU") } else { (crate::sys::thread_megacycles(), "Mcycles") };
         let before = f64::from_bits(CYCLES_BEFORE.swap(cycles.to_bits(), std::sync::atomic::Ordering::Relaxed));
         let line = format!(
-            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms; main thread {:.1} Mcycles\n",
+            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms; main thread {:.1} {unit}\n",
             started.elapsed().as_secs_f64(),
             self.waited,
             self.input,
@@ -5230,6 +5888,39 @@ impl FrameTimes {
 /// drawn into it where they are. (Written beside it first and renamed when whole: whoever waits for the file never
 /// reads the window's page without its views.)
 #[cfg(target_os = "macos")]
+/// The window's page at rest on the strip its views leave (`uncovered` points of its height), its last list drawn once
+/// more into a target of that size (window_rest.rs). Not for a strip of more than a third of the window, whose
+/// drawable would then weigh nearly as much.
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+fn rest_window(e: &Engine, window: i32, rest: &mut window_rest::WindowRest, uncovered: Option<f32>, renderer: &mut renderer::Renderer, list: &DrawList, (fb_w, win_w): (i32, i32), scale: f32) {
+    let (Some(top), Some(read), Some(destroy)) = (uncovered, e.optional.engine_read_framebuffer, e.optional.engine_destroy_render_target_ex) else { return };
+    let mut fb_h = 0;
+    unsafe { (e.window_get_framebuffer_size)(window, &mut 0, &mut fb_h) };
+    let px = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+    let h = (top * px).ceil() as i32;
+    if !rest.awake() || list.items.is_empty() || fb_w <= 0 || h <= 0 || h > fb_h / 3 {
+        return;
+    }
+    let (mut fbo, mut tex, mut rbo) = (0u32, 0u32, 0u32);
+    if unsafe { (e.engine_create_render_target)(fb_w, h, &mut fbo, &mut tex, &mut rbo) } != 0 {
+        return;
+    }
+    let mut pixels = vec![0u8; fb_w as usize * h as usize * 4];
+    let got = unsafe {
+        (e.engine_bind_render_target)(fbo, fb_w, h);
+        renderer.draw(e, list, fb_w, h, scale, 0xFFFF_FFFF);
+        let got = read(pixels.as_mut_ptr(), fb_w, h) == 0;
+        (e.engine_bind_window_framebuffer)(window);
+        destroy(fbo, tex, rbo);
+        got
+    };
+    if got {
+        window_rest::rows_for_a_drawable(&mut pixels, fb_w as usize);
+        rest.rest(&pixels, fb_w as usize, h as usize, px, Instant::now());
+    }
+}
+
 fn capture_window(e: &Engine, compositor: Option<&view_surface::Compositor>, shot: &str, fb_w: i32, fb_h: i32, win_w: i32) -> bool {
     let layers = compositor.map(|c| c.shown()).unwrap_or_default();
     if layers.is_empty() {
@@ -5246,13 +5937,32 @@ fn capture_window(e: &Engine, compositor: Option<&view_surface::Compositor>, sho
     std::fs::rename(&part, shot).is_ok()
 }
 
+/// A frame's time on a screen whose rate is not known: the shortest a frame that animates but comes out as the picture
+/// on screen takes, waiting for input meanwhile, and the beat of the page's animation frames.
+const FRAME_STEP: Duration = Duration::from_micros(16_667);
+
+/// The time between two frames of the screen the window is on: its rate on macOS (120 a second on a ProMotion display),
+/// `FRAME_STEP` elsewhere.
+fn screen_step(_e: &Engine, _window: i32) -> Duration {
+    #[cfg(target_os = "macos")]
+    if let Some(hz) = window_motion::mac::ns_window(unsafe { (_e.window_get_glfw_handle)(_window) }.cast()).and_then(window_motion::mac::refresh_rate) {
+        return Duration::from_secs_f32(1.0 / hz);
+    }
+    FRAME_STEP
+}
+
+/// `wait_for_input` for a time finer than a millisecond where the system's wait takes one (a beat of 8.3 ms).
+fn wait_for_input_for(e: &Engine, time: Duration) {
+    match e.optional.window_wait_events_timeout {
+        Some(wait) if !cfg!(windows) => unsafe { wait(time.as_secs_f64()) },
+        _ => sys::wait_for_input(time.as_millis().max(1) as u32),
+    }
+}
+
 /// Sleeps until input, a wake from another thread or `ms` pass. Windows: a wait on the thread's messages (and the
 /// resident FrogLight's events), which another thread wakes with a message. Elsewhere: the engine's event pump with a
 /// timeout (glfwWaitEventsTimeout), which glfwPostEmptyEvent wakes from any thread and input wakes at once; without it,
 /// a sleep (input and another thread's news then wait for its end, up to half a second).
-/// The shortest a frame that animates but comes out as the picture on screen takes, waiting for input meanwhile.
-const UNCHANGED_FRAME_PACE: Duration = Duration::from_millis(16);
-
 fn wait_for_input(e: &Engine, ms: u32) {
     match e.optional.window_wait_events_timeout {
         Some(wait) if !cfg!(windows) => unsafe { wait(ms as f64 / 1000.0) },
@@ -5291,13 +6001,33 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
         unsafe { std::slice::from_raw_parts(items.as_ptr() as *const u8, std::mem::size_of_val(items)) }
     }
     // Eight bytes at a time (a byte at a time, FNV-1a, took 2 % of a window resized live: every frame hashes its whole
-    // list, 2,000 items in scalpel's), each part's length first.
+    // list, 2,000 items in scalpel's), each part's length first. A long part goes through four hashes side by side, one
+    // word each in turn, then folded into one: a word waits for the multiplication before it, and one hash alone took
+    // 9 % of an animated page's frames.
+    const fn mixed(h: u64, word: u64) -> u64 {
+        (h ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)
+    }
     let mut h: u64 = 0xcbf29ce484222325;
     let mut eat = |data: &[u8]| {
-        h = (h ^ data.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+        let word = |w: &[u8]| u64::from_le_bytes(w.try_into().unwrap());
+        h = mixed(h, data.len() as u64);
+        let mut data = data;
+        if data.len() >= 64 {
+            let mut lanes = [h, mixed(h, 1), mixed(h, 2), mixed(h, 3)];
+            let mut blocks = data.chunks_exact(32);
+            for block in &mut blocks {
+                for (lane, w) in lanes.iter_mut().zip(block.chunks_exact(8)) {
+                    *lane = mixed(*lane, word(w));
+                }
+            }
+            for lane in lanes {
+                h = mixed(h, lane);
+            }
+            data = blocks.remainder();
+        }
         let mut words = data.chunks_exact(8);
         for w in &mut words {
-            h = (h ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+            h = mixed(h, word(w));
         }
         for &b in words.remainder() {
             h = (h ^ b as u64).wrapping_mul(0x100000001b3);
@@ -5306,8 +6036,13 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
     eat(bytes(&list.items));
     // The clips the items are cut to, each item's own: a clip pushed for an element that drew nothing is no part of the
     // picture (VS Code's caret blinking twice a second laid out, after each blink, a frame with the same items and an
-    // unused clip moved: presented as a change, it kept four frames a second on screen at rest).
+    // unused clip moved: presented as a change, it kept four frames a second on screen at rest). Once for the items one
+    // after another cut to the same: which clip each has is in its own bytes.
+    let mut last = -1;
     for item in &list.items {
+        if std::mem::replace(&mut last, item.clip) == item.clip {
+            continue;
+        }
         if let (Some(clip), Some(round)) = (list.clips.get(item.clip as usize), list.clip_rounds.get(item.clip as usize)) {
             eat(bytes(std::slice::from_ref(clip)));
             eat(bytes(std::slice::from_ref(round)));
@@ -5381,7 +6116,9 @@ mod frame_site_tests {
         let bundle = dir.join("site").join("page.lfb");
         std::fs::write(&bundle, b"").unwrap();
         let bundle = bundle.to_string_lossy().into_owned();
-        let site = dir.join("site").to_string_lossy().into_owned();
+        // The bundle format uses backslashes even on Unix. Keep the actual
+        // filesystem paths native when passing them to the host.
+        let site = dir.join("site").to_string_lossy().replace('/', r"\");
         let meta = |s: &str| std::collections::HashMap::from([("site".to_string(), s.to_string())]);
         let root_of = |s: &str| super::frame_site(None, "index.html", &bundle, &meta(s)).unwrap().root;
         assert_eq!(root_of(&site), site, "its own folder");
@@ -5392,7 +6129,7 @@ mod frame_site_tests {
         ] {
             assert_eq!(root_of(refused), site, "{refused}: the bundle's own folder");
         }
-        assert_eq!(super::frame_site(Some(&ancestor), "index.html", &bundle, &meta("D:\\\\")).unwrap().root, ancestor, "--site names it");
+        assert_eq!(super::frame_site(Some(&ancestor), "index.html", &bundle, &meta("D:\\\\")).unwrap().root, ancestor.replace('/', r"\"), "--site names it");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
@@ -5414,6 +6151,10 @@ struct SlowPresents {
 impl SlowPresents {
     const GAP: Duration = Duration::from_millis(100);
     const FOR: Duration = Duration::from_secs(3);
+
+    fn startup_release(&self) -> Option<Instant> {
+        self.last.map(|t| t + Duration::from_millis(300))
+    }
 
     /// A frame presented at `now`: whether frames have just become rare.
     fn presented(&mut self, now: Instant) -> bool {
@@ -5544,6 +6285,66 @@ mod picture_key_tests {
         let mut used_moved = clipped();
         used_moved.clips[0].w = 15.0;
         assert_ne!(key(&used_moved), same, "the clip the rect is cut to moved");
+    }
+
+    /// Every part of a long list is part of the picture, whichever of the hashes side by side reads it, and so is the
+    /// items' order; so is the clip of an item that comes after others cut to another.
+    #[test]
+    fn each_item_of_a_long_list_and_its_place_are_part_of_the_picture() {
+        let long = || {
+            let mut l = DrawList::new();
+            for i in 0..9 {
+                l.push_clip(Rect::new(i as f32 / 3.0, 0.0, 100.0, 100.0));
+                l.rect(Rect::new(10.0 * i as f32, 10.0, 20.0, 20.0), 0xff0000ff, 0.0, None);
+                l.rect(Rect::new(10.0 * i as f32, 40.0, 20.0, 20.0), 0x00ff00ff, 0.0, None);
+                l.pop_clip();
+            }
+            l
+        };
+        let key = |l: &DrawList| super::picture_key(l, 400, 240, 2.0);
+        let same = key(&long());
+        assert_eq!(key(&long()), same);
+        assert_eq!(long().items.len(), 18);
+        let mut seen = std::collections::HashSet::from([same]);
+        for i in 0..18 {
+            let changes: [fn(&mut Item); 7] = [
+                |it| it.rgba ^= 1,
+                |it| it.rect.x += 0.5,
+                |it| it.rect.h += 0.5,
+                |it| it.uv.w += 0.5,
+                |it| it.radius += 0.5,
+                |it| it.thickness += 0.5,
+                |it| it.texture += 1,
+            ];
+            for change in changes {
+                let mut l = long();
+                change(&mut l.items[i]);
+                assert!(seen.insert(key(&l)), "item {i}");
+            }
+        }
+        for i in 0..17 {
+            let mut l = long();
+            l.items.swap(i, i + 1);
+            assert!(seen.insert(key(&l)), "items {i} and {} in the other order", i + 1);
+        }
+        for i in 0..9 {
+            let mut l = long();
+            l.clips[i].h -= 1.0;
+            assert!(seen.insert(key(&l)), "clip {i}");
+        }
+    }
+
+    #[test]
+    fn startup_release_waits_for_the_last_present() {
+        let mut frames = super::SlowPresents::default();
+        let start = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(frames.startup_release(), None);
+        frames.presented(start);
+        let deadline = frames.startup_release().unwrap();
+        assert!(deadline > start + ms(100));
+        frames.presented(start + ms(80));
+        assert_eq!(frames.startup_release(), Some(deadline + ms(80)));
     }
 
     /// Frames every 500 ms after a burst are rare after three seconds, said once; a burst, then rare frames again, says
@@ -5805,6 +6606,11 @@ mod tests {
         let world = super::froglet_world(&script, Some(&site_text), &granted, None, true, None);
         assert!(world.as_ref().is_some_and(|w| !w.system_granted()), "the granted logic of a site did not run, or reads the machine");
         drop(world);
+        // `--fletvm-only`: never that native library, whether the user granted it or not; no bytecode here, no logic.
+        for grants in [&none, &granted] {
+            let world = super::froglet_world_on(Some("no-runner"), true, &script, Some(&site_text), grants, None, true, None);
+            assert!(world.is_none(), "native code ran where only bytecode may");
+        }
         // `system` with `froglet-native`: the machine is read by an app (--app) only, never by a site's page.
         let both = lilyframe_host::grants::Grants { froglet_native: true, system: true, ..Default::default() };
         let page = super::froglet_world(&script, Some(&site_text), &both, None, false, None);
@@ -5851,6 +6657,17 @@ mod tests {
         let outside = lilyframe_host::froglet::Script { src: "../../logic.flet".into(), prefix: "Logic".into() };
         assert!(super::froglet_world(&outside, Some(&site_text), &granted, None, true, None).is_none(), "an upper-case prefix");
         let _ = std::fs::remove_dir_all(&site);
+    }
+
+    #[test]
+    fn only_direct_local_electron_documents_can_open_early() {
+        let eligible = |s| super::local_electron_init(&lilyframe_host::json::parse(s).unwrap());
+        assert!(eligible(r#"{"url":"file:///app/index.html","network":false}"#));
+        assert!(eligible(r#"{"url":"vscode-file://vscode-app/out/workbench.html","network":false,"schemeSite":null}"#));
+        assert!(!eligible(r#"{"url":"app://app/path","network":false,"schemeSite":{"root":"/tmp/spool"}}"#));
+        assert!(!eligible(r#"{"url":"file:///app/index.html","network":true}"#));
+        assert!(!eligible(r#"{"url":"https://example.org/","network":false}"#));
+        assert!(!eligible(r#"{"url":"app://app/path"}"#));
     }
 
     #[test]
@@ -5910,7 +6727,7 @@ mod tests {
     #[test]
     fn a_bundles_site_is_never_its_own_word() {
         let bundle = std::env::temp_dir().join(format!("froglight-bundle-{}", std::process::id())).join("page.lfb");
-        let folder = bundle.parent().unwrap().to_string_lossy().into_owned();
+        let folder = bundle.parent().unwrap().to_string_lossy().replace('/', r"\");
         for claimed in [r"\\attacker.example\share", "D:\\", "C:/Windows/System32", "//attacker.example/share/x"] {
             let meta = std::collections::HashMap::from([("site".to_string(), claimed.to_string())]);
             let site = super::frame_site(None, "index.html", &bundle.to_string_lossy(), &meta).unwrap();
@@ -5919,7 +6736,8 @@ mod tests {
         // --site, the host's word, is the site.
         let meta = std::collections::HashMap::from([("site".to_string(), r"\\attacker.example\share".to_string())]);
         // (Whole, in the form the host's paths take.)
-        assert_eq!(super::frame_site(Some("C:/sites/app"), "index.html", &bundle.to_string_lossy(), &meta).unwrap().root, r"C:\sites\app");
+        let (site, expected) = if cfg!(windows) { ("C:/sites/app", r"C:\sites\app") } else { ("/sites/app", r"\sites\app") };
+        assert_eq!(super::frame_site(Some(site), "index.html", &bundle.to_string_lossy(), &meta).unwrap().root, expected);
     }
 
     /// R1 (the host-live audit's check, 2026-11-25): a bundle named by its file name alone has the folder the program
@@ -5930,7 +6748,7 @@ mod tests {
         const SEP: char = '\\';
         let none = std::collections::HashMap::new();
         let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
-        let here = here.strip_prefix(r"\\?\").unwrap_or(&here).trim_end_matches(SEP).to_string();
+        let here = here.strip_prefix(r"\\?\").unwrap_or(&here).trim_end_matches(SEP).replace('/', r"\");
         for bundle in ["page.lfb", "./page.lfb", r".\page.lfb"] {
             let site = super::frame_site(None, "index.html", bundle, &none).expect(bundle);
             assert_eq!((site.root.trim_end_matches(SEP), site.directory.trim_end_matches(SEP)), (here.as_str(), here.as_str()), "{bundle}");
@@ -5940,9 +6758,9 @@ mod tests {
         assert_eq!(below.root, format!("{here}{SEP}pages"));
         assert_eq!(below.directory.replace('/', r"\"), format!("{here}{SEP}pages{SEP}docs"));
         // A drive's root, as a bundle's folder or as --site: no site at all (nothing is read for its iframes).
-        let drive = &here[..2];
-        assert!(super::frame_site(None, "index.html", &format!("{drive}{SEP}page.lfb"), &none).is_none());
-        for site in [format!("{drive}{SEP}"), format!("{drive}/"), SEP.to_string(), "/".to_string()] {
+        let (drive, sep) = if cfg!(windows) { (&here[..2], SEP) } else { ("", '/') };
+        assert!(super::frame_site(None, "index.html", &format!("{drive}{sep}page.lfb"), &none).is_none());
+        for site in [format!("{drive}{sep}"), format!("{drive}/"), sep.to_string(), "/".to_string()] {
             assert!(super::frame_site(Some(&site), "index.html", "page.lfb", &none).is_none(), "{site}");
         }
     }

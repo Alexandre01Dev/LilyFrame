@@ -114,12 +114,15 @@ fn run(size: &str, frames: usize) -> Option<((usize, usize, Vec<(u8, u8, u8)>), 
 fn kassina_s_background_is_drawn_by_the_canvas() {
     let Some(((w, h, px), text)) = run("800x480", 20) else { return };
     assert!(text.contains("PROBE done 800x480"), "the page did not draw its frames: {text}");
-    let at = |x: usize, y: usize| px[y * w + x];
+    // (Read in the page's pixels: a capture has the screen's, two a page pixel on a Retina one.)
+    let scale = w as f64 / 800.0;
+    let (width, h) = (800, (h as f64 / scale) as usize);
+    let at = |x: usize, y: usize| px[(y as f64 * scale) as usize * w + (x as f64 * scale) as usize];
     let lum = |(r, g, b): (u8, u8, u8)| u32::from(r) + u32::from(g) + u32::from(b);
     let background = 14 + 16 + 24;
     // Between dots: the swirls lighten the page by screen (somewhere in the middle row, well above its own colour),
     // and nowhere darken it.
-    let between: Vec<(u8, u8, u8)> = (0..w / 24).map(|k| at(k * 24 + 24, h / 2)).collect();
+    let between: Vec<(u8, u8, u8)> = (0..width / 24).map(|k| at(k * 24 + 24, h / 2)).collect();
     let brightest = between.iter().map(|&p| lum(p)).max().unwrap();
     assert!(brightest > background + 60, "the swirls do not show: {between:?}");
     assert!(px.iter().all(|&p| lum(p) + 6 >= background), "darker than the page somewhere");
@@ -128,7 +131,7 @@ fn kassina_s_background_is_drawn_by_the_canvas() {
     let beside = at(12 + 24 * 2 + 12, 12 + 24 * 7);
     assert!(lum(dot) > lum(beside) + 20, "no dot: {dot:?} beside {beside:?}");
     // A lit one, brighter still (blue-white, `lighter`).
-    let lit = (0..w / 24).flat_map(|i| (0..h / 24).map(move |j| (12 + 24 * i, 12 + 24 * j))).map(|(x, y)| at(x, y)).max_by_key(|&p| lum(p)).unwrap();
+    let lit = (0..width / 24).flat_map(|i| (0..h / 24).map(move |j| (12 + 24 * i, 12 + 24 * j))).map(|(x, y)| at(x, y)).max_by_key(|&p| lum(p)).unwrap();
     assert!(lit.2 > 200 && lum(lit) > lum(dot) + 100, "no lit dot: {lit:?}");
 }
 

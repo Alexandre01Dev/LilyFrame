@@ -8,7 +8,7 @@
 //! `liblilyframe_ui` loaded beside it, read through an `lfh_document_reader` of that library's functions (the C#
 //! host's case). Unix only (`dlopen`); skipped without a C compiler.
 
-#![cfg(unix)]
+#![cfg(all(unix, feature = "inspector"))]
 
 use lilyframe_host::inspect_agent::AgentClient;
 use lilyframe_host::json::{self, Json};

@@ -923,6 +923,8 @@ fn a_page_that_replaces_built_ins_still_has_its_webassembly_counted() {
     ));
     // The memory has 0 pages (both members read once, as 0); memories and instances are counted, then refused.
     assert!(out.starts_with("0,true,"), "{out}");
+    // (what is kept: the script's garbage, which a collection takes back before the world is judged, may be past it)
+    unsafe { lfjs_trim(w.js) };
     let used = unsafe { lfjs_memory_used(w.js) };
     assert!(used <= 64 << 20, "the world counts {used} bytes");
     // Grown to all they reserved and written to, the memories stay within the limit (the loops by index: the page's
@@ -969,7 +971,8 @@ fn memories_instances_and_modules_are_counted_when_made() {
     let w = World::new();
     w.call("__lily_load", PAGE);
     let used = || unsafe { lfjs_memory_used(w.js) } as f64;
-    let room = |w: &World| 64.0 * 1048576.0 - unsafe { lfjs_memory_used(w.js) } as f64;
+    // (Not the limit less `used`: that count is V8's, some 1.25 MB more in an empty world than what the limit is judged on.)
+    let room = |w: &World| crate::v8world::room(w.js) as f64;
     // What a memory of `initial` pages may reserve: half the room, and its size doubled or a sixteenth of the limit more.
     let cap = |room: f64, initial: f64| ((room / 2.0 / 65536.0).floor()).min((2.0 * initial).max(initial + 64.0)).max(initial) * 65536.0;
     // A memory made by a script, no maximum given: that reserved.
@@ -991,6 +994,8 @@ fn memories_instances_and_modules_are_counted_when_made() {
     let reserved = used() - u2;
     assert!((reserved - cap(r2, 2.0) - 3.0 * 65536.0).abs() < 1048576.0, "reserved {reserved} of a room of {r2}");
     // With 3 MB left, an instance of a module whose memory starts at 4 MB is refused, by new Instance and instantiate.
+    // (The garbage first: a collection V8 makes meanwhile would leave more.)
+    unsafe { lfjs_trim(w.js) };
     let pages = ((room(&w) - 3.0 * 1048576.0) / 65536.0).floor();
     w.eval(&format!("globalThis.most = new WebAssembly.Memory({{ initial: {pages}, maximum: {pages} }}); 1"));
     // (a memory section of one memory of 64 pages, no maximum)
@@ -1050,10 +1055,11 @@ fn memories_let_go_are_given_back_before_the_world_is_judged() {
     let w = World::new();
     w.call("__lily_load", PAGE);
     let base = unsafe { lfjs_memory_used(w.js) };
-    // Memories reserving nearly all the room and an ArrayBuffer past it, all let go when the script ends.
+    // Memories reserving nearly all the room and an array of 1 MB in the heap past it, all let go when the script ends.
+    // (An ArrayBuffer past it is refused when it is made, its family's reservations counted: memory.rs.)
     let (status, _) = eval_status(
         &w,
-        "(() => { const ms = []; try { for (;;) ms.push(new WebAssembly.Memory({ initial: 1 })); } catch {} const b = new ArrayBuffer(8 << 20); return ms.length + b.byteLength; })()",
+        "(() => { const ms = []; try { for (;;) ms.push(new WebAssembly.Memory({ initial: 1 })); } catch {} const b = new Array(1 << 17).fill(0.5); return ms.length + b.length; })()",
     );
     assert_eq!(status, LFJS_OK);
     assert!(unsafe { lfjs_memory_used(w.js) } > 64 << 20, "{} > {}", unsafe { lfjs_memory_used(w.js) }, base);
@@ -1759,6 +1765,43 @@ fn a_picture_of_the_web_a_style_attribute_names_is_fetched() {
     assert_eq!(later, 1);
 }
 
+/// The picture of the web an svg's `image` names (Speedtest's gauge: its colours, cut by the needle's path) is asked of
+/// the page's network and given to the host under the address as written, then each image naming it said to be drawn
+/// again; whether the page came with it, a script set it, or innerHTML made it. (Before, nothing asked for it.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_picture_of_the_web_an_svg_image_names_is_fetched() {
+    let png = crate::image::png::encode(&[0u8, 0, 255, 255].repeat(6), 3, 2);
+    let mut w = World::granted("capability net https://elsewhere.test");
+    for name in ["set", "parsed", "inner", "old"] {
+        w.host.web_pictures.insert(format!("https://pictures.test/{name}.png"), png.clone());
+    }
+    w.call("__lily_load", r##"{"href":"https://app.test/index.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[{"i":4,"t":"svg","n":"http://www.w3.org/2000/svg","a":{},"c":[{"i":5,"t":"image","n":"http://www.w3.org/2000/svg","a":{"href":"https://pictures.test/parsed.png"},"c":[]}]}]}]}]}}"##);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const svg = document.querySelector('svg'), NS = 'http://www.w3.org/2000/svg';
+         for (let i = 0; i < 3; i++) {
+           const image = document.createElementNS(NS, 'image'); svg.appendChild(image);
+           image.setAttribute('href', 'https://pictures.test/set.png');
+         }
+         const old = document.createElementNS(NS, 'image');
+         old.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', 'https://pictures.test/old.png'); svg.appendChild(old);
+         document.body.insertAdjacentHTML('beforeend', `<svg><g><image href=' https://pictures.test/inner.png '></image></g></svg>`);
+         svg.setAttribute('href', 'https://pictures.test/not-one.png');
+         for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 10));
+         return svg.children[0].namespaceURI + ' ' + svg.children[0].localName;",
+    );
+    assert_eq!(r, "\"http://www.w3.org/2000/svg image\"");
+    for name in ["set", "parsed", "inner", "old"] {
+        let url = format!("https://pictures.test/{name}.png");
+        let kept = w.host.kept_images.get(&url).and_then(|b| crate::image::unbase64(b.as_bytes()));
+        assert_eq!(kept.as_deref(), Some(&png[..]), "{url}: {:?}", w.host.kept_images.keys());
+        assert_eq!(w.host.asked.iter().filter(|(op, a)| op == "fetch.later" && a.contains(&url)).count(), 1, "{url} asked once");
+    }
+    assert!(!w.host.asked.iter().any(|(_, a)| a.contains("not-one")));
+}
+
 /// createPattern tiles an image's pixels from the user space's origin as its repetition says (null and "" repeat); an
 /// unknown repetition is a SyntaxError, a missing one a TypeError, as Blink's. (Before: a pattern filled nothing.)
 #[cfg(any(target_os = "macos", windows))]
@@ -1891,9 +1934,8 @@ fn a_missing_image_is_not_fetched_when_the_host_says_it_has_no_such_file() {
     assert_eq!(r, r#"["load",4,3]"#);
 }
 
-/// srcset is chosen as the HTML Standard chooses (simplified): the density nearest at or above the device's pixel
-/// ratio, src counting as 1x; widths against the viewport's width in device pixels (`sizes` not parsed: 100vw).
-/// currentSrc is the URL chosen. (Before: currentSrc was the src attribute's URL, and srcset alone loaded nothing.)
+/// srcset is chosen as Chromium chooses (its SelectionLogic): the density nearest to the device's pixel ratio, src
+/// counting as 1x; widths against `sizes`, the viewport's width (400) without it, the natural size the file's over the density. currentSrc is the URL chosen. (Before: currentSrc was the src attribute's URL, and srcset alone loaded nothing.)
 #[test]
 fn srcset_chooses_the_image_and_current_src_says_which() {
     let (png, _) = png_4x3();
@@ -1906,7 +1948,51 @@ fn srcset_chooses_the_image_and_current_src_says_which() {
                await said(null, 'img/p.png 100w, img/a.png 300w')];"
         ),
     );
-    assert_eq!(r, r#"["load,img/a.png,4","load,img/p.png,2","load,img/a.png,4","load,img/a.png,4"]"#);
+    assert_eq!(r, r#"["load,img/a.png,4","load,img/p.png,2","load,img/a.png,2","load,img/a.png,5"]"#);
+}
+
+/// An img in a picture shows its first source that is for the window and of a type drawn here, chosen again as a source
+/// comes, goes or changes; its natural size is its file's over the density it was chosen for. (Measured in Chromium.)
+#[test]
+fn a_pictures_sources_and_sizes_choose_the_image() {
+    let picture = |w: u32, h: u32| crate::image::png::encode(&vec![9; (w * h * 4) as usize], w, h);
+    let w = site_with(&[("4.png", picture(40, 10)), ("8.png", picture(80, 20)), ("12.png", picture(121, 31))]);
+    let r = settle(
+        &w,
+        r#"const said = (i) => [i.currentSrc.split('/').pop(), i.naturalWidth, i.naturalHeight].join(' ');
+           const wait = () => new Promise((r) => setTimeout(r, 60));
+           const put = async (html, change) => {
+             const d = document.createElement('div'); d.innerHTML = html; document.body.append(d);
+             const i = d.querySelector('img'); await wait();
+             if (!change) return said(i);
+             let loads = 0; i.addEventListener('load', () => loads++);
+             const before = said(i); change(d, i); await wait();
+             return `${before} > ${said(i)} (${loads})`;
+           };
+           const source = (srcset) => { const s = document.createElement('source'); s.srcset = srcset; return s; };
+           return [
+             await put('<img src=4.png srcset="8.png 2x, 12.png 3x">'),
+             await put('<img srcset="12.png 3x">'),
+             await put('<img srcset="8.png 1.5x">'),
+             await put('<img src=4.png srcset="4.png 40w, 8.png 80w" sizes="40px">'),
+             await put('<img srcset="4.png 40w, 8.png 80w" sizes="(max-width: 1px) 1px, (min-width: 100px) calc(100vw - 100vw + 20px), 100vw">'),
+             await put('<picture><source media="(max-width: 10px)" srcset=12.png><source media="(min-width: 10px)" srcset="4.png, 8.png 2x"><img src=12.png></picture>'),
+             await put('<picture><source type="image/jxl" srcset=12.png><source type="image/png" srcset=8.png><img src=4.png></picture>', (d) => { d.querySelectorAll('source')[1].srcset = '4.png'; }),
+             await put('<picture><source srcset="8.png 2x"><img></picture>', (d) => d.querySelector('source').remove()),
+             await put('<picture><source media="(min-width: 10px)" srcset=8.png><img src=4.png></picture>', (d) => { d.querySelector('source').media = '(max-width: 10px)'; }),
+             await put('<picture><img src=4.png></picture>', (d) => d.firstChild.prepend(source('8.png 2x'))),
+             await put('<picture><img src=4.png><source srcset=8.png></picture>'),
+             await put('<img srcset="4.png 40w, 8.png 80w" sizes="10px">', (d, i) => { i.sizes = '80px'; }),
+             await put('<img src=4.png>', (d, i) => { const p = document.createElement('picture'); p.append(source('8.png')); d.append(p); p.append(i); }),
+             await put('<picture><source srcset=""><source><img src=4.png></picture>'),
+           ].join('\n');"#,
+    );
+    let want = [
+        "4.png 40 10", "12.png 40 10", "8.png 53 13", "4.png 40 10", "4.png 20 5", "4.png 40 10",
+        "8.png 80 20 > 4.png 40 10 (1)", "8.png 40 10 >  0 0 (0)", "8.png 80 20 > 4.png 40 10 (1)", "4.png 40 10 > 8.png 40 10 (1)",
+        "4.png 40 10", "4.png 10 2 > 8.png 80 20 (1)", "4.png 40 10 > 8.png 80 20 (1)", "4.png 40 10",
+    ];
+    assert_eq!(r, format!("{:?}", want.join("\n")));
 }
 
 /// Decoded images are kept by URL within a budget of the world's room: eight 1024 x 1024 images drawn in turn into a

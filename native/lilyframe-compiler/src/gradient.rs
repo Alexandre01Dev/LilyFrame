@@ -2,7 +2,7 @@
 //! or not, drawn at the size it is shown at, as an image without a natural size. Its colour stops are fixed up as CSS
 //! fixes them (a missing first or last position is 0% or 100%, a position below an earlier one is raised to it, missing
 //! ones are spread evenly), interpolation hints bend the transition between two stops, and colours mix in premultiplied
-//! sRGB. The compiler writes it as an image whose address is `PREFIX` and its normalized text (colours as `#rrggbbaa`,
+//! sRGB, or in the space it names (`in oklab`, CSS Images 4 §3.1). The compiler writes it as an image whose address is `PREFIX` and its normalized text (colours as `#rrggbbaa`,
 //! lengths in px or %, angles as written), which `Gradient::parse` reads back.
 
 /// The address prefix of a gradient image.
@@ -43,7 +43,17 @@ pub struct Gradient {
     at_x: String,
     at_y: String,
     from: f64,
+    // The space its colours mix in, with its hue method (`oklab`, `oklch longer hue`); None for sRGB.
+    space: Option<String>,
     stops: Vec<Stop>,
+}
+
+/// How many steps stand for a transition in another space than sRGB (plain sRGB between two of them).
+const SPACE_STEPS: usize = 16;
+
+/// Two colours (0xRRGGBBAA) mixed in a named space, `f` of the way from one to the other, as color-mix() mixes them.
+fn mix_in(space: &str, from: u32, to: u32, f: f64) -> Option<u32> {
+    crate::css_color::color(&format!("color-mix(in {space}, #{from:08x} {}%, #{to:08x})", (1.0 - f) * 100.0))
 }
 
 /// .NET's `double.TryParse` with the invariant culture, enough for a gradient's numbers.
@@ -55,7 +65,7 @@ fn number(s: &str) -> Option<f64> {
     s.parse::<f64>().ok()
 }
 
-fn angle(token: &str) -> Option<f64> {
+pub(crate) fn angle(token: &str) -> Option<f64> {
     if token == "0" {
         return Some(0.0);
     }
@@ -104,6 +114,9 @@ fn length(value: Option<&str>, of: f64) -> Option<f64> {
     if value == "0" {
         return Some(0.0);
     }
+    if value.contains('(') {
+        return crate::values::math_pixels(value, of);
+    }
     if let Some(p) = value.strip_suffix('%').and_then(number) {
         return Some(of * p / 100.0);
     }
@@ -148,13 +161,15 @@ impl Gradient {
             at_x: "center".into(),
             at_y: "center".into(),
             from: 0.0,
+            space: None,
             stops: Vec::new(),
         };
         let args = split_top_level(&text[open + 1..text.len() - 1]);
         let mut first = 0;
         if !args.is_empty() && !args[0].trim_start().starts_with('#') {
-            let tokens: Vec<&str> = args[0].split(' ').filter(|t| !t.is_empty()).collect();
-            if !g.configure(&tokens) {
+            let mut tokens = crate::values::words(&args[0]);
+            let spaced = g.take_space(&mut tokens)?;
+            if !(spaced && tokens.is_empty() || g.configure(&tokens)) {
                 return None;
             }
             first = 1;
@@ -169,10 +184,24 @@ impl Gradient {
         Some(g)
     }
 
+    // The `in <space> [<method> hue]` of the first argument (before or after the rest), taken out of it: whether there is
+    // one; None for a space that is none.
+    fn take_space(&mut self, tokens: &mut Vec<&str>) -> Option<bool> {
+        let Some(at) = tokens.iter().position(|&t| t == "in") else { return Some(false) };
+        let length = if tokens.get(at + 3) == Some(&"hue") { 4 } else { 2 };
+        let space = tokens.get(at + 1..at + length)?.join(" ");
+        mix_in(&space, 0xff, 0xff, 0.5)?;
+        tokens.drain(at..at + length);
+        self.space = (space != "srgb").then_some(space);
+        Some(true)
+    }
+
     /// A colour stop (`#rrggbbaa`, with one or two positions) or an interpolation hint (a position alone, between two
     /// colour stops) from its argument; None when it is neither.
     fn push_stop(&mut self, arg: &str) -> Option<()> {
-        let tokens: Vec<&str> = arg.split(' ').filter(|t| !t.is_empty()).collect();
+        // (A position in math, `calc(100% - 32px)`, is one word: MDN's fading sidebar header was refused for its spaces,
+        // and drawn grey.)
+        let tokens = crate::values::words(arg);
         if tokens.is_empty() {
             return None;
         }
@@ -286,6 +315,13 @@ impl Gradient {
         true
     }
 
+    /// The alpha of all its colours when they have the same one (a plain mask's: 255 or 0), None otherwise.
+    pub fn plain_alpha(&self) -> Option<u8> {
+        let mut alphas = self.stops.iter().filter(|s| !s.hint).map(|s| s.rgba as u8);
+        let first = alphas.next()?;
+        alphas.all(|a| a == first).then_some(first)
+    }
+
     /// A linear gradient along an axis: drawn as a strip one pixel thick, stretched (exactly the same pixels); `vertical`
     /// when it goes up or down.
     pub fn axis_aligned(&self) -> Option<bool> {
@@ -305,6 +341,46 @@ impl Gradient {
             return None;
         }
         Some(turn == 0.0 || turn == 180.0)
+    }
+
+    /// The pixels that are enough of a slanted linear gradient or of a radial one filling `pixels_wide`×`pixels_high` of
+    /// them (a box of `width`×`height` CSS pixels): it is smooth, so a small picture of it stretched by the GPU is the
+    /// same to a level. Eight of them at least for its shortest transition between two colours. None when it has a hard
+    /// edge, repeats, turns (a conic one) or is a strip already: it is then drawn pixel for pixel.
+    pub fn coarse_size(&self, width: f64, height: f64, pixels_wide: u32, pixels_high: u32) -> Option<(u32, u32)> {
+        /// The long side of what is drawn small.
+        const LONG_SIDE: f64 = 256.0;
+        const TEXELS_A_TRANSITION: f64 = 8.0;
+        if self.repeating || self.kind == Kind::Conic || self.axis_aligned().is_some() || width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let line = self.line_length(width, height);
+        let density = pixels_wide as f64 / width;
+        // (An ellipse's transitions are the shortest along its smaller radius.)
+        let across = match self.kind {
+            Kind::Radial => {
+                let (rx, ry) = self.radii(offset(&self.at_x, width), offset(&self.at_y, height), width, height);
+                rx.min(ry)
+            }
+            _ => line,
+        } * density;
+        let (positions, colours) = self.resolve(line);
+        // (Nothing outside 0 to 1 shows in a linear gradient; a radial one goes on past its ending shape.)
+        let shown = |p: f64| p >= 0.0 && (p <= 1.0 || self.kind == Kind::Radial);
+        let shortest = positions
+            .windows(2)
+            .zip(colours.windows(2))
+            .filter(|(p, c)| c[0] != c[1] && (shown(p[0]) || shown(p[1]) || p[0] < 0.0 && p[1] > 1.0))
+            .map(|(p, _)| (p[1] - p[0]) * across)
+            .fold(f64::INFINITY, f64::min);
+        let long = pixels_wide.max(pixels_high) as f64;
+        // How many pixels one of the small picture's stands for.
+        let step = (long / LONG_SIDE).min(shortest / TEXELS_A_TRANSITION);
+        if !(step > 1.5) {
+            return None;
+        }
+        let small = |pixels: u32| ((pixels as f64 / step).ceil() as u32).clamp(1, pixels);
+        Some((small(pixels_wide), small(pixels_high)))
     }
 
     /// The gradient drawn in a box of `width`×`height` CSS pixels, at `pixels_wide`×`pixels_high` pixels (each sampled at
@@ -447,6 +523,41 @@ impl Gradient {
         (positions, colours)
     }
 
+    /// The gradient over a box (`x`, `y`, its width and height) as a paint server of an inline svg, named `id`: its
+    /// colours mixed premultiplied as CSS mixes them (`data-lily-css`), a conic one a gradient around its first point
+    /// (`data-lily-conic`, its start angle), which SVG has not (lilyframe-svg's `gradient.rs` reads both). None for a
+    /// repeating one.
+    pub fn svg(&self, id: &str, [x, y, w, h]: [f64; 4]) -> Option<String> {
+        if self.repeating || !(w > 0.0 && h > 0.0) {
+            return None;
+        }
+        let line = self.line_length(w, h);
+        let (positions, colours) = self.resolve(line);
+        let (cx, cy) = (x + offset(&self.at_x, w), y + offset(&self.at_y, h));
+        let place = match self.kind {
+            Kind::Linear => {
+                let angle = self.linear_angle(w, h).to_radians();
+                let (dx, dy) = (angle.sin() * line / 2.0, -angle.cos() * line / 2.0);
+                let (mx, my) = (x + w / 2.0, y + h / 2.0);
+                format!("<linearGradient x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"", mx - dx, my - dy, mx + dx, my + dy)
+            }
+            Kind::Radial => {
+                let (rx, ry) = self.radii(cx - x, cy - y, w, h);
+                if !(rx > 0.0 && ry > 0.0) {
+                    return None;
+                }
+                format!("<radialGradient cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"matrix({rx},0,0,{ry},{cx},{cy})\"")
+            }
+            Kind::Conic => format!("<linearGradient data-lily-conic=\"{}\" x1=\"{cx}\" y1=\"{cy}\" x2=\"{cx}\" y2=\"{cy}\"", self.from),
+        };
+        let mut out = format!("{place} id=\"{id}\" data-lily-css=\"\" gradientUnits=\"userSpaceOnUse\">");
+        for (at, rgba) in positions.iter().zip(&colours) {
+            out.push_str(&format!("<stop offset=\"{at}\" stop-color=\"#{:06x}\" stop-opacity=\"{}\"/>", rgba >> 8, (rgba & 0xFF) as f64 / 255.0));
+        }
+        out.push_str(if self.kind == Kind::Radial { "</radialGradient>" } else { "</linearGradient>" });
+        Some(out)
+    }
+
     /// `resolve`'s stops, with their colours premultiplied too (0–1): a hint's stops mixed as floats, as Blink mixes them
     /// (the C# host's ResolveAll, 4baaf022).
     fn resolve_all(&self, line_length: f64) -> (Vec<f64>, Vec<u32>, Vec<[f64; 4]>) {
@@ -469,7 +580,20 @@ impl Gradient {
         for i in 1..n {
             let (left, right) = (positions[i - 1], positions[i]);
             let mut hint = hints[i - 1];
-            if !hint.is_nan() {
+            if let Some(space) = self.space.as_deref()
+                && right > left
+                && colours[i - 1] != colours[i]
+                && (hint.is_nan() || hint > left && hint < right)
+            {
+                let exponent = if hint.is_nan() { 1.0 } else { 0.5f64.ln() / ((hint - left) / (right - left)).ln() };
+                for step in 1..SPACE_STEPS {
+                    let f = step as f64 / SPACE_STEPS as f64;
+                    let mixed = mix_in(space, colours[i - 1], colours[i], f.powf(exponent)).unwrap_or(colours[i]);
+                    at_list.push(left + (right - left) * f);
+                    paint.push(mixed);
+                    exact.push(premultiply(mixed));
+                }
+            } else if !hint.is_nan() {
                 hint = hint.clamp(left, right);
                 let (left_distance, right_distance, total) = (hint - left, right - hint, right - left);
                 if (left_distance - right_distance).abs() < 1e-6 {
@@ -948,6 +1072,59 @@ mod tests {
         u32::from_be_bytes(rgba[i * 4..i * 4 + 4].try_into().unwrap())
     }
 
+    /// A picture of `w`×`h` stretched to `at` (0 to 1 across and down), as the GPU stretches it: between its texels'
+    /// centres, clamped at its edges.
+    fn stretched(rgba: &[u8], w: usize, h: usize, at: (f64, f64)) -> [f64; 4] {
+        let axis = |f: f64, n: usize| {
+            let x = (f * n as f64 - 0.5).clamp(0.0, n as f64 - 1.0);
+            (x.floor() as usize, (x.floor() as usize + 1).min(n - 1), x.fract())
+        };
+        let ((x0, x1, fx), (y0, y1, fy)) = (axis(at.0, w), axis(at.1, h));
+        let texel = |x: usize, y: usize, k: usize| rgba[(y * w + x) * 4 + k] as f64;
+        std::array::from_fn(|k| {
+            let row = |y: usize| texel(x0, y, k) * (1.0 - fx) + texel(x1, y, k) * fx;
+            row(y0) * (1.0 - fy) + row(y1) * fy
+        })
+    }
+
+    #[test]
+    fn a_smooth_gradient_is_the_same_drawn_small_and_stretched() {
+        for text in [
+            "lily-gradient:linear-gradient(45deg, #ff0000ff, #00ff00ff 40%, #0000ffff)",
+            "lily-gradient:linear-gradient(to top right, #102030ff, #e0d0c0ff)",
+            "lily-gradient:radial-gradient(circle at 30% 60%, #ffffffff, #201040ff 70%)",
+        ] {
+            let g = Gradient::parse(text).expect("a gradient");
+            let (w, h) = g.coarse_size(1600.0, 900.0, 1600, 900).expect("smooth");
+            assert!(w.max(h) == 256, "{text}: {w}x{h}");
+            let (exact, small) = (g.render(1600.0, 900.0, 1600, 900), g.render(1600.0, 900.0, w as usize, h as usize));
+            let mut worst = 0.0f64;
+            for (x, y) in (0..900).step_by(37).flat_map(|y| (0..1600).step_by(41).map(move |x| (x, y))) {
+                let shown = stretched(&small, w as usize, h as usize, ((x as f64 + 0.5) / 1600.0, (y as f64 + 0.5) / 900.0));
+                for k in 0..4 {
+                    worst = worst.max((shown[k] - exact[(y * 1600 + x) * 4 + k] as f64).abs());
+                }
+            }
+            assert!(worst <= 3.0, "{text}: {worst}");
+        }
+    }
+
+    #[test]
+    fn a_gradient_with_an_edge_is_drawn_pixel_for_pixel() {
+        let size = |text: &str| Gradient::parse(text).expect("a gradient").coarse_size(1000.0, 1000.0, 2000, 2000);
+        assert_eq!(size("lily-gradient:linear-gradient(45deg, #ff0000ff 50%, #0000ffff 50%)"), None);
+        assert_eq!(size("lily-gradient:repeating-linear-gradient(45deg, #ff0000ff, #0000ffff 20px)"), None);
+        assert_eq!(size("lily-gradient:conic-gradient(#ff0000ff, #0000ffff)"), None);
+        assert_eq!(size("lily-gradient:linear-gradient(#ff0000ff, #0000ffff)"), None, "a strip already");
+        // A short transition keeps eight texels: 50 CSS pixels are 100 of the screen's, a texel for 12.5... but no more
+        // than 2000 / 256.
+        assert_eq!(size("lily-gradient:linear-gradient(45deg, #ff0000ff 600px, #0000ffff 650px)"), Some((256, 256)));
+        let (w, _) = size("lily-gradient:linear-gradient(45deg, #ff0000ff 600px, #0000ffff 616px)").expect("smooth enough");
+        assert_eq!(w, 500, "32 pixels of the screen: a texel for four");
+        // Two stops of one colour are no transition.
+        assert_eq!(size("lily-gradient:linear-gradient(45deg, #ff0000ff 50%, #ff0000ff 50%, #0000ffff)"), Some((256, 256)));
+    }
+
     #[test]
     fn a_vertical_linear_gradient_is_a_strip_mixed_at_each_pixel_centre() {
         let g = Gradient::parse("lily-gradient:linear-gradient(#ff0000ff, #0000ffff)").expect("a gradient");
@@ -970,6 +1147,39 @@ mod tests {
         let rgba = hard.render(4.0, 1.0, 4, 1);
         assert_eq!((pixel(&rgba, 1), pixel(&rgba, 2)), (0xff0000ff, 0x0000ffff));
     }
+
+    #[test]
+    fn positions_may_be_math() {
+        let g = Gradient::parse("linear-gradient(to right, #ff0000ff 0 calc(100% - 4px), #0000ffff min(100%, 6px))").expect("a gradient");
+        assert_eq!(g.stop_lists(8.0).0, [Some(0.0), Some(0.5), Some(0.75)]);
+        let g = Gradient::parse("radial-gradient(50% 25% at calc(100% - 4px) 0, #ff0000ff, calc(100% - 5px), #0000ffff)").expect("a gradient");
+        assert_eq!(super::offset(&g.at_x, 20.0), 16.0);
+        assert_eq!(g.stop_lists(10.0).2, [0.5]);
+        // (A radial gradient's size that mixes the two is refused, as Chromium refuses it.)
+        assert!(Gradient::parse("radial-gradient(calc(50% - 2px) 25%, #ff0000ff, #0000ffff)").is_none());
+    }
+
+    #[test]
+    fn colours_mix_in_the_space_a_gradient_names() {
+        let middle = |text: &str| {
+            let g = Gradient::parse(text).unwrap_or_else(|| panic!("{text}"));
+            pixel(&g.render(1.0, 3.0, 1, 3), 1)
+        };
+        // sRGB is what they mix in without one.
+        for text in ["linear-gradient(in srgb, #ff0000ff, #0000ffff)", "linear-gradient(to bottom in srgb, #ff0000ff, #0000ffff)"] {
+            assert_eq!(middle(text), middle("linear-gradient(#ff0000ff, #0000ffff)"), "{text}");
+        }
+        let near = |a: u32, b: u32| (0..4).all(|k| (((a >> (8 * k)) & 0xFF) as i32 - ((b >> (8 * k)) & 0xFF) as i32).abs() <= 1);
+        for text in ["linear-gradient(to bottom in oklab, #ff0000ff, #0000ffff)", "linear-gradient(in oklab to bottom, #ff0000ff, #0000ffff)", "linear-gradient(in oklab, #ff0000ff, 50%, #0000ffff)"] {
+            assert!(near(middle(text), crate::css_color::color("color-mix(in oklab, red, blue)").unwrap()), "{text}: {:08x}", middle(text));
+        }
+        assert!(near(middle("linear-gradient(in hsl longer hue, #ff0000ff, #0000ffff)"), 0x00ff00ff));
+        assert!(Gradient::parse("radial-gradient(circle at center in oklch, #000000ff, #ffffffff)").is_some());
+        assert!(Gradient::parse("conic-gradient(from 90deg in oklch shorter hue, #000000ff, #ffffffff)").is_some());
+        assert!(Gradient::parse("linear-gradient(in nowhere, #000000ff, #ffffffff)").is_none());
+        assert!(Gradient::parse("linear-gradient(to bottom in, #000000ff, #ffffffff)").is_none());
+    }
+
     #[test]
     fn a_large_raster_from_the_table_keeps_its_hard_edge_and_its_ramp() {
         // 400 by 100: over 32 768 pixels, its colours from the table.

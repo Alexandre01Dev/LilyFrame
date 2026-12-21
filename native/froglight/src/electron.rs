@@ -12,6 +12,7 @@ use lilyframe_host::app_window::{AppManifest, AppWindow, Controls, TitleBarOptio
 use lilyframe_host::electron;
 use lilyframe_host::json::{self, Json};
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 
 type GlfwFn = unsafe extern "C" fn(*mut c_void);
 type GlfwCloseFn = unsafe extern "C" fn(*mut c_void, i32);
@@ -78,6 +79,16 @@ struct Seen {
     visible: bool,
 }
 
+/// The longest a window that stays where it is goes without being asked whether it is maximized.
+const MAXIMIZED_EVERY: Duration = Duration::from_millis(250);
+
+/// Whether the window is asked if it is maximized: when it moved or changed size since the last frame, and four times a
+/// second for what changes without either. (AppKit works `isZoomed` out from the screen and the window's delegate: 5 %
+/// of an animated page's frames, asked at each.)
+fn asks_maximized(before: Option<(i32, i32, i32, i32)>, bounds: (i32, i32, i32, i32), asked: Option<Instant>, now: Instant) -> bool {
+    before != Some(bounds) || asked.is_none_or(|t| now.saturating_duration_since(t) >= MAXIMIZED_EVERY)
+}
+
 /// What the loop must do after the main process's commands.
 #[derive(Default)]
 pub struct Outcome {
@@ -94,6 +105,12 @@ pub struct Outcome {
     /// The commands for the pages of the window's WebContentsViews (`is_view_command`), in their order: the window's
     /// `ViewPages` (lilyframe-host's view_pages.rs) opens, drops and lays them out.
     pub views: Vec<String>,
+    /// The folder the window's stats are to be written in (window_stats.rs `asked`), empty for no more of them.
+    pub stats: Option<String>,
+    /// The commands for the system's web view in the window (webview.rs `SystemView`), in their order.
+    pub webview: Vec<String>,
+    /// The commands for the inspector (inspector.rs `Panel::command`), in their order.
+    pub inspector: Vec<String>,
     #[cfg(windows)]
     pub accept_files: Option<bool>,
     #[cfg(windows)]
@@ -110,9 +127,13 @@ pub fn is_view_command(op: &str) -> bool {
 pub struct ElectronWindow {
     calls: Calls,
     seen: Option<Seen>,
+    /// When the window was last asked whether it is maximized (`asks_maximized`).
+    maximized_asked: Option<Instant>,
     visible: bool,
     fullscreen: bool,
     title: Option<String>,
+    /// The page's icons, as last told (`page_icons`).
+    icons: Option<String>,
     loaded_sent: bool,
     ready_sent: bool,
     /// A frame was drawn in the window (the engine's window shown before it shows an empty one).
@@ -129,6 +150,8 @@ pub struct ElectronWindow {
     /// macOS: to be ordered in after the next poll (Some(focus)).
     #[cfg(target_os = "macos")]
     order_in: Option<bool>,
+    #[cfg(target_os = "macos")]
+    ordered_once: bool,
     /// macOS: the NSWindow behind the engine's (its animated frame, AppKit's full screen, showing it inactive).
     #[cfg(target_os = "macos")]
     ns: Option<window_motion::mac::Id>,
@@ -160,6 +183,8 @@ pub struct StartOptions {
     pub app_name: Option<String>,
     /// Its title bar when it is not the system's (`titleBarStyle`, `frame: false`…): unbound-electron's `titleBar`.
     pub title_bar: Option<TitleBar>,
+    /// What opens the inspector in it (`webPreferences.devTools`), when its program said.
+    pub inspector: Option<crate::inspector::Access>,
 }
 
 /// An Electron window without the system's title bar, the page drawing its own under the window's buttons, as
@@ -252,6 +277,7 @@ impl StartOptions {
             menu: j.get("menu").filter(|m| !m.is_null()).map(json_text),
             app_name: j.get("appName").and_then(Json::str).filter(|n| !n.is_empty()).map(str::to_owned),
             title_bar: j.get("titleBar").and_then(TitleBar::parse),
+            inspector: j.get("inspector").and_then(crate::inspector::Access::read),
         }
     }
 }
@@ -266,9 +292,11 @@ impl ElectronWindow {
         ElectronWindow {
             calls: Calls::load(),
             seen: None,
+            maximized_asked: None,
             visible: start.show && !never_show,
             fullscreen: false,
             title: None,
+            icons: None,
             loaded_sent: false,
             ready_sent: false,
             drawn: false,
@@ -279,6 +307,8 @@ impl ElectronWindow {
             glide: None,
             #[cfg(target_os = "macos")]
             order_in: None,
+            #[cfg(target_os = "macos")]
+            ordered_once: false,
             #[cfg(target_os = "macos")]
             ns: None,
             #[cfg(target_os = "macos")]
@@ -347,16 +377,27 @@ impl ElectronWindow {
         (x, y, w, h)
     }
 
-    fn state(&self, e: &Engine, window: i32) -> Seen {
+    fn state(&mut self, e: &Engine, window: i32) -> Seen {
+        let bounds = self.bounds(e, window);
+        let (now, before) = (Instant::now(), self.seen.is_some_and(|s| s.maximized));
+        let asks = asks_maximized(self.seen.map(|s| s.bounds), bounds, self.maximized_asked, now);
+        let mut asked = self.maximized_asked;
         // SAFETY: live windows.
         let focused = self.focus_override.unwrap_or_else(|| unsafe { (e.window_is_focused)(window) } != 0);
         let maximized = window_motion::maximized(
             self.full_screen_phase(),
-            || e.optional.window_is_maximized.is_some_and(|f| unsafe { f(window) } != 0),
-            self.seen.is_some_and(|s| s.maximized),
+            || {
+                if !asks {
+                    return before;
+                }
+                asked = Some(now);
+                e.optional.window_is_maximized.is_some_and(|f| unsafe { f(window) } != 0)
+            },
+            before,
         );
+        self.maximized_asked = asked;
         let minimized = self.calls.attrib.is_some_and(|f| unsafe { f(Self::glfw(e, window), GLFW_ICONIFIED) } != 0);
-        Seen { bounds: self.bounds(e, window), focused, maximized, minimized, fullscreen: self.full_screen(), visible: self.visible }
+        Seen { bounds, focused, maximized, minimized, fullscreen: self.full_screen(), visible: self.visible }
     }
 
     /// Where the window is in AppKit's full screen (elsewhere, windowed: the engine's full screen is a video mode).
@@ -415,6 +456,7 @@ impl ElectronWindow {
     #[cfg(target_os = "macos")]
     fn order_in(&mut self, e: &Engine, window: i32) {
         let (Some(focus), Some(ns)) = (self.order_in.take(), self.ns) else { return };
+        let first = !std::mem::replace(&mut self.ordered_once, true);
         window_motion::mac::flush();
         window_motion::trace(&format!("{} at {:?}", if focus { "show" } else { "show inactive" }, self.bounds(e, window)));
         if !focus {
@@ -422,6 +464,9 @@ impl ElectronWindow {
             return;
         }
         let gl = Self::glfw(e, window);
+        if first && window_motion::mac::show_first(gl.cast(), false) {
+            return;
+        }
         // SAFETY: a live GLFW window on its own thread.
         match self.calls.show {
             Some(show) => unsafe { show(gl) },
@@ -552,9 +597,24 @@ impl ElectronWindow {
         }
     }
 
+    /// The pages' theme changed: the system's, for the app's `nativeTheme`.
+    pub fn theme(&mut self, dark: bool) {
+        electron::send_event(&format!("{{\"ev\":\"theme\",\"dark\":{dark}}}"));
+    }
+
+    /// The page's icons (a JSON array of addresses) as they are now: `page-favicon-updated` when they changed.
+    pub fn page_icons(&mut self, icons: Option<&str>) {
+        let Some(icons) = icons else { return };
+        if self.icons.as_deref() != Some(icons) {
+            self.icons = Some(icons.to_owned());
+            electron::send_event(&format!("{{\"ev\":\"page-favicon-updated\",\"favicons\":{icons}}}"));
+        }
+    }
+
     /// Changes since the last frame told to the main process: bounds, focus, maximized, minimized, full screen.
     pub fn watch(&mut self, e: &Engine, window: i32) {
         let now = self.state(e, window);
+        lilyframe_host::session::set_screen_origin(now.bounds.0 as f32, now.bounds.1 as f32);
         let Some(before) = self.seen.replace(now) else {
             return;
         };
@@ -733,6 +793,20 @@ impl ElectronWindow {
                     }
                 }
                 "dialog" => self.dialog(&cmd),
+                "webview" => {
+                    out.webview.push(text);
+                    out.redraw = false;
+                }
+                // (The theme chosen for the pages: they are restyled as when the system's changes.)
+                "setColorScheme" => {
+                    if let Some(dark) = cmd.get("scheme").and_then(Json::str).and_then(electron::color_scheme) {
+                        lilyframe_host::set_color_scheme(dark);
+                    }
+                }
+                "stats" => {
+                    out.stats = Some(cmd.get("folder").and_then(Json::str).unwrap_or("").to_owned());
+                    out.redraw = false;
+                }
                 // (The window was opened without the system's title bar: its buttons, their bar, the overlay's colours
                 // and height. One opened with it keeps it, as an Electron window's style is chosen when it is made.)
                 "titleBar" => match (cmd.get("titleBar").and_then(TitleBar::parse), app.as_deref_mut()) {
@@ -747,10 +821,10 @@ impl ElectronWindow {
                 "setBackgroundColor" | "setRepresentedFilename" | "setDocumentEdited" | "setVibrancy" | "setHasShadow"
                 | "setOpacity" | "setAlwaysOnTop" | "setProgressBar" | "setSkipTaskbar" | "setMenuBarVisibility"
                 | "setAutoHideMenuBar" | "setIcon" | "setTouchBar" | "flashFrame"
-                | "setResizable" | "setMovable" | "setMinimizable" | "setMaximizable" | "setClosable" | "blur"
-                | "openDevTools" | "closeDevTools" => {
+                | "setResizable" | "setMovable" | "setMinimizable" | "setMaximizable" | "setClosable" | "blur" => {
                     out.redraw = false;
                 }
+                op if crate::inspector::Panel::names(op) => out.inspector.push(text),
                 other => {
                     out.redraw = false;
                     eprintln!("electron: no window command {other}");
@@ -833,10 +907,23 @@ fn visual_zoom_command(cmd: &Json) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Overlay, StartOptions, TitleBar, bounds_command, is_view_command, visual_zoom_command};
+    use super::{MAXIMIZED_EVERY, Overlay, StartOptions, TitleBar, asks_maximized, bounds_command, is_view_command, visual_zoom_command};
     use crate::window_motion::Asked;
     use lilyframe_host::app_window::{AppManifest, AppWindow, Controls};
     use lilyframe_host::json;
+
+    /// A window at rest is asked whether it is maximized a few times a second; one that moves or is resized, at once.
+    #[test]
+    fn a_window_that_stays_is_asked_now_and_then_whether_it_is_maximized() {
+        let (at, now) = ((10, 20, 800, 600), std::time::Instant::now());
+        let ms = std::time::Duration::from_millis;
+        assert!(asks_maximized(None, at, None, now), "never asked");
+        assert!(!asks_maximized(Some(at), at, Some(now), now + ms(8)));
+        assert!(asks_maximized(Some(at), (10, 20, 1600, 1000), Some(now), now + ms(8)), "resized");
+        assert!(asks_maximized(Some(at), (0, 0, 800, 600), Some(now), now + ms(8)), "moved");
+        assert!(asks_maximized(Some(at), at, Some(now), now + MAXIMIZED_EVERY), "a while later");
+        assert!(asks_maximized(Some(at), at, None, now), "not asked since it opened (full screen)");
+    }
 
     /// unbound-electron's setBounds command: the sides given (rounded), Electron's animate only when true.
     /// The views' commands are passed on (before, each was "no window command" and dropped: a WebContentsView's page

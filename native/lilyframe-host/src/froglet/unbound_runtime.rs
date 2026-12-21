@@ -498,6 +498,25 @@ impl Sha256 {
 
 /// The SHA-256 of `bytes`, in lower-case hexadecimal.
 pub fn sha256_hex(bytes: &[u8]) -> String {
+    // At startup a dynamic page may have to fingerprint several large font
+    // tables on the UI thread. Use the system one-shot digest when it fits
+    // CommonCrypto's CC_LONG. Keep the same bytes and lower-case archive keys.
+    #[cfg(target_os = "macos")]
+    if let Ok(len) = u32::try_from(bytes.len()) {
+        unsafe extern "C" {
+            fn CC_SHA256(data: *const std::ffi::c_void, len: u32, digest: *mut u8) -> *mut u8;
+        }
+        let mut digest = [0u8; 32];
+        // SAFETY: the length fits exactly, both slices live through the call.
+        if !unsafe { CC_SHA256(bytes.as_ptr().cast(), len, digest.as_mut_ptr()) }.is_null() {
+            use std::fmt::Write;
+            let mut out = String::with_capacity(64);
+            for byte in digest {
+                write!(out, "{byte:02x}").unwrap();
+            }
+            return out;
+        }
+    }
     let mut hash = Sha256::new();
     hash.update(bytes);
     hash.hex()

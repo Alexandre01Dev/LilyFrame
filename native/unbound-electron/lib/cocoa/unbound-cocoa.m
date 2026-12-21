@@ -92,6 +92,27 @@ static napi_value rectValue(napi_env env, NSRect r) {
   return o;
 }
 
+// Both queries use Foundation and leave NSApplication and its run loop alone.
+static napi_value SystemVersion(napi_env env, napi_callback_info info) {
+  @autoreleasepool {
+    NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
+    if (v.majorVersion <= 0) return nullValue(env);
+    NSString *version = [NSString stringWithFormat:@"%ld.%ld", (long)v.majorVersion, (long)v.minorVersion];
+    if (v.patchVersion) version = [version stringByAppendingFormat:@".%ld", (long)v.patchVersion];
+    return stringValue(env, version);
+  }
+}
+
+static napi_value SystemDark(napi_env env, napi_callback_info info) {
+  @autoreleasepool {
+    // The global domain, like defaults read -g. An app's preference of the
+    // same name must not override the system colour scheme.
+    NSDictionary *defaults = [NSUserDefaults.standardUserDefaults persistentDomainForName:NSGlobalDomain];
+    if (!defaults) return nullValue(env);
+    return booleanValue(env, [defaults[@"AppleInterfaceStyle"] isEqual:@"Dark"]);
+  }
+}
+
 // ---- Coordinates ----
 // Electron's (and the window server's) put the origin at the primary screen's top-left corner, y going down; Cocoa's
 // at its bottom-left corner, y going up.
@@ -99,6 +120,48 @@ static napi_value rectValue(napi_env env, NSRect r) {
 static CGFloat primaryHeight(void) {
   NSArray<NSScreen *> *screens = NSScreen.screens;
   return screens.count ? screens[0].frame.size.height : 0;
+}
+
+// On ProMotion the current display mode can report 0 Hz (variable refresh).
+static double screenFrequency(NSScreen *screen) {
+  if (@available(macOS 12.0, *)) {
+    NSInteger maximum = screen.maximumFramesPerSecond;
+    if (maximum > 0) return maximum;
+  }
+  CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+  CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+  if (!mode) return 60;
+  double rate = CGDisplayModeGetRefreshRate(mode);
+  CGDisplayModeRelease(mode);
+  return rate > 0 ? rate : 60;
+}
+
+// NSScreen.screens starts with the menu-bar display. mainScreen follows the key window instead.
+// Reading these properties needs neither NSApplication nor a running event loop.
+static napi_value Displays(napi_env env, napi_callback_info info) {
+  @autoreleasepool {
+    if (![NSThread isMainThread]) return nullValue(env);
+    @try {
+      napi_value list;
+      napi_create_array(env, &list);
+      uint32_t i = 0;
+      for (NSScreen *screen in NSScreen.screens) {
+        NSSize size = screen.frame.size; // logical points, including on scaled Retina displays
+        napi_value entry;
+        napi_create_object(env, &entry);
+        napi_set_named_property(env, entry, "width", numberValue(env, size.width));
+        napi_set_named_property(env, entry, "height", numberValue(env, size.height));
+        napi_set_named_property(env, entry, "scale", numberValue(env, screen.backingScaleFactor));
+        napi_set_named_property(env, entry, "hz", numberValue(env, screenFrequency(screen)));
+        napi_set_named_property(env, entry, "main", booleanValue(env, i == 0));
+        napi_set_named_property(env, entry, "name", stringValue(env, screen.localizedName));
+        napi_set_element(env, list, i++, entry);
+      }
+      return list;
+    } @catch (NSException *exception) {
+      return nullValue(env);
+    }
+  }
 }
 
 static NSRect cocoaRect(double x, double y, double w, double h) {
@@ -427,6 +490,9 @@ static napi_value Init(napi_env env, napi_value exports) {
     const char *name;
     napi_callback cb;
   } functions[] = {
+      {"displays", Displays},
+      {"systemVersion", SystemVersion},
+      {"systemDark", SystemDark},
       {"startApp", StartApp},
       {"pump", Pump},
       {"takeEvents", TakeEvents},

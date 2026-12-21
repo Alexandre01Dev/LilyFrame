@@ -10,11 +10,15 @@ name = "froglight"
 path = "src/main.rs"
 
 [features]
+default = ["inspector"]
+# F12 (docs/inspector.md, "An optional module"). Without it (`--no-default-features`), an application's FrogLight holds
+# no code of the inspector and no byte of its UI, and F12 is the page's.
+inspector = ["lilyframe_host/inspector"]
 # Set by native/froglight-core only, which builds these sources as the DLL `froglight --hot` reloads (src/hot.rs).
 hot-core = []
 
 [dependencies]
-lilyframe_host = { path = "../lilyframe-host" }
+lilyframe_host = { path = "../lilyframe-host", default-features = false }
 lilyframe_ui = { path = "../lilyframe-ui" }
 # The CPU renderer's glyphs (cpu.rs): DirectWrite's, as the engine draws them.
 lilyframe_svg = { path = "../lilyframe-svg" }

@@ -154,3 +154,134 @@ fn a_foreign_object_holding_a_picture_alone_is_an_image_of_it() {
     assert!(markup.contains("mask=\"url(#m)\""), "{markup}");
     assert!(!markup.contains("text"), "{markup}");
 }
+
+/// A lottie animation's svg holds every layer of its film, those of other moments `display: none`: they are left out of
+/// its picture, unless something may show them.
+#[test]
+fn hidden_layers_are_left_out() {
+    let markup = |css: &str, layer: &str| {
+        markup(&format!(
+            "<!DOCTYPE html><style>{css}</style><svg width=\"34\" height=\"34\"><g style=\"display: block;\"><path d=\"M0 0h9v9z\"/></g>{layer}</svg>"
+        ))
+    };
+    let hidden = "<g class=\"later\" style=\"display: none;\"><g><path d=\"M1 2h3v4z\"/></g></g>";
+    let without = markup("", hidden);
+    assert!(without.contains("M0 0h9v9z") && !without.contains("M1 2h3v4z"), "{without}");
+    // The same page compiled again, its rules known: the same.
+    assert_eq!(without, markup("", hidden));
+    for (css, layer) in [
+        (".later { display: block !important }", hidden),
+        ("", "<g style=\"display: none;\"><path id=\"later\" d=\"M1 2h3v4z\"/></g><use href=\"#later\"/>"),
+        ("", "<g style=\"display: none;\"><set attributeName=\"display\" to=\"block\"/><path d=\"M1 2h3v4z\"/></g>"),
+        ("", "<g style=\"display: none; display: block\"><path d=\"M1 2h3v4z\"/></g>"),
+    ] {
+        let kept = markup(css, layer);
+        assert!(kept.contains("M1 2h3v4z"), "{css} {layer}: {kept}");
+    }
+}
+
+/// Attributes and text encoded: the marks of markup, U+00A0 to U+00FF and past U+FFFF as entities.
+#[test]
+fn markup_is_encoded_by_runs() {
+    let markup = markup("<!DOCTYPE html><svg><text data-a=\"a&lt;b&gt;&quot;c' & é\u{a0}€中\u{1F438}z\">é€&amp;\u{1F438}!</text></svg>");
+    assert!(markup.contains("data-a=\"a&lt;b&gt;&quot;c&#39; &amp; &#233;&#160;€中&#128056;z\""), "{markup}");
+    assert!(markup.contains(">&#233;€&amp;&#128056;!<"), "{markup}");
+}
+
+#[test]
+fn an_svg_inherits_the_fill_and_stroke_of_the_boxes_around_it() {
+    // GitLab's icons: `span:not([fill=none]) { fill: currentColor }` around an svg that says no colour of its own.
+    let icon = |around: &str, on: &str| {
+        markup(&format!(
+            "<!DOCTYPE html><html><head><style>.icon {{ {around} }} svg {{ {on} }}</style></head><body style='color: #102030'><span class=icon><b>\
+             <svg width=20 height=20 stroke-width=3><path d='M0 0h20v20z'/></svg></b></span></body></html>"
+        ))
+        .replace(' ', "")
+    };
+    assert!(icon("fill: currentColor; color: #abcdef; stroke: red", "").contains("fill:#abcdef;stroke:red"));
+    // Its own colour is the one its `currentColor` says; its own rule and its own attribute win.
+    assert!(icon("fill: currentColor", "color: #112233").contains("fill:#112233"));
+    let own = icon("fill: red; stroke-width: 9", "fill: teal");
+    assert!(own.contains("fill:teal") && !own.contains("fill:red") && !own.contains("stroke-width:9"), "{own}");
+    // Taken back between the two.
+    assert!(!icon("fill: red", "").is_empty() && !icon("fill: initial", "").contains("fill:"));
+}
+
+#[test]
+fn a_gradient_names_its_template_in_another_svg_of_the_page() {
+    let markup = markup(
+        "<!DOCTYPE html><html><body><svg width=\"20\" height=\"20\"><defs>\
+         <linearGradient id=\"b\" href=\"#a\" x2=\"0\"/></defs><rect width=\"20\" height=\"20\" fill=\"url(#b)\"/></svg>\
+         <svg width=\"0\" height=\"0\"><defs><linearGradient id=\"a\"><stop stop-color=\"#ff0000\"/><stop offset=\"1\" stop-color=\"#0000ff\"/></linearGradient></defs></svg>\
+         </body></html>",
+    );
+    assert!(markup.contains("id=\"a\""), "{markup}");
+    assert!(markup.contains("#0000ff"), "{markup}");
+}
+
+#[test]
+fn a_foreign_object_holding_an_empty_box_is_its_background() {
+    // An angular gradient as Figma exports it, and Google's G draws its ring with: a conic-gradient in a box, clipped.
+    let markup = markup(
+        "<!DOCTYPE html><html><body><svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><defs><clipPath id=\"c\"><circle cx=\"12\" cy=\"12\" r=\"9\"/></clipPath></defs>\
+         <g clip-path=\"url(#c)\"><foreignObject x=\"2\" y=\"4\" width=\"20\" height=\"10\" transform=\"rotate(5)\">\
+         <div xmlns=\"http://www.w3.org/1999/xhtml\" style=\"background:conic-gradient(from 90deg, #ff0000 -12deg, #00ff00 120deg, #0000ff 372deg);height:100%;width:100%;opacity:.5\"></div>\
+         </foreignObject></g></svg></body></html>",
+    );
+    assert!(!markup.contains("foreignObject"), "{markup}");
+    assert!(markup.contains("<g transform=\"rotate(5)\"><g opacity=\"0.5\"><linearGradient data-lily-conic=\"90\" x1=\"12\" y1=\"9\""), "{markup}");
+    assert!(markup.contains("<rect x=\"2\" y=\"4\" width=\"20\" height=\"10\" fill=\"url(#lily-held-"), "{markup}");
+    assert!(markup.contains("offset=\"-0.0333"), "its first stop is before its start: {markup}");
+}
+
+#[test]
+fn a_foreign_object_holding_words_is_still_left_out() {
+    let markup = markup(
+        "<!DOCTYPE html><html><body><svg width=\"24\" height=\"24\"><foreignObject width=\"24\" height=\"24\">\
+         <div style=\"background:red;height:100%\">words</div></foreignObject></svg></body></html>",
+    );
+    assert!(!markup.contains("words") && !markup.contains("lily-held") && !markup.contains("<rect"), "{markup}");
+}
+
+/// An svg's own opacity fades its box as a whole: its picture does not fade it again (example.com's icon, at .55, was
+/// drawn at .30). Its `opacity` attribute alone stays the picture's, and a rule of the page's wins over it.
+#[test]
+fn an_svg_s_own_opacity_is_not_written_in_its_picture() {
+    let shape = "<path d=\"M0 0h20\" style=\"opacity:.7\"/>";
+    for (css, attribute, inside) in [
+        ("svg { opacity: .55 }", "", None),
+        ("", "style=\"opacity:.55\"", None),
+        ("", "opacity=\".25\"", Some(" opacity=\".25\"")),
+        ("svg { opacity: .55 }", "opacity=\".25\"", Some("opacity:1\"")),
+    ] {
+        let html = format!("<!DOCTYPE html><html><head><style>{css}</style></head><body><svg {attribute} width=\"40\" height=\"20\">{shape}</svg></body></html>");
+        let markup = markup(&html);
+        let root = markup.split_once('>').expect("its root").0;
+        match inside {
+            Some(text) => assert!(root.contains(text), "{markup}"),
+            None => assert!(!root.contains("opacity"), "{markup}"),
+        }
+        assert!(markup.contains("opacity:.7"), "{markup}");
+        let page = compile(&html, CompileOptions { best_effort: true, ..CompileOptions::default() });
+        let svg = page.tree.nodes.iter().find(|n| n.tag.as_deref() == Some("svg")).expect("the svg");
+        let faded = css.contains("opacity") || attribute.starts_with("style");
+        assert_eq!(svg.group_opacity, faded.then_some(0.55), "{html}");
+    }
+}
+
+/// The paints of a page that has both colour schemes: `light-dark()` in a rule and in an attribute (MDN's logo), and a
+/// custom property that is not there, which leaves the paint as if it were not written.
+#[test]
+fn a_light_dark_paint_and_a_missing_custom_property() {
+    let page = |scheme: &str| {
+        markup(&format!(
+            "<!DOCTYPE html><html><head><style>:root {{ color-scheme: {scheme}; --b: light-dark(#112233, #445566) }} .l {{ fill: light-dark(#0a0b0c, var(--b)) }}</style></head>\
+             <body><svg width=\"40\" height=\"20\"><path class=\"l\" d=\"M0 0\"/><path fill=\"light-dark(#010203, #040506)\" stroke=\"var(--none)\" d=\"M1 1\"/></svg></body></html>"
+        ))
+    };
+    let light = page("light");
+    assert!(light.contains("fill:#0a0b0c") && light.contains("fill=\"#010203\""), "{light}");
+    let dark = page("dark");
+    assert!(dark.contains("fill:#445566") && dark.contains("fill=\"#040506\""), "{dark}");
+    assert!(!dark.contains("light-dark") && !dark.contains("var(") && !dark.contains("stroke"), "{dark}");
+}

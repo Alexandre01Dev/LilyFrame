@@ -31,8 +31,11 @@
     try { origin = G.location.origin; } catch { /* no location yet */ }
     return new DOMException(`Failed to ${how} '${iface}': Blocked a frame with origin "${origin}" from accessing a cross-origin frame.`, 'SecurityError');
   };
-  const crossOriginObject = (iface, props) => {
+  // `named`: a Window's frames by name or place (undefined: none), reached across origins too (its document-tree child
+  // navigable target names).
+  const crossOriginObject = (iface, props, named = () => undefined) => {
     const has = (k) => Object.prototype.hasOwnProperty.call(props, k);
+    const child = (k) => typeof k === 'string' ? named(k) : undefined;
     return new Proxy(Object.create(null), {
       get(t, k) {
         if (has(k)) {
@@ -41,6 +44,8 @@
           if (p.get) return p.get();
           throw crossOriginError('read', k, iface);
         }
+        const frame = child(k);
+        if (frame !== undefined) return frame;
         if (crossOriginFallback.has(k)) return undefined;
         throw crossOriginError('read', k, iface);
       },
@@ -49,7 +54,7 @@
         throw crossOriginError('set', k, iface);
       },
       has(t, k) {
-        if (has(k) || crossOriginFallback.has(k)) return true;
+        if (has(k) || crossOriginFallback.has(k) || child(k) !== undefined) return true;
         throw crossOriginError('read', k, iface);
       },
       getOwnPropertyDescriptor(t, k) {
@@ -59,6 +64,8 @@
             ? { value: p.value, writable: false, enumerable: false, configurable: true }
             : { get: p.get, set: p.set, enumerable: false, configurable: true };
         }
+        const frame = child(k);
+        if (frame !== undefined) return { value: frame, writable: false, enumerable: false, configurable: true };
         if (crossOriginFallback.has(k)) return { value: undefined, writable: false, enumerable: false, configurable: true };
         throw crossOriginError('read', k, iface);
       },

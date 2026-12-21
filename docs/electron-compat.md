@@ -495,11 +495,32 @@ can also ask the Objective-C runtime for a class as it runs (`objc_getClass`, as
 its framework: in a bare Node it loads and finds nothing. Claude's `@ant/claude-native` aborted the app so when it
 started its sign-in: "class ASWebAuthenticationSession could not be found" (objc2's panic).
 `lib/macos-libraries.cjs` wraps `process.dlopen`:
-- before the first addon, it loads every library Electron's framework links, once, as Electron has them loaded. The
+- before the first addon outside `UNBOUND_ELECTRON_LINKED_ADDONS`, it loads every library Electron's framework links once. The
   list (67) is the union of what Electron 39.2.6, 44.10.0 and 45.3.3 link;
 - then each addon is loaded as it was asked, and its error stands, so an addon is never started twice;
 - an app with no native addon never loads them. They cost about 40 ms warm and 265 ms cold, once (measured on an
   M1 Pro), and about 36 MB of resident memory, mostly pages of the system's shared cache.
+
+### Packaged desktop startup on macOS
+
+The bundled build in `tools/vscode-desktop.sh` uses the following settings. Set them in the launch environment to override the defaults.
+
+- `UNBOUND_ELECTRON_PREPARE_WINDOW=1` starts one engine alongside the packaged main script. The page and size arrive with the first local window's INIT. A private pipe gates connection to the main process. A change of site, renderer settings or flags, a remote page, an unsupported renderer or an unused reservation falls back to normal startup. An unused child expires after three seconds. Set this option to `0` for apps that configure their environment dynamically.
+  The waiting renderer indexes platform fonts. Once INIT supplies the exact title and size, a local
+  first window can be created hidden on the main thread while the page opens on a worker. Windows
+  with app manifests, explicit icons, transparent surfaces, test or capture options use the normal path.
+  The normal visibility, position and focus requests still apply. `FROGLIGHT_SERIAL_START=1` disables the overlap.
+- `FROGLIGHT_OPEN_ANIMATION=0` skips the first focused window's opening animation. Set it to `1` to restore it.
+- `FROGLIGHT_STARTUP_SNAPSHOT=0` lets the editor display the current file as soon as it renders. Set it to `1` to show the previous view while loading.
+- `UNBOUND_ELECTRON_LINKED_ADDONS` lists comma-separated addon basenames tested with a bare Node. Set it to an empty string for full compatibility loading before the first addon. Other apps default to the empty list.
+- `UNBOUND_ELECTRON_COMPACT_HEAP=1` enables memory saver mode, earlier code flushing and memory reduction for Node with V8 14.6. Freed pages leave V8's pool sooner. Collection and recompilation can cost CPU. Set it to `0` for the regular heap policy. An explicit `UNBOUND_ELECTRON_JS_FLAGS` always wins.
+- The packaged macOS desktop launcher defaults to `UNBOUND_ELECTRON_UTILITY_THREADS=fileWatcher,shared-process`. Those two built-in services share a process with the main script. A native crash in either can end the application. Extensions and terminals keep their own processes. Set the variable to `0` for process isolation or supply an explicit list of services. A service requiring its own working directory or a startup debugger still gets a process.
+
+On macOS the main and utility processes also request `MallocSpaceEfficient=1` at launch. The runtime removes its own default before running application code. A value supplied by the caller is preserved. Set `UNBOUND_ELECTRON_MALLOC_DEFAULT=1` to use the system policy for these processes and windows.
+
+The compatibility layer loads the HTTP transports on demand and reads the system theme on first use.
+When the Cocoa addon is already loaded, Foundation can answer theme and OS version queries directly.
+Older addons retain the command-line fallbacks.
 
 ### macOS: Cocoa in the main process
 
@@ -827,6 +848,15 @@ main process is the page's network, as Chromium's network service is a renderer'
   the host and it do not have the same registrable domain by the public suffix list, private registries included
   (`cookie_util.cc`'s `GetCookieDomainWithString`): `co.uk` or `github.io` names no cookie, and a host that is a
   suffix itself keeps one naming itself as its own alone; `session.cookies.set` applies the same rule.
+- **`localStorage` and `sessionStorage` are kept across navigations** (`lib/electron/dom-storage.cjs`), each navigation
+  being a page in a JS world of its own. A page's items come with its first reading (`storage-get`), each change goes to
+  the main process (`storage-set`), and the other pages of the origin are told (their `storage` event). `localStorage` is
+  the session's, by origin: a file for each under `unbound-local-storage` in the default session's or a `persist:`
+  partition's folder, written a second after a change and at the app's exit, in memory for the others; 5 million UTF-16
+  units an origin (`QuotaExceededError` past them). `sessionStorage` is its window's, by origin, and ends with it.
+  `session.clearStorageData` (its `origin`, its `storages`) and `flushStorageData` act on them. Not done: a frame already
+  loaded in the page is not told of the page's own changes, and a window opened by a page starts with an empty
+  `sessionStorage` where Chromium copies its opener's.
 - **Its navigations are the main process's**: the page going to another address of the web (`location.href`, a link,
   `location.reload()`) needs no gesture there, emits `will-navigate` (preventable) and loads the new page as
   `loadURL` does, the window's FrogLight started again on it.
@@ -1537,6 +1567,9 @@ has less):
   its own navigation to the next page (`will-navigate`, the preload there again); and a main-process probe of
   subframes: two hosts, the frame events and their arguments, `webRequest`'s `subFrame` and `details.frame`, the frame
   tree and its lookups, each frame's cookies (a forged address included), detaching;
+- `dom-storage`: an origin's items in their order, their quota, a persistent session's files read again by the next run,
+  whose storage a window's page has; and, live, what a page wrote read after a navigation, in another window (told by its
+  `storage` event) and in the next run (`test/fixtures/dom-storage`);
 - `request-headers`: what a page's requests carry against local servers, each request kind recorded: Fetch Metadata
   (the app's `loadURL` `none`/`navigate`/`document`; the page's reload `same-origin` with `Cache-Control: max-age=0`
   and the page as its referrer; `reloadIgnoringCache`'s `Pragma` and `Cache-Control: no-cache`; another site's iframe

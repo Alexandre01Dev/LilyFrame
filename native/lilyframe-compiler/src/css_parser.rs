@@ -2,8 +2,10 @@
 //! `Css/CssParser.cs`: comments removed, strings and parentheses respected, blocks matched, a rule that does not parse
 //! dropped up to where the browser resumes, CSS nesting flattened.
 
+pub(crate) mod prepared;
+
 /// A declaration as written: the property (lower case; a custom property keeps its case), the value as written.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Declaration {
     pub property: String,
     pub value: String,
@@ -72,6 +74,10 @@ impl Budget {
 const GROUPING_RULES: &[&str] = &["media", "supports", "layer", "container", "scope", "starting-style", "document", "-moz-document"];
 
 pub fn parse_stylesheet(css: &str) -> Stylesheet {
+    crate::prepared::stylesheet(css, || parse_source(css))
+}
+
+pub(crate) fn parse_source(css: &str) -> Stylesheet {
     let text = strip_comments(css);
     let mut i = 0;
     let mut budget = Budget::for_sheet(&text);
@@ -80,7 +86,7 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
 
 /// The declarations of a block or a `style` attribute, in order.
 pub fn parse_declarations(block: &str) -> Vec<Declaration> {
-    declarations(&strip_comments(block))
+    crate::prepared::inline(block, || declarations(&strip_comments(block)))
 }
 
 fn is_name_byte(c: u8) -> bool {
@@ -157,6 +163,15 @@ fn at_rule(s: &str, i: &mut usize, depth: usize, budget: &mut Budget) -> Option<
     }
     Some(match name.as_str() {
         "font-face" => Rule::FontFace { declarations: descriptors(s, i) },
+        // The names a page gives a family's alternates (CSS Fonts 4 §6.9), as descriptors of the family: a rule of the
+        // same kind, told by them (`FEATURE_VALUES`).
+        "font-feature-values" => {
+            let end = block_end(s, *i);
+            let close = if end > *i && b[end - 1] == b'}' { end - 1 } else { end };
+            let declarations = feature_values(&prelude, &s[*i..close]);
+            *i = end;
+            Rule::FontFace { declarations }
+        }
         // Its descriptors (system, symbols, prefix, suffix…), read as declarations.
         "counter-style" => Rule::CounterStyle { name: prelude, descriptors: descriptors(s, i) },
         "property" => Rule::Property { name: prelude, descriptors: descriptors(s, i) },
@@ -165,6 +180,30 @@ fn at_rule(s: &str, i: &mut usize, depth: usize, budget: &mut Budget) -> Option<
             Rule::At { name, prelude }
         }
     })
+}
+
+/// What the descriptors of an @font-feature-values rule start with, before the kind of alternates each names.
+pub const FEATURE_VALUES: &str = "-lily-feature-";
+
+/// An @font-feature-values rule's families and names: `@styleset { nice-l: 2 }` is `-lily-feature-styleset: nice-l 2`.
+fn feature_values(families: &str, body: &str) -> Vec<Declaration> {
+    let b = body.as_bytes();
+    let mut out = vec![Declaration { property: "font-family".into(), value: families.to_string(), important: false }];
+    let mut i = 0;
+    while i < b.len() {
+        let brace = find(body, i, b'{', b'{');
+        if brace >= b.len() {
+            break;
+        }
+        let end = block_end(body, brace + 1);
+        let close = if end > brace + 1 && b[end - 1] == b'}' { end - 1 } else { end };
+        let kind = body[i..brace].trim().trim_start_matches('@').to_ascii_lowercase();
+        for named in declarations(&body[brace + 1..close]) {
+            out.push(Declaration { property: format!("{FEATURE_VALUES}{kind}"), value: format!("{} {}", named.property, named.value), important: false });
+        }
+        i = end.max(brace + 1);
+    }
+    out
 }
 
 /// The declarations of the block from `i` (past its `{`), `i` left past its end.
@@ -356,7 +395,128 @@ fn parse_declaration(declaration: &str) -> Option<Declaration> {
             value = value[..bang].trim_end();
         }
     }
-    Some(Declaration { property, value: value.to_string(), important })
+    // (A custom property's value is what the page wrote; unicode-range's `U+0-7F` is one token.)
+    let value = if property.starts_with("--") || property == "unicode-range" { value.to_string() } else { separated(value).into_owned() };
+    Some(Declaration { property, value, important })
+}
+
+/// `value` with a space between two tokens that touch, as minified style sheets write them: `5%0`, `solid#fff`,
+/// `calc(1px)solid`, `url(a.png)no-repeat`, `var(--x)var(--y)`, `1.5"Arial"`, `[a]20px`, `.5em.8em` (CSS Syntax 3 §4
+/// reads two tokens in each). What reads a value cuts it at its spaces.
+pub(crate) fn separated(value: &str) -> std::borrow::Cow<'_, str> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Last {
+        Nothing,
+        Name,
+        Number,
+        /// A percentage, a string, a hash, a closed function or bracket: no letter after it belongs to it.
+        Closed,
+    }
+    let b = value.as_bytes();
+    let starts_name = |i: usize| match b.get(i) {
+        Some(b'-') => matches!(b.get(i + 1), Some(b'-' | b'_' | b'\\' | b'a'..=b'z' | b'A'..=b'Z' | 0x80..)),
+        Some(b'_' | b'\\' | b'a'..=b'z' | b'A'..=b'Z' | 0x80..) => true,
+        _ => false,
+    };
+    let name_end = |mut i: usize| {
+        while let Some(&c) = b.get(i) {
+            match c {
+                b'\\' => i += 2,
+                0x80.. => i += 1,
+                _ if is_name_byte(c) => i += 1,
+                _ => break,
+            }
+        }
+        i.min(b.len())
+    };
+    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    let mut out = String::new();
+    let (mut copied, mut i, mut depth, mut last) = (0, 0, 0usize, Last::Nothing);
+    while i < b.len() {
+        let c = b[i];
+        let signed = matches!(c, b'+' | b'-');
+        let start = i;
+        let digits = i + usize::from(signed);
+        let (touches, next) = if digit(digits) || (b.get(digits) == Some(&b'.') && digit(digits + 1)) {
+            i = digits;
+            while digit(i) {
+                i += 1;
+            }
+            if b.get(i) == Some(&b'.') && digit(i + 1) {
+                i += 1;
+                while digit(i) {
+                    i += 1;
+                }
+            }
+            // (`1e3`; `1em` has a unit.)
+            if matches!(b.get(i), Some(b'e' | b'E')) && (digit(i + 1) || (matches!(b.get(i + 1), Some(b'+' | b'-')) && digit(i + 2))) {
+                i += 2;
+                while digit(i) {
+                    i += 1;
+                }
+            }
+            let kind = if b.get(i) == Some(&b'%') {
+                i += 1;
+                Last::Closed
+            } else {
+                if starts_name(i) {
+                    i = name_end(i);
+                }
+                Last::Number
+            };
+            // (A sum's operator without its spaces is an error to keep: `calc(100%-20px)`.)
+            (matches!(last, Last::Number | Last::Closed) && (!signed || depth == 0), kind)
+        } else if starts_name(i) {
+            i = name_end(i);
+            if b.get(i) == Some(&b'(') && value[start..i].eq_ignore_ascii_case("url") {
+                let inside = i + 1 + value[i + 1..].len() - value[i + 1..].trim_start().len();
+                if !matches!(b.get(inside), Some(b'"' | b'\'')) {
+                    while i < b.len() && b[i] != b')' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i = (i + 1).min(b.len());
+                    (last == Last::Closed, Last::Closed)
+                } else {
+                    (last == Last::Closed, Last::Name)
+                }
+            } else {
+                (last == Last::Closed, Last::Name)
+            }
+        } else {
+            i += 1;
+            match c {
+                b'"' | b'\'' => {
+                    i = (string_end(value, start) + 1).min(b.len());
+                    (last != Last::Nothing, Last::Closed)
+                }
+                b'#' if name_end(i) > i => {
+                    i = name_end(i);
+                    (last != Last::Nothing, Last::Closed)
+                }
+                b'[' => (last != Last::Nothing, Last::Nothing),
+                b'(' => {
+                    depth += 1;
+                    (false, Last::Nothing)
+                }
+                b')' | b']' => {
+                    depth = depth.saturating_sub(usize::from(c == b')'));
+                    (false, Last::Closed)
+                }
+                _ => (false, Last::Nothing),
+            }
+        };
+        if touches {
+            out.push_str(&value[copied..start]);
+            out.push(' ');
+            copied = start;
+        }
+        last = next;
+    }
+    if copied == 0 {
+        return value.into();
+    }
+    out.push_str(&value[copied..]);
+    out.into()
 }
 
 fn declarations(body: &str) -> Vec<Declaration> {
@@ -446,6 +606,44 @@ pub fn string_end(s: &str, start: usize) -> usize {
     b.len()
 }
 
+/// Whether a style sheet's text ends right after a rule's block, no string, comment or block left open: what is added
+/// after it then reads as it would alone (`Cascade::add_all`).
+pub(crate) fn ends_between_rules(css: &str) -> bool {
+    let b = css.as_bytes();
+    let (mut depth, mut nested, mut last, mut i) = (0usize, 0usize, b'}', 0);
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b'"' | b'\'' => {
+                i = string_end(css, i);
+                if i >= b.len() {
+                    return false;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => match css[i + 2..].find("*/") {
+                Some(end) => {
+                    i += end + 4;
+                    continue;
+                }
+                None => return false,
+            },
+            b'\\' => i += 1,
+            // (A bracket left open in a prelude takes what follows with it.)
+            b'(' | b'[' if depth == 0 => nested += 1,
+            b')' | b']' if depth == 0 => nested = nested.saturating_sub(1),
+            b'{' if nested > 0 => return false,
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if !c.is_ascii_whitespace() {
+            last = c;
+        }
+        i += 1;
+    }
+    (depth, nested, last) == (0, 0, b'}')
+}
+
 fn skip_whitespace_and_cdo(s: &str, i: &mut usize) {
     while *i < s.len() {
         let rest = &s[*i..];
@@ -494,6 +692,44 @@ pub fn strip_comments(css: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokens_that_touch_are_read_apart() {
+        for (written, read) in [
+            ("4px solid#08f", "4px solid #08f"),
+            ("calc(2*2px)solid red", "calc(2*2px) solid red"),
+            ("10px 5%0 0", "10px 5% 0 0"),
+            ("50%-5px", "50% -5px"),
+            ("url(a.png)no-repeat#8cf", "url(a.png) no-repeat #8cf"),
+            ("url( data:image/png;base64,a#b\\)c'd )50%50%", "url( data:image/png;base64,a#b\\)c'd ) 50% 50%"),
+            ("url(\"a.png\")0 0/20px", "url(\"a.png\") 0 0/20px"),
+            ("linear-gradient(red 5%,blue 50%60%)0 0", "linear-gradient(red 5%,blue 50% 60%) 0 0"),
+            ("0 0 9px#000,0 0 1px rgb(1 2 3)inset", "0 0 9px #000,0 0 1px rgb(1 2 3) inset"),
+            ("700 20px/1.5\"Arial\",'a b'", "700 20px/1.5 \"Arial\",'a b'"),
+            ("[a]20px[b c]30px", "[a] 20px [b c] 30px"),
+            ("\"a b\"\"c d\"", "\"a b\" \"c d\""),
+            ("translate(-50%,0)rotate(3deg)", "translate(-50%,0) rotate(3deg)"),
+            ("var(--x)var(--y)", "var(--x) var(--y)"),
+            ("var(--x)px", "var(--x) px"),
+            (".5em.8em", ".5em .8em"),
+            ("1.5.5", "1.5 .5"),
+            ("red#0f0 blue", "red #0f0 blue"),
+            ("attr(a)\"é\"attr(b)", "attr(a) \"é\" attr(b)"),
+        ] {
+            assert_eq!(separated(written), read, "{written}");
+            assert_eq!(separated(read), read, "{read}");
+            assert_eq!(parse_declarations(&format!("a:{written}"))[0].value, read, "{written}");
+        }
+        for one in [
+            "1px solid red", "-1px-2px", "1e3px", "1e-3px", "1E+3", "1em", "calc(100% - 20px)", "calc(100%-20px)", "calc(-1*var(--a))", "calc(1px*(2 + 3))",
+            "url(a)", "url(a b", "#fff", "a\\31 b", "élan", "progid:DXImageTransform.Microsoft.gradient(startColorstr='#80000000',endColorstr='#80000000')",
+            "alpha(opacity=50)", "\"5%0\"", "3/1", "10px/1.5 a,b", "-webkit-box", "--x", "U+26", "50%/2px", "", "+.5px", "5%", "min(10px,5%)", "@a", "1px,2px",
+        ] {
+            assert_eq!(separated(one), one);
+        }
+        let kept = parse_declarations("--a:5%0;unicode-range:U+0-7F,U+4??;--b:var(--a)px");
+        assert_eq!(kept.iter().map(|d| d.value.as_str()).collect::<Vec<_>>(), ["5%0", "U+0-7F,U+4??", "var(--a)px"]);
+    }
 
     #[test]
     fn nesting_flattens() {

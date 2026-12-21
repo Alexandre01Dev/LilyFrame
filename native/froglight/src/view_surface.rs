@@ -21,13 +21,14 @@
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
+use std::time::{Duration, Instant};
 
 use lilyframe_host::draw::Rect;
 use lilyframe_host::view_link::Frame;
 use lilyframe_host::view_pages::{RemoteNews, ViewPages};
 
 pub type Id = *mut c_void;
-type Sel = *mut c_void;
+pub(crate) type Sel = *mut c_void;
 type IOSurfaceRef = *mut c_void;
 type MachPort = u32;
 
@@ -409,13 +410,16 @@ unsafe extern "C" {
     fn glBindFramebuffer(target: u32, id: u32);
     fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, tex: u32, level: i32);
     fn glCheckFramebufferStatus(target: u32) -> u32;
-    fn glGenRenderbuffers(n: i32, out: *mut u32);
-    fn glDeleteRenderbuffers(n: i32, ids: *const u32);
-    fn glBindRenderbuffer(target: u32, id: u32);
-    fn glRenderbufferStorage(target: u32, format: u32, w: i32, h: i32);
-    fn glFramebufferRenderbuffer(target: u32, attachment: u32, rbtarget: u32, rb: u32);
     fn glGetIntegerv(name: u32, out: *mut i32);
     fn glFinish();
+    fn glFlush();
+    fn glFenceSync(condition: u32, flags: u32) -> *mut c_void;
+    fn glClientWaitSync(sync: *mut c_void, flags: u32, nanoseconds: u64) -> u32;
+    fn glDeleteSync(sync: *mut c_void);
+    fn CGLGetPixelFormat(ctx: *mut c_void) -> *mut c_void;
+    fn CGLCreateContext(format: *mut c_void, share: *mut c_void, out: *mut *mut c_void) -> i32;
+    fn CGLSetCurrentContext(ctx: *mut c_void) -> i32;
+    fn CGLReleaseContext(ctx: *mut c_void);
 }
 
 const GL_TEXTURE_RECTANGLE: u32 = 0x84F5;
@@ -426,10 +430,6 @@ const GL_UNSIGNED_INT_8_8_8_8_REV: u32 = 0x8367;
 const GL_FRAMEBUFFER: u32 = 0x8D40;
 const GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
-const GL_RENDERBUFFER: u32 = 0x8D41;
-const GL_RENDERBUFFER_BINDING: u32 = 0x8CA7;
-const GL_DEPTH24_STENCIL8: u32 = 0x88F0;
-const GL_DEPTH_STENCIL_ATTACHMENT: u32 = 0x821A;
 const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 
 /// Whether this thread draws with OpenGL (a page host draws its surfaces so; Metal would want a texture of its own).
@@ -438,32 +438,112 @@ pub fn gl_current() -> bool {
     unsafe { !CGLGetCurrentContext().is_null() }
 }
 
+const GL_SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
+const GL_TIMEOUT_EXPIRED: u32 = 0x911B;
+
+/// A GL object given to the waiting thread: a fence, or the context it waits in.
+struct Handle(*mut c_void);
+
+// SAFETY: a fence is the share group's, waited for in any of its contexts; the context given is current nowhere else.
+unsafe impl Send for Handle {}
+
+type Done = Box<dyn FnOnce() + Send>;
+
+/// Waits for the GPU on a thread of its own: the page's next frame is prepared meanwhile. (Waited for by the loop itself,
+/// `glFinish`, a page that moves lost the GPU's share of each of its frames, 5 ms of 20.)
+pub struct GpuWaiter {
+    frames: std::sync::mpsc::Sender<(Handle, Done)>,
+}
+
+impl GpuWaiter {
+    /// For what the calling thread's context draws; None when that context cannot be shared with a thread.
+    pub fn start() -> Option<GpuWaiter> {
+        let mut own = std::ptr::null_mut();
+        // SAFETY: the current context and its pixel format; an out pointer.
+        let made = unsafe {
+            let ctx = CGLGetCurrentContext();
+            !ctx.is_null() && CGLCreateContext(CGLGetPixelFormat(ctx), ctx, &mut own) == 0
+        };
+        if !made || own.is_null() {
+            return None;
+        }
+        let own = Handle(own);
+        let (frames, given) = std::sync::mpsc::channel::<(Handle, Done)>();
+        let started = std::thread::Builder::new().name("view gpu".into()).spawn(move || {
+            let own = own;
+            // SAFETY: the context made for this thread, released when the last frame was waited for.
+            unsafe { CGLSetCurrentContext(own.0) };
+            for (fence, done) in given {
+                // SAFETY: a fence of the share group, deleted once. (A second at most: a GPU stuck longer is not waited for.)
+                unsafe {
+                    let mut tries = 0;
+                    while glClientWaitSync(fence.0, 0, 100_000_000) == GL_TIMEOUT_EXPIRED && tries < 10 {
+                        tries += 1;
+                    }
+                    glDeleteSync(fence.0);
+                }
+                done();
+            }
+            // SAFETY: the same.
+            unsafe {
+                CGLSetCurrentContext(std::ptr::null_mut());
+                CGLReleaseContext(own.0);
+            }
+        });
+        started.ok().map(|_| GpuWaiter { frames })
+    }
+
+    /// Calls `done` on the waiting thread once the GPU has drawn what the current context asked of it so far; the calls in
+    /// the order they were asked for.
+    pub fn after(&self, done: Done) {
+        // SAFETY: the current context's fence; flushed, or a thread waiting for it could wait for ever.
+        let fence = unsafe {
+            let fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            glFlush();
+            fence
+        };
+        if fence.is_null() {
+            finish();
+            return done();
+        }
+        if let Err(back) = self.frames.send((Handle(fence), done)) {
+            finish();
+            // SAFETY: the fence never given.
+            unsafe { glDeleteSync(back.0.0.0) };
+            (back.0.1)();
+        }
+    }
+}
+
 /// Waits for the GPU to finish what was asked of it: the frame drawn is whole in its surface.
 pub fn finish() {
     // SAFETY: the current context's.
     unsafe { glFinish() };
 }
 
-/// One of a page host's surfaces, and the framebuffer that draws into it.
+/// One of a page host's surfaces, and the framebuffer that draws into it: its colour alone. A page is drawn in the order
+/// of its display list, depth tests off and no stencil (renderer.rs, as its layers' targets): a depth and stencil buffer
+/// weighed 20 MB for a window of 1280 by 776 on a Retina screen, for nothing.
 struct Slot {
     id: u32,
     io: Surface,
     tex: u32,
     fbo: u32,
-    rbo: u32,
     w: i32,
     h: i32,
     /// Sent to the window, not given back yet.
     out: bool,
     /// Its port sent to the window this page host is linked to now.
     announced: bool,
+    /// When a frame was last drawn into it.
+    used: Instant,
 }
 
 impl Slot {
     fn make(id: u32, w: i32, h: i32) -> Result<Slot, String> {
         let io = Surface::new(w, h).ok_or("IOSurfaceCreate failed")?;
-        let (mut tex, mut fbo, mut rbo) = (0u32, 0u32, 0u32);
-        let (mut was_fbo, mut was_tex, mut was_rbo) = (0i32, 0i32, 0i32);
+        let (mut tex, mut fbo) = (0u32, 0u32);
+        let (mut was_fbo, mut was_tex) = (0i32, 0i32);
         // SAFETY: the current context's objects, made and bound here; the bindings put back as they were.
         unsafe {
             let ctx = CGLGetCurrentContext();
@@ -472,30 +552,22 @@ impl Slot {
             }
             glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mut was_fbo);
             glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &mut was_tex);
-            glGetIntegerv(GL_RENDERBUFFER_BINDING, &mut was_rbo);
             glGenTextures(1, &mut tex);
             glBindTexture(GL_TEXTURE_RECTANGLE, tex);
             let bound = CGLTexImageIOSurface2D(ctx, GL_TEXTURE_RECTANGLE, GL_RGBA, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, io.raw(), 0);
-            glGenRenderbuffers(1, &mut rbo);
-            glBindRenderbuffer(GL_RENDERBUFFER, rbo);
-            // (A depth buffer is not optional: the engine tests depth, engine_render_target.cpp.)
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
             glGenFramebuffers(1, &mut fbo);
             glBindFramebuffer(GL_FRAMEBUFFER, fbo);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, tex, 0);
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rbo);
             let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
             glBindFramebuffer(GL_FRAMEBUFFER, was_fbo as u32);
             glBindTexture(GL_TEXTURE_RECTANGLE, was_tex as u32);
-            glBindRenderbuffer(GL_RENDERBUFFER, was_rbo as u32);
             if bound != 0 || status != GL_FRAMEBUFFER_COMPLETE {
                 glDeleteFramebuffers(1, &fbo);
-                glDeleteRenderbuffers(1, &rbo);
                 glDeleteTextures(1, &tex);
                 return Err(format!("a framebuffer on the surface: CGLTexImageIOSurface2D {bound}, status {status:#x}"));
             }
         }
-        Ok(Slot { id, io, tex, fbo, rbo, w, h, out: false, announced: false })
+        Ok(Slot { id, io, tex, fbo, w, h, out: false, announced: false, used: Instant::now() })
     }
 
     fn free(&self) -> bool {
@@ -508,13 +580,12 @@ impl Drop for Slot {
         // SAFETY: our objects, deleted once; the context is current on the loop's thread.
         unsafe {
             glDeleteFramebuffers(1, &self.fbo);
-            glDeleteRenderbuffers(1, &self.rbo);
             glDeleteTextures(1, &self.tex);
         }
     }
 }
 
-/// A page host's surfaces: up to three (one on screen, one on its way, one drawn into).
+/// A page host's surfaces: up to four (one on screen, one the window shows next, one the GPU draws, one being prepared).
 #[derive(Default)]
 pub struct Pool {
     slots: Vec<Slot>,
@@ -524,7 +595,7 @@ pub struct Pool {
     drawing: Option<usize>,
 }
 
-pub const MAX_SURFACES: usize = 3;
+pub const MAX_SURFACES: usize = 4;
 
 impl Pool {
     /// A framebuffer `w` by `h` to draw the next frame into (None: every surface is on screen or on its way).
@@ -540,7 +611,10 @@ impl Pool {
                 i += 1;
             }
         }
-        if let Some(i) = self.slots.iter().position(|s| (s.w, s.h) == (w, h) && s.free()) {
+        // (The one drawn last of those free: a page that needs fewer now leaves the others unused, given back by `rest`.)
+        let free = self.slots.iter().enumerate().filter(|(_, s)| (s.w, s.h) == (w, h) && s.free());
+        if let Some(i) = free.max_by_key(|(_, s)| s.used).map(|(i, _)| i) {
+            self.slots[i].used = Instant::now();
             self.drawing = Some(i);
             return Ok(Some(self.slots[i].fbo));
         }
@@ -556,15 +630,46 @@ impl Pool {
         Ok(Some(fbo))
     }
 
-    /// The frame drawn into the surface acquired: whole (the GPU waited for), then on its way to the window. Its id and
-    /// size, whether its port is still to be sent, and the surfaces dropped since the last frame.
+    /// Whether every surface is on screen or on its way: a frame would have none to be drawn into.
+    pub fn full(&self) -> bool {
+        self.slots.len() >= MAX_SURFACES && !self.slots.iter().any(Slot::free)
+    }
+
+    /// The frame asked of the GPU into the surface acquired: on its way to the window, which is told once it is whole
+    /// (`GpuWaiter`). Its id and size, whether its port is still to be sent, and the surfaces dropped since the last frame.
     pub fn finish(&mut self) -> Option<(u32, i32, i32, bool, Vec<u32>)> {
         let i = self.drawing.take()?;
-        finish();
         let dropped = std::mem::take(&mut self.dropped);
         let s = &mut self.slots[i];
         s.out = true;
         Some((s.id, s.w, s.h, !s.announced, dropped))
+    }
+
+    /// A page at rest: the surfaces the window does not show go (made again by the next frames), and all of them while
+    /// nobody sees the page (`hidden`: the next frame is drawn as soon as it is seen again). The surfaces the window
+    /// must let go of too, their memory given back only then.
+    pub fn trim(&mut self, hidden: bool) -> Vec<u32> {
+        let dropped = &mut self.dropped;
+        self.slots.retain(|s| {
+            let goes = hidden || s.free();
+            if goes {
+                dropped.push(s.id);
+            }
+            !goes
+        });
+        self.drawing = None;
+        std::mem::take(dropped)
+    }
+
+    /// The surfaces no frame needed for a second, one kept beside the one shown: a page that draws now and then (a
+    /// clock, a caret) or slower than it did keeps no more than its frames take. Those the window must let go of too.
+    pub fn rest(&mut self, now: Instant) -> Vec<u32> {
+        let old = |s: &Slot| now.saturating_duration_since(s.used) >= Duration::from_secs(1);
+        while self.drawing.is_none() && self.slots.len() > 2 {
+            let Some(i) = self.slots.iter().position(|s| old(s) && s.free()) else { break };
+            self.dropped.push(self.slots.remove(i).id);
+        }
+        std::mem::take(&mut self.dropped)
     }
 
     /// Surface `id`.
@@ -602,11 +707,11 @@ impl Pool {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct CGRect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
+pub(crate) struct CGRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
 }
 
 #[repr(C)]
@@ -625,8 +730,8 @@ struct CATransform3D {
 #[link(name = "objc")]
 unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
-    fn sel_registerName(name: *const c_char) -> Sel;
-    fn objc_msgSend();
+    pub(crate) fn sel_registerName(name: *const c_char) -> Sel;
+    pub(crate) fn objc_msgSend();
 }
 
 #[link(name = "QuartzCore", kind = "framework")]
@@ -642,17 +747,82 @@ unsafe extern "C" {
 macro_rules! msg {
     ($ret:ty; $obj:expr, $sel:literal $(, $arg:expr => $t:ty)*) => {{
         #[allow(unused_unsafe)]
-        let f: unsafe extern "C" fn(Id, Sel $(, $t)*) -> $ret =
-            unsafe { std::mem::transmute(objc_msgSend as unsafe extern "C" fn()) };
+        let f: unsafe extern "C" fn($crate::view_surface::Id, $crate::view_surface::Sel $(, $t)*) -> $ret =
+            unsafe { std::mem::transmute($crate::view_surface::objc_msgSend as unsafe extern "C" fn()) };
         #[allow(unused_unsafe)]
-        let r = unsafe { f($obj, sel_registerName(concat!($sel, "\0").as_ptr().cast()) $(, $arg)*) };
+        let r = unsafe { f($obj, $crate::view_surface::sel_registerName(concat!($sel, "\0").as_ptr().cast()) $(, $arg)*) };
         r
     }};
 }
+pub(crate) use msg;
 
-fn class(name: &std::ffi::CStr) -> Id {
+pub(crate) fn class(name: &std::ffi::CStr) -> Id {
     // SAFETY: a class name.
     unsafe { objc_getClass(name.as_ptr()) }
+}
+
+/// The calls by hand to Objective-C, for the window's own layer (window_rest.rs).
+pub(crate) mod objc {
+    pub(crate) use super::{class, msg, objc_msgSend, sel_registerName, CGRect, Id, Sel};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(crate) struct CGSize {
+        pub w: f64,
+        pub h: f64,
+    }
+
+    unsafe extern "C" {
+        fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
+        fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);
+        #[cfg(target_arch = "x86_64")]
+        fn objc_msgSend_stret();
+    }
+
+    /// `work`, what it made autoreleased let go after it.
+    pub(crate) fn autoreleased<T>(work: impl FnOnce() -> T) -> T {
+        // SAFETY: a pool pushed and popped on this thread, around the call.
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let result = work();
+            objc_autoreleasePoolPop(pool);
+            result
+        }
+    }
+
+    /// A layer's frame, in its superlayer's points.
+    pub(crate) fn layer_frame(layer: Id) -> CGRect {
+        #[cfg(target_arch = "x86_64")]
+        let send = objc_msgSend_stret as unsafe extern "C" fn();
+        #[cfg(not(target_arch = "x86_64"))]
+        let send = objc_msgSend as unsafe extern "C" fn();
+        // SAFETY: `-[CALayer frame]`, a rectangle returned as the architecture returns one that large.
+        unsafe { std::mem::transmute::<unsafe extern "C" fn(), unsafe extern "C" fn(Id, Sel) -> CGRect>(send)(layer, sel_registerName(c"frame".as_ptr())) }
+    }
+}
+
+/// Said to the system while a page host's page is seen. It has no window of its own (its frames are another process's
+/// layers): for macOS it is an app nobody looks at, which App Nap puts at the priority of background work half a minute
+/// after its start, a few frames a second. The napping comes back once this is dropped: a page nobody sees may nap.
+pub struct Awake(Id);
+
+impl Awake {
+    pub fn start() -> Awake {
+        // NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+        const OPTIONS: u64 = 0x00EF_FFFF | 0xFF_0000_0000;
+        let info = msg![Id; class(c"NSProcessInfo"), "processInfo"];
+        let reason = msg![Id; class(c"NSString"), "stringWithUTF8String:", c"A page on screen".as_ptr() => *const c_char];
+        let activity = msg![Id; info, "beginActivityWithOptions:reason:", OPTIONS => u64, reason => Id];
+        Awake(msg![Id; activity, "retain"])
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let info = msg![Id; class(c"NSProcessInfo"), "processInfo"];
+        msg![(); info, "endActivity:", self.0 => Id];
+        msg![(); self.0, "release"];
+    }
 }
 
 /// A new CALayer, ours (+1).
@@ -723,6 +893,9 @@ pub struct Compositor {
     surfaces: HashMap<(u64, u32), Surface>,
     /// The surface each view shows.
     showing: HashMap<u64, u32>,
+    /// The colour of the corner of a page whose last frame its page host let go of (hidden), RRGGBBAA: under the view
+    /// until its next frame comes, a frame or two after it is seen again.
+    colors: HashMap<u64, u32>,
     applied: Vec<Shown>,
     size: (f32, f32),
     scale: f32,
@@ -755,6 +928,7 @@ impl Compositor {
             entries: Vec::new(),
             surfaces: HashMap::new(),
             showing: HashMap::new(),
+            colors: HashMap::new(),
             applied: Vec::new(),
             size: (0.0, 0.0),
             scale: 0.0,
@@ -797,6 +971,9 @@ impl Compositor {
                 eprintln!("views: view {id} frame {} on screen {ms:.2} ms after the input it answers", frame.seq);
             }
         }
+        for (id, surface) in news.dropped {
+            self.let_go(id, surface);
+        }
         let want: Vec<Shown> = pages
             .layers()
             .into_iter()
@@ -804,7 +981,8 @@ impl Compositor {
                 let surface = (l.id != 0)
                     .then(|| self.showing.get(&l.id).and_then(|s| self.surfaces.get(&(l.id, *s)).map(|io| (*s, io.width(), io.height()))))
                     .flatten();
-                Shown { id: l.id, bounds: l.bounds, clip: l.clip, background: l.background, surface }
+                let background = if surface.is_some() { l.background } else { self.colors.get(&l.id).copied().unwrap_or(l.background) };
+                Shown { id: l.id, bounds: l.bounds, clip: l.clip, background, surface }
             })
             .collect();
         let changed = want != self.applied || size != self.size || scale != self.scale;
@@ -827,6 +1005,7 @@ impl Compositor {
         for id in gone {
             self.surfaces.retain(|(view, _), _| view != id);
             self.showing.remove(id);
+            self.colors.remove(id);
         }
         for a in arrived {
             let from = peer(a.view);
@@ -834,6 +1013,19 @@ impl Compositor {
                 self.surfaces.insert((a.view, a.surface), a.io);
             } else {
                 eprintln!("electron: a surface for view {} from process {}, not its page host's ({from:?}): not shown", a.view, a.pid);
+            }
+        }
+    }
+
+    /// Surface `surface` of view `id`, which its page host let go of: its memory goes once nothing here has it.
+    fn let_go(&mut self, id: u64, surface: u32) {
+        let Some(io) = self.surfaces.remove(&(id, surface)) else { return };
+        if self.showing.get(&id) == Some(&surface) {
+            self.showing.remove(&id);
+            // (OpenGL's last row is the page's top.)
+            let corner = io.read(|p, stride| p.len().checked_sub(stride).and_then(|at| p.get(at..at + 4)).map(|c| [c[0], c[1], c[2], c[3]]));
+            if let Some([b, g, r, 0xFF]) = corner.flatten() {
+                self.colors.insert(id, u32::from_be_bytes([r, g, b, 0xFF]));
             }
         }
     }
@@ -874,6 +1066,12 @@ impl Compositor {
         msg![(); ca, "flush"];
     }
 
+    /// How much of the window's height, from its top, its own page shows when its views cover all the rest, whole and
+    /// opaque (a browser's bar over its tab): in points. None: they do not.
+    pub fn uncovered_top(&self) -> Option<f32> {
+        uncovered_top(&self.applied, self.size)
+    }
+
     /// Each view's surface on screen, by view (for a capture).
     pub fn shown(&self) -> Vec<(Rect, Rect, u32, Option<&Surface>)> {
         self.applied
@@ -881,6 +1079,27 @@ impl Compositor {
             .map(|s| (s.bounds, s.clip, s.background, s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.id, key)))))
             .collect()
     }
+}
+
+/// `Compositor::uncovered_top`: the views that span the window's width to its bottom, the highest top of a stack of
+/// them without a gap.
+fn uncovered_top(shown: &[Shown], size: (f32, f32)) -> Option<f32> {
+    let (w, h) = size;
+    let mut bands: Vec<(f32, f32)> = shown
+        .iter()
+        .filter(|s| s.background & 0xFF == 0xFF)
+        .map(|s| s.bounds.intersect(&s.clip))
+        .filter(|r| r.x <= 0.0 && r.x + r.w >= w)
+        .map(|r| (r.y, r.y + r.h))
+        .collect();
+    bands.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut top = h;
+    for (from, to) in bands {
+        if to >= top {
+            top = top.min(from);
+        }
+    }
+    (h > 0.0 && top < h).then_some(top.max(0.0))
 }
 
 impl Drop for Compositor {
@@ -1018,6 +1237,7 @@ mod tests {
             entries: Vec::new(),
             surfaces: HashMap::new(),
             showing: HashMap::new(),
+            colors: HashMap::new(),
             applied: Vec::new(),
             size: (0.0, 0.0),
             scale: 0.0,
@@ -1033,6 +1253,19 @@ mod tests {
         assert!(!c.showing.contains_key(&5), "nothing of the earlier link's shown");
         c.take(&[], vec![Arrived { pid: me + 1, ..sent(3) }], |_| Some(me));
         assert!(!c.surfaces.contains_key(&(5, 3)), "not from its page host");
+        // A page at rest lets go of a surface with no frame to say it in, then of the one shown once it is hidden: none
+        // kept, the page's colour (its top left corner) known until its next frame. (Before, the window kept them all,
+        // 15 MB each for a Retina window, counted as the page's.)
+        c.let_go(5, 2);
+        assert!(!c.surfaces.contains_key(&(5, 2)) && c.colors.is_empty());
+        c.surfaces[&(5, 1)].write(|p, stride| {
+            p.fill(0xFF);
+            p[3 * stride..3 * stride + 4].copy_from_slice(&[0x30, 0x20, 0x10, 0xFF]);
+        });
+        c.showing.insert(5, 1);
+        c.let_go(5, 1);
+        assert!(c.surfaces.is_empty() && c.showing.is_empty());
+        assert_eq!(c.colors.get(&5), Some(&0x1020_30FF));
     }
 
     /// A capture shows each view's frame at its bounds within its clip, on its colour, over the window's page, its

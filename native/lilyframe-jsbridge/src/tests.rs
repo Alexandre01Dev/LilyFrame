@@ -41,6 +41,7 @@ struct World {
 struct HostState {
     console: Vec<String>,
     titles: Vec<String>,
+    icons: Vec<String>,
     /// How many times the page read the clipboard, and what it asked the host to open.
     clipboard_reads: u32,
     opened: Vec<String>,
@@ -95,10 +96,18 @@ struct HostState {
     /// lilyframe-host asks an Electron app's main process for them), by address. Empty: the host answers no request
     /// later, as for any other page.
     web_pictures: std::collections::HashMap<String, Vec<u8>>,
+    /// The items the host answers `storage.load` with (JSON), as an Electron app's window does; none: it keeps no storage.
+    storage: Option<String>,
+    /// The resolved values the host answers `computed` with, by `<element>\t<pseudo-element>`, each longhand's or custom
+    /// property's ("" for one it does not have); one that is not here is not answered. Empty: an older host.
+    computed: std::collections::HashMap<&'static str, Vec<(&'static str, &'static str)>>,
     /// The tickets `fetch.later` gave and not answered yet, with the address each is for.
     later: Vec<(u64, String)>,
     /// How many tickets `fetch.later` gave.
     later_given: u64,
+    /// A page from the web's scripts by their address, and whether each is still on its way (`script.coming`, as
+    /// lilyframe-host answers it). Empty: the host has no such operation.
+    web_scripts: std::collections::HashMap<String, (String, bool)>,
 }
 
 /// A canvas the host was given to show: by which operation, its host id, its bitmap's size, its RGBA pixels.
@@ -194,10 +203,23 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         // whose target origin is not the other window's.)
         "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
         "frame.post" | "frame.up" => Some("1".to_string()),
+        "frame.find" if arg == "c-k" => Some("7\nsame\nhttps://net.test/w/b?k=1".to_string()),
+        "frame.find" if arg == "other" => Some("8\nother\n".to_string()),
+        "frame.find" => Some(String::new()),
         "css.supports" => state.supports_answer.map(str::to_owned),
         // An animation's values at its time (commitStyles), as lilyframe-host interpolates them.
         "anim.values" => Some(r#"{"opacity":"0.3"}"#.to_string()),
         "anim.list" => state.anim_list.clone(),
+        "computed" => arg.rsplit_once('\t').and_then(|(of, name)| {
+            let table = state.computed.get(of)?;
+            if name.is_empty() {
+                let members: Vec<String> = table.iter().filter(|(n, _)| !n.starts_with("--")).map(|(n, v)| format!("{n:?}:{v:?}")).collect();
+                return Some(format!("{{{}}}", members.join(",")));
+            }
+            Some(format!("{:?}", table.iter().find(|(n, _)| *n == name).map_or("", |(_, v)| v)))
+        }),
+        "storage.load" => state.storage.clone(),
+        "storage.set" => state.storage.as_ref().map(|_| "1".to_string()),
         "cookie.get" => state.web_cookies.clone(),
         "cookie.set" => state.web_cookies.as_mut().map(|jar| {
             let pair = arg.split_once('\n').map_or("", |(_, line)| line).split(';').next().unwrap_or("").trim();
@@ -303,6 +325,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.titles.push(arg.to_string());
             None
         }
+        "icons" => {
+            state.icons.push(arg.to_string());
+            None
+        }
         "clipboard.read" => {
             state.clipboard_reads += 1;
             Some("secret".to_string())
@@ -347,6 +373,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         }
         // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones.
         "resource.exists" if arg.starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
+        "script.coming" if !state.web_scripts.is_empty() => {
+            let names: Vec<&str> = arg.trim_matches(['[', ']']).split(',').map(|n| n.trim_matches('"')).collect();
+            Some(format!("[{}]", names.iter().map(|n| if state.web_scripts.get(*n).is_some_and(|s| s.1) { "1" } else { "0" }).collect::<Vec<_>>().join(",")))
+        }
+        "script.load" if state.web_scripts.contains_key(arg) => {
+            assert!(!state.web_scripts[arg].1, "{arg} asked for while it is on its way: the page would stand still");
+            Some(state.web_scripts[arg].0.clone())
+        }
         "script.load" => match arg {
             // (By its whole address: as a worker made from a blob names a script of its page's site.)
             "lib.js" | "file:///site/lib.js" => Some("var fromFile = 'loaded';".to_string()),
@@ -357,6 +391,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             "/lib/counter.js" | "/C:/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
             "/lib/app.js" | "/C:/site/lib/app.js" | "lib/app.js" => Some(APP_MODULE.to_string()),
             "/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
+            "/site/index.js" => Some(aot_import_source()),
             "../assets/entry.js" | "/site/assets/entry.js" => Some(ENTRY_MODULE.to_string()),
             _ => None,
         },
@@ -565,6 +600,35 @@ fn navigator_says_the_machine_the_bridge_runs_on() {
     assert_eq!(w.eval("navigator.appVersion"), agent.trim_start_matches("Mozilla/"));
 }
 
+/// The page's one-of-a-kind objects are ordinary ones of their interface, as Chromium's: a page may add to them. (They were
+/// frozen: OneTrust's cookie dialog writes `navigator.sayswho`, reads it back undefined and stopped there, on speedtest.net
+/// and every site that uses it.)
+#[test]
+fn a_page_may_add_to_navigator_and_its_siblings() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("navigator.sayswho = 'Chrome 152'; navigator.sayswho.split(' ')[1]"), "152");
+    let shape = w.eval(
+        "'use strict'; [navigator, navigator.clipboard, navigator.permissions, navigator.storage, navigator.userActivation, navigator.plugins, navigator.geolocation, screen,
+          screen.orientation, performance, performance.timing, visualViewport]
+          .map((o) => { o.mine = 1; const n = o.constructor.name; return [n, o instanceof window[n], Object.prototype.toString.call(o) === `[object ${n}]`, Object.keys(o).join()].join(); }).join(' ')",
+    );
+    let all = ["Navigator", "Clipboard", "Permissions", "StorageManager", "UserActivation", "PluginArray", "Geolocation", "Screen", "ScreenOrientation", "Performance", "PerformanceTiming", "VisualViewport"];
+    assert_eq!(shape.replace("sayswho,mine", "mine"), all.map(|n| format!("{n},true,true,mine")).join(" "));
+    // Attributes are the prototype's and read-only; methods may be replaced.
+    assert_eq!(w.eval("navigator.userAgent = 'x'; [navigator.userAgent.startsWith('Mozilla/'), 'userAgent' in Navigator.prototype, navigator.hasOwnProperty('userAgent')].join()"), "true,true,false");
+    assert_eq!(w.eval("(() => { try { return Navigator.prototype.userAgent; } catch (e) { return String(e); } })()"), "TypeError: Illegal invocation");
+    assert_eq!(w.eval("(() => { try { return new Navigator(); } catch (e) { return String(e); } })()"), "TypeError: Illegal constructor");
+    assert_eq!(w.eval("navigator.clipboard.writeText = () => 'mine'; navigator.clipboard.writeText('')"), "mine");
+    assert_eq!(w.eval("[navigator.plugins.length, [...navigator.plugins].length, visualViewport.width > 0, visualViewport.scale, visualViewport.pageTop].join()"), "0,0,true,1,0");
+    // The page's moments, in order, and its navigation's entry.
+    assert_eq!(
+        w.eval("(() => { const t = performance.timing, e = performance.getEntriesByType('navigation'); return [t.navigationStart <= t.domInteractive, t.domInteractive <= t.domContentLoadedEventEnd, t.domContentLoadedEventEnd <= t.loadEventEnd, e.length, e[0].type, e[0].duration === t.loadEventEnd - t.navigationStart].join(); })()"),
+        "true,true,true,1,navigate,true",
+    );
+}
+
 /// What Chromium's renderer always has and an app's start uses without asking: Lunar Client's React renderer called
 /// navigator.mediaSession.setActionHandler while it rendered, read undefined, and its window showed its error page.
 #[test]
@@ -592,8 +656,25 @@ fn navigator_has_the_media_session_gamepads_media_devices_and_notifications() {
 /// The user's language as the host gives it (`language` in the first __lily_load), and Chromium's default without one.
 #[test]
 fn navigator_says_the_language_the_host_gives() {
+    // (V8's default locale is the process's: said here in one of its own, away from the other tests' en-US.)
+    if std::env::var_os("LFJS_TEST_ALONE").is_none() {
+        let own = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::navigator_says_the_language_the_host_gives"])
+            .env("LFJS_TEST_ALONE", "1")
+            .output()
+            .unwrap();
+        assert!(own.status.success(), "{}", String::from_utf8_lossy(&own.stdout));
+        return;
+    }
     let w = World::new();
+    #[cfg(feature = "v8")]
+    assert_eq!(w.eval("(1234.5).toLocaleString('en')"), "1,234.5");
     w.call("__lily_load", &PAGE.replacen('{', r#"{"language":"fr-FR","#, 1));
+    #[cfg(feature = "v8")]
+    assert_eq!(
+        w.eval("[Intl.DateTimeFormat().resolvedOptions().locale, (1234.5).toLocaleString(), new Date(0).toLocaleDateString(undefined, { month: 'long', timeZone: 'UTC' })].join('|')"),
+        "fr-FR|1\u{202f}234,5|janvier"
+    );
     assert_eq!(w.eval("navigator.language + '|' + navigator.languages.join() + '|' + (navigator.languages === navigator.languages)"), "fr-FR|fr-FR,fr|true");
     let plain = World::new();
     plain.call("__lily_load", &PAGE.replacen('{', r#"{"language":"no such; tag","#, 1));
@@ -616,6 +697,25 @@ fn a_sheets_rules_are_of_their_own_classes() {
     assert_eq!(w.eval("[R.l.nameList.join('+'), R.b.name, R.c.containerName, R.c.containerQuery, R.p.name, R.p.syntax, R.p.inherits, R.p.initialValue].join('|')"), "base+page|base|card|(width > 1px)|--p|<length>|false|0px");
     assert_eq!(w.eval("sheet.insertRule('.z { top: 0 }', sheet.cssRules.length); sheet.cssRules.item(8).selectorText + sheet.cssRules.item(9) + Object.prototype.toString.call(sheet.cssRules)"), ".znull[object CSSRuleList]");
     assert_eq!(w.eval("try { new CSSStyleRule(); 'no' } catch (e) { e.message }"), "Illegal constructor");
+}
+
+/// A `<style>`'s sheet: its `cssRules` is one list, live, its rules those of the element's text as scripts change it by
+/// either way (a library inserts a rule at each step of an animation, at `cssRules.length`).
+#[test]
+fn a_style_elements_rules_follow_its_text() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.style = document.createElement('style'); style.textContent = '/* a */ .a { top: 0 }\\n.b { top: 1px } .open {'; document.body.append(style); globalThis.sheet = style.sheet; globalThis.list = sheet.cssRules;");
+    let names = "[...list].map((r) => r.selectorText).join()";
+    assert_eq!(w.eval(&format!("{names} + '|' + (list === sheet.cssRules) + '|' + (list[0] === list[0]) + '|' + (list instanceof CSSRuleList)")), ".a,.b|true|true|true");
+    assert_eq!(w.eval(&format!("globalThis.b = list[1]; sheet.insertRule('.c {{}}', list.length); sheet.insertRule('.d {{}}', list.length); sheet.insertRule('.z {{}}'); {names} + '|' + (list[2] === b)")), ".z,.a,.b,.c,.d|true");
+    assert_eq!(w.eval("style.textContent"), ".z {}\n.a { top: 0 }\n.b { top: 1px }\n.c {}\n.d {}");
+    assert_eq!(w.eval(&format!("sheet.deleteRule(1); {names} + '|' + (list[1] === b) + '|' + list[4] + '|' + (4 in list) + (3 in list) + '|' + Object.keys(list)")), ".z,.b,.c,.d|true|undefined|falsetrue|0,1,2,3");
+    assert_eq!(w.eval(&format!("style.append('.e {{}}'); sheet.cssRules; {names}")), ".z,.b,.c,.d,.e");
+    assert_eq!(w.eval(&format!("style.textContent = '.x {{}}'; sheet.insertRule('.y {{}}', 1); {names} + '|' + style.textContent")), ".x,.y|.x {}\n.y {}");
+    assert_eq!(w.eval("try { sheet.insertRule('.y {}', 9); 'no' } catch (e) { e.name }"), "IndexSizeError");
+    assert_eq!(w.eval("while (list.length) sheet.deleteRule(0); style.textContent + '|' + sheet.cssRules.length"), "|0");
 }
 
 /// A media element's text tracks: its <track>s' and those a script adds (svelte.dev reads textTracks[0].cues at once).
@@ -698,6 +798,72 @@ fn scripts_run_in_order_each_seeing_the_elements_before_it_and_their_changes_com
     assert!(changes.starts_with("[{\"o\":\"text\",\"i\":5,\"t\":-"), "{changes}");
     assert!(changes.contains("\"x\":\"Clicks zero\""));
     assert_eq!(w.call("__lily_mutations", ""), "[]");
+}
+
+const SHADOW_PAGE: &str = r##"{"href":"file:///site/s.html","document":{"i":0,"t":"#document","c":[
+ {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+  {"i":3,"t":"x-a","a":{"id":"a"},"c":[{"i":4,"t":"b","a":{"slot":"t"},"c":[]},{"i":5,"x":"text"}]},
+  {"i":6,"t":"x-b","a":{"id":"b"},"c":[{"i":7,"t":"template","a":{"shadowrootmode":"open"},"c":[{"i":8,"t":"p","a":{},"c":[]},{"i":9,"t":"slot","a":{},"c":[]}]},{"i":10,"x":"light"}]},
+  {"i":11,"t":"script","a":{},"r":"globalThis.seen = document.getElementById('b').shadowRoot?.innerHTML;"}
+ ]}]}]}}"##;
+
+/// A shadow tree reaches the host as what it shows: the slots with the host's children in them, each element with the
+/// tree it is in (`"s"`), the host marked (`"h"`).
+#[test]
+fn a_shadow_tree_reaches_the_host_flat_with_its_slots_followed() {
+    let w = World::new();
+    w.call("__lily_load", SHADOW_PAGE);
+    w.call("__lily_run", "");
+    // Declared in the page: there for the scripts after it, and the host told once it is read.
+    assert_eq!(w.eval("seen"), "<p></p><slot></slot>");
+    let records = w.call("__lily_mutations", "");
+    assert_eq!(
+        records,
+        r#"[{"o":"insert","p":2,"b":11,"n":{"i":6,"t":"x-b","a":{"id":"b"},"h":[],"c":[{"i":8,"t":"p","a":{},"s":6,"c":[]},{"i":9,"t":"slot","a":{},"s":6,"c":[{"i":10,"x":"light"}]}]}}]"#
+    );
+    // Attached by a script: the host's children go under its slots.
+    w.eval("var a = document.getElementById('a'), r = a.attachShadow({ mode: 'open' }); 1");
+    let records = w.call("__lily_mutations", "");
+    assert_eq!(records, r#"[{"o":"remove","p":3,"i":4},{"o":"remove","p":3,"i":5},{"o":"shadow","i":3}]"#);
+    w.eval("r.innerHTML = '<i><slot name=t>none</slot></i>'; 1");
+    let records = w.call("__lily_mutations", "");
+    assert!(records.contains(r#""t":"i","a":{},"s":3,"#), "{records}");
+    assert!(records.contains(r#""t":"slot","a":{"name":"t"},"s":3,"c":[{"i":4,"t":"b","a":{"slot":"t"},"c":[]}]"#), "{records}");
+    // The last child of a slot gone, the slot's own content is back; a child put in the host goes where it shows.
+    w.eval("var b = a.querySelector('b'); b.remove(); 1");
+    let records = w.call("__lily_mutations", "");
+    assert!(records.contains(r#","i":4}"#) && records.contains(r#""x":"none""#), "{records}");
+    w.eval("a.append(b); 1");
+    let records = w.call("__lily_mutations", "");
+    assert!(records.starts_with(r#"[{"o":"remove","#) && records.contains(r#""n":{"i":4,"t":"b""#), "{records}");
+    // A child no slot shows is not the host's to see; one that takes a slot's name is.
+    w.eval("var u = document.createElement('u'); a.append(u); 1");
+    assert_eq!(w.call("__lily_mutations", ""), "[]");
+    w.eval("u.slot = 't'; 1");
+    let records = w.call("__lily_mutations", "");
+    assert!(records.contains(r#""t":"slot""#) && records.contains(r#""t":"u""#), "{records}");
+}
+
+/// `adoptedStyleSheets`: each sheet's text sent once, each tree's list by the sheets' numbers, followed as they change.
+#[test]
+fn adopted_style_sheets_are_sent_once_and_followed() {
+    let w = World::new();
+    w.call("__lily_load", SHADOW_PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_mutations", "");
+    w.eval("var s = new CSSStyleSheet(); s.replaceSync('p { color: red }'); var b = document.getElementById('b').shadowRoot; b.adoptedStyleSheets = [s]; 1");
+    assert_eq!(w.call("__lily_mutations", ""), r#"[{"o":"sheet","i":1,"x":"p { color: red }"},{"o":"adopt","i":6,"l":[1]}]"#);
+    w.eval("document.adoptedStyleSheets.push(s); 1");
+    assert_eq!(w.call("__lily_mutations", ""), r#"[{"o":"adopt","l":[1]}]"#);
+    w.eval("s.insertRule('i { color: blue }'); 1");
+    assert_eq!(w.call("__lily_mutations", ""), r#"[{"o":"sheet","i":1,"x":"i { color: blue }\np { color: red }"}]"#);
+    // A host made later says what its root adopted.
+    w.eval("var c = document.createElement('x-c'); c.attachShadow({ mode: 'open' }).adoptedStyleSheets = [s]; document.body.append(c); 1");
+    let records = w.call("__lily_mutations", "");
+    assert!(records.contains(r#""t":"x-c","a":{},"h":[1]"#), "{records}");
+    assert_eq!(w.eval("try { b.adoptedStyleSheets = [{}]; 'taken' } catch (e) { e.name + b.adoptedStyleSheets.length }"), "TypeError1");
+    assert_eq!(w.eval("document.adoptedStyleSheets = []; b.adoptedStyleSheets.length + ':' + document.adoptedStyleSheets.length"), "1:0");
+    assert_eq!(w.call("__lily_mutations", ""), r#"[{"o":"adopt","l":[]}]"#);
 }
 
 /// TextEncoder and TextDecoder give the web's UTF-8 whether the engine does it (V8's bridge) or the DOM's loops do: a
@@ -1040,6 +1206,122 @@ fn cache_files_of(source: &str, module: bool) -> Vec<std::path::PathBuf> {
     // (No folder yet: nothing written.)
     let Ok(entries) = std::fs::read_dir(test_code_cache()) else { return Vec::new() };
     entries.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(&suffix)).map(|e| e.path()).collect()
+}
+
+#[cfg(any(lfjs_quickjs, feature = "v8"))]
+#[test]
+fn aot_dom_bootstrap() {
+    // The first DOM of the process installs the QuickJS envelope, and V8
+    // tracing is also process-global. Isolate both from the other worlds.
+    const CHILD: &str = "LFJS_TEST_DOM_AOT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::aot_dom_bootstrap", "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env("LFJS_TRACE_CODE_CACHE", "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        // V8 keys the string after its own text conversion. Match the exact cache
+        // file used by both worlds, including the engine tag and digest.
+        let files = |prefix: &str| {
+            log.lines().filter_map(|line| line.split_once(prefix)?.1.split_whitespace().next())
+                .filter(|file| file.ends_with("-s.bin")).collect::<Vec<_>>()
+        };
+        let written = files("lfjs code cache: written ");
+        assert_eq!(written.len(), 1, "{log}");
+        assert!(files("lfjs code cache: hit ").contains(&written[0]), "{log}");
+        return;
+    }
+
+    test_code_cache();
+    let js = unsafe { lfjs_new(None, std::ptr::null_mut(), 64 << 20, 1 << 20, 0) };
+    assert!(!js.is_null());
+    let compiler = World { js, host: Box::default() };
+    assert_eq!(unsafe { lfjs_cache_dom(js) }, LFJS_OK, "{}", compiler.error());
+    assert!(DOM_BYTECODE.get().is_none());
+    assert_eq!(compiler.eval("typeof document"), "undefined");
+    drop(compiler);
+
+    let page = World::new();
+    assert_eq!(page.eval("typeof document.createElement"), "function");
+    #[cfg(feature = "v8")]
+    assert!(unsafe { lfjs_bytecode_hits(page.js) } > 0);
+    #[cfg(lfjs_quickjs)]
+    {
+        // A debug envelope cannot replace a stripped one. A damaged entry
+        // must be ignored, allowing the ordinary compilation fallback.
+        let flags = dom_compile_flags();
+        let (path, _) = code_cache::dom_key(flags).unwrap();
+        assert!(cached_dom(flags ^ LFJS_BYTECODE_STRIP).is_none());
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(cached_dom(flags).is_none());
+        assert!(!path.exists());
+    }
+}
+
+#[cfg(any(lfjs_quickjs, feature = "v8"))]
+#[test]
+fn aot_scripts_do_not_run_in_the_compiler_and_are_read_automatically() {
+    test_code_cache();
+    for module in [0, 1] {
+        let js = unsafe { lfjs_new(None, std::ptr::null_mut(), 64 << 20, 1 << 20, 0) };
+        assert!(!js.is_null());
+        let compiler = World { js, host: Box::default() };
+        let prefix = if module == 1 { "export const marker = 1;" } else { "" };
+        let source = format!("{prefix}globalThis.aotResult = 42; //{}", " ".repeat(crate::code_cache::MIN_SOURCE));
+        let name = c"/prepared.js".as_ptr();
+        let status = unsafe { lfjs_cache_script(js, source.as_ptr().cast(), source.len(), name, module) };
+        assert_eq!(status, LFJS_OK, "{}", compiler.error());
+        assert_eq!(compiler.eval("typeof globalThis.aotResult"), "undefined");
+        drop(compiler);
+
+        let page = World::new();
+        let before = unsafe { lfjs_bytecode_hits(page.js) };
+        let status = unsafe { lfjs_eval(page.js, source.as_ptr().cast(), source.len(), name, module) };
+        assert_eq!(status, LFJS_OK, "{}", page.error());
+        assert_eq!(unsafe { lfjs_bytecode_hits(page.js) }, before + 1);
+        assert_eq!(page.eval("String(globalThis.aotResult)"), "42");
+    }
+}
+
+fn aot_import_source() -> String {
+    format!("globalThis.aotImported = 'é→'; //{}", " ".repeat(crate::code_cache::MIN_SOURCE))
+}
+
+#[cfg(any(lfjs_quickjs, feature = "v8"))]
+#[test]
+fn aot_import_matches_the_module_loaders_encoding() {
+    let compiler = World::new();
+    let source = aot_import_source();
+    let status = unsafe { lfjs_cache_script(compiler.js, source.as_ptr().cast(), source.len(), c"/site/index.js".as_ptr(), 2) };
+    assert_eq!(status, LFJS_OK, "{}", compiler.error());
+    assert_eq!(compiler.eval("typeof globalThis.aotImported"), "undefined");
+    drop(compiler);
+
+    let page = World::new();
+    let before = unsafe { lfjs_bytecode_hits(page.js) };
+    page.call("__lily_load", r##"{"href":"file:///site/m.html","document":{"i":0,"t":"#document","c":[
+        {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+          {"i":3,"t":"script","a":{"type":"module"},"r":"import './index.js';"}
+        ]}]}]}}"##);
+    page.call("__lily_run", "");
+    for now in ["100", "120", "140"] {
+        page.call("__lily_pump", now);
+    }
+    assert_eq!(page.eval("String(globalThis.aotImported)"), "é→", "{:?}", page.host.console);
+    assert_eq!(unsafe { lfjs_bytecode_hits(page.js) }, before + 1);
+}
+
+#[cfg(any(lfjs_quickjs, feature = "v8"))]
+#[test]
+fn aot_reports_syntax_errors() {
+    let compiler = World::new();
+    let invalid = format!("function ( {{ //{}", " ".repeat(crate::code_cache::MIN_SOURCE));
+    let status = unsafe { lfjs_cache_script(compiler.js, invalid.as_ptr().cast(), invalid.len(), c"/invalid.js".as_ptr(), 0) };
+    assert_eq!(status, LFJS_EXCEPTION);
+    assert!(!compiler.error().is_empty());
 }
 
 /// A script a host's build compiled into its sealed cache (`lfjs_cache_script`), by its source.
@@ -1824,6 +2106,290 @@ fn single_select_leaves_list_boxes_and_disabled_fields_alone() {
     }
 }
 
+/// `getComputedStyle` over the host's resolved values: longhands as it says them, shorthands made of them as Chromium 152
+/// writes them, logical names and aliases theirs, a pseudo-element's its own, custom properties; an older host's
+/// declarations when it resolves none.
+#[test]
+fn a_computed_style_is_the_hosts_resolved_values() {
+    let mut w = World::new();
+    w.host.computed.insert(
+        "5\t",
+        vec![
+            ("display", "block"), ("color", "rgb(255, 0, 0)"), ("font-size", "16px"), ("line-height", "normal"), ("position", "static"), ("opacity", "1"),
+            ("margin-top", "1px"), ("margin-right", "2px"), ("margin-bottom", "1px"), ("margin-left", "2px"),
+            ("padding-top", "3px"), ("padding-right", "3px"), ("padding-bottom", "3px"), ("padding-left", "3px"),
+            ("border-top-width", "1px"), ("border-right-width", "1px"), ("border-bottom-width", "1px"), ("border-left-width", "1px"),
+            ("border-top-style", "solid"), ("border-right-style", "solid"), ("border-bottom-style", "solid"), ("border-left-style", "solid"),
+            ("border-top-color", "rgb(0, 0, 0)"), ("border-right-color", "rgb(0, 0, 0)"), ("border-bottom-color", "rgb(0, 0, 0)"), ("border-left-color", "rgb(0, 0, 0)"),
+            ("border-top-left-radius", "4px"), ("border-top-right-radius", "8px"), ("border-bottom-right-radius", "4px"), ("border-bottom-left-radius", "8px"),
+            ("overflow-x", "hidden"), ("overflow-y", "auto"), ("direction", "ltr"), ("writing-mode", "horizontal-tb"), ("user-select", "none"), ("appearance", "none"),
+            ("flex-grow", "1"), ("flex-shrink", "1"), ("flex-basis", "0%"), ("background-image", "url(\"a.png\")"), ("--gap", "1px"),
+        ],
+    );
+    w.host.computed.insert("5\tbefore", vec![("display", "block"), ("content", "none"), ("color", "rgb(0, 0, 255)")]);
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("const label = document.getElementById('label'), style = getComputedStyle(label)");
+    for (name, value) in [
+        ("color", "rgb(255, 0, 0)"), ("line-height", "normal"), ("position", "static"), ("opacity", "1"), ("--gap", "1px"), ("--none", ""), ("nope", ""),
+        ("margin", "1px 2px"), ("padding", "3px"), ("border", "1px solid rgb(0, 0, 0)"), ("border-top", "1px solid rgb(0, 0, 0)"), ("border-width", "1px"),
+        ("border-radius", "4px 8px"), ("overflow", "hidden auto"), ("flex", "1 1 0%"), ("margin-inline-start", "2px"), ("margin-inline", "2px"),
+        ("padding-block-end", "3px"), ("-webkit-user-select", "none"), ("-webkit-appearance", "none"), ("background-image", "url(\"file:///site/a.png\")"),
+    ] {
+        assert_eq!(w.eval(&format!("style.getPropertyValue('{name}')")), value, "{name}");
+    }
+    assert_eq!(w.eval("[style.fontSize, style.marginInlineStart, style['border-top-width'], style.webkitUserSelect, style.cssFloat].join()"), "16px,2px,1px,none,");
+    assert_eq!(w.eval("style.length + ' ' + style[0] + ' ' + [...style].includes('--gap') + ' ' + style.getPropertyPriority('color')"), "40 appearance false ");
+    // A pseudo-element's own, asked by either name; one that is no pseudo-element's name is the element's.
+    assert_eq!(w.eval("['::before', ':before', 'before', '', null].map((p) => getComputedStyle(label, p).color).join('|')"),
+        "rgb(0, 0, 255)|rgb(0, 0, 255)|rgb(255, 0, 0)|rgb(255, 0, 0)|rgb(255, 0, 0)");
+    // It is read-only and live: another answer after a change.
+    assert_eq!(w.eval("style.color + style.color; try { style.color = 'blue'; 'set' } catch (e) { e.name }"), "NoModificationAllowedError");
+    w.host.computed.get_mut("5\t").unwrap()[1].1 = "rgb(0, 128, 0)";
+    assert_eq!(w.eval("label.className = 'c'; style.color"), "rgb(0, 128, 0)");
+    // Taken out of the page, it has none.
+    assert_eq!(w.eval("label.remove(); JSON.stringify([style.color, style.length])"), r#"["",0]"#);
+}
+
+/// The host is told when a script takes the focus away (`blur()`, the focused element made to leave by one the host does
+/// not show), and nothing when another of its elements takes it (its own `focus` says so).
+#[test]
+fn a_script_that_blurs_the_focused_element_tells_the_host() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let told = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "focus" || op == "blur").map(|(op, arg)| format!("{op}{arg}")).collect::<Vec<_>>().join(" ");
+    w.eval("const go = document.getElementById('go'), label = document.getElementById('label'); label.tabIndex = 0; go.focus(); label.focus()");
+    assert_eq!(told(&w), "focus8 visible focus5 visible");
+    w.eval("go.blur(); label.blur(); label.blur()");
+    assert_eq!(told(&w), "focus8 visible focus5 visible blur");
+    // (A handler of the blur that focuses something else: the last word is its.)
+    w.eval("go.focus(); go.onblur = () => label.focus(); go.blur()");
+    assert_eq!(told(&w), "focus8 visible focus5 visible blur focus8 visible blur focus5 visible");
+    assert_eq!(w.eval("document.activeElement.id"), "label");
+}
+
+/// A script a page from the web inserts runs once its file came, the page going on until then (its timers, its frames);
+/// those the page made not `async` in the order they were inserted; an inline one at once.
+#[test]
+fn an_inserted_script_runs_once_its_file_came() {
+    let mut w = World::new();
+    for (name, coming) in [("/slow.js", true), ("/quick.js", false), ("/one.js", true), ("/two.js", false), ("https://cdn.test/three.js", true)] {
+        w.host.web_scripts.insert(name.into(), (format!("ran.push('{name}')"), coming));
+    }
+    let page = PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.ran = []; globalThis.loaded = [];
+         const add = (src, ordered) => { const s = document.createElement('script'); if (ordered) s.async = false; s.onload = () => loaded.push(src); s.src = src; document.body.appendChild(s); };
+         add('/slow.js'); add('/quick.js'); add('/one.js', true); add('../two.js', true); add('https://cdn.test/three.js', true);
+         const inline = document.createElement('script'); inline.text = \"ran.push('inline')\"; document.body.appendChild(inline);
+         setTimeout(() => ran.push('timer'), 1);",
+    );
+    assert_eq!(w.eval("ran.join()"), "inline");
+    w.call("__lily_pump", "1000");
+    w.call("__lily_pump", "1010");
+    assert_eq!(w.eval("ran.join()"), "inline,/quick.js,timer");
+    // (Asked again soon, should the wake of its answer be lost.)
+    let due: f64 = w.call("__lily_next", "").parse().unwrap();
+    assert!(due <= 1110.0, "{due}");
+    w.host.web_scripts.get_mut("https://cdn.test/three.js").unwrap().1 = false;
+    w.host.web_scripts.get_mut("/slow.js").unwrap().1 = false;
+    w.call("__lily_pump", "1020");
+    assert_eq!(w.eval("ran.join()"), "inline,/quick.js,timer,/slow.js");
+    w.host.web_scripts.get_mut("/one.js").unwrap().1 = false;
+    w.call("__lily_pump", "1030");
+    assert_eq!(w.eval("ran.slice(4).join()"), "/one.js,/two.js,https://cdn.test/three.js");
+    assert_eq!(w.eval("loaded.join()"), "/quick.js,/slow.js,/one.js,../two.js,https://cdn.test/three.js");
+}
+
+/// `navigator.sendBeacon`: a POST sent before it returns, with the page's credentials and its body's type; false beyond
+/// 64 KiB under way and without a network; a TypeError for an address it cannot be sent to.
+#[test]
+fn a_beacon_is_a_post_sent_at_once() {
+    let mut w = World::new();
+    w.host.web_pictures.insert("https://net.test/seen?x=1".into(), Vec::new());
+    let page = PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    let sent = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "fetch.later").map(|(_, arg)| arg.clone()).collect::<Vec<_>>();
+    assert_eq!(w.eval("navigator.sendBeacon('/seen?x=1', 'a=b')"), "true");
+    assert_eq!(
+        sent(&w),
+        [r#"{"url":"https://net.test/seen?x=1","method":"POST","headers":{"content-type":"text/plain;charset=UTF-8"},"body":"a=b","credentials":"include","mode":"no-cors"}"#]
+    );
+    assert_eq!(w.eval("navigator.sendBeacon('/seen?x=1')"), "true");
+    assert!(sent(&w)[1].contains(r#""headers":{},"body":null"#), "{:?}", sent(&w)[1]);
+    // (A body no form could send: asked first of another origin.)
+    assert_eq!(w.eval("navigator.sendBeacon('/seen?x=1', new Blob(['{}'], { type: 'application/json' }))"), "true");
+    assert!(sent(&w)[2].contains(r#""content-type":"application/json""#) && sent(&w)[2].contains(r#""mode":"cors""#), "{:?}", sent(&w)[2]);
+    // 64 KiB under way at most; answered, their room is free again.
+    assert_eq!(w.eval("navigator.sendBeacon('/seen?x=1', 'x'.repeat(65531)) + ' ' + navigator.sendBeacon('/seen?x=1', 'x')"), "true false");
+    w.call("__lily_pump", "1000");
+    w.call("__lily_pump", "2000");
+    assert_eq!(w.eval("navigator.sendBeacon('/seen?x=1', 'x'.repeat(65536)) + ' ' + navigator.sendBeacon('/seen?x=1', 'x')"), "true false");
+    // An address the host has no network for: not sent.
+    assert_eq!(w.eval("String(navigator.sendBeacon('https://elsewhere.test/'))"), "false");
+    let refused = |code: &str| w.eval(&format!("try {{ navigator.sendBeacon({code}); 'sent' }} catch (e) {{ e.constructor.name + ': ' + e.message }}"));
+    assert_eq!(refused("'http://['"), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': The URL argument is ill-formed or unsupported.");
+    assert_eq!(refused("'data:,x'"), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S).");
+    assert_eq!(refused(""), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");
+}
+
+/// A request's body reaches the host byte for byte: in base64 when it is no ASCII text, a binary one, a form's file and a
+/// text's accents alike.
+#[test]
+fn a_requests_body_is_the_bytes_the_page_gave() {
+    let mut w = World::new();
+    w.host.web_pictures.insert("https://net.test/up".into(), Vec::new());
+    let page = PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    let last = |w: &World| w.host.asked.iter().rfind(|(op, _)| op == "fetch.later").map(|(_, arg)| arg.clone()).unwrap_or_default();
+    let xhr = |body: &str| format!("var x = new XMLHttpRequest(); x.open('POST', '/up'); x.send({body}); 'sent'");
+    assert_eq!(w.eval(&xhr("new Uint8Array([10, 24, 0, 255, 1])")), "sent");
+    assert!(last(&w).contains(r#""body":null,"body64":"ChgA/wE=""#), "{}", last(&w));
+    assert_eq!(w.eval(&xhr("new Uint8Array([9, 9, 200, 201, 9]).subarray(2, 4)")), "sent");
+    assert!(last(&w).contains(r#""body64":"yMk=""#), "a view's own bytes only: {}", last(&w));
+    assert_eq!(w.eval(&xhr("'\\u00e9'")), "sent");
+    assert!(last(&w).contains(r#""body64":"w6k=""#), "{}", last(&w));
+    assert_eq!(w.eval(&xhr("'plain'")), "sent");
+    assert!(last(&w).contains(r#""body":"plain""#) && !last(&w).contains("body64"), "{}", last(&w));
+    assert_eq!(w.eval(&xhr("(() => { const f = new FormData(); f.append('p', new File([new Uint8Array([255, 0])], 'a.png')); return f; })()")), "sent");
+    let sent = last(&w);
+    let body = sent.split(r#""body64":""#).nth(1).and_then(|s| s.split('"').next()).unwrap_or_default();
+    let want = r#"filename=\"a.png\"\r\nContent-Type: application/octet-stream\r\n\r\n\xff\0\r\n--"#;
+    assert_eq!(w.eval(&format!("atob('{body}').includes(\"{want}\")")), "true", "{sent}");
+}
+
+/// Another iframe of the page around, of this page's origin: its address and a document that is there are read
+/// (Chromium gives the document itself), and it is the same window each time.
+#[test]
+fn a_sibling_frame_of_the_same_origin_tells_its_address_and_has_a_document() {
+    let w = World::new();
+    let page = PAGE.replacen(r#""name":"frame""#, r#""name":"a-k","frame":true"#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("const o = parent.frames['c-k']; [typeof o.document, o.document.readyState, o.document.defaultView === o, Object.prototype.toString.call(o.document)].join()"), "object,complete,true,[object HTMLDocument]");
+    assert_eq!(w.eval("[o.location.href, o.location.pathname, String(o.location), o === parent.frames['c-k']].join()"), "https://net.test/w/b?k=1,/w/b,https://net.test/w/b?k=1,true");
+    assert_eq!(w.eval("const e = parent.frames['other']; try { e.document; 'read' } catch (x) { x.name }"), "SecurityError");
+    assert_eq!(w.eval("String(parent.frames['none'])"), "undefined");
+}
+
+/// A form that goes is told to the host's own script (a browser's preload, which sends it): once, after a `submit` the page
+/// let go and by `submit()`, not for one it cancelled; the event is trusted, as none the page makes.
+#[test]
+fn a_form_that_goes_is_told_once_to_the_hosts_script() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.told = [];
+         document.body.appendChild(document.createElement('div')).innerHTML = '<form id=f action=/a><input name=q><button id=b>go</button></form>';
+         const [f, b] = ['f', 'b'].map((id) => document.getElementById(id));
+         addEventListener('lilyframe:form', (e) => told.push(e.isTrusted + ' ' + e.detail.form.id + ' ' + (e.detail.submitter && e.detail.submitter.id)), true);
+         b.click();
+         f.submit();
+         f.requestSubmit();
+         addEventListener('submit', (e) => e.preventDefault(), { once: true });
+         b.click();
+         f.dispatchEvent(new SubmitEvent('submit'));
+         document.createElement('form').submit();
+         dispatchEvent(new CustomEvent('lilyframe:form', { detail: { form: f, submitter: null } }));",
+    );
+    assert_eq!(w.eval("told.join('; ')"), "true f b; true f null; true f null; false f null");
+}
+
+/// Enter in a control, as Chromium 152 has it: its keypress after its keydown, then the change event of what was typed,
+/// then the form's submission by its first submit button (HTML's implicit submission), each trusted.
+#[test]
+fn enter_fires_keypress_then_submits_the_form_as_browsers_do() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.seen = []; globalThis.host = document.body.appendChild(document.createElement('div'));
+         for (const t of ['keydown', 'keypress', 'change', 'click', 'submit', 'beforeinput', 'blur'])
+           host.addEventListener(t, (e) => seen.push(t + (e.isTrusted ? '' : ' untrusted') + ' ' + (e.target.id || e.target.localName)
+             + (t === 'keypress' ? ' ' + [e.key, e.keyCode, e.charCode] : '') + (t === 'submit' ? ' ' + (e.submitter && e.submitter.id) : '')), true);
+         globalThis.show = (html, focus = 'a') => { seen.length = 0; host.innerHTML = html; document.getElementById(focus).focus(); };",
+    );
+    let enter = |extra: &str| w.call("__lily_event", &format!(r#"{{"target":"active","type":"keydown","class":"keyboard","init":{{"key":"Enter","code":"Enter","keyCode":13{extra}}}}}"#));
+    let text = |t: &str| w.call("__lily_event", &format!(r#"{{"class":"text","init":{{"data":"{t}"}}}}"#));
+    let log = || w.eval("seen.splice(0).join('; ')");
+    // The first submit button in the tree's order, wherever it is, one that belongs to the form by its attribute too.
+    w.eval("show('<form id=f><input id=a><button type=button id=n>n</button><input type=image id=i><button id=b>b</button></form>')");
+    assert_eq!(enter(""), "prevented");
+    assert_eq!(log(), "keydown a; keypress a Enter,13,13; beforeinput a; click i; submit f i");
+    // What was typed is a change, told once, before the form goes; the same value again is none.
+    w.eval("show('<form id=f><input id=a type=search></form>')");
+    text("x");
+    log();
+    enter("");
+    assert_eq!(log(), "keydown a; keypress a Enter,13,13; beforeinput a; change a; submit f null");
+    enter("");
+    assert_eq!(log(), "keydown a; keypress a Enter,13,13; beforeinput a; submit f null");
+    // Two fields and no button: nothing goes. A disabled first button: nothing either.
+    for form in ["<form id=f><input id=a><input type=email></form>", "<form id=f><input id=a><button disabled>b</button><button>c</button></form>"] {
+        w.eval(&format!("show('{form}')"));
+        enter("");
+        assert_eq!(log(), "keydown a; keypress a Enter,13,13; beforeinput a", "{form}");
+    }
+    // A check box clicks the first submit button that is enabled; without one, the form stays.
+    w.eval("show('<form id=f><input id=a type=checkbox><button disabled>b</button><button id=c>c</button></form>')");
+    enter("");
+    assert_eq!(log(), "keydown a; keypress a Enter,13,13; click c; submit f c");
+    w.eval("show('<form id=f><input id=a type=checkbox></form>')");
+    enter("");
+    assert_eq!(log(), "keydown a; keypress a Enter,13,13");
+    // A button is clicked, its own form sent by it; a read-only field sends its form.
+    w.eval("show('<form id=f><input><button>b</button><input type=submit id=a></form>')");
+    enter("");
+    assert_eq!(log(), "keydown a; keypress a Enter,13,13; click a; submit f a");
+    w.eval("show('<form id=f><input id=a readonly></form>')");
+    enter("");
+    assert_eq!(log(), "keydown a; keypress a Enter,13,13; submit f null");
+    // Cancelled, the keydown has no keypress and the keypress no submission; Ctrl+Enter sends no form.
+    w.eval("show('<form id=f><input id=a></form>'); document.getElementById('a').onkeypress = (e) => e.preventDefault()");
+    assert_eq!(enter(""), "prevented");
+    assert_eq!(log(), "keydown a; keypress a Enter,13,13");
+    w.eval("const a = document.getElementById('a'); a.onkeypress = null; a.onbeforeinput = (e) => { seen.push([e.inputType, e.data]); e.preventDefault(); }");
+    assert_eq!(enter(""), "prevented");
+    assert_eq!(log(), "keydown a; keypress a Enter,13,13; beforeinput a; insertLineBreak,");
+    enter(r#","ctrlKey":true"#);
+    assert_eq!(log(), "keydown a; keypress a Enter,10,10");
+    w.eval("document.getElementById('a').onkeydown = (e) => e.preventDefault()");
+    enter("");
+    assert_eq!(log(), "keydown a");
+    // The key's focus moved by its keydown: its keypress goes there. A link has none.
+    w.eval("show('<input id=a><form id=f><input id=b></form>'); document.getElementById('a').onkeydown = () => document.getElementById('b').focus()");
+    enter("");
+    assert_eq!(log(), "keydown a; blur a; keypress b Enter,13,13; beforeinput b; submit f null");
+    w.eval("show('<a id=a href=\"#x\">x</a>')");
+    enter("");
+    assert_eq!(log(), "keydown a; click a");
+    // A text area: a new line, after the keypress.
+    w.eval("show('<form id=f><textarea id=a></textarea></form>')");
+    enter("");
+    assert_eq!(log() + &w.eval("JSON.stringify(document.getElementById('a').value)"), "keydown a; keypress a Enter,13,13; beforeinput a\"\\n\"");
+    // Left, a field typed in has its change event before its blur, a script's value since then included, but none when it
+    // has its first value again.
+    w.eval("show('<input id=a><input id=b>')");
+    text("x");
+    log();
+    w.eval("document.getElementById('b').focus()");
+    assert_eq!(log(), "change a; blur a");
+    text("y");
+    log();
+    w.eval("document.getElementById('b').value = 'z'; document.getElementById('a').focus()");
+    assert_eq!(log(), "change b; blur b");
+    text("y");
+    log();
+    w.eval("document.getElementById('a').value = 'x'; document.getElementById('b').focus()");
+    assert_eq!(log(), "blur a");
+}
+
 #[test]
 fn a_typed_character_fires_keypress_before_its_input_and_a_cancelled_keypress_inserts_nothing() {
     let w = World::new();
@@ -2490,6 +3056,37 @@ fn the_clipboard_is_read_during_the_users_paste_or_with_the_capability_and_a_ges
     w.call("__lily_event", r#"{"class":"pointer","type":"down","target":5,"init":{"x":5,"y":5,"button":0}}"#);
     assert_eq!(read(&w), "read secret");
     assert_eq!(w.host.clipboard_reads, 2);
+}
+
+/// HTML's unhandled promise rejections: told once the microtasks have run, in a task: `unhandledrejection` with the promise
+/// and its reason, then the console with Blink's words unless a listener canceled it; nothing for a promise handled
+/// before that, and `rejectionhandled` for one handled after.
+#[test]
+fn a_promise_rejected_with_no_handler_is_told_to_the_window_and_the_console() {
+    let mut w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "1000");
+    w.host.console.clear();
+    w.eval(
+        "var told = [], late; \
+         addEventListener('error', (e) => told.push('error')); \
+         addEventListener('rejectionhandled', (e) => told.push('handled ' + (e.promise === late) + ' ' + e.reason.message)); \
+         addEventListener('unhandledrejection', (e) => { told.push(e.reason.message + ' ' + (e.promise instanceof Promise) + ' ' + e.cancelable); if (e.reason.message === 'quiet') e.preventDefault(); }); \
+         late = Promise.reject(new Error('late')); \
+         Promise.reject(new Error('at once')).catch(() => {}); \
+         const later = Promise.reject(new Error('in a microtask')); Promise.resolve().then(() => later.catch(() => {})); \
+         (async () => { throw new Error('quiet'); })(); \
+         told.push('script');",
+    );
+    assert_eq!(w.eval("told.join('|')"), "script", "never while the script runs");
+    w.call("__lily_pump", "1001");
+    assert_eq!(w.eval("told.join('|')"), "script|late true true|quiet true true");
+    assert_eq!(w.host.console.iter().filter(|l| l.contains("Uncaught (in promise) Error: late")).count(), 1, "{:?}", w.host.console);
+    assert!(!w.host.console.iter().any(|l| l.contains("quiet") || l.contains("at once") || l.contains("microtask")), "{:?}", w.host.console);
+    w.eval("late.catch(() => {})");
+    w.call("__lily_pump", "1002");
+    assert_eq!(w.eval("told.join('|')"), "script|late true true|quiet true true|handled true late");
 }
 
 /// DataTransferItem.getAsString calls its callback later; an exception the callback throws is reported as the window's
@@ -3882,6 +4479,48 @@ fn a_style_sheet_link_fires_load_or_error() {
     assert_eq!(r, r#"["load","error","none","none","error load"]"#, "{:?}", w.host.console);
 }
 
+/// The links written in the page have their events as those a script adds, before the window's: the `media="print"` whose
+/// onload puts it to every medium (which asks the host nothing of a sheet it has not read), the preload whose onload makes
+/// it a style sheet (then loaded as one), a missing sheet's error. A sheet says its address and its link's medium as it is.
+#[test]
+fn the_links_of_the_page_have_their_load_events() {
+    let w = World::new();
+    let link = |i: u32, more: &str| format!(r##"{{"i":{i},"t":"link","a":{{{more}}},"c":[]}}"##);
+    let note = "seen.push(event.type + ' ' + this.id)";
+    let head = [
+        link(3, &format!(r##""id":"print","rel":"stylesheet","media":"print","href":"/sheets/missing-until-wanted.css","onload":"{note}; this.media='all'; this.onload=null""##)),
+        link(4, &format!(r##""id":"ahead","rel":"preload","as":"style","href":"/sheets/b.css","onload":"{note}; this.onload=null; this.rel='stylesheet'""##)),
+        link(5, &format!(r##""id":"plain","rel":"stylesheet","href":"/sheets/a.css","onload":"{note}""##)),
+        link(6, &format!(r##""id":"gone","rel":"stylesheet","href":"/sheets/missing.css","onload":"{note}","onerror":"{note}""##)),
+        link(7, &format!(r##""id":"off","rel":"stylesheet","disabled":"","href":"/sheets/a.css","onload":"{note}""##)),
+        link(8, &format!(r##""id":"other","rel":"preload","href":"/sheets/a.css","onload":"{note}""##)),
+    ]
+    .join(",");
+    w.eval("globalThis.seen = [];");
+    w.call(
+        "__lily_load",
+        &format!(
+            r##"{{"href":"http://site.test/m.html","document":{{"i":0,"t":"#document","c":[{{"i":1,"t":"html","a":{{}},"c":[{{"i":2,"t":"head","a":{{}},"c":[{head}]}},{{"i":9,"t":"body","a":{{}},"c":[]}}]}}]}}}}"##
+        ),
+    );
+    w.eval("addEventListener('load', () => seen.push('window'));");
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "await new Promise((r) => setTimeout(r, 30));
+         const first = seen.join();
+         document.getElementById('off').removeAttribute('disabled');
+         await new Promise((r) => setTimeout(r, 30));
+         return [first, seen.slice(-1)[0], [...document.styleSheets].slice(0, 2).map((s) => s.href + ' ' + s.media.mediaText)];",
+    );
+    assert_eq!(
+        r,
+        r#"["load print,load ahead,load plain,error gone,window","load off",["http://site.test/sheets/missing-until-wanted.css all","http://site.test/sheets/b.css "]]"#,
+        "{:?}",
+        w.host.console
+    );
+}
+
 /// An http page's image of its own origin is asked of the host by its path in the site (/img/a.png), as the page's
 /// other files: the host serves the site's files by path, and says it has none for one it lacks (the image's error).
 /// (Asking by the whole address is for the pages of an Electron app's own scheme only; an http page's images were asked
@@ -4176,6 +4815,49 @@ fn an_iframes_realm_says_nothing_of_the_windows_title() {
     assert_eq!(w.host.titles.len(), before, "{:?}", w.host.titles);
 }
 
+/// The page's icons, for the tab that shows it: those it names, whole addresses, again when a script changes them; the
+/// site's /favicon.ico when it names none; nothing of an iframe's.
+#[test]
+fn the_pages_icons_are_said_to_the_host() {
+    const HEAD: &str = r##""t":"head","a":{},"c":[]"##;
+    let page = |href: &str, links: &str| {
+        let head = format!(r##""t":"head","a":{{}},"c":[{links}]"##);
+        PAGE.replace("file:///site/page.html", href).replace(HEAD, &head)
+    };
+    assert!(PAGE.contains(HEAD));
+    let w = World::new();
+    w.call(
+        "__lily_load",
+        &page(
+            "https://a.test/deep/page.html",
+            r##"{"i":90,"t":"link","a":{"rel":"stylesheet","href":"icon.css"},"c":[]},{"i":91,"t":"link","a":{"rel":"Shortcut ICON","href":" ../i.png "},"c":[]},
+                {"i":92,"t":"link","a":{"rel":"icon","href":"javascript:1"},"c":[]},{"i":93,"t":"link","a":{"rel":"icon","href":"data:image/png,x"},"c":[]}"##,
+        ),
+    );
+    w.call("__lily_run", "");
+    assert_eq!(w.host.icons, [r#"["https://a.test/i.png","data:image/png,x"]"#]);
+    // A script's: one more, another address, one that goes; an iframe's document has its own.
+    let r = settle(
+        &w,
+        "const l = document.createElement('link'); l.rel = 'icon'; l.href = '/new.svg'; document.head.append(l);
+         await new Promise((r) => setTimeout(r, 20));
+         document.querySelector('[rel=\"Shortcut ICON\"]').href = 'https://b.test/b.ico';
+         await new Promise((r) => setTimeout(r, 20));
+         const f = document.createElement('iframe'); f.srcdoc = '<link rel=icon href=/frame.ico>'; document.body.append(f);
+         await new Promise((r) => setTimeout(r, 20));
+         return 'done';",
+    );
+    assert_eq!(r, "\"done\"");
+    assert_eq!(w.host.icons[1..], [r#"["https://a.test/i.png","data:image/png,x","https://a.test/new.svg"]"#, r#"["https://b.test/b.ico","data:image/png,x","https://a.test/new.svg"]"#]);
+    // None named: the site's own, of a site only.
+    for (href, icons) in [("https://a.test/deep/page.html", &[r#"["https://a.test/favicon.ico"]"#][..]), ("file:///site/page.html", &[])] {
+        let w = World::new();
+        w.call("__lily_load", &page(href, ""));
+        w.call("__lily_run", "");
+        assert_eq!(w.host.icons, icons, "{href}");
+    }
+}
+
 /// How much of this thread's stack is left below here (Windows).
 #[cfg(windows)]
 #[inline(never)]
@@ -4266,6 +4948,8 @@ fn a_selector_nested_past_the_bound_is_invalid_for_every_query_on_a_small_stack(
         .stack_size(1 << 20)
         .spawn(|| {
             let w = World::new();
+            // (Its depth is what is looked at: a debug build reads the 40 selectors in more than World's 2 s.)
+            unsafe { lfjs_set_budget(w.js, 30_000) };
             w.call("__lily_load", PAGE);
             w.call("__lily_run", "");
             let answer = w.eval(
@@ -4375,6 +5059,8 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
         .stack_size(1 << 20)
         .spawn(|| {
             let w = World::new();
+            // (Its depth is what is looked at: a debug build on a busy machine takes more than World's 2 s.)
+            unsafe { lfjs_set_budget(w.js, 30_000) };
             w.call("__lily_load", PAGE);
             w.call("__lily_run", "");
             // The deepest path follows the first children: what is past the bound goes beside, after them.
@@ -4429,6 +5115,10 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
         .join()
         .unwrap();
 }
+
+// Modal dialogs and popovers: focus, Escape, light dismiss, what is inert.
+#[path = "tests_top_layer.rs"]
+mod top_layer;
 
 // Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
 #[path = "tests_media.rs"]
@@ -4904,4 +5594,72 @@ fn a_controls_state_set_before_its_insertion_reaches_the_host() {
     assert!(records.contains(r#""n":"value","v":"typed""#), "{records}");
     let (inserted, set) = (records.find(r#""o":"insert""#).unwrap(), records.find(r#""o":"prop""#).unwrap());
     assert!(inserted < set, "{records}");
+}
+
+/// localStorage and sessionStorage kept by the host (an Electron app's main process: lilyframe-host's `storage.load` and
+/// `storage.set`): read once, on the page's first use, each change told; another page's change is there with its `storage`
+/// event; over the quota is Chromium's QuotaExceededError.
+#[test]
+fn storage_is_the_hosts_and_other_pages_changes_reach_it() {
+    let mut w = World::new();
+    w.host.storage = Some(r#"[["b","1"],["__proto__","\u00e9"]]"#.into());
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let asked = |w: &World, op: &str| w.host.asked.iter().filter(|(o, _)| o == op).map(|(_, arg)| arg.clone()).collect::<Vec<_>>();
+    assert!(asked(&w, "storage.load").is_empty(), "nothing asked before the page uses it");
+    assert_eq!(w.eval("JSON.stringify([localStorage.length, localStorage.key(0), localStorage.getItem('b'), localStorage.getItem('__proto__'), sessionStorage.b])"), r#"[2,"b","1","é","1"]"#);
+    let url = w.eval("location.href");
+    assert_eq!(asked(&w, "storage.load"), [format!("local\n{url}"), format!("session\n{url}")]);
+    w.eval("localStorage.b = '1'; localStorage.c = 2; localStorage.removeItem('none'); delete localStorage.b; sessionStorage.clear(); sessionStorage.clear()");
+    let change = |kind: &str, key: &str, value: &str| format!(r#"{{"kind":"{kind}","url":"{url}","key":{key},"value":{value}}}"#);
+    assert_eq!(asked(&w, "storage.set"), [change("local", "\"c\"", "\"2\""), change("local", "\"b\"", "null"), change("session", "null", "null")]);
+    // Another page's changes: in the page's storage, an event each, nothing told back.
+    w.eval("globalThis.heard = []; addEventListener('storage', (e) => heard.push([e.key, e.oldValue, e.newValue, e.url, e.storageArea === localStorage, localStorage.length, e.isTrusted]))");
+    w.call("__lily_plugin", r#"[["electron",[{"t":"storage","kind":"local","key":"c","old":"2","value":"3","url":"https://x.test/"},{"t":"send","ch":"other","a":[]},{"t":"storage","kind":"local","key":null,"old":null,"value":null,"url":"https://x.test/"}]]]"#);
+    assert_eq!(w.eval("JSON.stringify(heard)"), r#"[["c","2","3","https://x.test/",true,2,true],[null,null,null,"https://x.test/",true,0,true]]"#);
+    assert_eq!(asked(&w, "storage.set").len(), 3);
+    assert_eq!(w.eval("try { localStorage.setItem('big', 'x'.repeat(5 * 1024 * 1024)); 'kept' } catch (e) { e.name + ': ' + e.message + ' ' + localStorage.length }"),
+        "QuotaExceededError: Failed to execute 'setItem' on 'Storage': Setting the value of 'big' exceeded the quota. 0");
+    assert_eq!(w.eval("localStorage.setItem('big', 'x'.repeat(5 * 1024 * 1024 - 3)); localStorage.big = 'y'; localStorage.getItem('big')"), "y");
+}
+
+/// The page built from the host's model: a node asks for what its tag and attributes name (a window name, a handler, a
+/// custom element, SVG's names in their case), and the host is told of what the page's own scripts change meanwhile,
+/// not of what it gave.
+#[test]
+fn a_page_built_from_its_model_tells_only_what_its_scripts_change() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"http://site.test/","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+     {"i":3,"t":"script","a":{},"r":"class Early extends HTMLElement { connectedCallback() { this.setAttribute('came', this.childNodes.length); } }\ncustomElements.define('x-early', Early);\nvar seen = [];\nnew MutationObserver((l) => l.forEach((r) => r.addedNodes.forEach((n) => seen.push(n.nodeName)))).observe(document.body, { childList: true, subtree: true });"},
+     {"i":4,"t":"x-early","a":{},"c":[{"i":5,"x":"inside"}]},
+     {"i":6,"t":"svg","a":{"viewbox":"0 0 1 1","id":"drawing"},"c":[{"i":7,"t":"foreignobject","a":{},"c":[{"i":8,"t":"p","a":{"id":"written","onclick":"seen.push('clicked')"},"c":[]}]},{"i":9,"t":"lineargradient","a":{"gradientunits":"x"},"c":[]}]},
+     {"t":"#comment","x":"between"},
+     {"i":10,"t":"form","a":{"name":"asked"},"c":[{"i":11,"t":"input","a":{"name":"unnamed"},"c":[]}]},
+     {"i":12,"t":"script","a":{},"r":"written.title = 'set'; document.body.append('added');"},
+     {"i":13,"t":"math","a":{},"c":[{"i":14,"t":"mi","a":{},"c":[{"i":15,"x":"x"}]}]},
+     {"i":16,"t":"template","a":{},"c":[{"i":17,"t":"i","a":{},"c":[]}]},
+     {"i":18,"t":"x-late","a":{"is":"none"},"c":[]}
+    ]}]}]}}"##);
+    w.call("__lily_run", "");
+    let told = w.call("__lily_mutations", "");
+    assert_eq!(told.matches("\"o\":\"attr\"").count(), 2, "came, title: {told}");
+    assert!(told.contains("\"n\":\"came\",\"v\":\"0\"") && told.contains("\"n\":\"title\",\"v\":\"set\"") && told.contains("added"), "{told}");
+    assert!(!told.contains("inside") && !told.contains("viewBox") && !told.contains("\"math\""), "what the host gave: {told}");
+    let page = r#"[drawing.getAttribute('viewBox'), drawing.firstChild.localName, written.namespaceURI.slice(-5), drawing.lastChild.localName,
+      drawing.lastChild.getAttribute('gradientUnits'), asked.localName, typeof unnamed, document.querySelector('mi').namespaceURI.slice(-6),
+      document.querySelector('template').content.firstChild.localName, document.querySelector('x-early').matches(':defined'),
+      document.querySelector('x-late').matches(':defined'), document.querySelector('form').previousSibling.data].join()"#;
+    assert_eq!(w.eval(page), "0 0 1 1,foreignObject,xhtml,linearGradient,x,form,undefined,MathML,i,true,false,between");
+    assert_eq!(w.eval("written.click(); customElements.define('x-late', class extends HTMLElement {}); document.querySelector('x-late').matches(':defined') + ' ' + seen.pop()"), "true clicked");
+    assert!(w.eval("seen.join()").starts_with("X-EARLY,#text,svg,foreignObject,P,linearGradient,#comment,FORM,INPUT,SCRIPT"), "{}", w.eval("seen.join()"));
+}
+
+/// A host that keeps no storage: the page's own, for its life, nothing told.
+#[test]
+fn storage_no_host_keeps_is_the_pages() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("localStorage.a = 1; sessionStorage.a = 2; [localStorage.a, sessionStorage.a, localStorage.length].join()"), "1,2,1");
+    assert!(!w.host.asked.iter().any(|(op, _)| op == "storage.set"), "{:?}", w.host.asked);
 }

@@ -2,8 +2,8 @@
 //! it (display, position, borders…), the inherited text properties, the paint.
 
 use crate::atom::Atom;
-use crate::node::{Cursor, GridLine, Shadow, SharedStyle};
-use crate::ui::{UiCorners, UiGridFlow, UiStyle, UiTextFlags};
+use crate::node::{Always, Apart, BorderImageLength, Cursor, GridLine, OrNone, Shadow, SharedStyle};
+use crate::ui::{UiCorners, UiGridFlow, UiGridLineKind, UiStyle, UiTextFlags};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -12,6 +12,30 @@ pub const BLACK: u32 = 0x000000FF;
 /// CanvasText (CSS Color 4 §6.2, `color`'s initial value) in a light colour scheme and in a dark one, as Chromium's.
 pub fn canvas_text(dark: bool) -> u32 {
     if dark { 0xFFFF_FFFF } else { BLACK }
+}
+
+/// border-image's five values (CSS Backgrounds 3 §6), its picture as the page wrote it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderImageValues {
+    pub source: Option<String>,
+    pub slice: [BorderImageLength; 4],
+    pub fill: bool,
+    pub width: [BorderImageLength; 4],
+    pub outset: [BorderImageLength; 4],
+    pub repeat: [u8; 2],
+}
+
+impl Default for BorderImageValues {
+    fn default() -> BorderImageValues {
+        BorderImageValues {
+            source: None,
+            slice: [BorderImageLength::Percent(100.0); 4],
+            fill: false,
+            width: [BorderImageLength::Number(1.0); 4],
+            outset: [BorderImageLength::Number(0.0); 4],
+            repeat: [crate::node::BORDER_IMAGE_STRETCH; 2],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,6 +73,8 @@ pub struct CustomProperties {
     inherited: Option<Rc<CustomProperties>>,
     /// How many layers there are under this one.
     depth: u16,
+    /// Every layer's declarations in one, once a layer was asked for over this one, the deepest a chain goes (`base`).
+    flat: std::cell::OnceCell<Rc<CustomProperties>>,
 }
 
 impl CustomProperties {
@@ -63,17 +89,23 @@ impl CustomProperties {
         }
     }
 
-    /// The properties `own` declares over `inherited` (a chain deeper than 16 is flattened into one layer).
+    /// The properties `own` declares over `inherited` (a chain deeper than 16 is flattened into one layer: `base`).
     pub fn over(inherited: &Rc<CustomProperties>, own: BTreeMap<String, Option<String>>) -> CustomProperties {
         if inherited.is_empty() {
-            return CustomProperties { own, inherited: None, depth: 0 };
+            return CustomProperties { own, ..CustomProperties::default() };
         }
+        let base = CustomProperties::base(inherited);
+        CustomProperties { own, inherited: Some(base.clone()), depth: base.depth + 1, ..CustomProperties::default() }
+    }
+
+    /// The layer one over `inherited` is put on: itself, or past 16 layers its declarations in one, made once and shared
+    /// by all that are over it. (Before, each took a copy of its own, which no later restyle knew again: at every frame
+    /// that changed speedtest.net's number, a new copy of its hundreds of properties, kept in the table.)
+    pub fn base(inherited: &Rc<CustomProperties>) -> &Rc<CustomProperties> {
         if inherited.depth < 16 {
-            return CustomProperties { own, inherited: Some(inherited.clone()), depth: inherited.depth + 1 };
+            return inherited;
         }
-        let mut flat = inherited.flattened();
-        flat.extend(own);
-        CustomProperties { own: flat, inherited: None, depth: 0 }
+        inherited.flat.get_or_init(|| Rc::new(CustomProperties { own: inherited.flattened(), ..CustomProperties::default() }))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -111,6 +143,10 @@ impl PartialEq for CustomProperties {
 }
 
 impl Eq for CustomProperties {}
+
+/// `Computed::self_sides`' bits.
+pub const ALIGN_SELF_SIDE: u8 = 1;
+pub const JUSTIFY_SELF_SIDE: u8 = 2;
 
 /// transform, translate, rotate, scale, transform-origin as computed (folded in finish), the animation-* lists (None:
 /// none) and the transition-* lists (None: initial), apart: most elements have none of them.
@@ -153,6 +189,125 @@ pub mod context {
     pub const CONTENT_VISIBILITY: u16 = 1 << 8;
 }
 
+/// The computed values few elements have, apart (`Computed::rare`): 1.1 KB that each of a page's thousands of styles held
+/// at its first values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RareComputed {
+    pub counter_reset: Option<String>,
+    pub counter_increment: Option<String>,
+    pub counter_set: Option<String>,
+    pub radii: UiCorners,
+    pub radii_percent: UiCorners,
+    /// The corners' vertical radii (document ABI 45), px and percentages of the border box's height, as written: equal to
+    /// the horizontal ones for a circular corner; a corner zero on either axis is zero on both.
+    pub radii_y: UiCorners,
+    pub radii_y_percent: UiCorners,
+    /// text-decoration-style the same way (not inherited; None: solid), and the style of the lines its ancestors give.
+    pub decoration_style: Option<String>,
+    /// `app-region` (not inherited): `node::APP_REGION_DRAG`, `APP_REGION_NO_DRAG` or 0 (none).
+    pub app_region: u8,
+    /// Transforms, animations and transitions (none for most elements).
+    pub motion: Option<Box<ComputedMotion>>,
+    pub scrollbar: Option<CompiledScrollbar>,
+    /// contain: paint (or content, strict): its content clipped to its padding box (see finish).
+    pub paint_contained: bool,
+    /// The reasons for a stacking context the core does not see that nothing else here keeps (document ABI 45,
+    /// `CONTEXT_*`; not inherited): isolation, a clip-path of any value, perspective, transform-style: preserve-3d,
+    /// view-transition-name, will-change, contain: layout, content-visibility.
+    pub context_reasons: u16,
+    /// CSS `safe` on `align-items`, `align-self`, `align-content`, `justify-content` (not inherited; `SAFE_*`, document
+    /// ABI 48 `LF_UI_ALIGN_SAFE`).
+    pub safe: u8,
+    /// `flex-line-count` (not inherited; 0 is its initial 1, and 1 is written so; document ABI 48).
+    pub flex_line_count: u16,
+    /// `initial-letter` (not inherited): its size in 64ths of a line and its sink, None for `normal` (document ABI 48).
+    pub initial_letter: Option<(u16, u8)>,
+    /// display: -webkit-box or -webkit-inline-box, -webkit-box-orient: vertical, -webkit-line-clamp: N (not inherited):
+    /// with all three, Edge 158 lays the box out as a block flow root whose lines stop after the Nth (document ABI 32).
+    pub webkit_box: Option<String>,
+    pub box_vertical: bool,
+    pub line_clamp: u32,
+    pub background_url: Option<String>,
+    /// Every background layer's image (url(), a gradient, none; as written), size, position and repeat, the first on
+    /// top (the C# `BackgroundLayers`…).
+    pub background_layers: Option<Vec<String>>,
+    pub background_sizes: Option<Vec<String>>,
+    pub background_positions: Option<Vec<String>>,
+    pub background_repeats: Option<Vec<String>>,
+    /// Every background layer's origin and clip box (border-box, padding-box, content-box, text; the first on top), as the
+    /// shorthand or the longhands give them; None: padding-box and border-box for every layer.
+    pub background_origins: Option<Vec<String>>,
+    pub background_clips: Option<Vec<String>>,
+    /// background-clip's bottom layer (None: border-box).
+    pub background_clip: Option<String>,
+    pub outline_offset: f64,
+    pub outline_color: Option<u32>,
+    pub box_shadows: Option<Vec<Shadow>>,
+    /// Its filter (not inherited): drawn as a layer through its colour matrix, its opacity() its group opacity.
+    pub filter: Option<std::rc::Rc<crate::filter::Filter>>,
+    /// Its backdrop-filter (not inherited): what is under its border box drawn through it, under the element.
+    pub backdrop_filter: Option<std::rc::Rc<crate::filter::Filter>>,
+    /// Its mix-blend-mode (not inherited): 0 normal, else the bundle's BLEND byte (1 multiply … 15 luminosity).
+    pub mix_blend: u8,
+    /// unicode-bidi (not inherited): its `text_flags` bits 4 to 6, sent on an inline box (document ABI 41).
+    pub unicode_bidi: UiTextFlags,
+    /// Multi-column layout (document ABI 44), none of it inherited: `column-count` (0 auto, at most 65535),
+    /// `column-width` in px (0 auto), the `LF_UI_MULTICOL_*` bits its properties set (`column-fill`, `column-span`,
+    /// `break-*`), the rule's width (medium, 3 px, at first), style (`LF_UI_RULE_*`) and colour (None: currentcolor).
+    pub column_count: u32,
+    pub column_width: f64,
+    pub multicol_flags: u32,
+    pub column_rule_width: f64,
+    pub column_rule_style: u32,
+    pub column_rule_color: Option<u32>,
+    /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
+    pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
+    /// A border-shape of one shape (not inherited): its background, border and content drawn through it (CSS Borders 4 §7).
+    pub border_shape: Option<std::rc::Rc<crate::clip_path::BorderShape>>,
+    /// corner-shape (not inherited): each corner's superellipse parameter K, top-left first, clockwise (CSS Borders 4
+    /// §6; 1 is round, the initial value).
+    pub corner_shape: [f64; 4],
+    /// container-type (not inherited, CSS Conditional 5 §2): 0 normal, 1 inline-size, 2 size.
+    pub container_type: u8,
+    /// Its anchor positioning (`anchor-name`, `position-anchor`, insets and sizes read from an anchor); not inherited.
+    pub anchor: Option<Rc<crate::anchor::AnchorSpec>>,
+    /// container-name (not inherited): its names, None for none.
+    pub container_names: Option<Rc<[String]>>,
+    // Grid (not inherited).
+    pub grid_columns: Option<String>,
+    pub grid_rows: Option<String>,
+    pub grid_areas: Option<String>,
+    pub grid_auto_columns: Option<String>,
+    pub grid_auto_rows: Option<String>,
+    pub grid_flow: UiGridFlow,
+    pub grid_row_start: GridLine,
+    pub grid_row_end: GridLine,
+    pub grid_column_start: GridLine,
+    pub grid_column_end: GridLine,
+    pub justify_keyword: Option<String>,
+    /// justify-items' and justify-self's physical keyword (left, right): resolved against the direction
+    /// (`logical_alignment`).
+    pub justify_items_side: Option<&'static str>,
+    pub justify_self_side: Option<&'static str>,
+    /// `align-self` (`ALIGN_SELF_SIDE`) or `justify-self` (`JUSTIFY_SELF_SIDE`) is self-start or self-end: the box's own
+    /// side, not its container's.
+    pub self_sides: u8,
+    pub clip_empty: bool,
+    /// A clip-path that leaves nothing of the box (inset(50%), the visually hidden pattern; a polygon of no area).
+    pub clip_path_empty: bool,
+    /// mask-image's layers as written (commas between them), and each other mask property's list (not inherited; None:
+    /// none, initial).
+    pub mask_image: Option<String>,
+    pub mask_size: Option<String>,
+    pub mask_position: Option<String>,
+    pub mask_repeat: Option<String>,
+    pub mask_origin: Option<String>,
+    pub mask_clip: Option<String>,
+    pub mask_composite: Option<String>,
+    /// border-image's five values (not inherited; None: all initial).
+    pub border_image: Option<Rc<BorderImageValues>>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computed {
     /// Shared with the element's node and the elements of the same style once a page kept for its states is interned.
@@ -183,9 +338,6 @@ pub struct Computed {
     pub math_shift_compact: bool,
     /// The display of the element whose box this one's is laid out in: its parent's, past display: contents.
     pub parent_display: Option<Atom>,
-    pub counter_reset: Option<String>,
-    pub counter_increment: Option<String>,
-    pub counter_set: Option<String>,
     pub line_height: f64,
     pub line_height_kind: LineHeightKind,
     pub font_family: Atom,
@@ -208,12 +360,6 @@ pub struct Computed {
     pub border_color_right: Option<u32>,
     pub border_color_bottom: Option<u32>,
     pub border_color_left: Option<u32>,
-    pub radii: UiCorners,
-    pub radii_percent: UiCorners,
-    /// The corners' vertical radii (document ABI 45), px and percentages of the border box's height, as written: equal to
-    /// the horizontal ones for a circular corner; a corner zero on either axis is zero on both.
-    pub radii_y: UiCorners,
-    pub radii_y_percent: UiCorners,
     pub underline_own: bool,
     pub underline_inherited: bool,
     /// Overline and line-through, as underline: the element's own, and its ancestors' (they propagate to its text).
@@ -225,16 +371,15 @@ pub struct Computed {
     /// text (the box that decorates paints them in its colour, CSS Text Decoration 3 §2).
     pub decoration_color: Option<u32>,
     pub decoration_inherited_rgba: u32,
-    /// text-decoration-style the same way (not inherited; None: solid), and the style of the lines its ancestors give.
-    pub decoration_style: Option<String>,
+    /// The style of the lines its ancestors give its text (`decoration_style`).
     pub decoration_inherited_style: Option<String>,
     pub opacity: f64,
     pub inherited_opacity: f64,
     pub visible: bool,
     /// `pointer-events: none` (inherited): never the target of the pointer.
     pub pointer_none: bool,
-    /// `app-region` (not inherited): `node::APP_REGION_DRAG`, `APP_REGION_NO_DRAG` or 0 (none).
-    pub app_region: u8,
+    /// Under the `inert` attribute (inherited, but by a modal dialog): out of the pointer's, the selection's and Tab's reach.
+    pub inert: bool,
     pub list_markers: bool,
     /// list-style-type (a counter style's name, or a quoted string) and list-style-position: inside (inherited).
     pub list_style_type: Atom,
@@ -243,20 +388,11 @@ pub struct Computed {
     pub scrollbar_thumb: Option<u32>,
     pub scrollbar_track: Option<u32>,
     pub z_index: Option<i32>,
-    /// Transforms, animations and transitions (none for most elements).
-    pub motion: Option<Box<ComputedMotion>>,
     pub selectable: bool,
     pub cursor: Option<Cursor>,
     pub selection_background: Option<u32>,
     pub selection_text: Option<u32>,
-    pub scrollbar: Option<CompiledScrollbar>,
     pub is_fixed: bool,
-    /// contain: paint (or content, strict): its content clipped to its padding box (see finish).
-    pub paint_contained: bool,
-    /// The reasons for a stacking context the core does not see that nothing else here keeps (document ABI 45,
-    /// `CONTEXT_*`; not inherited): isolation, a clip-path of any value, perspective, transform-style: preserve-3d,
-    /// view-transition-name, will-change, contain: layout, content-visibility.
-    pub context_reasons: u16,
     /// orphans and widows (inherited; 0 is their initial 2): the fewest lines of a block a column break leaves before
     /// and after it (document ABI 45).
     pub orphans: u16,
@@ -264,84 +400,26 @@ pub struct Computed {
     /// `visibility: collapse` (inherited, with `visible` false): a table track takes no room (document ABI 48,
     /// `LF_UI_TABLE_TRACK_COLLAPSED`); on any other box it is `hidden`.
     pub collapsed: bool,
-    /// CSS `safe` on `align-items`, `align-self`, `align-content`, `justify-content` (not inherited; `SAFE_*`, document
-    /// ABI 48 `LF_UI_ALIGN_SAFE`).
-    pub safe: u8,
-    /// `flex-line-count` (not inherited; 0 is its initial 1, and 1 is written so; document ABI 48).
-    pub flex_line_count: u16,
-    /// `initial-letter` (not inherited): its size in 64ths of a line and its sink, None for `normal` (document ABI 48).
-    pub initial_letter: Option<(u16, u8)>,
-    /// display: -webkit-box or -webkit-inline-box, -webkit-box-orient: vertical, -webkit-line-clamp: N (not inherited):
-    /// with all three, Edge 158 lays the box out as a block flow root whose lines stop after the Nth (document ABI 32).
-    pub webkit_box: Option<String>,
-    pub box_vertical: bool,
-    pub line_clamp: u32,
-    pub background_url: Option<String>,
     pub background_size: Atom,
     pub background_position: Atom,
     pub background_repeat: Atom,
-    /// Every background layer's image (url(), a gradient, none; as written), size, position and repeat, the first on
-    /// top (the C# `BackgroundLayers`…).
-    pub background_layers: Option<Vec<String>>,
-    pub background_sizes: Option<Vec<String>>,
-    pub background_positions: Option<Vec<String>>,
-    pub background_repeats: Option<Vec<String>>,
-    /// Every background layer's origin and clip box (border-box, padding-box, content-box, text; the first on top), as the
-    /// shorthand or the longhands give them; None: padding-box and border-box for every layer.
-    pub background_origins: Option<Vec<String>>,
-    pub background_clips: Option<Vec<String>>,
-    /// background-clip's bottom layer (None: border-box).
-    pub background_clip: Option<String>,
     pub appearance: Atom,
     pub outline_style: Atom,
     pub outline_width: f64,
-    pub outline_offset: f64,
     /// object-fit and object-position (CSS Images 3 §5.5, §5.6): a replaced element's picture in its content box.
     pub object_fit: Atom,
     pub object_position: Atom,
-    pub outline_color: Option<u32>,
-    pub box_shadows: Option<Vec<Shadow>>,
     /// text-shadow (inherited): its shadows, a None colour its text's (currentcolor); None for none.
     pub text_shadows: Option<std::rc::Rc<Vec<Shadow>>>,
-    /// Its filter (not inherited): drawn as a layer through its colour matrix, its opacity() its group opacity.
-    pub filter: Option<std::rc::Rc<crate::filter::Filter>>,
-    /// Its backdrop-filter (not inherited): what is under its border box drawn through it, under the element.
-    pub backdrop_filter: Option<std::rc::Rc<crate::filter::Filter>>,
-    /// Its mix-blend-mode (not inherited): 0 normal, else the bundle's BLEND byte (1 multiply … 15 luminosity).
-    pub mix_blend: u8,
     /// text-overflow: ellipsis (not inherited).
     pub text_overflow_ellipsis: bool,
-    /// unicode-bidi (not inherited): its `text_flags` bits 4 to 6, sent on an inline box (document ABI 41).
-    pub unicode_bidi: UiTextFlags,
-    /// Multi-column layout (document ABI 44), none of it inherited: `column-count` (0 auto, at most 65535),
-    /// `column-width` in px (0 auto), the `LF_UI_MULTICOL_*` bits its properties set (`column-fill`, `column-span`,
-    /// `break-*`), the rule's width (medium, 3 px, at first), style (`LF_UI_RULE_*`) and colour (None: currentcolor).
-    pub column_count: u32,
-    pub column_width: f64,
-    pub multicol_flags: u32,
-    pub column_rule_width: f64,
-    pub column_rule_style: u32,
-    pub column_rule_color: Option<u32>,
     /// `column-gap: normal` (or none given): 1em in a multi-column container (Chromium), the core's normal elsewhere.
     pub column_gap_normal: bool,
-    /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
-    pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
-    /// A border-shape of one shape (not inherited): its background, border and content drawn through it (CSS Borders 4 §7).
-    pub border_shape: Option<std::rc::Rc<crate::clip_path::BorderShape>>,
-    /// corner-shape (not inherited): each corner's superellipse parameter K, top-left first, clockwise (CSS Borders 4
-    /// §6; 1 is round, the initial value).
-    pub corner_shape: [f64; 4],
-    /// container-type (not inherited, CSS Conditional 5 §2): 0 normal, 1 inline-size, 2 size.
-    pub container_type: u8,
     /// color-scheme (inherited, CSS Color Adjust 1 §2): bit 1 light, 2 dark, 4 only; 0 normal.
     pub color_scheme: u8,
     /// `color` is CanvasText, its initial value (inherited with it): resolved against each element's used colour
     /// scheme, black for light and white for dark, as Chromium's; false once a rule gives a colour.
     pub color_canvas_text: bool,
-    /// Its anchor positioning (`anchor-name`, `position-anchor`, insets and sizes read from an anchor); not inherited.
-    pub anchor: Option<Rc<crate::anchor::AnchorSpec>>,
-    /// container-name (not inherited): its names, None for none.
-    pub container_names: Option<Rc<[String]>>,
     pub border_style_top: Atom,
     pub border_style_right: Atom,
     pub border_style_bottom: Atom,
@@ -351,40 +429,18 @@ pub struct Computed {
     pub border_spacing_x: f64,
     pub border_spacing_y: f64,
     pub caption_bottom: bool,
-    // Grid (not inherited).
-    pub grid_columns: Option<String>,
-    pub grid_rows: Option<String>,
-    pub grid_areas: Option<String>,
-    pub grid_auto_columns: Option<String>,
-    pub grid_auto_rows: Option<String>,
-    pub grid_flow: UiGridFlow,
-    pub grid_row_start: GridLine,
-    pub grid_row_end: GridLine,
-    pub grid_column_start: GridLine,
-    pub grid_column_end: GridLine,
-    pub justify_keyword: Option<String>,
-    /// justify-items' and justify-self's physical keyword (left, right): resolved against the direction
-    /// (`logical_alignment`).
-    pub justify_items_side: Option<&'static str>,
-    pub justify_self_side: Option<&'static str>,
     pub caret_color: Option<u32>,
     /// None for auto, Some(None) for currentColor, otherwise the specified RGBA.
     pub accent_color: Option<Option<u32>>,
-    pub clip_empty: bool,
-    /// A clip-path that leaves nothing of the box (inset(50%), the visually hidden pattern; a polygon of no area).
-    pub clip_path_empty: bool,
     /// list-style-image's address as the page wrote it (inherited; None: none).
     pub list_style_image: Option<String>,
-    /// mask-image's first layer as written, and its size, position and repeat (not inherited; None: none, initial).
-    pub mask_image: Option<String>,
-    pub mask_size: Option<String>,
-    pub mask_position: Option<String>,
-    pub mask_repeat: Option<String>,
     /// -webkit-text-fill-color (inherited; None: the text's colour).
     pub text_fill_color: Option<u32>,
     /// Inside an element whose background is clipped to its text (background-clip: text, its own or an ancestor's): its
     /// transparent text still goes to the core, which paints no transparent text, as the mask.
     pub in_text_clip: bool,
+    /// What few elements have (`RareComputed`; read as the style's own members).
+    pub rare: Apart<RareComputed>,
 }
 
 pub const LOGICAL_JUSTIFY: i32 = 1;
@@ -397,6 +453,107 @@ pub const SAFE_ITEMS: u8 = 1;
 pub const SAFE_SELF: u8 = 2;
 pub const SAFE_CONTENT: u8 = 4;
 pub const SAFE_JUSTIFY: u8 = 8;
+
+impl RareComputed {
+    /// CSS's initial values.
+    pub const NONE: RareComputed = {
+        const NO_CORNERS: UiCorners = UiCorners { top_left: 0.0, top_right: 0.0, bottom_right: 0.0, bottom_left: 0.0 };
+        const AUTO_LINE: GridLine = GridLine { kind: UiGridLineKind::Auto, integer: 0, name: None };
+        RareComputed {
+            counter_reset: None,
+            counter_increment: None,
+            counter_set: None,
+            radii: NO_CORNERS,
+            radii_percent: NO_CORNERS,
+            radii_y: NO_CORNERS,
+            radii_y_percent: NO_CORNERS,
+            decoration_style: None,
+            app_region: 0,
+            motion: None,
+            scrollbar: None,
+            paint_contained: false,
+            context_reasons: 0,
+            safe: 0,
+            flex_line_count: 0,
+            initial_letter: None,
+            webkit_box: None,
+            box_vertical: false,
+            line_clamp: 0,
+            background_url: None,
+            background_layers: None,
+            background_sizes: None,
+            background_positions: None,
+            background_repeats: None,
+            background_origins: None,
+            background_clips: None,
+            background_clip: None,
+            outline_offset: 0.0,
+            outline_color: None,
+            box_shadows: None,
+            filter: None,
+            backdrop_filter: None,
+            mix_blend: 0,
+            unicode_bidi: UiTextFlags::None,
+            column_count: 0,
+            column_width: 0.0,
+            multicol_flags: 0,
+            column_rule_width: 3.0,
+            column_rule_style: 0,
+            column_rule_color: None,
+            clip_path: None,
+            border_shape: None,
+            corner_shape: [1.0; 4],
+            container_type: 0,
+            anchor: None,
+            container_names: None,
+            grid_columns: None,
+            grid_rows: None,
+            grid_areas: None,
+            grid_auto_columns: None,
+            grid_auto_rows: None,
+            grid_flow: UiGridFlow::Row,
+            grid_row_start: AUTO_LINE,
+            grid_row_end: AUTO_LINE,
+            grid_column_start: AUTO_LINE,
+            grid_column_end: AUTO_LINE,
+            justify_keyword: None,
+            justify_items_side: None,
+            justify_self_side: None,
+            self_sides: 0,
+            clip_empty: false,
+            clip_path_empty: false,
+            mask_image: None,
+            mask_size: None,
+            mask_position: None,
+            mask_repeat: None,
+            mask_origin: None,
+            mask_clip: None,
+            mask_composite: None,
+            border_image: None,
+        }
+    };
+}
+
+impl OrNone for RareComputed {
+    fn none() -> &'static RareComputed {
+        // SAFETY: every member is empty, a number or a flag.
+        static NONE: Always<RareComputed> = unsafe { Always::new(RareComputed::NONE) };
+        NONE.get()
+    }
+}
+
+impl std::ops::Deref for Computed {
+    type Target = RareComputed;
+    fn deref(&self) -> &RareComputed {
+        self.rare.get()
+    }
+}
+
+impl std::ops::DerefMut for Computed {
+    fn deref_mut(&mut self) -> &mut RareComputed {
+        self.rare.get_mut()
+    }
+}
 
 impl Computed {
     /// The element's opacity with its ancestors'.
@@ -450,9 +607,6 @@ impl Computed {
             math_compact: false,
             math_shift_compact: false,
             parent_display: None,
-            counter_reset: None,
-            counter_increment: None,
-            counter_set: None,
             line_height: 0.0,
             line_height_kind: LineHeightKind::Normal,
             font_family: "times new roman".into(),
@@ -472,10 +626,6 @@ impl Computed {
             border_color_right: None,
             border_color_bottom: None,
             border_color_left: None,
-            radii: UiCorners::default(),
-            radii_percent: UiCorners::default(),
-            radii_y: UiCorners::default(),
-            radii_y_percent: UiCorners::default(),
             underline_own: false,
             underline_inherited: false,
             overline_own: false,
@@ -484,13 +634,12 @@ impl Computed {
             line_through_inherited: false,
             decoration_color: None,
             decoration_inherited_rgba: 0,
-            decoration_style: None,
             decoration_inherited_style: None,
             opacity: 1.0,
             inherited_opacity: 1.0,
             visible: true,
             pointer_none: false,
-            app_region: 0,
+            inert: false,
             list_markers: true,
             list_style_type: "disc".into(),
             list_inside: false,
@@ -498,45 +647,23 @@ impl Computed {
             scrollbar_thumb: None,
             scrollbar_track: None,
             z_index: None,
-            motion: None,
             selectable: true,
             cursor: None,
             selection_background: None,
             selection_text: None,
-            scrollbar: None,
             is_fixed: false,
-            paint_contained: false,
-            context_reasons: 0,
             orphans: 0,
             widows: 0,
             collapsed: false,
-            safe: 0,
-            flex_line_count: 0,
-            initial_letter: None,
-            webkit_box: None,
-            box_vertical: false,
-            line_clamp: 0,
-            background_url: None,
             background_size: "auto".into(),
             background_position: "0% 0%".into(),
             background_repeat: "repeat".into(),
-            background_layers: None,
-            background_sizes: None,
-            background_positions: None,
-            background_repeats: None,
-            background_origins: None,
-            background_clips: None,
-            background_clip: None,
             appearance: "none".into(),
             outline_style: "none".into(),
             outline_width: 3.0,
-            outline_offset: 0.0,
             object_fit: "fill".into(),
             object_position: "50% 50%".into(),
-            outline_color: None,
-            box_shadows: None,
             text_shadows: None,
-            filter: None,
             border_style_top: "none".into(),
             border_style_right: "none".into(),
             border_style_bottom: "none".into(),
@@ -545,49 +672,16 @@ impl Computed {
             border_spacing_x: 0.0,
             border_spacing_y: 0.0,
             caption_bottom: false,
-            grid_columns: None,
-            grid_rows: None,
-            grid_areas: None,
-            grid_auto_columns: None,
-            grid_auto_rows: None,
-            grid_flow: UiGridFlow::Row,
-            grid_row_start: GridLine::default(),
-            grid_row_end: GridLine::default(),
-            grid_column_start: GridLine::default(),
-            grid_column_end: GridLine::default(),
-            justify_keyword: None,
-            justify_items_side: None,
-            justify_self_side: None,
             caret_color: None,
             accent_color: None,
-            clip_empty: false,
-            clip_path_empty: false,
-            clip_path: None,
-            border_shape: None,
-            corner_shape: [1.0; 4],
-            container_type: 0,
             color_scheme: 0,
             color_canvas_text: true,
-            anchor: None,
-            container_names: None,
-            backdrop_filter: None,
-            mix_blend: 0,
             text_overflow_ellipsis: false,
-            unicode_bidi: UiTextFlags::None,
-            column_count: 0,
-            column_width: 0.0,
-            multicol_flags: 0,
-            column_rule_width: 3.0,
-            column_rule_style: 0,
-            column_rule_color: None,
             column_gap_normal: true,
             list_style_image: None,
-            mask_image: None,
-            mask_size: None,
-            mask_position: None,
-            mask_repeat: None,
             text_fill_color: None,
             in_text_clip: false,
+            rare: Apart::default(),
         }
     }
 
@@ -631,6 +725,7 @@ impl Computed {
         c.visible = parent.visible;
         c.collapsed = parent.collapsed;
         c.pointer_none = parent.pointer_none;
+        c.inert = parent.inert;
         c.list_markers = parent.list_markers;
         c.list_style_type = parent.list_style_type.clone();
         c.list_inside = parent.list_inside;
@@ -666,5 +761,55 @@ impl Computed {
         c.caption_bottom = parent.caption_bottom;
         (c.orphans, c.widows) = (parent.orphans, parent.widows);
         c
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    /// What few elements have takes no room in the others, and a style given back its first values is as one never given
+    /// others.
+    #[test]
+    fn a_plain_style_holds_nothing_apart() {
+        let size = (std::mem::size_of::<Computed>(), std::mem::size_of::<RareComputed>());
+        assert!(size.0 <= 1000, "{size:?}");
+        let mut c = Computed::inherit(&Computed::initial());
+        assert!(!c.rare.is_apart() && c.column_rule_width == 3.0 && c.corner_shape == [1.0; 4]);
+        let plain = c.clone();
+        c.mix_blend = 3;
+        assert!(c != plain && c.rare.is_apart());
+        c.mix_blend = 0;
+        assert!(c == plain);
+        c.rare.tidy();
+        assert!(!c.rare.is_apart());
+    }
+}
+
+#[cfg(test)]
+mod custom_tests {
+    use super::*;
+
+    fn own(n: usize) -> BTreeMap<String, Option<String>> {
+        BTreeMap::from([(format!("--n{n}"), Some(n.to_string())), ("--last".to_owned(), Some(n.to_string()))])
+    }
+
+    /// Past 16 layers, those over one layer share its declarations in one, and every property is still found.
+    #[test]
+    fn a_deep_chain_is_flattened_once() {
+        let mut top = Rc::new(CustomProperties::default());
+        for n in 0..40 {
+            top = Rc::new(CustomProperties::over(&top, own(n)));
+            assert!(top.depth <= 16);
+        }
+        assert!((0..40).all(|n| top.get(&format!("--n{n}")) == Some(&*n.to_string())));
+        assert_eq!(top.get("--last"), Some("39"));
+        while top.depth < 16 {
+            top = Rc::new(CustomProperties::over(&top, own(50)));
+        }
+        let (a, b) = (CustomProperties::over(&top, own(51)), CustomProperties::over(&top, own(52)));
+        assert!(Rc::ptr_eq(a.inherited().unwrap(), b.inherited().unwrap()));
+        assert!(a.inherited().unwrap().inherited().is_none() && a.get("--n0") == Some("0") && a.get("--last") == Some("51"));
+        assert!(CustomProperties::over(&top, own(51)) == a && a != b);
     }
 }

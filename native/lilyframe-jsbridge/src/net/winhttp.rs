@@ -526,7 +526,7 @@ fn exchange(p: &Pending, req: &Request, progress: &mut dyn FnMut(u64, u64), conn
     // Connected: where to is checked before the body goes (audit E3; the request's line and headers are sent already).
     connected(p.request.call(remote_address).flatten())?;
     let mut sent = 0u64;
-    for chunk in req.body.chunks(64 << 10) {
+    for chunk in req.body.pieces().flat_map(|(piece, _)| piece.chunks(64 << 10)) {
         let mut written = 0u32;
         p.cancel.arm(req.idle_timeout_ms);
         // SAFETY: as above; the chunk lives through the call.
@@ -616,7 +616,7 @@ pub fn connect_socket(
     if let Some(origin) = page_origin {
         headers.push(("Origin".to_string(), origin.to_string()));
     }
-    let req = Request { url: url.clone(), method: "GET".into(), headers, body: Vec::new(), connect_timeout_ms: policy.connect_timeout_ms, idle_timeout_ms: policy.idle_timeout_ms };
+    let req = Request { url: url.clone(), method: "GET".into(), headers, body: super::Body::default(), connect_timeout_ms: policy.connect_timeout_ms, idle_timeout_ms: policy.idle_timeout_ms };
     for _ in 0..QUARANTINE_ATTEMPTS {
         let (connect, request) = open(url, "GET", policy.connect_timeout_ms, policy.idle_timeout_ms)?;
         // SAFETY: a live request, not sent, used by this thread alone so far.

@@ -19,6 +19,8 @@ use crate::scroll::{ScrollAnimation, ScrollBehavior};
 use crate::scrollbar::{Geometry, Scrollbar, ScrollbarStyle, Textures};
 use crate::selection::{SelectionStyle, TextSelection};
 
+#[path = "view_pictures.rs"]
+mod pictures;
 #[path = "view_dormant.rs"]
 mod dormant;
 pub(crate) use dormant::enabled as dormant_enabled;
@@ -90,6 +92,17 @@ pub struct ImageTexture {
     pub height: u32,
 }
 
+/// An svg a script changes at each frame, drawn a frame late (`Host::svg_late`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LateSvg {
+    /// What to show now.
+    pub texture: ImageTexture,
+    /// The key of the picture it is, when it is another than the one shown before.
+    pub drawn: Option<String>,
+    /// The key of the picture under way, to be given at the next frame.
+    pub flying: Option<String>,
+}
+
 /// What a view asks of its host.
 pub trait Host: Textures {
     /// A glyph of a font file at a pixel size (fractional or not: 13.333, an h3's 18.72), rasterized; `None` when the
@@ -124,6 +137,9 @@ pub trait Host: Textures {
     fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, _grayscale: bool) -> Option<(Glyph, f32)> {
         self.place_glyph(font_file, size, codepoint, pen_x)
     }
+    /// Whether the glyphs asked for next are drawn with the system's font smoothing (macOS makes their strokes heavier) or,
+    /// for a text of `-webkit-font-smoothing: antialiased`, without. Nothing by default: a host without smoothing.
+    fn smooth_text(&mut self, _smooth: bool) {}
     /// Whether the renderer blurs a layer's picture (the engine's UI shader mode 8): a blurred text shadow is then cast
     /// from the text's silhouette in a layer; without it only the sharp shadows are drawn (FrogUI's UIRenderer.BlursLayers).
     fn blurs_layers(&self) -> bool {
@@ -160,6 +176,16 @@ pub trait Host: Textures {
     /// Whether an image's raster is being made (a large gradient on a worker): drawn once made.
     fn image_pending(&self, _key: &str) -> bool {
         false
+    }
+    /// The texture a raster (a sized SVG's key) is shown at, when this host draws the svgs that change at each frame on
+    /// other threads (`svg_late`).
+    fn late_raster(&self, _key: &str) -> Option<ImageTexture> {
+        None
+    }
+    /// The svg `want` of a node that shows `before`, drawn while the node goes on showing that (`ImageStore::svg_late`);
+    /// None: draw it at once.
+    fn svg_late(&mut self, _want: &str, _flying: Option<&str>, _before: &str) -> Option<LateSvg> {
+        None
     }
     /// Lets go of a raster drawn at a size (a sized SVG's or gradient's key), here and on the GPU.
     fn forget_image(&mut self, _key: &str) {}
@@ -206,6 +232,10 @@ pub trait Host: Textures {
     /// Audio uses the same player API with a separate container check.
     fn open_audio(&mut self, _address: &str, _muted: bool, _looping: bool, _autoplay: bool) -> Option<Box<dyn crate::video::VideoPlayer>> {
         None
+    }
+    /// Whether `open_video` and `open_audio` play anything here: where they do not, a page's media are not fetched.
+    fn plays_media(&self) -> bool {
+        true
     }
     /// The pointer over an iframe's node (window coordinates, as the content box `frame_texture` was given): true when
     /// the host's iframe took it.
@@ -310,6 +340,10 @@ pub fn system_caret_blink() -> Duration {
     }
 }
 
+/// The most pixels a slanted or round gradient without an edge is drawn with, one for each it covers (4 MB): larger, a
+/// small picture of it is stretched (`Gradient::coarse_size`).
+const MOST_GRADIENT_PIXELS: u64 = 1 << 20;
+
 // Chromium's form controls as Edge 158 draws them on Windows 11.
 const CONTROL_BORDER: u32 = 0x767676FF;
 const CONTROL_BORDER_HOVER: u32 = 0x4F4F4FFF;
@@ -320,6 +354,20 @@ const BUTTON_FACE_HOVER: u32 = 0xE5E5E5FF;
 const BUTTON_FACE_PRESSED: u32 = 0xF5F5F5FF;
 const FOCUS_RING: u32 = 0x101010FF;
 const RESIZE_GRIP: u32 = 0x666666FF;
+// The same in a dark used colour scheme (measured on Chromium 152): a button's frame is its face's colour.
+const DARK_BORDER: u32 = 0x858585FF;
+const DARK_BORDER_HOVER: u32 = 0xACACACFF;
+const DARK_BORDER_DISABLED: u32 = 0x626262FF;
+/// A disabled list's, faded with the whole of it.
+const DARK_LIST_BORDER_DISABLED: u32 = 0x626262B3;
+const DARK_FACE: u32 = 0x6B6B6BFF;
+const DARK_FACE_HOVER: u32 = 0x7B7B7BFF;
+const DARK_FACE_PRESSED: u32 = 0x616161FF;
+const DARK_FACE_DISABLED: u32 = 0x363636FF;
+const DARK_FOCUS_RING: u32 = 0x99C8FFFF;
+const DARK_RESIZE_GRIP: u32 = 0x171717FF;
+/// Under the dark grip's pixels.
+const DARK_RESIZE_GRIP_EDGE: u32 = 0xB0B0B0FF;
 const CONTROL_RADIUS: f32 = 2.0;
 /// Keep the default control frame only when the page has not styled the control's box.
 fn uses_page_frame(node: &crate::page::Node) -> bool {
@@ -327,7 +375,11 @@ fn uses_page_frame(node: &crate::page::Node) -> bool {
         && (node.page_look
             || node.style.radii() != [0.0; 4]
             || node.border_sides.is_some()
-            || !matches!(node.style.border_rgba(), CONTROL_BORDER | CONTROL_BORDER_DISABLED))
+            || !if node.control_dark {
+                matches!(node.style.border_rgba(), DARK_BORDER | DARK_LIST_BORDER_DISABLED)
+            } else {
+                matches!(node.style.border_rgba(), CONTROL_BORDER | CONTROL_BORDER_DISABLED)
+            })
 }
 
 /// A node whose background is its image only (LilyImage.FillMarker): the core paints a FILL, the host no colour.
@@ -396,6 +448,13 @@ pub struct View {
     dormant_key: Option<(u64, u32, u64, usize)>,
     /// The scroll containers' offsets to put back once the page is laid out after elements slept or woke (by place).
     dormant_scrolls: Vec<(usize, f64, f64)>,
+    /// The answers for pictures (`electron::pictures_come`) when they were last looked at, and when the next that come
+    /// may be brought in (`bring_in_pictures`).
+    pictures_seen: u64,
+    /// Audios and videos of the web pressed to play (`play_wanted`), and whether one asked for is still to come.
+    media_wanted: std::collections::HashSet<String>,
+    media_coming: bool,
+    pictures_next: std::time::Instant,
     /// Element-to-node places produced by the latest `View::rebase` (including `:hover` and `@media` restyles) not yet
     /// consumed by `Scripts`, so JS element<->node maps stay synchronized when boxes are added or removed outside `Scripts`.
     pub(crate) pending_element_places: Option<ElementPlaces>,
@@ -427,10 +486,14 @@ pub struct View {
     scrolled_boxes: u64,
     /// The paint order of the display list read at a revision.
     plan: Option<Plan>,
+    /// Consumed once. Interaction never reads or writes a startup artifact.
+    initial_plan: Option<crate::prepared::Cache>,
     /// How many times the paint order was planned, and the time it took in all in milliseconds (for measures and tests).
     pub plans: u64,
     pub plans_ms: f64,
     states_width: f32,
+    /// The density of the screen they were last styled for (`set_screen_scale`).
+    states_ratio: f64,
     states_height: f32,
     /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
     /// compiled again for the window's size.
@@ -442,6 +505,8 @@ pub struct View {
     pub app_window: Option<crate::app_window::AppWindow>,
     /// The main document's title as its scripts say it (the JS bridge's `title`), for the window's title.
     pub document_title: Option<String>,
+    /// The main document's icons as its scripts say them (the JS bridge's `icons`): a JSON array of addresses.
+    pub document_icons: Option<String>,
     /// The screen the window is on, for the page's `screen`: width, height, then the work area's left, top, width and
     /// height, in CSS pixels; None: the viewport stands for it.
     pub screen: Option<[f32; 6]>,
@@ -484,8 +549,8 @@ pub struct View {
     pub(crate) reveal_caret: bool,
     pub(crate) field_scroll: HashMap<usize, f32>,
     pub(crate) field_scroll_y: HashMap<usize, f32>,
-    /// The boxes the page's scripts scrolled before it was first laid out (node, x, y): scrolled at the first frame.
-    pub(crate) script_box_scrolls: Vec<(usize, f64, f64)>,
+    /// Scrolls waiting for layout. A missing axis keeps its current offset.
+    pub(crate) script_box_scrolls: Vec<(usize, Option<f64>, Option<f64>)>,
     /// The scroller the current precise gesture is latched to (see `precise_scroll`).
     pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
     /// Boxes of the page that scroll (overflow auto, scroll; the C# host's 90a02fdd): each one's bars (the window's style,
@@ -575,9 +640,16 @@ pub struct View {
     pub frame_withheld: bool,
     /// Messages for its iframes' pages (`contentWindow.postMessage`), by iframe node: given to each frame's world at its
     /// next turn (`frames.rs`), kept until it has one. Each the origin of this page, a newline, the bridge's message.
-    pub(crate) frame_posts: HashMap<usize, Vec<String>>,
+    pub(crate) frame_posts: HashMap<usize, Vec<crate::frames::Posted>>,
     /// Messages its iframes' pages posted to it (`parent.postMessage`), with their iframe nodes: its scripts' next turn.
     pub(crate) frame_messages: Vec<(usize, String)>,
+    /// Its iframes as each one's page finds the others (`parent.frames[name]`), shared with them, with the serial
+    /// each keeps while its node moves; None until they are listed again (`list_frames`).
+    pub(crate) frame_list: std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>,
+    pub(crate) frame_serials: HashMap<usize, u64>,
+    pub(crate) frames_listed: bool,
+    /// An iframe's page's: its serial and the list it is in, the page around it's.
+    pub(crate) siblings: Option<(u64, std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>)>,
     /// The origin of its page, serialized (`frames::origin_of`: "null" for a file's, as a browser's file: pages have;
     /// "" for an opaque one, a sandbox's without allow-same-origin): what a message's target origin is checked against,
     /// and the origin its messages come from. An iframe's page's is set as it starts (a srcdoc's is its page's).
@@ -597,6 +669,8 @@ pub struct View {
     height_for: Option<(u64, u64)>,
     /// Bumped each time what is fixed and clipped is looked for again.
     subtrees_version: u64,
+    /// The nodes whose places are by anchors (`resolve_anchors`), as found at that `subtrees_version`.
+    anchored: Option<(u64, Vec<usize>)>,
     /// position: sticky against the window's scroll: the sticky boxes not inside another scroll container (found again
     /// when boxes may have moved), each node under one of them, and how far each is drawn from where the core put it.
     sticky_for: (u64, u64),
@@ -650,13 +724,18 @@ pub struct View {
     motion_core_transformed: HashMap<usize, bool>,
     /// A capture's clock: a 60th of a second a frame, whatever the machine's speed (as LilyFrameDesktop's).
     pub motion_virtual_clock: bool,
+    /// The time between two frames of the screen the page is shown on, for its scripts' animation frames (the host's, each
+    /// turn; None: not known, a frame 16 ms after it is asked for).
+    pub frame_step: Option<std::time::Duration>,
     /// Whether the engine draws text corrected (asked once, at the first turned text).
     text_corrected: Option<bool>,
     /// The raster each node last showed each SVG or gradient at, and the one before when the two are a pixel apart at
     /// most (a scroll that moves its snapped edges: both kept); whether one was being made this frame.
-    shown_rasters: HashMap<(usize, String), String>,
-    twin_rasters: HashMap<(usize, String), String>,
+    shown_rasters: NodeRasters,
+    twin_rasters: NodeRasters,
     rasters_pending: bool,
+    /// The svg being drawn on another thread for a node whose picture a script changes at each frame (`Host::svg_late`).
+    late_svgs: HashMap<usize, String>,
     /// A raster image drawn by the last frame is still being decoded by a worker (`media_loading`).
     images_decoding: bool,
     /// An iframe's page: its parent's clock of this frame (an iframe's animations follow it, a capture's virtual one).
@@ -754,17 +833,24 @@ struct StickyBox {
 }
 
 impl View {
-    /// Focuses a node a script focused (`element.focus()`, not visibly): now, or, on a page compiled again that has not
+    /// Focuses a node a script focused (`element.focus()`; `visible`: it matches `:focus-visible`): now, or, on a page compiled again that has not
     /// been laid out yet (its new document has no boxes before then), right after that layout, as the element focused
     /// before the page was compiled again is (`refocus`). Chromium lays the page out first (Element::focus updates its
     /// style and layout). Before, the focus read past the end of the new document's nodes: a panic in Claude's
     /// claude.ai window.
-    pub fn focus_for_script(&mut self, n: usize) {
+    pub fn focus_for_script(&mut self, n: usize, visible: bool) {
         if self.doc.has_laid_out(n) {
-            self.doc.focus(&self.page, Some(n), false);
+            self.doc.focus(&self.page, Some(n), visible);
         } else {
-            self.refocus = Some((n, false));
+            self.refocus = Some((n, visible));
         }
+    }
+
+    /// The focus taken from what has it, by a script (`element.blur()`): the page's `:focus` and `:focus-within` leave
+    /// with it, and what was to be focused after the next layout is not.
+    pub fn blur_for_script(&mut self) {
+        self.refocus = None;
+        self.doc.focus(&self.page, None, false);
     }
 
     /// The page compiled again (its scripts changed its DOM): a new document for it with the same fonts (and the faces
@@ -779,6 +865,7 @@ impl View {
         let (cursor, cursor_point) = (self.cursor, self.cursor_point);
         let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
         let (app_window, title, screen) = (self.app_window.take(), self.document_title.take(), self.screen);
+        let icons = self.document_icons.take();
         // (The zoom too: a page compiled again, its media queries answered anew, is shown at the zoom it had, a phone's
         // desktop-scaled fit or a Ctrl + kept, as Chromium keeps a tab's zoom over a reload.)
         let zoom = self.zoom;
@@ -786,6 +873,7 @@ impl View {
         let mut old = std::mem::replace(self, View::new(page, doc, options));
         (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
+        self.document_icons = icons;
         // The shadows' textures and script canvases' bitmaps go on with the page compiled again (`Scripts::recompile`
         // remaps `canvas_at` to the new page's nodes right after).
         std::mem::swap(&mut self.shadow_textures, &mut old.shadow_textures);
@@ -1027,6 +1115,10 @@ impl View {
             canvas_at: HashMap::new(),
             dormant_key: None,
             dormant_scrolls: Vec::new(),
+            pictures_seen: 0,
+            media_wanted: Default::default(),
+            media_coming: false,
+            pictures_next: std::time::Instant::now(),
             pending_element_places: None,
             content_height: 0.0,
             scroll_x: 0.0,
@@ -1047,14 +1139,17 @@ impl View {
             scrolled_y: 0.0,
             scrolled_boxes: 0,
             plan: None,
+            initial_plan: None,
             plans: 0,
             plans_ms: 0.0,
             states_width: -1.0,
+            states_ratio: lilyframe_compiler::device::get().pixel_ratio,
             states_height: -1.0,
             recompile_wanted: false,
             refusal_said: false,
             app_window: None,
             document_title: None,
+            document_icons: None,
             screen: None,
             refocus: None,
             page_serial: 0,
@@ -1126,6 +1221,10 @@ impl View {
             frame_withheld: false,
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),
+            frame_list: Default::default(),
+            frame_serials: HashMap::new(),
+            frames_listed: false,
+            siblings: None,
             origin: "null".to_owned(),
             parent_origin: None,
             screen_bounds: Rect::default(),
@@ -1135,6 +1234,7 @@ impl View {
             fonts_for_faces: HashMap::new(),
             height_for: None,
             subtrees_version: 0,
+            anchored: None,
             sticky_for: (u64::MAX, u64::MAX),
             sticky_boxes: Vec::new(),
             sticky_of: HashMap::new(),
@@ -1163,11 +1263,13 @@ impl View {
             motion_stale: HashMap::new(),
             motion_core_transformed: HashMap::new(),
             motion_virtual_clock: false,
+            frame_step: None,
             motion_clock: None,
             text_corrected: None,
-            shown_rasters: HashMap::new(),
-            twin_rasters: HashMap::new(),
+            shown_rasters: NodeRasters::default(),
+            twin_rasters: NodeRasters::default(),
             rasters_pending: false,
+            late_svgs: HashMap::new(),
             images_decoding: false,
             previous: None,
             adoption: None,
@@ -1730,7 +1832,13 @@ impl View {
             Some(2) => dx = 0.0,
             _ => {}
         }
-        if dx != 0.0 && self.scrolls() {
+        // As with the vertical gesture, let the box under the pointer scroll
+        // even when the window itself has no horizontal range.
+        let across = dx != 0.0 && {
+            let (px, py) = self.page_point(x, y);
+            self.box_wheel((px - self.bounds.x, py - self.bounds.y), dx as f64, true, true)
+        };
+        if dx != 0.0 && !across && self.scrolls() {
             // Magnified by a pinch: the magnified view moves sideways first, the page with what is left.
             let (rest, _) = self.pan_magnified(dx, 0.0);
             if rest != 0.0 {
@@ -1740,7 +1848,7 @@ impl View {
         let handled = dy != 0.0
             && self.pointer(host, crate::input::Pointer { kind: crate::input::PointerKind::Pixels, x, y, button: 0, notches: dy, shift: false });
         self.last_precise = Some(Instant::now());
-        handled
+        handled || across
     }
 
     /// The window's page moved by a precise scroll (see `precise_scroll`): by the fingers, on the band past an end; by
@@ -1749,7 +1857,9 @@ impl View {
     pub(crate) fn scroll_pixels(&mut self, delta: f32) {
         self.motion.stop();
         let max = self.max_scroll_y();
-        if self.page.overscroll_none {
+        // The system buttons stay in the window. Keep the page's draggable title
+        // bar beside them at a scroll boundary, including in a full-height app.
+        if self.page.overscroll_none || self.app_window.as_ref().is_some_and(|app| app.controls.is_some()) {
             (self.stretch, self.stretch_raw, self.bounce) = (0.0, 0.0, None);
             self.set_scroll_y((self.scroll_y + delta).clamp(0.0, max));
             return;
@@ -2091,6 +2201,14 @@ impl View {
         if self.scrolls() && room >= 1.0 { room } else { 0.0 }
     }
 
+    /// The window as a scroller, in CSS pixels: what it shows of the page (less its classic bars), and the page's content
+    /// (at least that, snapped to whole pixels as `max_scroll_y` counts it).
+    pub(crate) fn scroller_size(&self) -> ([f32; 2], [f32; 2]) {
+        let shown = [self.bounds.w - self.vertical_gutter(), self.bounds.h - self.bottom_gutter()];
+        let content = [(self.content_width + 0.5).floor().max(shown[0]), (self.content_height + 0.5).floor().max(shown[1])];
+        (shown, content)
+    }
+
     /// The room the vertical bar takes beside the page: its gutter while the page is taller than its view (or always,
     /// with overflow: scroll); none when it fits, where the core lays the page out over the whole width (a classic bar is
     /// not shown then, as in Edge), so that a page as wide as its window does not scroll sideways by the bar's width (the
@@ -2333,14 +2451,30 @@ impl View {
         }
     }
 
+    /// Whether an ancestor of `n` that clips leaves the point out: those around a box fixed in the window do not hold it.
     fn clipped_at(&self, n: usize, x: f64, y: f64, scrolled: &[Scrolled]) -> bool {
-        self.clipped_below(n, None, x, y, scrolled)
+        self.clipped_below(n, self.window_box(n), x, y, scrolled)
+    }
+
+    /// The nearest box fixed in the window that `n` is or is in, drawn from the root.
+    fn window_box(&self, n: usize) -> Option<usize> {
+        if !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) {
+            return None;
+        }
+        let mut at = Some(n);
+        while let Some(p) = at {
+            if self.page.nodes[p].fixed && !self.fixed_suppressed(p) {
+                return Some(p);
+            }
+            at = self.page.nodes[p].parent;
+        }
+        None
     }
 
     /// Whether an ancestor of `n` that clips leaves the point out, up to `stop` (that one included) when given; each
     /// where it is drawn (the boxes scrolling it, `scrolled_by`).
     fn clipped_below(&self, n: usize, stop: Option<usize>, x: f64, y: f64, scrolled: &[Scrolled]) -> bool {
-        let mut at = self.page.nodes[n].parent;
+        let mut at = self.page.nodes[n].parent.filter(|_| Some(n) != stop);
         while let Some(p) = at {
             if p == self.page.root() {
                 break;
@@ -2386,21 +2520,12 @@ impl View {
             (fixed.contains(&n) && !self.page.nodes[n].no_pointer).then_some(n)
         });
         // The topmost of them as painted (`topmost`), the scene being in tree order.
-        self.topmost(found, |n| {
-            // Its fixed box: the outermost fixed one around it.
-            let mut root = n;
-            let mut at = self.page.nodes[n].parent;
-            while let Some(p) = at.filter(|p| fixed.contains(p)) {
-                if self.page.nodes[p].fixed {
-                    root = p;
-                }
-                at = self.page.nodes[p].parent;
-            }
-            self.page.nodes[root].fixed && !self.transformed_ancestor(root) && !self.clipped_below(n, Some(root), x, y, &scrolled)
-        })
+        self.topmost(found, |n| self.window_box(n).is_some() && !self.clipped_at(n, x, y, &scrolled))
     }
 
-    fn transformed_ancestor(&self, n: usize) -> bool {
+    /// Whether a transformed box holds the fixed box `n` (its containing block then: not drawn from the root). No clip
+    /// does, not even one with no room.
+    fn fixed_suppressed(&self, n: usize) -> bool {
         let mut at = self.page.nodes[n].parent;
         while let Some(p) = at {
             if self.page.nodes[p].style.transformed() {
@@ -2439,10 +2564,11 @@ impl View {
             }
             None
         };
+        // (A fixed box that does not react still covers what is under it: a dialog's backdrop, a site's own scrim.)
         if let Some(fixed) = self.fixed.as_ref().filter(|f| !f.is_empty())
-            && let Some(still) = interactive(self.over_fixed_behind(self.hit_test_page(x, y, &|n| fixed.contains(&n)), x, y))
+            && let Some(still) = self.over_fixed_behind(self.hit_test_page(x, y, &|n| fixed.contains(&n)), x, y)
         {
-            return Some(still);
+            return interactive(Some(still));
         }
         if !self.sticky_boxes.is_empty()
             && let Some(held) = self.sticky_at(x, y, true)
@@ -2602,6 +2728,11 @@ impl View {
         self.doc.rebase(&self.page, change).map_err(|e| e.0)?;
         let documented = documented.elapsed();
         let place = |o: usize| change.place(o);
+        self.script_box_scrolls.retain_mut(|(n, _, _)| {
+            let Some(new) = place(*n) else { return false };
+            *n = new;
+            true
+        });
         fn remap_in_place<V>(m: &mut HashMap<usize, V>, place: impl Fn(usize) -> Option<usize>) {
             if m.is_empty() {
                 return;
@@ -2646,15 +2777,9 @@ impl View {
             None => ElementPlaces::Spliced { splices: change.splices.clone(), added: change.elements_added.clone() },
             Some(_) => ElementPlaces::Whole,
         });
-        let remap_rasters = |m: &mut HashMap<(usize, String), String>| {
-            if m.is_empty() {
-                return;
-            }
-            let entries: Vec<((usize, String), String)> = m.drain().filter_map(|((n, a), k)| place(n).map(|p| ((p, a), k))).collect();
-            m.extend(entries);
-        };
-        remap_rasters(&mut self.shown_rasters);
-        remap_rasters(&mut self.twin_rasters);
+        remap_in_place(&mut self.shown_rasters.0, &place);
+        remap_in_place(&mut self.twin_rasters.0, &place);
+        remap_in_place(&mut self.late_svgs, &place);
         self.sticky_of.clear();
         self.sticky_boxes.clear();
         self.sticky_for = (u64::MAX, u64::MAX);
@@ -2889,7 +3014,8 @@ impl View {
             || self.selecting
             || self.field_selecting
             || (self.bar.style.hide_after > 0.0
-                && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
+                && (self.max_scroll_y() > 0.0 && self.bar.visibility() > 0.0
+                    || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
             || self.rasters_pending
             || self.videos.values().any(crate::video::Video::loading)
@@ -2905,7 +3031,7 @@ impl View {
 
     /// When the next frame is wanted at the latest (a caret's next blink).
     pub fn wake_at(&self) -> Option<Instant> {
-        [self.wake, self.frames_wake_at(), self.bars_held_until()].into_iter().flatten().min()
+        [self.wake, self.frames_wake_at(), self.bars_held_until(), self.pictures_at()].into_iter().flatten().min()
     }
 
     /// Whether an overlay scroll bar changes on screen now: one fading out, hovered or dragged. One shown at rest before
@@ -2914,7 +3040,7 @@ impl View {
     /// for the second and a quarter after a page opened or scrolled (a window's WebContentsView pages, opened while the
     /// window runs, spun a core that long).
     fn bars_changing(&self) -> bool {
-        let changing = |bar: &Scrollbar| bar.visibility() > 0.0 && bar.held_until().is_none();
+        let changing = Scrollbar::fading;
         self.bar.style.hide_after > 0.0
             && (self.max_scroll_y() > 0.0 && changing(&self.bar) || self.max_scroll_x() > 0.0 && changing(&self.hbar))
     }
@@ -2935,11 +3061,18 @@ impl View {
     /// one. Returns whether a style changed (the page is laid out again).
     pub(crate) fn resolve_anchors(&mut self, viewport_w: f64, viewport_h: f64) -> bool {
         use crate::style::{field, Length};
-        let anchored: Vec<usize> =
-            (0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.rules.is_empty())).collect();
-        if anchored.is_empty() {
-            return false;
+        // Found once, and again only when nodes moved or changed by more than colours: every frame comes through here, and
+        // most pages have none (reading every node's record took 13 % of an animated page's frames).
+        if self.anchored.as_ref().is_none_or(|(version, _)| *version != self.subtrees_version) {
+            let found = (0..self.page.nodes.len())
+                .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.rules.is_empty()))
+                .collect();
+            self.anchored = Some((self.subtrees_version, found));
         }
+        let anchored = match &self.anchored {
+            Some((_, found)) if !found.is_empty() => found.clone(),
+            _ => return false,
+        };
         let mut named: HashMap<String, Vec<usize>> = HashMap::new();
         for (n, node) in self.page.nodes.iter().enumerate() {
             for name in node.anchor.as_ref().map_or(&[][..], |a| &a.names[..]) {
@@ -3104,6 +3237,26 @@ impl View {
         self.doc.set_paint_window(Some((y - 2.0 * h, y + 3.0 * h)));
     }
 
+    pub fn use_prepared_plan(&mut self, store: crate::prepared::Cache) {
+        if store.enabled(crate::prepared::Part::Render) {
+            self.initial_plan = Some(store);
+        }
+    }
+
+    /// Offline preparation on a disposable view, without running the site's scripts or using a GPU.
+    pub fn prepare_plan(&mut self, width: f64, height: f64) -> Result<(), CoreError> {
+        let Some(store) = self.initial_plan.take() else { return Ok(()) };
+        self.bounds = Rect::new(0.0, 0.0, width as f32, height as f32);
+        self.doc.layout(&self.page, width, height)?;
+        self.doc.refresh_scene()?;
+        self.follow_paint_window();
+        self.doc.refresh_paint()?;
+        let owners: Vec<_> = self.doc.paint.iter().map(|c| self.doc.node_of(c.node)).collect();
+        let kinds: Vec<_> = self.doc.paint.iter().map(|c| c.kind).collect();
+        paint_order::first_plan(&store, &self.page, &owners, &kinds, &self.motion_core_transformed, &mut Vec::new());
+        Ok(())
+    }
+
     /// The text's lines (`selection.lines`) as the page is drawn now, its display list read again if it changed: for a
     /// script's text ranges.
     pub fn measure_current_lines(&mut self) {
@@ -3120,9 +3273,12 @@ impl View {
         self.shadow_textures.release(host);
     }
 
-    /// Releases transient GPU shadow textures at rest (rebuilt on demand if drawn again).
+    /// Releases transient shadow textures and redundant style storage at rest.
     pub fn trim_idle(&mut self, host: &mut dyn Host) {
         self.shadow_textures.release(host);
+        self.page.trim_styles();
+        self.doc.trim_idle();
+        crate::images::put_web_images_away();
     }
 
     /// The memory budget's releaser: the shadow textures the last frame did not draw given back (made again when
@@ -3154,6 +3310,16 @@ impl View {
     /// it is laid out, as LilyFrameView does); a bundle's, the width ranges it was compiled for.
     fn fit_states(&mut self, width: f32, height: f32) {
         if self.options.states && self.page.is_live() {
+            // The window went to a screen of another density: as a browser's page then (its `resolution` queries, its
+            // srcsets).
+            let ratio = lilyframe_compiler::device::get().pixel_ratio;
+            if self.states_ratio != ratio {
+                self.states_ratio = ratio;
+                self.wake_all_asleep();
+                let changes = self.page.set_pixel_ratio(ratio);
+                self.restyled(changes);
+                self.restructured();
+            }
             if (self.states_width, self.states_height) != (width, height) && width > 0.0 && height > 0.0 {
                 (self.states_width, self.states_height) = (width, height);
                 // (What slept was laid out in the window as it was: woken to be laid out in this one.)
@@ -3187,7 +3353,8 @@ impl View {
     /// Apply media changes now and let those writes share the next layout.
     pub(crate) fn prepare_viewport(&mut self, width: f64, height: f64) {
         let (w, h) = (width as f32, height as f32);
-        if !(w > 0.0 && h > 0.0) || (self.bounds.w, self.bounds.h) == (w, h) {
+        let same_screen = self.states_ratio == lilyframe_compiler::device::get().pixel_ratio;
+        if !(w > 0.0 && h > 0.0) || (self.bounds.w, self.bounds.h) == (w, h) && same_screen {
             return;
         }
         (self.bounds.w, self.bounds.h) = (w, h);
@@ -3196,6 +3363,7 @@ impl View {
 
     pub(crate) fn ensure_viewport_layout(&mut self) {
         if !self.doc.has_viewport(self.bounds.w as f64, self.bounds.h as f64) && self.page.refused().is_none() {
+            self.fit_screen();
             self.reflow();
         }
     }
@@ -3238,7 +3406,14 @@ impl View {
         let epoch = *self.svg_motion_epoch.get_or_insert(now);
         host.svg_motion_time(now - epoch);
         self.update_videos(host);
-        self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        self.fit_screen();
+        self.bring_in_pictures();
+        let owed = self.doc.owes_layout();
+        if let Err(e) = self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64) {
+            // (Changes the core took in cannot be laid out: the page as a whole, compiled again, may be.)
+            self.recompile_wanted |= owed;
+            return Err(e);
+        }
         if let Some((n, visible)) = self.refocus.take() {
             self.doc.focus(&self.page, Some(n), visible);
         }
@@ -3305,10 +3480,15 @@ impl View {
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
-        // The boxes the page's scripts scrolled before it was laid out: scrolled now, said to them at their next frame
-        // (Document::scroll keeps them for take_scrolled).
-        for (n, x, y) in std::mem::take(&mut self.script_box_scrolls) {
-            self.doc.scroll(n, x, y);
+        // Initial scrolls report the clamped offsets. Single-axis writes
+        // behave like the bridge's scroll operation without an echo event.
+        for (n, x, y) in self.script_box_scrolls.drain(..) {
+            if let (Some(x), Some(y)) = (x, y) {
+                self.doc.scroll(n, x, y);
+            } else if let Some(state) = self.doc.scroll_state(n) {
+                self.doc.scroll(n, x.unwrap_or(state.x), y.unwrap_or(state.y));
+                self.doc.scrolled.retain(|&m| m != n);
+            }
         }
         self.place_sticky();
         self.select_step();
@@ -3363,7 +3543,11 @@ impl View {
                 raw_kinds.extend(commands.iter().map(|c| c.kind));
                 kinds.extend(raw_kinds.iter().map(|&k| k.min(255) as u8));
                 let planning = Instant::now();
-                paint_order::plan_into(&self.page, &owners, &raw_kinds, &self.motion_core_transformed, &mut steps);
+                if let Some(store) = self.initial_plan.take() {
+                    paint_order::first_plan(&store, &self.page, &owners, &raw_kinds, &self.motion_core_transformed, &mut steps);
+                } else {
+                    paint_order::plan_into(&self.page, &owners, &raw_kinds, &self.motion_core_transformed, &mut steps);
+                }
                 (self.plans, self.plans_ms) = (self.plans + 1, self.plans_ms + planning.elapsed().as_secs_f64() * 1000.0);
                 self.report_fonts(host, &commands, &owners);
                 Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps }
@@ -3438,7 +3622,7 @@ impl View {
                     let laid = self.doc.box_of(faded).map(|b| {
                         Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
                     });
-                    if std::env::var_os("LILY_TRACE_LAYERS").is_some() {
+                    if traces_layers() {
                         let n = &self.page.nodes[faded];
                         eprintln!(
                             "[layer] node {faded} <{}> name {:?} label {:?} box {:?} alpha {:?} filter {} clip-path {} blend {} backdrop {}",
@@ -3463,6 +3647,23 @@ impl View {
                         self.paint_shape_shadows(host, list, faded, &shape, clip_box, scale, false);
                         list.push_mask_layer();
                         self.paint_border_shape(host, list, &shape, clip_box, scale, false);
+                        list.begin_masked_content();
+                        list.push_isolated_layer(alpha, filter.as_ref());
+                        layers += 2;
+                        layer_pushes.push(2);
+                    } else if let (true, Some(laid)) = (self.page.nodes[faded].masks_all(), laid) {
+                        // A mask over more than its background: the box, and all it holds, one picture seen through it.
+                        // Where the box is drawn, as its backdrop's below.
+                        let drawn = if matrices > 0 { None } else { self.drawn_offset(faded) };
+                        let at = drawn.map_or(laid, |(x, y, w, h)| Rect::new(bounds.x + x, bounds.y + y + self.shift(Some(faded)), w, h));
+                        let at = if matrices > 0 { at } else { snap(at, scale) };
+                        let radii = {
+                            let node = &self.page.nodes[faded];
+                            if node.radii_have_percent() { node.radii_in(at.w as f64, at.h as f64) } else { node.style.radii() }
+                        };
+                        let oval = self.oval_corners(list, Some(faded), at.w as f64, at.h as f64);
+                        list.push_mask_layer();
+                        self.paint_mask(host, list, faded, at, std::array::from_fn(|i| radii[i] as f32), oval, scale);
                         list.begin_masked_content();
                         list.push_isolated_layer(alpha, filter.as_ref());
                         layers += 2;
@@ -3588,6 +3789,17 @@ impl View {
                 core::PAINT_BORDER if owner.is_some_and(|n| self.page.nodes[n].border_shape.is_some()) => {
                     if let Some(shape) = owner.and_then(|n| self.page.nodes[n].border_shape.clone()) {
                         self.paint_border_shape(host, list, &shape, rect, scale, true);
+                    }
+                }
+                // A border-image in place of the border's styles, which show while its picture is not there (CSS
+                // Backgrounds 3 §6.1).
+                core::PAINT_BORDER
+                    if owner.and_then(|n| self.page.nodes[n].border_image.as_deref()).is_some_and(|b| {
+                        lilyframe_compiler::gradient::is_gradient(&b.image.address) || host.has_image(&b.image.address)
+                    }) =>
+                {
+                    if let Some(n) = owner {
+                        self.paint_border_image(host, list, n, rect, c.border, scale);
                     }
                 }
                 core::PAINT_BORDER => {
@@ -4046,6 +4258,7 @@ impl View {
         // Elliptical corners: the border box's, each radius less the border beside it (the horizontal one) or above or
         // below it (the vertical one), as CSS shapes a padding box (Backgrounds 3 §5.2).
         if let Some(n) = owner
+            && self.page.nodes[n].has_radii()
             && let Some(b) = self.doc.box_of(n)
             && let Some((rx, ry)) = self.oval_corners(list, owner, b.width, b.height)
         {
@@ -4166,17 +4379,21 @@ impl View {
             list.push_mask_layer();
             self.paint_text_mask(host, list, n, commands);
             list.begin_masked_content();
+            // One picture multiplied by the mask once: a gradient's or an image's transparent texels must clear it (they
+            // are not drawn: the mask showed there, white), and two of them are not each multiplied by the other. (A
+            // colour alone is drawn into the mask itself: the renderer folds the layer.)
+            list.push_isolated_layer(1.0, None);
         }
         // A mask (mask-image): its picture's alpha first, then its background shown only through it (the C# host's
         // 188d523e).
         let masked = owner.filter(|&n| {
-            text_clip.is_none() && self.page.nodes[n].mask.is_some() && self.page.nodes[n].control == Control::None
+            text_clip.is_none() && self.page.nodes[n].mask.is_some() && !self.page.nodes[n].masks_all()
         });
         if let Some(n) = masked {
             list.push_mask_layer();
-            let image = self.page.nodes[n].mask.as_deref().cloned().into_iter().collect();
-            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true, None, None);
+            self.paint_mask(host, list, n, rect, radii, oval, scale);
             list.begin_masked_content();
+            list.push_isolated_layer(1.0, None);
         }
         let mut fill_radii = radii;
         let mut fill_oval = oval;
@@ -4273,6 +4490,7 @@ impl View {
             }
         }
         if text_clip.is_some() || masked.is_some() {
+            list.pop_layer();
             list.pop_layer();
         }
         // Its inset shadows, over its background and images, inside its padding box (its corners the outer radius less
@@ -4383,15 +4601,31 @@ impl View {
                 if !self.near_view(n, crate::video::OPEN_DISTANCE) {
                     continue;
                 }
+                // One of the web, asked for now (`electron::picture_file`), if this host plays any; one that waits to be
+                // played (`preload="none"`), once it has been pressed.
+                let wanted = self.media_wanted.contains(&media.address);
+                let mut address = std::borrow::Cow::Borrowed(media.address.as_str());
+                if crate::electron::web_address(&address) {
+                    if !host.plays_media() || media.on_play && !wanted {
+                        continue;
+                    }
+                    match crate::electron::picture_file(&address) {
+                        lilyframe_compiler::site::PictureAnswer::Coming => {
+                            self.media_coming = true;
+                            continue;
+                        }
+                        lilyframe_compiler::site::PictureAnswer::Known(file) => address = std::borrow::Cow::Owned(file.unwrap_or_default()),
+                    }
+                }
                 let validate = if audio { crate::video::playable_audio } else { crate::video::playable };
-                let player = match root.as_deref().map(|r| validate(&media.address, r)) {
+                let player = match root.as_deref().map(|r| validate(&address, r)) {
                     Some(Ok(file)) => {
                         let Some(slot) = crate::video::Slot::acquire() else { continue };
                         let file = file.to_string_lossy();
                         let player = if audio {
-                            host.open_audio(&file, media.muted, media.looping, media.autoplay && media.muted)
+                            host.open_audio(&file, media.muted, media.looping, wanted || media.autoplay && media.muted)
                         } else {
-                            host.open_video(&file, media.muted, media.looping, media.autoplay)
+                            host.open_video(&file, media.muted, media.looping, wanted || media.autoplay)
                         };
                         player.map(|p| (p, slot))
                     }
@@ -4444,6 +4678,13 @@ impl View {
         let (w, h) = (b.width as f32, b.height as f32);
         let away = (v.y - (y + h)).max(y - (v.y + v.h)).max((v.x - (x + w)).max(x - (v.x + v.w)));
         away <= distance
+    }
+
+    /// A press on an audio or a video that waits to be played (`MediaSpec::on_play`): asked for, and played once it is
+    /// there. False for any other node.
+    pub(crate) fn play_wanted(&mut self, n: usize) -> bool {
+        let Some(media) = self.page.nodes[n].media.as_deref().filter(|m| m.on_play) else { return false };
+        self.media_wanted.insert(media.address.clone())
     }
 
     pub(crate) fn audio_player(&mut self, n: usize) -> Option<&mut crate::video::Video> {
@@ -4518,6 +4759,67 @@ impl View {
             rect.w - (b[0] + b[2] + p[0] + p[2]) as f32,
             rect.h - (b[1] + b[3] + p[1] + p[3]) as f32,
         )
+    }
+
+    /// An element's border-image: its picture's parts (`border_image::parts`) over the border box `rect`, whose border is
+    /// `border` wide (left, top, right, bottom).
+    fn paint_border_image(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, border: [f32; 4], scale: f32) {
+        let Some(b) = self.page.nodes[n].border_image.as_deref().cloned() else { return };
+        let [left, top, right, bottom] = border;
+        let widths = [top, right, bottom, left];
+        let area = crate::border_image::area(rect, widths, &b.outset);
+        let alpha = round(255.0 * b.image.alpha.clamp(0.0, 1.0) as f32) as u32;
+        let address = b.image.address.as_str();
+        let gradient = lilyframe_compiler::gradient::is_gradient(address);
+        if alpha == 0 || area.w <= 0.0 || area.h <= 0.0 {
+            return;
+        }
+        let density = scale.max(1.0);
+        let mut key = address.to_owned();
+        let mut natural = None;
+        if gradient {
+            // Drawn at the area's size, as an image without one of its own; along an axis, a strip one pixel thick. No
+            // finer than a long side needs: it has no detail, and only its edges are seen.
+            let Some(parsed) = lilyframe_compiler::gradient::Gradient::parse(address) else { return };
+            let pixels = |v: f32| round(v * density).clamp(1.0, 2048.0) as u32;
+            let (mut pw, mut ph) = (pixels(area.w), pixels(area.h));
+            match parsed.axis_aligned() {
+                Some(true) => pw = 1,
+                Some(false) => ph = 1,
+                None => {}
+            }
+            key = format!("{address}|{pw}x{ph}|{}x{}", area.w, area.h);
+        } else {
+            let Some((w, h)) = host.image_size_in(address, area.w, area.h).or_else(|| host.image_size(address).map(|(w, h)| (w as f32, h as f32))) else { return };
+            natural = Some((w, h));
+            if host.is_svg(address) {
+                let at_size = format!("{address}|{}x{}|{w}x{h}", round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
+                if host.has_image(&at_size) {
+                    key = at_size;
+                }
+            }
+        }
+        let (nw, nh) = natural.unwrap_or((area.w, area.h));
+        // (An SVG is drawn at the pixels' density, a picture at its own.)
+        let texel = if gradient { 0.0 } else if key != address { 1.0 / density } else { 1.0 };
+        let shown = (nw * density, nh * density);
+        let tracked = format!("{address}|border");
+        let mut texture = host.image(&key, None, shown);
+        if texture.is_none() && host.image_pending(&key) {
+            // Not made yet: the size it was last drawn at, stretched (`paint_image_list`), and another frame wanted.
+            self.rasters_pending = true;
+            self.images_decoding |= !gradient;
+            let other = self.shown_rasters.get(n, &tracked).filter(|o| **o != key).cloned();
+            texture = other.and_then(|other| host.image(&other, None, shown));
+        } else if texture.is_some() && key != address {
+            self.show_raster(host, n, &tracked, &key);
+        }
+        let Some(texture) = texture.filter(|t| t.texture != 0) else { return };
+        let matrix = list.has_matrix();
+        let snap = |v: f32| if matrix { v } else { round(v * density) / density };
+        for (at, uv) in crate::border_image::parts(area, widths, natural, texel, &b, &snap) {
+            list.image(texture.texture, at, uv, 0xFFFF_FF00 | alpha);
+        }
     }
 
     fn paint_border(
@@ -4677,6 +4979,107 @@ impl View {
         (less(w, sx), less(h, sy))
     }
 
+    /// A node's mask in its border box `rect`, white where the element shows: each layer's picture in its clip box, put
+    /// with the ones under it (`mask::parts`), what a plain layer leaves of another drawn as a ring.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_mask(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, radii: Corners, oval: Option<(Corners, Corners)>, scale: f32) {
+        const WHITE: u32 = 0xFFFF_FFFF;
+        let Some(mask) = self.page.nodes[n].mask.as_deref() else { return };
+        // The top one first.
+        let mut images: Vec<crate::page::Image> = mask.layers().into_iter().rev().map(|l| crate::page::Image { under: None, ..l.clone() }).collect();
+        let boxes = &self.page.nodes[n].mask_layers;
+        let of = |i: usize| boxes.get(i).copied().unwrap_or([0, 0, lilyframe_compiler::node::MASK_ADD]);
+        let layers: Vec<crate::mask::Layer> = images
+            .iter_mut()
+            .enumerate()
+            .map(|(i, image)| {
+                let [origin, clip, composite] = of(i);
+                image.origin = origin;
+                // One colour, over all of its clip box (its size its box's, repeated or its box holding the clip's).
+                let covers = matches!(image.size.as_str(), "auto" | "auto auto" | "cover" | "contain" | "100% 100%") && (image.repeat == "repeat" || origin <= clip);
+                let plain = lilyframe_compiler::gradient::Gradient::parse(&image.address)
+                    .filter(|_| covers && lilyframe_compiler::gradient::is_gradient(&image.address))
+                    .and_then(|g| g.plain_alpha())
+                    .and_then(|a| match a {
+                        255 => Some(true),
+                        0 => Some(false),
+                        _ => None,
+                    });
+                crate::mask::Layer { clip, composite, plain }
+            })
+            .collect();
+        let empty = |a: u8, b: u8| self.background_box(n, rect, a).0 == self.background_box(n, rect, b).0;
+        let empty = [empty(0, 1), empty(1, 2)];
+        let (rx, ry) = oval.unwrap_or((radii, radii));
+        for part in crate::mask::parts(&layers, empty) {
+            let (outer, [left, top, right, bottom]) = self.background_box(n, rect, part.outer);
+            let (beside, above) = ([left, right, right, left], [top, top, bottom, bottom]);
+            let rx: Corners = std::array::from_fn(|c| (rx[c] - beside[c]).max(0.0));
+            let ry: Corners = std::array::from_fn(|c| (ry[c] - above[c]).max(0.0));
+            let whole = part.inner > 2;
+            let widths = if whole {
+                [0.0; 4]
+            } else {
+                let [l, t, r, b] = self.background_box(n, rect, part.inner).1;
+                [t - top, r - right, b - bottom, l - left]
+            };
+            let shown = match part.shown {
+                crate::mask::Shown::All if whole => {
+                    list.rect_corners_xy(outer, WHITE, rx, ry, scale);
+                    continue;
+                }
+                crate::mask::Shown::All => {
+                    list.ring_widths(outer, WHITE, widths, rx, ry, scale);
+                    continue;
+                }
+                shown => shown,
+            };
+            // A picture: in its box alone when nothing is left out of it, else through the ring.
+            if whole {
+                let clipped = outer != rect;
+                if clipped {
+                    list.push_clip(outer);
+                }
+                self.paint_shown(host, list, n, &images, &shown, rect, scale);
+                if clipped {
+                    list.pop_clip();
+                }
+            } else {
+                list.push_mask_layer();
+                list.ring_widths(outer, WHITE, widths, rx, ry, scale);
+                list.begin_masked_content();
+                list.push_isolated_layer(1.0, None);
+                self.paint_shown(host, list, n, &images, &shown, rect, scale);
+                list.pop_layer();
+                list.pop_layer();
+            }
+        }
+    }
+
+    /// What a part of a mask shows (`mask::Shown`), its pictures in white.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_shown(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, images: &[crate::page::Image], shown: &crate::mask::Shown, rect: Rect, scale: f32) {
+        use crate::mask::Shown;
+        match shown {
+            Shown::Nothing => {}
+            Shown::All => list.rect(rect, 0xFFFF_FFFF, 0.0, None),
+            Shown::Layer(i) => self.paint_image_list(host, list, n, vec![images[*i].clone()], rect, 0.0, scale, true, None, None),
+            Shown::Either(a, b) => {
+                self.paint_shown(host, list, n, images, b, rect, scale);
+                self.paint_shown(host, list, n, images, a, rect, scale);
+            }
+            Shown::Through(a, b) => {
+                list.push_mask_layer();
+                self.paint_shown(host, list, n, images, b, rect, scale);
+                list.begin_masked_content();
+                list.push_isolated_layer(1.0, None);
+                self.paint_shown(host, list, n, images, a, rect, scale);
+                list.pop_layer();
+                list.pop_layer();
+            }
+        }
+    }
+
     /// Its background layers that have boxes of their own (`background_boxes`), the lowest first: each from its origin
     /// box, cut at its clip box, its corners the border box's less the insets beside them (CSS Backgrounds 3 §5.2).
     #[allow(clippy::too_many_arguments)]
@@ -4804,7 +5207,9 @@ impl View {
             if lilyframe_compiler::gradient::is_gradient(&image.address) && gradient.is_none() {
                 continue;
             }
-            if image.alpha <= 0.0 || (gradient.is_none() && !host.has_image(&image.address)) {
+            // (An svg a script changes at each frame: what it is depends on its picture before, none of it read here.)
+            let mut before = if gradient.is_none() && !mask && !image.is_background && radius <= 0.5 { self.svg_before(host, n, &image.address) } else { None };
+            if image.alpha <= 0.0 || (gradient.is_none() && before.is_none() && !host.has_image(&image.address)) {
                 if gradient.is_none() && image.alpha <= 0.0 {
                     crate::images::trace_image!("transparent", image.address, "{}: named by the page, at opacity 0 (nothing drawn)", crate::images::traced(&image.address));
                 } else if gradient.is_none() {
@@ -4827,7 +5232,11 @@ impl View {
                 }
                 continue;
             }
-            let natural = if gradient.is_some() { Some((area.w, area.h)) } else { host.image_size(&image.address).map(|(w, h)| (w as f32, h as f32)) };
+            let natural = match &before {
+                _ if gradient.is_some() => Some((area.w, area.h)),
+                Some(b) => Some((b.natural.0 as f32, b.natural.1 as f32)),
+                None => host.image_size(&image.address).map(|(w, h)| (w as f32, h as f32)),
+            };
             let Some(natural) = natural else {
                 crate::images::trace_image!("unsized", image.address, "{}: no natural size (a grey box drawn in its place)", crate::images::traced(&image.address));
                 if !mask {
@@ -4866,18 +5275,42 @@ impl View {
                 (x, y, w, h) = paint::snap_image(x, y, w, h, density);
             }
             let mut key = image.address.clone();
+            // A large slanted or round gradient drawn small, to be stretched while its pixels are being made.
+            let mut meanwhile = None;
             let mut sized = false;
             let mut start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
             let mut start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
             let mut end_x = if repeat_x { clip.x + clip.w } else { start_x + w };
             let mut end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
+            // A small tile repeated many times is drawn by blocks of copies of it, made once: a page's dots every 4 px are
+            // tens of images, not 88 000 (and there are at most `MOST_TILES` of them: the rest was left out).
+            let copies = if image.is_background || mask {
+                let whole = |v: f32| (v - round(v)).abs() < 0.01 && round(v) >= 1.0;
+                let count = |repeated: bool, from: f32, to: f32, size: f32| if repeated { ((to - from) / size).ceil() } else { 1.0 };
+                let many = count(repeat_x, start_x, end_x, w) * count(repeat_y, start_y, end_y, h) > 64.0;
+                let (across, down) = (w * density, h * density);
+                let of = |repeated: bool, natural: f32, drawn: f32| if repeated { (256.0 / natural.max(drawn).ceil()).floor().max(1.0) as u32 } else { 1 };
+                let natural = if gradient.is_some() { (1.0, 1.0) } else { (nw, nh) };
+                Some((of(repeat_x, natural.0, across), of(repeat_y, natural.1, down)))
+                    .filter(|&n| many && n != (1, 1) && (!repeat_x || whole(across)) && (!repeat_y || whole(down)))
+            } else {
+                None
+            };
             // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
             let (mut band, mut band_vertical, mut local) = (0i32, false, false);
-            if let Some(gradient) = &gradient {
+            let mut late = None;
+            if let Some(b) = before.take().filter(|_| !repeat_x && !repeat_y) {
+                let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
+                let (cw, ch) = self.laid_out_size(n, w, h);
+                late = self.svg_late(host, n, &image.address, &format!("|{pw}x{ph}|{cw}x{ch}"), &b);
+            }
+            if late.is_some() {
+                // (Shown below, at its box.)
+            } else if let Some(gradient) = &gradient {
                 sized = true;
                 // At the screen's density, a pixel for a pixel; along an axis, a strip one pixel thick stretched across.
                 let (mut pw, mut ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
-                let strip = gradient.axis_aligned();
+                let strip = if copies.is_some() { None } else { gradient.axis_aligned() };
                 let mut phase = String::new();
                 if let Some(place) = placement.filter(|_| gradient_dithers() && !mask) {
                     use lilyframe_compiler::gradient::dither_phase;
@@ -4918,6 +5351,19 @@ impl View {
                         Some(true) => pw = 1,
                         Some(false) => ph = 1,
                         None => {}
+                    }
+                }
+                if strip.is_none()
+                    && copies.is_none()
+                    && let Some((small_w, small_h)) = gradient.coarse_size(w.into(), h.into(), pw, ph)
+                {
+                    if u64::from(pw) * u64::from(ph) > MOST_GRADIENT_PIXELS {
+                        // Small for good: one of 5120 by 5120 pixels (a rounded wave across a page) took 104 MB and a
+                        // worker's time, nothing in its place meanwhile.
+                        (pw, ph) = (small_w, small_h);
+                        phase.clear();
+                    } else {
+                        meanwhile = Some(format!("{}|{small_w}x{small_h}|{w}x{h}", image.address));
                     }
                 }
                 key = format!("{}|{pw}x{ph}|{w}x{h}{phase}", image.address);
@@ -4996,20 +5442,37 @@ impl View {
             let shown = (w * density, h * density);
             // A mask: its picture in white (the host's store keys it so), its raster tracked apart from a background's.
             let tracked = if mask { format!("{}|mask", image.address) } else { image.address.clone() };
+            if let Some((across, down)) = copies {
+                key.push_str(&format!("|*{across}x{down}"));
+            }
             if mask {
                 key.push_str("|mask");
             }
-            let mut texture =
-                if inner > 0.5 { host.image(&key, Some((area.w, area.h, inner)), shown) } else { host.image(&key, None, shown) };
+            let mut texture = match late {
+                Some(shown) => Some(shown),
+                None if inner > 0.5 => host.image(&key, Some((area.w, area.h, inner)), shown),
+                None => host.image(&key, None, shown),
+            };
             if gradient.is_some() && texture.is_none() && host.image_pending(&key) {
                 // Not made yet (a large gradient on a worker, or one whose size has not stood still: a window resized
                 // live): the size a pixel away, else the size it was last drawn at, stretched to this one. (Only the
                 // first was drawn: a box whose size changed by more than a pixel lost its gradient until its worker was
                 // done, a blink at every size of a window being resized.)
                 self.rasters_pending = true;
-                let at = (n, tracked.clone());
-                let other = self.twin_rasters.get(&at).or_else(|| self.shown_rasters.get(&at)).filter(|o| **o != key).cloned();
+                let other = self.twin_rasters.get(n, &tracked).or_else(|| self.shown_rasters.get(n, &tracked)).filter(|o| **o != key).cloned();
                 texture = other.and_then(|other| host.image(&other, None, shown));
+                // (Nothing of it drawn yet: a small one, made at once, stretched.)
+                if texture.is_none()
+                    && let Some(mut small) = meanwhile.take()
+                {
+                    if mask {
+                        small.push_str("|mask");
+                    }
+                    texture = host.image(&small, None, shown);
+                    if texture.is_some() {
+                        self.show_raster(host, n, &tracked, &small);
+                    }
+                }
             } else if texture.is_none() && host.image_pending(&key) {
                 // A raster image a worker is decoding: nothing this frame, drawn at a later one.
                 self.rasters_pending = true;
@@ -5033,18 +5496,31 @@ impl View {
                 clip.w,
                 clip.h
             );
-            if std::env::var_os("LILYFRAME_DEBUG_IMAGES").is_some() {
+            if traces_images() {
                 eprintln!(
                     "image {key} {}x{} at {x},{y} {w}x{h} clip {clip:?} area {area:?} repeat {repeat:?} size {} pos {}",
                     texture.width, texture.height, image.size, image.position
                 );
             }
             list.push_clip(clip);
+            if let Some((across, down)) = copies {
+                (w, h) = (w * across as f32, h * down as f32);
+            }
+            // (More than that: only those within a window's size of the window, where nothing moves them.)
+            const MOST_TILES: u32 = 16384;
+            if ((end_x - start_x) / w).ceil() * ((end_y - start_y) / h).ceil() > 1024.0 && !list.has_matrix() {
+                let b = self.bounds;
+                let near = |start: f32, end: f32, size: f32, from: f32, length: f32| {
+                    (start + ((from - length - start) / size).floor().max(0.0) * size, end.min(from + 2.0 * length))
+                };
+                (start_x, end_x) = near(start_x, end_x, w, b.x, b.w);
+                (start_y, end_y) = near(start_y, end_y, h, b.y, b.h);
+            }
             let mut tiles = 0;
             let mut ty = start_y;
-            while ty < end_y && tiles < 4096 {
+            while ty < end_y && tiles < MOST_TILES {
                 let mut tx = start_x;
-                while tx < end_x && tiles < 4096 {
+                while tx < end_x && tiles < MOST_TILES {
                     let tile = Rect::new(tx, ty, w, h);
                     if band > 0 {
                         add_band(list, texture.texture, tile, band, band_vertical, if local { None } else { placement }, density, 0xFFFFFF00 | alpha);
@@ -5060,22 +5536,69 @@ impl View {
         }
     }
 
+    /// The picture an inline svg's node showed last, when `address` is that svg changed by a script (the same root
+    /// element, its `overflow` hidden) and the host draws such on other threads.
+    fn svg_before(&self, host: &dyn Host, n: usize, address: &str) -> Option<SvgBefore> {
+        let root = svg_root(address)?;
+        let (shown, raster) = self.shown_rasters.last(n)?;
+        if shown == address || svg_root(shown) != Some(root) || root.contains("overflow") {
+            return None;
+        }
+        let t = host.late_raster(raster)?;
+        Some(SvgBefore { address: shown.len(), raster: raster.clone(), natural: (t.width, t.height) })
+    }
+
+    /// The texture to show now for `address` at `size` (a key's end), drawn on another thread while the node shows the one
+    /// it had (`svg_before`); None when it is to be drawn at once (its size changed, no picture before).
+    fn svg_late(&mut self, host: &mut dyn Host, n: usize, address: &str, size: &str, before: &SvgBefore) -> Option<ImageTexture> {
+        let flying = self.late_svgs.remove(&n).filter(|k| k.ends_with(size) && svg_root(k) == svg_root(address));
+        if before.raster.get(before.address..) != Some(size) {
+            return None;
+        }
+        let late = host.svg_late(&format!("{address}{size}"), flying.as_deref(), &before.raster)?;
+        if let Some(raster) = late.drawn {
+            let of = raster[..raster.len() - size.len()].to_owned();
+            let gone = self.shown_rasters.show(n, &of, &raster).1;
+            // (The ones it was are let go: a texture, not eight, for a picture that changes at each frame.)
+            let old = self.shown_rasters.take_older(n, |a| svg_root(a) == svg_root(&of));
+            for (a, r) in gone.into_iter().chain(old) {
+                let twin = self.twin_rasters.remove(n, &a);
+                for raster in std::iter::once(r).chain(twin) {
+                    self.drop_raster(host, &raster);
+                }
+            }
+        }
+        if let Some(key) = late.flying {
+            self.late_svgs.insert(n, key);
+            self.rasters_pending = true;
+            self.images_decoding = true;
+        }
+        Some(late.texture)
+    }
+
     /// Notes the raster `n` shows `address` at (the C# host's LilyImagePainter.Show). The size it showed it at before (a
     /// window resized, a page zoomed) is let go, here and on the GPU, once no other node shows it: resizing does not pile
     /// rasters up. A size a pixel away is kept beside it instead: a scroll by a fraction of a pixel moves the snapped edges
     /// of a picture (403×373, then 403×372), and dropping the other size made it again at each move.
     fn show_raster(&mut self, host: &mut dyn Host, n: usize, address: &str, key: &str) {
-        let at = (n, address.to_owned());
-        let Some(before) = self.shown_rasters.insert(at.clone(), key.to_owned()).filter(|b| b != key) else { return };
-        let twin = self.twin_rasters.get(&at).cloned();
+        let (before, gone) = self.shown_rasters.show(n, address, key);
+        if let Some((gone, raster)) = gone {
+            // (A picture a script changes at each frame, an animated icon: the ones it was are let go.)
+            let twin = self.twin_rasters.remove(n, &gone);
+            for raster in std::iter::once(raster).chain(twin) {
+                self.drop_raster(host, &raster);
+            }
+        }
+        let Some(before) = before.filter(|b| b != key) else { return };
+        let twin = self.twin_rasters.get(n, address).cloned();
         if pixel_apart(&before, key, address) {
-            self.twin_rasters.insert(at, before.clone());
+            self.twin_rasters.show(n, address, &before);
             if let Some(t) = twin.filter(|t| t != key && *t != before) {
                 self.drop_raster(host, &t);
             }
             return;
         }
-        self.twin_rasters.remove(&at);
+        self.twin_rasters.remove(n, address);
         self.drop_raster(host, &before);
         if let Some(t) = twin.filter(|t| t != key) {
             self.drop_raster(host, &t);
@@ -5084,7 +5607,7 @@ impl View {
 
     // A raster let go once no node shows it, as its last size or the one beside it.
     fn drop_raster(&mut self, host: &mut dyn Host, raster: &str) {
-        if !self.shown_rasters.values().any(|k| k == raster) && !self.twin_rasters.values().any(|k| k == raster) {
+        if !self.shown_rasters.shows(raster) && !self.twin_rasters.shows(raster) {
             host.forget_image(raster);
         }
     }
@@ -5115,7 +5638,9 @@ impl View {
         // Each face, font and drawn size (a scaled box's text comes at its drawn size, document ABI 36).
         let mut faces_and_fonts: Vec<(String, u32, f32, bool)> = Vec::new();
         {
-            let mut seen: std::collections::HashSet<(&str, u32, u32, bool)> = std::collections::HashSet::new();
+            // (A page has a few of them, and a text most often the one before's: looked for from the last found.)
+            let mut seen: Vec<(&str, u32, u32, bool)> = Vec::new();
+            let mut last = 0;
             // Inside a non-translation transformation (document ABI 37) a text is rasterized at three times its size.
             let mut turn_stack: Vec<bool> = Vec::new();
             for (c, owner) in commands.iter().zip(owners) {
@@ -5135,8 +5660,13 @@ impl View {
                     core::PAINT_TEXT if c.font_size > 0.0 => {
                         let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
                         let is_turned = turn_stack.last().copied().unwrap_or(false);
-                        if seen.insert((face, c.font, c.font_size.to_bits(), is_turned)) {
-                            faces_and_fonts.push((face.to_owned(), c.font, c.font_size, is_turned));
+                        let used = (face, c.font, c.font_size.to_bits(), is_turned);
+                        if seen.get(last) != Some(&used) {
+                            last = seen.iter().position(|s| *s == used).unwrap_or(seen.len());
+                            if last == seen.len() {
+                                seen.push(used);
+                                faces_and_fonts.push((face.to_owned(), c.font, c.font_size, is_turned));
+                            }
                         }
                     }
                     _ => {}
@@ -5261,13 +5791,13 @@ impl View {
         let turned = list.is_turned();
         let (mtx, mty) = if !turned && list.has_matrix() { list.matrix_offset() } else { (0.0, 0.0) };
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
-        // On a whole pixel, a half rounded up as Chromium rounds it: a label centred in a box of an odd height has its
+        // On a whole pixel of the screen (`crate::set_screen_scale`), a half rounded up as Chromium rounds it: a label centred in a box of an odd height has its
         // baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
         // Edge's (seen by superposing: 12.5 was 12, Edge's 13; 30.5 was 30, Edge's 31).
         let baseline = if turned {
             self.bounds.y + c.baseline + dy + field_dy
         } else {
-            crate::draw::round_half_up(self.bounds.y + c.baseline + dy + mty) - mty + field_dy
+            crate::draw::round_half_up_on(self.bounds.y + c.baseline + dy + mty, lilyframe_truetype::screen_scale() as f32) - mty + field_dy
         };
         let rgba = if mask { 0xFFFF_FFFF } else { self.doc.text_rgba(c) };
         if !mask && rgba & 0xFF == 1 && self.clip_text_only(owner) {
@@ -5345,6 +5875,8 @@ impl View {
         let mut quads = std::mem::take(&mut self.quad_buf);
         quads.clear();
         let mut silhouette: Option<Vec<(u32, Rect, Rect, bool)>> = (blurred && !turned).then(Vec::new);
+        let unsmoothed = owner.is_some_and(|n| self.page.nodes[n].text_style.unsmoothed);
+        host.smooth_text(!unsmoothed);
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for &placed in &glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
@@ -5419,6 +5951,7 @@ impl View {
                 quads.push((d.texture, Rect::new(x, host.snap(baseline - d.bearing_y), d.width, d.height), d.uv, dots_rgba, color));
             }
         }
+        host.smooth_text(true);
         let mut lines: Vec<Rect> = Vec::new();
         let mut line_rgba = rgba;
         // Dotted, dashed, wavy or double lines (text_lines, the C# host's LilyTextLines): drawn after the glyphs; a
@@ -5852,9 +6385,24 @@ impl View {
         }
     }
 
+    /// A dark button's colour, its face's and its frame's.
+    fn dark_button_face(&self, n: usize) -> u32 {
+        if self.page.nodes[n].disabled {
+            DARK_FACE_DISABLED
+        } else if !self.is_hot(n, self.hovered) {
+            DARK_FACE
+        } else if self.is_hot(n, self.pressed) {
+            DARK_FACE_PRESSED
+        } else {
+            DARK_FACE_HOVER
+        }
+    }
+
     fn paint_control_face(&self, list: &mut DrawList, rect: Rect, n: usize, rgba: u32) {
         let face = if self.page.nodes[n].control != Control::Button {
             rgba
+        } else if self.page.nodes[n].control_dark {
+            self.dark_button_face(n)
         } else if self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered) {
             BUTTON_FACE_PRESSED
         } else if self.is_hot(n, self.hovered) {
@@ -5920,8 +6468,18 @@ impl View {
     fn paint_control_frame(&self, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
         let node = &self.page.nodes[n];
         let pressed = node.control == Control::Button && self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered);
+        let dark = node.control_dark;
+        let ring = if dark { DARK_FOCUS_RING } else { FOCUS_RING };
         // A disabled control's frame at 0.3 opacity, whatever the pointer does (Edge 158).
-        let border = if node.disabled {
+        let border = if dark {
+            match node.control {
+                Control::Button | Control::ColorWell => self.dark_button_face(n),
+                Control::Select | Control::ListBox if node.disabled => DARK_LIST_BORDER_DISABLED,
+                _ if node.disabled => DARK_BORDER_DISABLED,
+                _ if self.is_hot(n, self.hovered) => DARK_BORDER_HOVER,
+                _ => DARK_BORDER,
+            }
+        } else if node.disabled {
             CONTROL_BORDER_DISABLED
         } else if pressed {
             CONTROL_BORDER_PRESSED
@@ -5943,11 +6501,14 @@ impl View {
         if node.control == Control::TextArea {
             let right = (rect.x + rect.w).floor() - 1.0;
             let bottom = (rect.y + rect.h).floor() - 1.0;
-            for i in 0..=6 {
-                list.rect(Rect::new(right - 3.0 - i as f32, bottom - 9.0 + i as f32, 1.0, 1.0), RESIZE_GRIP, 0.0, None);
-            }
-            for i in 0..=2 {
-                list.rect(Rect::new(right - 3.0 - i as f32, bottom - 5.0 + i as f32, 1.0, 1.0), RESIZE_GRIP, 0.0, None);
+            for (top, pixels) in [(9.0, 7), (5.0, 3)] {
+                for i in 0..pixels {
+                    let (x, y) = (right - 3.0 - i as f32, bottom - top + i as f32);
+                    list.rect(Rect::new(x, y, 1.0, 1.0), if dark { DARK_RESIZE_GRIP } else { RESIZE_GRIP }, 0.0, None);
+                    if dark && i + 1 < pixels {
+                        list.rect(Rect::new(x, y + 1.0, 1.0, 1.0), DARK_RESIZE_GRIP_EDGE, 0.0, None);
+                    }
+                }
             }
         }
         // A field's focus ring two pixels inside its border box, over its frame (Edge 158); a button's or a list's outside;
@@ -5955,24 +6516,24 @@ impl View {
         if node.date_input.is_some() {
             if let Some((_, part)) = self.date_focus().filter(|&(d, _)| d == n) {
                 if part >= 0 {
-                    list.ring(rect, FOCUS_RING, 2.0, CONTROL_RADIUS);
+                    list.ring(rect, ring, 2.0, CONTROL_RADIUS);
                 } else if let Some(i) = node.children.iter().copied().find(|&c| self.page.nodes[c].name.as_deref() == Some("::-webkit-calendar-picker-indicator"))
                     && let (Some(ib), Some(nb)) = (self.doc.box_of(i), self.doc.box_of(n))
                 {
                     // On whole pixels (C#'s MathF.Round: half away from zero, as f32::round).
                     let (x0, y0) = ((rect.x + (ib.x - nb.x) as f32).round(), (rect.y + (ib.y - nb.y) as f32).round());
                     let (x1, y1) = ((rect.x + (ib.x - nb.x + ib.width) as f32).round(), (rect.y + (ib.y - nb.y + ib.height) as f32).round());
-                    list.ring(Rect::new(x0, y0, x1 - x0, y1 - y0), FOCUS_RING, 2.0, 0.0);
+                    list.ring(Rect::new(x0, y0, x1 - x0, y1 - y0), ring, 2.0, 0.0);
                 }
             }
         } else if Some(n) == self.editing {
             if node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3) {
-                list.ring(rect, FOCUS_RING, 2.0, CONTROL_RADIUS);
+                list.ring(rect, ring, 2.0, CONTROL_RADIUS);
             }
         } else {
             let (focused, visible) = self.doc.focused();
             if node.control == Control::Button && !node.page_look && focused == Some(n) && visible {
-                list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
+                list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), ring, 2.0, CONTROL_RADIUS + 2.0);
             }
         }
     }
@@ -6077,7 +6638,7 @@ impl View {
         let x =
             (if i < line.starts.len() { line.starts[i] } else { line.end }) - self.field_scroll.get(&n).copied().unwrap_or(0.0);
         // The page's own font at the leaf's size, as the C# host measures the caret (its descent may come negative).
-        let style = crate::page::TextStyle { face: String::new(), ..self.page.nodes[leaf].text_style.clone() };
+        let style = crate::page::TextStyle { face: String::new(), ..(*self.page.nodes[leaf].text_style).clone() };
         let (ascent, descent) = self.doc.line_metrics(&style);
         let dy = self.field_offset_y(Some(leaf));
         Some((x, line.baseline + dy - round(ascent.abs() as f32), line.baseline + dy + round(descent.abs() as f32)))
@@ -6340,6 +6901,109 @@ fn add_band(list: &mut DrawList, texture: u32, tile: Rect, band: i32, vertical: 
         };
         list.image(texture, rect, uv, tint);
         i += run;
+    }
+}
+
+/// The raster each node shows each picture at, by the node then the picture's address: the last `KEPT` a node showed, the
+/// latest last. (By node first: a change of the page's tree moves the nodes, and hashing the addresses again then, an
+/// inline svg's whole text each, took 8 ms of each frame of an animated page.)
+#[derive(Default)]
+struct NodeRasters(HashMap<usize, Vec<(String, String)>>);
+
+impl NodeRasters {
+    /// How many pictures of a node are kept: a box's backgrounds, a picture it shows when hovered.
+    const KEPT: usize = 8;
+
+    fn get(&self, n: usize, address: &str) -> Option<&String> {
+        self.0.get(&n)?.iter().find(|(a, _)| a == address).map(|(_, raster)| raster)
+    }
+
+    /// Notes that `n` shows `address` at `raster`: the raster it showed it at, and the address and raster let go for it.
+    fn show(&mut self, n: usize, address: &str, raster: &str) -> (Option<String>, Option<(String, String)>) {
+        let of = self.0.entry(n).or_default();
+        if let Some(at) = of.iter().position(|(a, _)| a == address) {
+            let before = if of[at].1 == raster { of[at].1.clone() } else { std::mem::replace(&mut of[at].1, raster.to_owned()) };
+            of[at..].rotate_left(1);
+            return (Some(before), None);
+        }
+        let gone = (of.len() >= Self::KEPT).then(|| of.remove(0));
+        of.push((address.to_owned(), raster.to_owned()));
+        (None, gone)
+    }
+
+    /// The picture `n` showed last, and at what.
+    fn last(&self, n: usize) -> Option<&(String, String)> {
+        self.0.get(&n)?.last()
+    }
+
+    /// Those `n` showed before its last whose address `like` tells, let go.
+    fn take_older(&mut self, n: usize, like: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        let Some(of) = self.0.get_mut(&n) else { return Vec::new() };
+        let last = of.pop();
+        let (old, kept) = std::mem::take(of).into_iter().partition(|(a, _)| like(a));
+        *of = kept;
+        of.extend(last);
+        old
+    }
+
+    fn remove(&mut self, n: usize, address: &str) -> Option<String> {
+        let of = self.0.get_mut(&n)?;
+        let at = of.iter().position(|(a, _)| a == address)?;
+        Some(of.remove(at).1)
+    }
+
+    fn shows(&self, raster: &str) -> bool {
+        self.0.values().flatten().any(|(_, r)| r == raster)
+    }
+}
+
+/// The picture an svg a script changes showed last (`View::svg_before`): its key, how much of it is its address, and
+/// its natural size.
+struct SvgBefore {
+    address: usize,
+    raster: String,
+    natural: (u32, u32),
+}
+
+/// The root element's tag of an inline svg's address (the compiler's `data:` URL, every `>` of it escaped): what an
+/// image of it is sized by. None for another image.
+fn svg_root(address: &str) -> Option<&str> {
+    let markup = address.strip_prefix("data:image/svg+xml,")?;
+    markup.find("%3E").map(|end| &markup[..end])
+}
+
+#[cfg(test)]
+mod node_rasters_tests {
+    use super::NodeRasters;
+
+    /// The pictures an animated svg was are let go of but the last; another picture of the node stays.
+    #[test]
+    fn a_nodes_older_pictures_of_one_svg_are_taken() {
+        let mut rasters = NodeRasters::default();
+        for (a, r) in [("back.png", "b"), ("svg1", "1"), ("svg2", "2"), ("svg3", "3")] {
+            rasters.show(5, a, r);
+        }
+        let old = rasters.take_older(5, |a| a.starts_with("svg"));
+        assert_eq!(old, [("svg1".to_owned(), "1".to_owned()), ("svg2".into(), "2".into())]);
+        assert_eq!(rasters.last(5).map(|(a, _)| a.as_str()), Some("svg3"));
+        assert!(rasters.shows("b") && !rasters.shows("1"));
+        assert!(rasters.take_older(6, |_| true).is_empty() && rasters.last(6).is_none());
+    }
+
+    /// A node whose picture a script changes at each frame keeps the last ones only; one it shows again stays.
+    #[test]
+    fn a_node_keeps_the_last_pictures_it_showed() {
+        let mut rasters = NodeRasters::default();
+        assert_eq!(rasters.show(3, "a", "a|1x1"), (None, None));
+        assert_eq!(rasters.show(3, "a", "a|2x2"), (Some("a|1x1".into()), None));
+        for i in 1..NodeRasters::KEPT {
+            assert_eq!(rasters.show(3, &format!("p{i}"), "r"), (None, None));
+        }
+        assert_eq!(rasters.show(3, "a", "a|2x2").0.as_deref(), Some("a|2x2"));
+        assert_eq!(rasters.show(3, "new", "n"), (None, Some(("p1".into(), "r".into()))));
+        assert_eq!(rasters.get(3, "a").map(String::as_str), Some("a|2x2"));
+        assert!(rasters.shows("n") && !rasters.shows("a|1x1"));
+        assert_eq!((rasters.remove(3, "new").as_deref(), rasters.remove(4, "new")), (Some("n"), None));
     }
 }
 
@@ -6637,7 +7301,7 @@ mod named_trace_tests {
 
 #[cfg(test)]
 mod select_tests {
-    use super::{uses_page_frame, Control, CONTROL_BORDER, CONTROL_BORDER_DISABLED};
+    use super::{uses_page_frame, Control, CONTROL_BORDER, CONTROL_BORDER_DISABLED, DARK_BORDER, DARK_LIST_BORDER_DISABLED};
     use crate::page::Node;
 
     #[test]
@@ -6647,6 +7311,15 @@ mod select_tests {
         assert!(!uses_page_frame(&field));
         field.style.set_border_rgba(CONTROL_BORDER_DISABLED);
         assert!(!uses_page_frame(&field));
+        // A dark one's frame is the dark sheet's.
+        field.control_dark = true;
+        assert!(uses_page_frame(&field));
+        field.style.set_border_rgba(DARK_BORDER);
+        assert!(!uses_page_frame(&field));
+        field.style.set_border_rgba(DARK_LIST_BORDER_DISABLED);
+        assert!(!uses_page_frame(&field));
+        field.control_dark = false;
+        field.style.set_border_rgba(CONTROL_BORDER);
         field.style.set_radii([8.0; 4]);
         assert!(uses_page_frame(&field));
         field.style.set_radii([0.0; 4]);
@@ -6705,6 +7378,9 @@ mod border_shape_tests {
 #[cfg(test)]
 #[path = "hit_stacking_tests.rs"]
 mod hit_stacking_tests;
+#[cfg(test)]
+#[path = "top_layer_tests.rs"]
+mod top_layer_tests;
 
 /// A CSS animation's or transition's uid as the scripts have it (`a<n>`, `t<n>`, `t<n>.<property index>`): its kind and
 /// its runner's number.
@@ -6714,8 +7390,67 @@ pub(crate) fn css_uid(uid: &str) -> Option<(char, u32)> {
     Some((kind, number.parse().ok()?))
 }
 
+/// LILY_TRACE_LAYERS: each layer drawn is told. Asked of the environment once: it is read for each layer of each frame,
+/// and the environment is searched from its start under a lock.
+fn traces_layers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LILY_TRACE_LAYERS").is_some())
+}
+
+/// LILYFRAME_DEBUG_IMAGES: each image drawn is told (asked once, as above).
+fn traces_images() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LILYFRAME_DEBUG_IMAGES").is_some())
+}
+
 #[cfg(test)]
 mod anchor_tests {
+    /// The list of anchored boxes kept from frame to frame: none in a page without any, looked for again when a restyle
+    /// changes more than colours (a box given its anchor's rules, then left without), kept through one of colours alone.
+    #[test]
+    fn the_anchored_boxes_are_found_again_when_a_restyle_may_have_changed_them() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 }\
+            #b { position: absolute; left: 40px; top: 30px; width: 100px; height: 20px; anchor-name: --btn; background: #00f }\
+            #b:hover { background: #f00 }\
+            #t { position: absolute; left: 5px; top: 5px; width: 10px; height: 10px }\
+            #t:hover { width: 12px }\
+            </style></head><body><div id=b></div><div id=t></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchored-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let (b, t) = (named(view, "b"), named(view, "t"));
+        let media = view.page.state().media;
+        let restyle = |view: &mut super::View, hover: Option<usize>, rules: &[(u8, f64)]| {
+            let changes = view.page.set_state(crate::page::StateKey { hover, active: None, focus: None, media });
+            assert!(!changes.is_empty());
+            // (As the restyled record would have them.)
+            view.page.nodes[t].anchor = (!rules.is_empty()).then(|| {
+                let rule = |&(property, along): &(u8, f64)| lilyframe_compiler::anchor::AnchorRule { property, name: Some("--btn".into()), along, offset: 0.0 };
+                Box::new(lilyframe_compiler::anchor::AnchorSpec { rules: rules.iter().map(rule).collect(), ..Default::default() })
+            });
+            view.restyled(changes);
+            view.doc.layout(&view.page, 400.0, 300.0).unwrap();
+            let resolved = view.resolve_anchors(400.0, 300.0);
+            view.doc.layout(&view.page, 400.0, 300.0).unwrap();
+            let (laid, _) = view.doc.read_box(t).unwrap();
+            (resolved, laid.x, laid.y)
+        };
+        view.doc.layout(&view.page, 400.0, 300.0).unwrap();
+        assert!(!view.resolve_anchors(400.0, 300.0));
+        let version = view.subtrees_version;
+        assert_eq!(view.anchored, Some((version, Vec::new())));
+        assert_eq!(restyle(view, Some(b), &[]), (false, 5.0, 5.0));
+        assert_eq!(view.subtrees_version, version, "a colour: the list kept");
+        assert_eq!(restyle(view, Some(t), &[(0, 0.0), (1, 1.0)]), (true, 40.0, 50.0));
+        assert_eq!(view.anchored.as_ref().unwrap().1, [t]);
+        assert_eq!(restyle(view, None, &[]), (false, 5.0, 5.0));
+        assert!(view.anchored.as_ref().unwrap().1.is_empty());
+    }
+
     /// A tooltip under its button (`top: anchor(bottom)`, `left: anchor(center)` less half its width, `width:
     /// anchor-size(width)`), resolved once the page is laid out; near the bottom, its fallback flips it above.
     #[test]
