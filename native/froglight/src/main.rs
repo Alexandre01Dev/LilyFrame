@@ -4754,6 +4754,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     }
                     Step::RightClick(x, y) => scripted_click(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point((x, y)), 1),
                     Step::Drag(x0, y0, x1, y1) if inspector.scripted_drag(&mut host, &view, (x0, y0), (x1, y1)) => println!("drag: the inspector"),
+                    // Over a WebContentsView's page: that page's, a press, eight moves and a release, as a click is.
+                    Step::Drag(x0, y0, x1, y1) if view_pages.as_mut().is_some_and(|v| v.hit(x0, y0).is_some()) => {
+                        pointer = (x1, y1);
+                        if let Some(v) = view_pages.as_mut() {
+                            let at = |kind, x, y| Pointer { kind, x, y, button: 0, notches: 0.0, shift: false };
+                            v.pointer(&mut host, at(PointerKind::Move, x0, y0), 0);
+                            v.pointer(&mut host, at(PointerKind::Down, x0, y0), 0);
+                            for k in 1..=8 {
+                                let t = k as f32 / 8.0;
+                                v.pointer(&mut host, at(PointerKind::Move, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t), 0);
+                            }
+                            v.pointer(&mut host, at(PointerKind::Up, x1, y1), 0);
+                            println!("drag: the page of view {}", v.focused().unwrap_or(0));
+                        }
+                    }
                     Step::Drag(x0, y0, x1, y1) => {
                         let ((x0, y0), (x1, y1)) = (inspector.page_point((x0, y0)), inspector.page_point((x1, y1)));
                         scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x0, y0));
