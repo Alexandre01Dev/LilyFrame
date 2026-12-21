@@ -214,6 +214,7 @@ pub const DISPLAY_TABLE_ROW: u32 = 12;
 pub const DISPLAY_TABLE_CELL: u32 = 13;
 pub const DISPLAY_GRID: u32 = 17;
 pub const DISPLAY_INLINE_GRID: u32 = 18;
+pub const DISPLAY_CONTENTS: u32 = 19;
 pub const OVERFLOW_VISIBLE: u32 = 0;
 pub const OVERFLOW_HIDDEN: u32 = 1;
 pub const OVERFLOW_SCROLL: u32 = 2;
@@ -221,6 +222,7 @@ pub const OVERFLOW_AUTO: u32 = 3;
 pub const OVERFLOW_CLIP: u32 = 4;
 pub const POSITION_RELATIVE: u32 = 0;
 pub const POSITION_ABSOLUTE: u32 = 1;
+pub const POSITION_STATIC: u32 = 2;
 pub const POSITION_FIXED: u32 = 3;
 /// In flow, kept inside its scrollport by its insets (document ABI 30).
 pub const POSITION_STICKY: u32 = 4;
@@ -359,6 +361,13 @@ impl Style {
     /// Whether it is transformed: not all zero (document ABI 43: the identity is a transformation too).
     pub fn transformed(&self) -> bool {
         self.transform() != [0.0; 10]
+    }
+
+    /// Whether the absolute boxes in it have it as their containing block: it is positioned or transformed (CSS Transforms
+    /// 1 §2; not an inline box, which is not), and has a box.
+    pub fn contains_absolute(&self) -> bool {
+        self.display() != DISPLAY_CONTENTS
+            && (self.position() != POSITION_STATIC || self.display() != DISPLAY_INLINE && self.transformed())
     }
 
     /// Marked as a stacking context by its compiler (document ABI 45, `paint_flags` at 684): `isolation: isolate`,

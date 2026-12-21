@@ -2164,13 +2164,32 @@ impl View {
         None
     }
 
-    fn subtrees(&self, test: impl Fn(usize) -> bool, below: bool) -> HashSet<usize> {
+    fn subtrees(&self, test: impl Fn(usize) -> bool) -> HashSet<usize> {
         let mut out = HashSet::new();
         for n in 0..self.page.nodes.len() {
             if test(n) {
                 let end = self.page.subtree_end(n);
-                out.extend(if below { n + 1 } else { n }..=end);
+                out.extend(n..=end);
             }
+        }
+        out
+    }
+
+    /// The nodes in a box that clips, other than the root: those it holds (an absolute box is held by its containing
+    /// block and what is around that one, not by the boxes between them).
+    fn clipped_nodes(&self) -> HashSet<usize> {
+        let root = self.page.root();
+        let mut out = HashSet::new();
+        // Whether each node (they are in pre-order) clips or is clipped, and what the absolute boxes in it are.
+        let mut holds: Vec<(bool, bool)> = Vec::with_capacity(self.page.nodes.len());
+        for (n, node) in self.page.nodes.iter().enumerate() {
+            let around = node.parent.map_or((false, false), |p| holds[p]);
+            let clipped = if self.is_absolute(n) { around.1 } else { around.0 };
+            if clipped {
+                out.insert(n);
+            }
+            let inside = clipped || n != root && (node.style.clips() || node.field.is_some());
+            holds.push((inside, if self.contains_absolute(n) { inside } else { around.1 }));
         }
         out
     }
@@ -2341,8 +2360,14 @@ impl View {
         }
         let (mut x, mut y) = (0.0, 0.0);
         let mut at = n;
+        let mut out = self.is_absolute(n);
         while !self.page.nodes[at].fixed {
             let Some(p) = self.page.nodes[at].parent else { break };
+            if out && !self.contains_absolute(p) {
+                at = p;
+                continue;
+            }
+            out = self.is_absolute(p);
             if let Some(s) = scrolled.iter().find(|s| s.node == p) {
                 x += s.x;
                 y += s.y;
@@ -2350,6 +2375,17 @@ impl View {
             at = p;
         }
         (x, y)
+    }
+
+    /// Whether a node is placed by its containing block (`position: absolute`), not by its parent.
+    fn is_absolute(&self, n: usize) -> bool {
+        self.page.nodes[n].style.position() == crate::style::POSITION_ABSOLUTE
+    }
+
+    /// Whether a node is the containing block of the absolute boxes in it, as the core has it (`contains_absolute` in
+    /// lilyframe-ui): the boxes between such a box and its containing block neither clip nor scroll it (CSS 2 §11.1.1).
+    fn contains_absolute(&self, n: usize) -> bool {
+        n == self.page.root() || self.page.nodes[n].style.contains_absolute()
     }
 
     /// Of the nodes found at a point, the one painted over the others, in the order `paint_order` paints (CSS 2 Appendix
@@ -2475,11 +2511,20 @@ impl View {
     /// where it is drawn (the boxes scrolling it, `scrolled_by`).
     fn clipped_below(&self, n: usize, stop: Option<usize>, x: f64, y: f64, scrolled: &[Scrolled]) -> bool {
         let mut at = self.page.nodes[n].parent.filter(|_| Some(n) != stop);
+        let mut out = self.is_absolute(n);
         while let Some(p) = at {
             if p == self.page.root() {
                 break;
             }
             let node = &self.page.nodes[p];
+            if out && !self.contains_absolute(p) {
+                if Some(p) == stop {
+                    break;
+                }
+                at = node.parent;
+                continue;
+            }
+            out = self.is_absolute(p);
             if (node.style.clips() || node.field.is_some())
                 && let Some(b) = self.doc.box_of(p)
             {
@@ -3460,14 +3505,10 @@ impl View {
             self.doc.refresh_scene()?;
         }
         if self.fixed.is_none() {
-            self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed, false));
+            self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed));
         }
         if self.clipped.is_none() {
-            let root = self.page.root();
-            self.clipped = Some(self.subtrees(
-                |n| n != root && (self.page.nodes[n].style.clips() || self.page.nodes[n].field.is_some()),
-                true,
-            ));
+            self.clipped = Some(self.clipped_nodes());
         }
         // The content's height: walked again only when boxes may have moved or what is fixed and clipped changed.
         let height_key = (self.doc.geometry_revision(), self.subtrees_version);

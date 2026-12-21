@@ -68,6 +68,14 @@ const INDEFINITE_HEIGHT: u16 = 1 << 10;
 /// The flags of a layout cache key: none is a bit of its lengths' byte.
 const _: () = assert!((COLLAPSE | ROOT | INDEFINITE_HEIGHT) & 0xff == 0);
 
+/// Of which boxes the containing block is met between a box being measured and the scroll container whose overflow is
+/// measured, that container included (`Pass::reach`): those boxes scroll with it.
+#[derive(Clone, Copy)]
+struct Holds {
+    fixed: bool,
+    absolute: bool,
+}
+
 /// The tree a pass lays out. Node identifiers are below `capacity()`.
 pub(crate) trait LayoutSource {
     fn capacity(&self) -> usize;
@@ -84,6 +92,10 @@ pub(crate) trait LayoutSource {
     /// with a transformation (CSS Transforms 1 §2).
     fn contains_positioned(&self, _node: u32) -> bool {
         false
+    }
+    /// Whether an absolute box may be below a node with none but static boxes between them; false only when none is.
+    fn may_hold_absolutes(&self, _node: u32) -> bool {
+        true
     }
     /// A node's grid strings (`crate::grid`'s syntax): a grid container's track lists, template areas and auto
     /// tracks, a grid item's line names, by part, NUL between them; `None` without any.
@@ -3114,8 +3126,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let (mut right, mut bottom) = (0.0f64, 0.0f64);
         let (mut left, mut top) = (INFINITY, INFINITY);
-        // A box that contains its fixed descendants scrolls them; the root, the window, does not.
-        let fixed_inside = laid.node != self.root && self.contains_fixed(laid.node);
+        // A box that contains its fixed descendants scrolls them; the root, the window, does not. One that is no
+        // containing block does not scroll the absolute boxes in it.
+        let holds = Holds {
+            fixed: laid.node != self.root && self.contains_fixed(laid.node),
+            absolute: self.holds_absolutes(laid.node),
+        };
         // A viewport whose root element stacks its blocks from the right (`block`) scrolls to what overflows its left
         // edge: its content starts at the right.
         let mut from_right = false;
@@ -3136,10 +3152,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && laid.node == self.root
                 && self.orthogonal(child.node)
                 && self.frame_of(child.node).block_reversed();
-            if self.fixed_to_view(&child, fixed_inside) {
+            if self.out_of_scroll(&child, holds) {
                 continue;
             }
-            let (reach_x, reach_y) = self.reach(&child, 0, fixed_inside);
+            let (reach_x, reach_y) = self.reach(&child, 0, holds);
             // An out-of-flow box with nothing to show in one axis (no width or no height, its descendants' too) is an
             // empty rectangle: it adds nothing (Chromium `ScrollableOverflowCalculator::AddOverflow` unites the
             // children's rectangles and an empty one is left out; Edge 158, WPT CSS2 `positioning/abspos-zero-width-
@@ -3218,8 +3234,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// The right and bottom edges of a placed box's scrollable overflow, in its parent's coordinates: its border
-    /// box, and what its descendants reach when it does not clip them (`overflow: visible`).
-    fn reach(&mut self, record: &BoxRecord, depth: usize, fixed_inside: bool) -> (f64, f64) {
+    /// box, and what its descendants reach when it does not clip them (`overflow: visible`, or an absolute box whose
+    /// containing block is above it).
+    fn reach(&mut self, record: &BoxRecord, depth: usize, holds: Holds) -> (f64, f64) {
         let (mut right, mut bottom) = (record.x + record.width, record.y + record.height);
         if depth >= MAX_FLEX_DEPTH {
             return (right, bottom);
@@ -3232,11 +3249,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let (x, y) = self.source.style(self.source_of(record.node)).clip_axes();
             if self.frame.is_vertical() { (y, x) } else { (x, y) }
         };
+        let own_holds = self.holds_absolutes(record.node);
+        let escaped = if (clips_x || clips_y) && holds.absolute && !own_holds {
+            self.escaped(record, depth, holds)
+        } else {
+            (f64::NEG_INFINITY, f64::NEG_INFINITY)
+        };
         if clips_x && clips_y {
-            return (right, bottom);
+            return (f64::max(right, escaped.0), f64::max(bottom, escaped.1));
         }
         let (own_right, own_bottom) = (right, bottom);
-        let fixed_inside = fixed_inside || self.contains_fixed(record.node);
+        let holds = Holds {
+            fixed: holds.fixed || self.contains_fixed(record.node),
+            absolute: holds.absolute || own_holds,
+        };
         // A box in another frame holds its children in its own (`frame.rs`): what they reach there, turned into
         // the frame the box is placed in.
         let outer = self.frame;
@@ -3246,7 +3272,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.frame_of(record.node)
         };
         if inner != outer {
-            let (x, y, width, height) = self.reach_across(record, depth, fixed_inside, inner);
+            let (x, y, width, height) = self.reach_across(record, depth, holds, inner);
             right = f64::max(right, record.x + x + width);
             bottom = f64::max(bottom, record.y + y + height);
         } else {
@@ -3257,7 +3283,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 right = f64::max(right, record.x + reach);
             }
             let (children_right, children_bottom) =
-                self.children_reach(record, depth, fixed_inside, (f64::NEG_INFINITY, f64::NEG_INFINITY));
+                self.children_reach(record, depth, holds, (f64::NEG_INFINITY, f64::NEG_INFINITY));
             right = f64::max(right, record.x + children_right);
             bottom = f64::max(bottom, record.y + children_bottom);
         }
@@ -3266,6 +3292,39 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         if clips_y {
             bottom = own_bottom;
+        }
+        (f64::max(right, escaped.0), f64::max(bottom, escaped.1))
+    }
+
+    /// The farthest right and bottom edges, in its parent's coordinates, of the absolute boxes in a placed box that
+    /// clips but is not their containing block: they are out of its clip (CSS 2 §11.1.1). What a box in another frame
+    /// than the one being laid out holds is left out.
+    #[inline(never)]
+    fn escaped(&mut self, record: &BoxRecord, depth: usize, holds: Holds) -> (f64, f64) {
+        let (mut right, mut bottom) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        if depth >= MAX_FLEX_DEPTH
+            || !self.source.may_hold_absolutes(self.source_of(record.node))
+            || (!self.uniform && self.frame_of(record.node) != self.frame)
+        {
+            return (right, bottom);
+        }
+        for index in 0..record.child_count as usize {
+            let child =
+                self.ws.records[self.ws.record_children[record.children as usize + index] as usize];
+            let (child_right, child_bottom) = if self.own_style(child.node).position == Position::Absolute {
+                let reach = self.reach(&child, depth + 1, holds);
+                // An empty box adds nothing (as in `overflows`).
+                if reach.0 - child.x <= EPSILON || reach.1 - child.y <= EPSILON {
+                    continue;
+                }
+                reach
+            } else if self.holds_absolutes(child.node) {
+                continue;
+            } else {
+                self.escaped(&child, depth + 1, holds)
+            };
+            right = f64::max(right, record.x + child_right);
+            bottom = f64::max(bottom, record.y + child_bottom);
         }
         (right, bottom)
     }
@@ -3276,7 +3335,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         &mut self,
         record: &BoxRecord,
         depth: usize,
-        fixed_inside: bool,
+        holds: Holds,
         inner: frame::Frame,
     ) -> (f64, f64, f64, f64) {
         let outer = self.frame;
@@ -3290,7 +3349,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let physical = turned((record.width, record.height), outer);
         self.frame = inner;
         let (inner_right, inner_bottom) =
-            self.children_reach(record, depth, fixed_inside, turned(physical, inner));
+            self.children_reach(record, depth, holds, turned(physical, inner));
         self.frame = outer;
         frame::logical_rect(
             frame::physical_rect((0.0, 0.0, inner_right, inner_bottom), inner, physical),
@@ -3300,21 +3359,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// The farthest right and bottom edges, from `(right, bottom)` on, that the children of a placed box reach in
-    /// its coordinates, leaving out the ones fixed to the window.
+    /// its coordinates, leaving out the ones fixed to the window and the absolute ones whose containing block is above
+    /// the scroll container measured.
     fn children_reach(
         &mut self,
         record: &BoxRecord,
         depth: usize,
-        fixed_inside: bool,
+        holds: Holds,
         (mut right, mut bottom): (f64, f64),
     ) -> (f64, f64) {
         for index in 0..record.child_count as usize {
             let child =
                 self.ws.records[self.ws.record_children[record.children as usize + index] as usize];
-            if self.fixed_to_view(&child, fixed_inside) {
+            if self.out_of_scroll(&child, holds) {
                 continue;
             }
-            let (child_right, child_bottom) = self.reach(&child, depth + 1, fixed_inside);
+            let (child_right, child_bottom) = self.reach(&child, depth + 1, holds);
             // An empty out-of-flow box adds nothing (as in `overflows`).
             if (child_right - child.x <= EPSILON || child_bottom - child.y <= EPSILON)
                 && self.source.style(self.source_of(child.node)).position.out_of_flow()
@@ -3327,16 +3387,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (right, bottom)
     }
 
-    /// Whether the box of `record` is fixed to the window: a `position: fixed` box with no box that contains fixed
-    /// ones (a transformed one, `fixed_inside`) between it and the scroll container whose overflow is measured. It
+    /// Whether `node` is the containing block of the absolute boxes in it for what they overflow: a positioned box, the
+    /// root, or a box with a transformation (a frame root, which lays them out, is not: `contains_absolutes`).
+    #[inline(never)]
+    fn holds_absolutes(&self, node: u32) -> bool {
+        self.own_style(node).position != Position::Static
+            || node == self.root
+            || self.source.contains_positioned(self.source_of(node))
+    }
+
+    /// Whether the box of `record` is out of what the scroll container whose overflow is measured scrolls: an absolute
+    /// box whose containing block is above that container (none that `holds` absolute boxes is met from it on), or a box
+    /// fixed to the window: a `position: fixed` box with no box that contains fixed
+    /// ones (a transformed one, `Holds::fixed`) between it and the scroll container. That one
     /// does not scroll with anything, so it adds nothing to a scrollable overflow, the root's included (CSS Overflow
     /// 3 §2.2 counts the boxes a scroll container is the containing block's ancestor of; Edge 158 shows no scrollbar
     /// for WPT CSS2 `positioning/position-fixed-005`, a `height: 100%; top: 5em` fixed box, nor for css-position
     /// `position-fixed-overflow-print`, one 100vw wide at `left: 50%`).
     #[inline(never)]
-    fn fixed_to_view(&self, record: &BoxRecord, fixed_inside: bool) -> bool {
-        !fixed_inside
-            && self.source.style(self.source_of(record.node)).position == Position::Fixed
+    fn out_of_scroll(&self, record: &BoxRecord, holds: Holds) -> bool {
+        (!holds.fixed && self.source.style(self.source_of(record.node)).position == Position::Fixed)
+            || (!holds.absolute && self.own_style(record.node).position == Position::Absolute)
     }
 
     /// A measured leaf's record: its measurer's answer within its sizes and limits, its ratio, its baselines. Out of

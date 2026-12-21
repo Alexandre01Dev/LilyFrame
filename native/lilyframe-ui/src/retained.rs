@@ -1198,6 +1198,10 @@ struct Node {
     columns: u16,
     /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
     fixed_inside: bool,
+    /// An absolute box is below it with none but static boxes between them (one with a transformation among them, which
+    /// contains it, is not told: a transformation is paint, and may come without a placement). When it is no containing
+    /// block itself (`UiDocument::contains_absolute`), its clip and its scroll offset are not that box's.
+    absolute_inside: bool,
 }
 
 impl Node {
@@ -1303,6 +1307,10 @@ struct StagedTree<'a> {
     slots: &'a [Slot],
     styles: &'a StyleTable,
     grids: &'a strings::SlotStrings,
+    /// What the batch invalidated (`Marks::invalidated` at `batch`); all of it while a held batch's layout is owed.
+    marks: &'a [Marks],
+    batch: u64,
+    owed: bool,
     /// Some node has had a writing mode of its own.
     writing_modes: bool,
 }
@@ -1481,6 +1489,14 @@ impl LayoutSource for StagedTree<'_> {
 
     fn contains_positioned(&self, node: u32) -> bool {
         self.slots[node as usize].node.is_some() && transformed(&self.styles[node as usize])
+    }
+
+    fn may_hold_absolutes(&self, node: u32) -> bool {
+        // As it was last placed, unless something in it changed since: what is in it changed with its ancestors
+        // invalidated (`invalidate_ancestry`).
+        self.owed
+            || self.slots[node as usize].node.is_none_or(|node| node.absolute_inside || node.rect.is_none())
+            || self.marks.get(node as usize).is_some_and(|marks| marks.invalidated == self.batch)
     }
 
     fn style(&self, node: u32) -> &flex::Style {
@@ -2330,6 +2346,11 @@ impl UiDocument {
                         // Columns split a box or keep it whole by what it paints (steps 2a and 2c), while the
                         // document has columns at all.
                         || (self.multicols > 0 && paints_itself(&old) != paints_itself(&style))
+                        // A static box's absolute descendants are placed from it once it has a transformation (CSS
+                        // Transforms 1 §2), and no more once it has none.
+                        || (transformed(&old) != transformed(&style)
+                            && style.layout.position == flex::Position::Static
+                            && self.slots[slot as usize].node.is_some_and(|node| node.absolute_inside))
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -2761,6 +2782,9 @@ impl UiDocument {
             slots: &self.slots,
             styles: &self.styles,
             grids: &self.grids,
+            marks: &self.marks,
+            batch: self.batch,
+            owed: self.layout_owed,
             writing_modes: self.writing_modes,
         };
         let mut measuring = Measuring {
@@ -2867,8 +2891,10 @@ impl UiDocument {
                             let node = self.staged_node(child)?;
                             let (bounds, fixed) =
                                 (node.bounds, node.fixed_inside || self.staged_fixed(child));
+                            let absolute = self.staged_absolute(child, node.absolute_inside);
                             self.placement[last].bounds = self.placement[last].bounds.union(bounds);
                             self.placement[last].fixed |= fixed;
+                            self.placement[last].absolute |= absolute;
                         }
                     }
                 }
@@ -2889,15 +2915,21 @@ impl UiDocument {
             parent.index = top.index;
         }
         let node = self.staged_node(top.slot)?;
-        if !node.bounds.same_bits(top.bounds) || node.fixed_inside != top.fixed {
+        if !node.bounds.same_bits(top.bounds)
+            || node.fixed_inside != top.fixed
+            || node.absolute_inside != top.absolute
+        {
             let staged = self.node_mut(top.slot).map_err(Failure::of)?;
             staged.bounds = top.bounds;
             staged.fixed_inside = top.fixed;
+            staged.absolute_inside = top.absolute;
         }
         let fixed = top.fixed || self.staged_fixed(top.slot);
+        let absolute = self.staged_absolute(top.slot, top.absolute);
         if let Some(parent) = self.placement.last_mut() {
             parent.bounds = parent.bounds.union(top.bounds);
             parent.fixed |= fixed;
+            parent.absolute |= absolute;
         }
         Ok(())
     }
@@ -3015,6 +3047,7 @@ impl UiDocument {
             index: outer.index,
             bounds: Rect::EMPTY,
             fixed: false,
+            absolute: false,
             contents: true,
             frame: outer.frame,
         })
@@ -3025,6 +3058,21 @@ impl UiDocument {
     fn staged_fixed(&self, slot: u32) -> bool {
         let style = &self.styles[slot as usize];
         style.layout.position == flex::Position::Fixed || style.transform.is_some()
+    }
+
+    /// What a node tells its parent's `Node::absolute_inside`: it is an absolute box, or it holds one that it is not the
+    /// containing block of by its position. A change of either invalidates its ancestors' layout, so they are placed again.
+    fn staged_absolute(&self, slot: u32, inside: bool) -> bool {
+        let layout = &self.styles[slot as usize].layout;
+        match layout.display {
+            flex::Display::None => false,
+            flex::Display::Contents => inside,
+            _ => match layout.position {
+                flex::Position::Absolute => true,
+                flex::Position::Static => inside,
+                _ => false,
+            },
+        }
     }
 
     fn push_placement(&mut self, frame: Placement) -> Result<(), Failure> {
@@ -3123,6 +3171,7 @@ impl UiDocument {
             index: 0,
             bounds: Rect::EMPTY.union(rect),
             fixed: false,
+            absolute: false,
             contents: false,
             frame: layout_frame,
         }))
@@ -3499,6 +3548,7 @@ impl UiDocument {
             scroller: [0.0; 4],
             columns: 0,
             fixed_inside: false,
+            absolute_inside: false,
             record_index: 0,
         };
         if self.staged_free.last().is_some() {
@@ -4523,9 +4573,11 @@ struct Placement {
     /// The next child to place, and its position among the record's children.
     child: Option<u32>,
     index: u32,
-    /// Union of the boxes placed so far in this subtree, and whether a fixed box is below it.
+    /// Union of the boxes placed so far in this subtree, and whether a fixed box is below it, or an absolute one
+    /// (`Node::absolute_inside`).
     bounds: Rect,
     fixed: bool,
+    absolute: bool,
     /// A `display: contents` node: `record`, `rect`, `index` and `frame` are the box's it is in.
     contents: bool,
     /// The frame its children's records are in.

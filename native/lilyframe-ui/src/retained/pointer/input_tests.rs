@@ -4,6 +4,7 @@ use super::super::{Corners, Mutation, NodeRef, Style, StylePatch, fields};
 use super::*;
 use crate::flex::tests::Seeded;
 use crate::flex::{self, Edges, FlexDirection, Length};
+use crate::retained::paint::tests::holders;
 use crate::retained::test_documents::{build_boxes as build, insert, sized};
 
 fn corners(radius: f64) -> Corners {
@@ -76,46 +77,48 @@ fn clips_rounded_corners_and_hidden_nodes_are_not_hit() {
     assert_eq!(document.hit_test(150.0, 150.0), Some(root));
 }
 
+/// How far a box is drawn from where it is laid out: the offsets of the boxes it is held by, up to the nearest fixed box
+/// it is or is held by.
+fn shift_of(document: &UiDocument, slot: u32) -> (f64, f64) {
+    let mut shift = (0.0, 0.0);
+    let mut below = slot;
+    for holder in holders(document, slot) {
+        if document.styles[below as usize].layout.position == flex::Position::Fixed {
+            break;
+        }
+        let state = document.scroll(document.id_of(holder)).unwrap();
+        shift = (shift.0 + state.x, shift.1 + state.y);
+        below = holder;
+    }
+    shift
+}
+
 /// An independent hit test: every node in painter order (the reference painter's, CSS 2 Appendix E), the last
-/// that contains the point and is not clipped away or hidden by an ancestor, each box where it is drawn (moved by the
-/// scroll offsets of the boxes it is inside, summed along its ancestors).
+/// that contains the point and is not clipped away or hidden by an ancestor, each box where it is drawn: clipped and
+/// moved by the clips and the scroll offsets of the boxes it is held by (`holders`).
 fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
     let mut found = None;
     for slot in crate::retained::paint::tests::reference_order(document) {
         let id = document.id_of(slot);
         let mut visible = true;
         let mut current = Some(slot);
-        let mut is_self = true;
-        // Past a fixed box (the node or one between it and the ancestor): no clip but the root's applies.
-        let mut escaped = false;
         while let Some(index) = current {
+            visible &= document.styles[index as usize].layout.display != Display::None;
+            current = document.slots[index as usize].node.unwrap().parent;
+        }
+        for index in std::iter::once(slot).chain(holders(document, slot)) {
             let style = &document.styles[index as usize];
-            let node = document.slots[index as usize].node.unwrap();
-            let laid = node.rect.unwrap();
-            // Moved by the offsets above it, up to the nearest fixed box it is or is in.
-            let mut shift = (0.0, 0.0);
-            let mut below = index;
-            while document.styles[below as usize].layout.position != flex::Position::Fixed
-                && let Some(ancestor) = document.slots[below as usize].node.unwrap().parent
-            {
-                let state = document.scroll(document.id_of(ancestor)).unwrap();
-                shift = (shift.0 + state.x, shift.1 + state.y);
-                below = ancestor;
-            }
+            let laid = document.slots[index as usize].node.unwrap().rect.unwrap();
+            let shift = shift_of(document, index);
             let area = Rect {
                 x: laid.x - shift.0,
                 y: laid.y - shift.1,
                 ..laid
             };
-            if style.layout.display == Display::None {
-                visible = false;
-            }
             let radii = clamped_radii(document, index, area);
-            if is_self {
+            if index == slot {
                 visible &= contains_rounded(area, radii, x, y);
-            } else if style.layout.overflow != Overflow::Visible
-                && (!escaped || node.parent.is_none())
-            {
+            } else if style.layout.overflow != Overflow::Visible {
                 let border = style.layout.border;
                 let padding_box = Rect {
                     x: area.x + border.left,
@@ -125,9 +128,6 @@ fn brute_force(document: &UiDocument, x: f64, y: f64) -> Option<NodeId> {
                 };
                 visible &= contains_rounded(padding_box, inner(radii, border), x, y);
             }
-            escaped |= style.layout.position == flex::Position::Fixed;
-            is_self = false;
-            current = node.parent;
         }
         if visible {
             found = Some(id);
@@ -160,6 +160,7 @@ fn seeded_hit_tests(seed: u64, scrolled: bool, collapsed: bool) {
     let mut hits = 0;
     let mut moved = 0;
     let mut fixed = 0;
+    let mut escaped = 0;
     for _document in 0..20 {
         let count = random.next(2, 40) as usize;
         let mut operations = vec![insert(None, sized(400.0, 400.0))];
@@ -199,7 +200,7 @@ fn seeded_hit_tests(seed: u64, scrolled: bool, collapsed: bool) {
                 style.layout.position = flex::Position::Absolute;
                 style.layout.inset.left = Length::Points(random.next(0, 300) as f64 - 50.0);
                 style.layout.inset.top = Length::Points(random.next(0, 300) as f64 - 50.0);
-            } else if random.next(0, 4) == 0 {
+            } else if random.next(0, 2) == 0 {
                 style.layout.position = flex::Position::Static;
             }
             if random.next(0, 4) == 0 {
@@ -215,28 +216,24 @@ fn seeded_hit_tests(seed: u64, scrolled: bool, collapsed: bool) {
                 moved += usize::from(state.x > 0.0 || state.y > 0.0);
             }
         }
-        // The display list draws each box under the clips that apply to it (its clipping ancestors but those above
-        // a fixed box, the root's aside), and draws it and pushes each clip where hit-testing finds it.
+        // The display list draws each box under the clips that apply to it (of the boxes it is held by), and draws it and
+        // pushes each clip where hit-testing finds it.
         let mut open: Vec<NodeId> = Vec::new();
         for command in document.display_list().commands {
             match command {
                 crate::retained::PaintCommand::Fill { node, .. } => {
-                    let mut expected = Vec::new();
-                    let mut escaped = document.styles[node.slot as usize].layout.position
-                        == flex::Position::Fixed;
-                    let mut above = document.slots[node.slot as usize].node.unwrap().parent;
-                    while let Some(ancestor) = above {
-                        let entry = document.slots[ancestor as usize].node.unwrap();
-                        let style = &document.styles[ancestor as usize].layout;
-                        if style.overflow != Overflow::Visible
-                            && (!escaped || entry.parent.is_none())
-                        {
-                            expected.push(document.id_of(ancestor));
-                        }
-                        escaped |= style.position == flex::Position::Fixed;
-                        above = entry.parent;
-                    }
+                    let clips = |slot: &u32| document.styles[*slot as usize].layout.overflow != Overflow::Visible;
+                    let mut expected: Vec<NodeId> =
+                        holders(&document, node.slot).into_iter().filter(clips).map(|slot| document.id_of(slot)).collect();
                     expected.reverse();
+                    let mut above = document.slots[node.slot as usize].node.unwrap().parent;
+                    let mut clipping = 0;
+                    while let Some(ancestor) = above {
+                        clipping += usize::from(clips(&ancestor));
+                        above = document.slots[ancestor as usize].node.unwrap().parent;
+                    }
+                    let absolute = document.styles[node.slot as usize].layout.position == flex::Position::Absolute;
+                    escaped += usize::from(absolute && clipping > expected.len());
                     assert_eq!(open, expected, "{command:?}");
                 }
                 crate::retained::PaintCommand::PushClip { node, .. } => open.push(node),
@@ -264,7 +261,8 @@ fn seeded_hit_tests(seed: u64, scrolled: bool, collapsed: bool) {
             } else {
                 (0.0, 0.0)
             };
-            let (shift_x, shift_y) = document.scrolled_by(node.slot);
+            let (shift_x, shift_y) = shift_of(&document, node.slot);
+            assert_eq!(document.scrolled_by(node.slot), (shift_x, shift_y), "{command:?}");
             assert_eq!(
                 (rect.x, rect.y),
                 (laid.x + inset_x - shift_x, laid.y + inset_y - shift_y),
@@ -284,6 +282,7 @@ fn seeded_hit_tests(seed: u64, scrolled: bool, collapsed: bool) {
     assert!(hits > 4000, "{hits}");
     assert!(!scrolled || moved > 20, "{moved}");
     assert!(fixed > 10, "{fixed}");
+    assert!(escaped > 5, "{escaped}");
 }
 
 /// Root 200x100; panel A (100x100) holds A1 (40x40); B (100x100) beside A.

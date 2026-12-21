@@ -346,11 +346,7 @@ impl UiDocument {
         };
         let target = self.root.and_then(|root| {
             hit.root_clipped = !hit.inside(root, (x, y));
-            let start = Spot {
-                at: (x, y),
-                clipped: false,
-                hidden: false,
-            };
+            let start = Spot::at((x, y), false);
             hit.visit(root, start)
                 .and_then(|spot| hit.context(root, 0, spot))
         });
@@ -734,7 +730,8 @@ impl UiDocument {
 
 /// The painter's walks, backwards, for one point: each returns the topmost node it paints at the point. The point
 /// is in layout coordinates of the boxes a walk looks at: past a scroll container, moved by its scroll offset. A fixed
-/// box takes the point as it came (no offset moves it), and no clip but the root's cuts it off.
+/// box takes the point as it came (no offset moves it), and no clip but the root's cuts it off; an absolute box takes it
+/// as it is in its containing block (`Spot::held`).
 struct Hit<'d> {
     document: &'d UiDocument,
     /// The document holds a `z-index`: layers other than 0 can exist.
@@ -748,13 +745,31 @@ struct Hit<'d> {
 type Point = (f64, f64);
 
 /// Where a walk stands: the point in the coordinates of the boxes it looks at, and whether a clip on the way cuts them
-/// off (then only fixed boxes below can be hit).
+/// off (then only the boxes below that are out of it can be hit).
 #[derive(Clone, Copy)]
 struct Spot {
     at: Point,
     clipped: bool,
-    /// In a clip with no room: only the fixed boxes in it, which are out of it, can be hit.
+    /// In a clip with no room: only the boxes in it that are out of it can be hit.
     hidden: bool,
+    /// The same for the absolute boxes below, whose containing block is the nearest box on the way that is one: where the
+    /// walk stood among its children, the clips and the scroll offsets since not theirs (CSS 2 §11.1.1).
+    held: Held,
+}
+
+/// `Spot::held`: the point, and whether it is clipped and hidden.
+#[derive(Clone, Copy)]
+struct Held {
+    at: Point,
+    clipped: bool,
+    hidden: bool,
+}
+
+impl Spot {
+    /// At a containing block: what is in it, absolute or not, takes the point alike.
+    fn at(at: Point, clipped: bool) -> Spot {
+        Spot { at, clipped, hidden: false, held: Held { at, clipped, hidden: false } }
+    }
 }
 
 /// A stacking context gathered for its layer: its `z-index`, its place among those gathered with it (from the last in
@@ -803,22 +818,21 @@ impl Hit<'_> {
             .and_then(|entry| entry.node.as_ref())
     }
 
-    /// Where the walk stands at `slot` (a fixed box starts over from the point), when it is shown and its subtree's
-    /// bounds hold the point (or it has a fixed box below, which has its own).
+    /// Where the walk stands at `slot` (a fixed box starts over from the point, an absolute one from its containing
+    /// block), when it is shown and its subtree's bounds hold the point (or it has a fixed box below, which has its own).
     fn visit(&self, slot: u32, spot: Spot) -> Option<Spot> {
         let style = self.document.styles.get(slot as usize)?;
         if style.layout.display == Display::None {
             return None;
         }
         let node = self.node(slot)?;
-        let spot = if style.layout.position == Position::Fixed && Some(slot) != self.document.root {
-            Spot {
-                at: self.origin,
-                clipped: self.root_clipped,
-                hidden: false,
+        let spot = match style.layout.position {
+            Position::Fixed if Some(slot) != self.document.root => Spot::at(self.origin, self.root_clipped),
+            Position::Absolute if style.layout.display != Display::Contents => {
+                let Held { at, clipped, hidden } = spot.held;
+                Spot { at, clipped, hidden, ..spot }
             }
-        } else {
-            spot
+            _ => spot,
         };
         // A transformed box (document ABI 37) is drawn through its transformation: the point goes back through it, into
         // the box's space as laid out, for the box and everything inside it (as the display list draws them).
@@ -842,27 +856,32 @@ impl Hit<'_> {
         if node.fixed_inside {
             return Some(spot);
         }
-        (!spot.clipped && node.bounds.contains(spot.at.0, spot.at.1)).then_some(spot)
+        ((!spot.clipped && node.bounds.contains(spot.at.0, spot.at.1)) || self.holds_out(slot, spot)).then_some(spot)
+    }
+
+    /// Whether an absolute box below `slot`, out of its clip and its scroll, can hold the point.
+    fn holds_out(&self, slot: u32, spot: Spot) -> bool {
+        self.document.lets_absolute_out(slot)
+            && !spot.held.clipped
+            && self.node(slot).is_some_and(|node| node.bounds.contains(spot.held.at.0, spot.held.at.1))
     }
 
     /// Where the walk stands among `slot`'s children: the point moved by its scroll offset, cut off when its clip does
     /// not hold it; `None` when nothing there can be hit.
     fn within(&self, slot: u32, spot: Spot) -> Option<Spot> {
-        // A clip with no room holds nothing but the fixed boxes, which are out of it (as the display list paints them).
+        // A clip with no room holds nothing but the boxes that are out of it (as the display list paints them).
         let hidden = spot.hidden || self.clips_away(slot);
-        if hidden && !self.document.lets_fixed_out(slot) {
+        if hidden && !self.document.lets_out(slot) {
             return None;
         }
         let clipped = hidden || spot.clipped || !self.inside(slot, spot.at);
-        if clipped && !self.node(slot).is_some_and(|node| node.fixed_inside) {
+        if clipped && !self.node(slot).is_some_and(|node| node.fixed_inside) && !self.holds_out(slot, spot) {
             return None;
         }
         let (x, y) = self.document.scroll_of(slot);
-        Some(Spot {
-            at: (spot.at.0 + x, spot.at.1 + y),
-            clipped,
-            hidden,
-        })
+        let at = (spot.at.0 + x, spot.at.1 + y);
+        let held = if self.document.contains_absolute(slot) { Held { at, clipped, hidden } } else { spot.held };
+        Some(Spot { at, clipped, hidden, held })
     }
 
     /// Its own box holds the point, outside its rounded corners, no clip cuts it off, and it takes pointers

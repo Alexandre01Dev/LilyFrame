@@ -152,7 +152,7 @@ impl UiDocument {
 
     /// Where a committed slot's border box `rect` (as laid out) is drawn: the way back of the hit test (pointer.rs), its
     /// four corners through its own transformation, then for each ancestor up to the fixed box it is in (which no
-    /// offset moves), less that ancestor's scroll offset and through its transformation, about its own box as laid out
+    /// offset moves), but those an absolute box on the way is out of (`UiDocument::passes_by`), less that ancestor's scroll offset and through its transformation, about its own box as laid out
     /// (CSS Transforms 1 §3; CSSOM View `getBoundingClientRect`, as Chromium: the bounds of the corners). `scrolled` (its
     /// border box less the offsets alone) when nothing on the way transforms it. Each step is kept within
     /// ±[`DRAWN_LIMIT`], NaN as 0: finite transformations still compose to infinities (audit of 2026-11-25, F5).
@@ -175,6 +175,7 @@ impl UiDocument {
         };
         through(&mut corners, slot, rect);
         let mut current = slot;
+        let mut out = false;
         for _ in 0..MAX_DEPTH {
             if self.styles[current as usize].layout.position == Position::Fixed {
                 break;
@@ -182,6 +183,11 @@ impl UiDocument {
             let Some(parent) = self.slots[current as usize].node.as_ref().and_then(|node| node.parent) else {
                 break;
             };
+            out = self.passes_by(current, parent, out);
+            if out {
+                current = parent;
+                continue;
+            }
             let (dx, dy) = self.scroll_of(parent);
             for (x, y) in corners.iter_mut() {
                 (*x, *y) = (drawn(*x - dx), drawn(*y - dy));

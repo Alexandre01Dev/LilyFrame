@@ -1044,55 +1044,48 @@ pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
             _ => Kind::Flow,
         }
     };
-    // Each held box with its owner, and whether it is in a clip with no room (out of which only a fixed box is).
-    #[allow(clippy::too_many_arguments)]
+    // In a clip with no room: one of the boxes it is held by (`holders`) is one.
+    let hidden = |slot: u32| holders(document, slot).into_iter().any(clips_away);
+    // Each held box with its owner, and whether it is in a clip with no room.
     fn members(
         slot: u32,
         owner: u32,
-        hidden: bool,
         out: &mut Vec<(u32, u32, bool)>,
         children: &dyn Fn(u32) -> Vec<u32>,
         shown: &dyn Fn(u32) -> bool,
-        clips_away: &dyn Fn(u32) -> bool,
-        fixed: &dyn Fn(u32) -> bool,
+        hidden: &dyn Fn(u32) -> bool,
         kind: &dyn Fn(u32) -> Kind,
     ) {
-        let hidden = hidden || clips_away(slot);
         for child in children(slot) {
             if !shown(child) {
                 continue;
             }
-            out.push((child, owner, hidden && !fixed(child)));
+            out.push((child, owner, hidden(child)));
             match kind(child) {
                 Kind::Context(_) => {}
-                Kind::Positioned => members(child, child, hidden, out, children, shown, clips_away, fixed, kind),
-                Kind::Flow => members(child, owner, hidden, out, children, shown, clips_away, fixed, kind),
+                Kind::Positioned => members(child, child, out, children, shown, hidden, kind),
+                Kind::Flow => members(child, owner, out, children, shown, hidden, kind),
             }
         }
     }
-    #[allow(clippy::too_many_arguments)]
     fn order(
         context: u32,
-        hidden: bool,
         out: &mut Vec<u32>,
         children: &dyn Fn(u32) -> Vec<u32>,
         shown: &dyn Fn(u32) -> bool,
-        clips_away: &dyn Fn(u32) -> bool,
-        fixed: &dyn Fn(u32) -> bool,
+        hidden: &dyn Fn(u32) -> bool,
         kind: &dyn Fn(u32) -> Kind,
     ) {
-        out.extend((!hidden).then_some(context));
+        out.extend((!hidden(context)).then_some(context));
         let mut held = Vec::new();
-        members(
-            context, context, hidden, &mut held, children, shown, clips_away, fixed, kind,
-        );
+        members(context, context, &mut held, children, shown, hidden, kind);
         let sorted = |negative: bool| {
-            let mut layer: Vec<(i32, usize, u32, bool)> = held
+            let mut layer: Vec<(i32, usize, u32)> = held
                 .iter()
                 .enumerate()
-                .filter_map(|(index, &(slot, _, hidden))| match kind(slot) {
+                .filter_map(|(index, &(slot, _, _))| match kind(slot) {
                     Kind::Context(z) if (negative && z < 0) || (!negative && z > 0) => {
-                        Some((z, index, slot, hidden))
+                        Some((z, index, slot))
                     }
                     _ => None,
                 })
@@ -1100,8 +1093,8 @@ pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
             layer.sort();
             layer
         };
-        for (_, _, slot, hidden) in sorted(true) {
-            order(slot, hidden, out, children, shown, clips_away, fixed, kind);
+        for (_, _, slot) in sorted(true) {
+            order(slot, out, children, shown, hidden, kind);
         }
         let owned = |owner: u32, out: &mut Vec<u32>| {
             for &(slot, by, hidden) in &held {
@@ -1111,30 +1104,45 @@ pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
             }
         };
         owned(context, out);
-        for &(slot, _, hidden) in &held {
+        for &(slot, _, away) in &held {
             match kind(slot) {
                 Kind::Positioned => {
-                    out.extend((!hidden).then_some(slot));
+                    out.extend((!away).then_some(slot));
                     owned(slot, out);
                 }
-                Kind::Context(0) => order(slot, hidden, out, children, shown, clips_away, fixed, kind),
+                Kind::Context(0) => order(slot, out, children, shown, hidden, kind),
                 _ => {}
             }
         }
-        for (_, _, slot, hidden) in sorted(false) {
-            order(slot, hidden, out, children, shown, clips_away, fixed, kind);
+        for (_, _, slot) in sorted(false) {
+            order(slot, out, children, shown, hidden, kind);
         }
     }
-    // The root clips the fixed boxes too: nothing is out of it.
-    let fixed = |slot: u32| {
-        document.styles[slot as usize].layout.position == Position::Fixed
-            && !document.root.is_some_and(clips_away)
-    };
     let mut out = Vec::new();
     if let Some(root) = document.root
         && shown(root)
     {
-        order(root, false, &mut out, &children, &shown, &clips_away, &fixed, &kind);
+        order(root, &mut out, &children, &shown, &hidden, &kind);
+    }
+    out
+}
+
+/// The boxes a box is held by, the nearest first: its containing block, that one's, and so on (CSS 2 §10.1): a fixed
+/// box's is the root, an absolute one's its nearest ancestor that is not static (or the root), any other's is found from
+/// its parent. Their clips and their scroll offsets are its own (§11.1.1), no other box's.
+pub(crate) fn holders(document: &UiDocument, slot: u32) -> Vec<u32> {
+    let parent = |slot: u32| document.slots[slot as usize].node.unwrap().parent;
+    let position = |slot: u32| document.styles[slot as usize].layout.position;
+    let mut out = Vec::new();
+    let mut current = slot;
+    while let Some(mut holder) = parent(current) {
+        while (position(current) == Position::Fixed || position(current) == Position::Absolute && position(holder) == Position::Static)
+            && let Some(above) = parent(holder)
+        {
+            holder = above;
+        }
+        out.push(holder);
+        current = holder;
     }
     out
 }
@@ -1345,12 +1353,8 @@ fn reference(document: &UiDocument) -> Vec<Drawn> {
     let boxes = stateless(document);
     let mut out = Vec::new();
     for slot in reference_order(document) {
-        let mut ancestors = Vec::new();
-        let mut current = document.slots[slot as usize].node.unwrap().parent;
-        while let Some(parent) = current {
-            ancestors.extend(clip_of(document, &boxes, parent));
-            current = document.slots[parent as usize].node.unwrap().parent;
-        }
+        let mut ancestors: Vec<PaintCommand> =
+            holders(document, slot).into_iter().filter_map(|holder| clip_of(document, &boxes, holder)).collect();
         ancestors.reverse();
         // The node's own commands: its box under its ancestors' clips, its content under its own too.
         let mut list = DisplayList::default();
@@ -19691,6 +19695,9 @@ fn glyphs_past_the_budget_reach_no_sink() {
 
 /// Overflow by axis (`overflow-x` beside another `overflow-y`, lot 48).
 mod overflow_axes;
+
+/// Absolute boxes out of the clips and scrolls of the boxes that do not contain them.
+mod absolute_clips;
 
 /// Text in a vertical writing mode.
 mod vertical_text;
