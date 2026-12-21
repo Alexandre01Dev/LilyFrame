@@ -19,6 +19,9 @@ use std::rc::Rc;
 #[path = "cascade_inspect.rs"]
 mod inspect;
 
+/// The weight of an @font-face rule that declares none.
+pub const ANY_WEIGHT: (i32, i32) = (1, 1000);
+
 /// An @font-face rule as the cascade keeps it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontFaceRule {
@@ -1412,7 +1415,9 @@ impl Cascade {
         let range = match weights[..] {
             [a, b] => (a.min(b), a.max(b)),
             [a] => (a, a),
-            _ => (400, 400),
+            // None given is `auto` (CSS Fonts 4 §4.4): all the weights a variable file has. A file without the axis is
+            // the family's one face, whatever the range.
+            _ => ANY_WEIGHT,
         };
         let weight = range.0;
         let italic = value("font-style").is_some_and(|s| s.starts_with("italic") || s.starts_with("oblique"));

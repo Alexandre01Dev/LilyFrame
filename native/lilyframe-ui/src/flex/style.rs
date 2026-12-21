@@ -732,6 +732,16 @@ impl Style {
         self.overflow_y.unwrap_or(self.overflow)
     }
 
+    /// `own`, its block axis's overflow, as its baseline in a line reads it (`InlineBaseline::baseline`): an inline-flex,
+    /// inline-grid, inline-table or inline math box keeps its own baseline whatever its overflow (Blink's block layout
+    /// alone takes the margin edge for a scroll container).
+    pub(crate) fn baseline_overflow(&self, own: Overflow) -> Overflow {
+        match self.display {
+            Display::Flex | Display::Grid | Display::Table | Display::Math => Overflow::Visible,
+            _ => own,
+        }
+    }
+
     /// A scroll container (CSS Overflow 3 §3): either axis is `hidden`, `scroll` or `auto`. Blink's
     /// `ComputedStyle::IsScrollContainer` (core/style/computed_style.h, @158.0.8127.100).
     pub fn scroll_container(&self) -> bool {

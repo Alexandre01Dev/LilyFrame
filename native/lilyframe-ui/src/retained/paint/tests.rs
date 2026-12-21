@@ -3625,6 +3625,15 @@ fn beside_ab(
     boxed: impl FnOnce(u32, &mut String) -> Style,
     build: impl FnOnce(&mut Vec<Mutation>, usize, u32, &mut String),
 ) -> (Rect4, Rect4) {
+    beside_ab_as(Display::FlowRoot, boxed, build)
+}
+
+/// `beside_ab`, the box of that display (`Display::Flex`: an inline-flex).
+fn beside_ab_as(
+    display: Display,
+    boxed: impl FnOnce(u32, &mut String) -> Style,
+    build: impl FnOnce(&mut Vec<Mutation>, usize, u32, &mut String),
+) -> (Rect4, Rect4) {
     use crate::retained::Strut;
     let (mut document, font) = document();
     let mut text = String::new();
@@ -3636,7 +3645,7 @@ fn beside_ab(
     let ab = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
     operations.push(insert(Some(0), ab));
     let mut boxed = boxed(font, &mut text);
-    boxed.layout.display = Display::FlowRoot;
+    boxed.layout.display = display;
     boxed.layout.inline = true;
     boxed.layout.width = Length::Points(20.0);
     boxed.layout.height = Length::Auto;
@@ -3774,6 +3783,31 @@ fn an_inline_block_sits_on_its_last_line() {
     );
     assert_eq!(ab, (0.0, 19.0, 16.0, 16.0));
     assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
+}
+
+/// An inline-flex that clips its content sits on its first item's baseline as one that does not (Blink: only a block
+/// container's inline box takes its bottom margin edge for its overflow; Wikipedia's icon buttons, `inline-flex` with
+/// `overflow: hidden`, made their lines 3 px taller).
+#[test]
+fn an_inline_flex_keeps_its_baseline_whatever_its_overflow() {
+    for overflow in [Overflow::Visible, Overflow::Hidden, Overflow::Auto] {
+        let (ab, boxed) = beside_ab_as(
+            Display::Flex,
+            |_, _| {
+                let mut style = Style::default();
+                style.layout.overflow = overflow;
+                style
+            },
+            |operations, at, font, text| {
+                let mut item = text_leaf(Style::default(), font, text, "cd ef");
+                item.layout.width = Length::Points(20.0);
+                item.layout.shrink = 0.0;
+                operations.push(insert(Some(at), item));
+            },
+        );
+        assert_eq!(ab, (0.0, 1.0, 16.0, 16.0), "{overflow:?}");
+        assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0), "{overflow:?}");
+    }
 }
 
 /// A box whose baseline ignores its overflow (document ABI 45, `InlineBaseline`, as Blink's user agent style sets it on

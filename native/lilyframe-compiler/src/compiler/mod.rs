@@ -854,13 +854,24 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
             let Some(file) = rule.sources.iter().find_map(|address| crate::site::font_source(&root, &directory, address)) else { continue };
             // A variable font given a weight range (`font-weight: 100 900`): a face for each weight of the range,
             // `wght` set to it (`var_instance`), as a browser matches a weight inside the range and sets the axis.
-            let variable = rule.weight.0 < rule.weight.1 && std::fs::read(&file).ok().is_some_and(|f| crate::var_instance::weight_axis(&f).is_some());
+            // A rule of one weight whose file is variable has the axis at that weight too: Google Fonts and next/font
+            // name the same file in a rule for each weight, all of them drawn at the file's default before.
+            if rule.weight.0 == rule.weight.1 {
+                let at = crate::var_instance::instance_file(&file, rule.weight.0).unwrap_or(file);
+                add(rule.face.clone(), at, &rule.ranges);
+                continue;
+            }
+            let variable = std::fs::read(&file).ok().is_some_and(|f| crate::var_instance::weight_axis(&f).is_some());
             if !variable {
                 add(rule.face.clone(), file, &rule.ranges);
                 continue;
             }
+            // (A rule that declares no weight is matched as a normal one beside others of its family that do; alone, it
+            // draws every weight its file has.)
+            let beside = rule.weight == crate::cascade::ANY_WEIGHT
+                && cascade.font_faces.iter().any(|o| o.family == rule.family && o.italic == rule.italic && o.weight != crate::cascade::ANY_WEIGHT);
             for &(suffix, weight) in WEIGHT_FACES {
-                if weight < rule.weight.0 || weight > rule.weight.1 {
+                if weight < rule.weight.0 || weight > rule.weight.1 || beside && weight != 400 {
                     continue;
                 }
                 let Some(instance) = crate::var_instance::instance_file(&file, weight) else { continue };

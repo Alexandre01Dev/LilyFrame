@@ -44,6 +44,7 @@ pub mod inflate;
 mod input;
 pub mod json;
 pub mod jsbridge;
+pub mod language;
 pub mod live;
 pub mod memory;
 pub mod motion;

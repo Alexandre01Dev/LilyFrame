@@ -560,6 +560,7 @@ class NodePreload {
     };
     const win = wc._win;
     const bounds = (win && win._bounds) || { width: 0, height: 0 };
+    const locale = require('./electron/app.cjs').app.getLocale();
     own(g, on(windowEvents));
     own(g, {
       document,
@@ -567,8 +568,8 @@ class NodePreload {
       navigator: {
         userAgent: wc.getUserAgent(),
         platform: NAVIGATOR_PLATFORM[process.platform] || process.platform,
-        language: 'en-US',
-        languages: ['en-US'],
+        language: locale,
+        languages: locale.includes('-') ? [locale, locale.split('-')[0]] : [locale],
         onLine: true,
         hardwareConcurrency: os.cpus().length || 1,
       },

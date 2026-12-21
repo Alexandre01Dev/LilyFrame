@@ -485,8 +485,9 @@ impl Document {
             characters.extend(old.characters.iter().copied());
         }
         let (ascent, descent, gap) = line_source.line_metrics(measured);
+        // (A few fonts say a negative gap, macOS's Tamil Sangam MN: the core takes none, and refused the whole page.)
         let metrics =
-            core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap, missing_advance: 0.0, x_height: 0.0 };
+            core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(0.0), missing_advance: 0.0, x_height: 0.0 };
         // A stand-in of an emoji sequence takes its cluster's advance, a continuation none (clusters).
         let cluster_file = self.fonts.face_file(glyph_face).map(str::to_owned).unwrap_or_default();
         let glyphs: Vec<core::GlyphAdvance> = characters

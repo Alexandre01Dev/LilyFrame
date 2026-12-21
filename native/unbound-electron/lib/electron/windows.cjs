@@ -1067,6 +1067,8 @@ class BrowserWindow extends EventEmitter {
       // (Its user agent, navigator's in the page, as a Chromium renderer takes its frame's at commit: the one set on it,
       // else its session's, else app.userAgentFallback.)
       userAgent: wc.getUserAgent(),
+      // (navigator.language, as the requests' Accept-Language says it.)
+      locale: lazy.app.getLocale(),
     });
     if (this._fullscreen) this._command({ op: 'setFullScreen', flag: true });
     const queued = this._queue.splice(0);

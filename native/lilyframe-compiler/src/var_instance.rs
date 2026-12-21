@@ -57,10 +57,14 @@ pub fn weight_axis(sfnt: &[u8]) -> Option<(f64, f64, f64)> {
 
 fn axes(fvar: &[u8]) -> Option<Vec<([u8; 4], f64, f64, f64)>> {
     let (offset, count, size) = (u16_at(fvar, 4)? as usize, u16_at(fvar, 8)? as usize, u16_at(fvar, 10)? as usize);
+    if size < 16 || count > fvar.len().checked_sub(offset)? / size {
+        return None;
+    }
     (0..count)
         .map(|i| {
             let at = offset + i * size;
-            Some((fvar.get(at..at + 4)?.try_into().ok()?, fixed_at(fvar, at + 4)?, fixed_at(fvar, at + 8)?, fixed_at(fvar, at + 12)?))
+            let (min, default, max) = (fixed_at(fvar, at + 4)?, fixed_at(fvar, at + 8)?, fixed_at(fvar, at + 12)?);
+            (min <= default && default <= max).then_some((fvar.get(at..at + 4)?.try_into().ok()?, min, default, max))
         })
         .collect()
 }
@@ -177,8 +181,21 @@ fn deltas(data: &[u8], at: &mut usize, count: usize) -> Option<Vec<f64>> {
 
 /// A tuple's scalar at `coords` (OpenType's "Algorithm for interpolating instance values").
 fn scalar(coords: &[f64], peak: &[f64], region: Option<(&[f64], &[f64])>) -> f64 {
+    scalar_by(coords, peak.len(), |i| peak[i], |i| region.map(|(a, b)| (a[i], b[i])))
+}
+
+/// gvar can have dozens of tuples per glyph. Borrow their checked byte ranges
+/// and decode just the axes needed before a zero scalar rules out the tuple.
+fn packed_scalar(coords: &[f64], peak: &[u8], region: Option<(&[u8], &[u8])>) -> f64 {
+    // All three ranges come from the same axis count in glyph_deltas.
+    let read = |b: &[u8], i: usize| i16::from_be_bytes([b[2 * i], b[2 * i + 1]]) as f64 / 16384.0;
+    scalar_by(coords, peak.len() / 2, |i| read(peak, i), |i| region.map(|(a, b)| (read(a, i), read(b, i))))
+}
+
+fn scalar_by(coords: &[f64], axes: usize, peak: impl Fn(usize) -> f64, region: impl Fn(usize) -> Option<(f64, f64)>) -> f64 {
     let mut s = 1.0;
-    for (i, &p) in peak.iter().enumerate() {
+    for i in 0..axes {
+        let p = peak(i);
         let v = coords.get(i).copied().unwrap_or(0.0);
         if p == 0.0 {
             continue;
@@ -186,10 +203,7 @@ fn scalar(coords: &[f64], peak: &[f64], region: Option<(&[f64], &[f64])>) -> f64
         if v == 0.0 {
             return 0.0;
         }
-        let (start, end) = match region {
-            Some((a, b)) => (a[i], b[i]),
-            None => (p.min(0.0), p.max(0.0)),
-        };
+        let (start, end) = region(i).unwrap_or_else(|| (p.min(0.0), p.max(0.0)));
         if v < start || v > end {
             return 0.0;
         }
@@ -260,15 +274,17 @@ fn glyph_deltas(gvar: &[u8], glyph: usize, coords: &[f64], n: usize, outline: Op
     if to <= from {
         return Some(total);
     }
-    let data = gvar.get(array + from..array + to)?;
+    let data = gvar.get(array.checked_add(from)?..array.checked_add(to)?)?;
     let header = u16_at(data, 0)?;
     let count = (header & 0x0FFF) as usize;
     let mut serialized = u16_at(data, 2)? as usize;
     let shared_points = if header & 0x8000 != 0 { points(data, &mut serialized)? } else { None };
     let mut at = 4;
-    let read_tuple = |at: &mut usize| -> Option<Vec<f64>> {
-        let t = (0..axis_count).map(|i| f2dot14_at(data, *at + 2 * i)).collect::<Option<Vec<f64>>>()?;
-        *at += 2 * axis_count;
+    let tuple_size = 2 * axis_count;
+    let read_tuple = |at: &mut usize| {
+        let end = (*at).checked_add(tuple_size)?;
+        let t = data.get(*at..end)?;
+        *at = end;
         Some(t)
     };
     for _ in 0..count {
@@ -278,20 +294,34 @@ fn glyph_deltas(gvar: &[u8], glyph: usize, coords: &[f64], n: usize, outline: Op
         let peak = if index & 0x8000 != 0 {
             read_tuple(&mut at)?
         } else {
-            let base = shared_offset + (index & 0x0FFF) as usize * axis_count * 2;
-            (0..axis_count).map(|i| f2dot14_at(gvar, base + 2 * i)).collect::<Option<Vec<f64>>>()?
+            let base = shared_offset.checked_add((index & 0x0FFF) as usize * tuple_size)?;
+            gvar.get(base..base.checked_add(tuple_size)?)?
         };
         let region = if index & 0x4000 != 0 { Some((read_tuple(&mut at)?, read_tuple(&mut at)?)) } else { None };
         let mut here = serialized;
         serialized += size;
-        let s = scalar(coords, &peak, region.as_ref().map(|(a, b)| (a.as_slice(), b.as_slice())));
+        let s = packed_scalar(coords, peak, region);
         if s == 0.0 {
             continue;
         }
-        let these = if index & 0x2000 != 0 { points(data, &mut here)? } else { shared_points.clone() };
-        let numbers: Vec<usize> = these.unwrap_or_else(|| (0..n).collect());
-        let xs = deltas(data, &mut here, numbers.len())?;
-        let ys = deltas(data, &mut here, numbers.len())?;
+        let private;
+        let numbers = if index & 0x2000 != 0 {
+            private = points(data, &mut here)?;
+            private.as_deref()
+        } else {
+            shared_points.as_deref()
+        };
+        let count = numbers.map_or(n, <[usize]>::len);
+        let xs = deltas(data, &mut here, count)?;
+        let ys = deltas(data, &mut here, count)?;
+        let Some(numbers) = numbers else {
+            // All points (including the four phantom points) are explicit.
+            for ((t, x), y) in total.iter_mut().zip(xs).zip(ys) {
+                t.0 += x * s;
+                t.1 += y * s;
+            }
+            continue;
+        };
         let mut d = vec![(0.0, 0.0); n];
         let mut touched = vec![false; n];
         for (k, &p) in numbers.iter().enumerate() {
@@ -555,27 +585,28 @@ pub fn instance_at(sfnt: &[u8], values: &[([u8; 4], f64)]) -> Option<Vec<u8>> {
     let mut new_hhea = hhea.to_vec();
     new_hhea[10..12].copy_from_slice(&widest.to_be_bytes());
     new_hhea[34..36].copy_from_slice(&(glyphs as u16).to_be_bytes());
-    let mut out_tables: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    use std::borrow::Cow;
+    let mut out_tables: Vec<([u8; 4], Cow<'_, [u8]>)> = Vec::new();
     for (tag, data) in &t {
         let replaced = match tag {
             b"fvar" | b"gvar" | b"avar" | b"HVAR" | b"MVAR" | b"STAT" | b"cvar" | b"hdmx" | b"LTSH" | b"VDMX" => continue,
-            b"glyf" => new_glyf.clone(),
-            b"loca" => new_loca.clone(),
-            b"hmtx" => new_hmtx.clone(),
-            b"head" => new_head.clone(),
-            b"hhea" => new_hhea.clone(),
+            b"glyf" => Cow::Borrowed(new_glyf.as_slice()),
+            b"loca" => Cow::Borrowed(new_loca.as_slice()),
+            b"hmtx" => Cow::Borrowed(new_hmtx.as_slice()),
+            b"head" => Cow::Borrowed(new_head.as_slice()),
+            b"hhea" => Cow::Borrowed(new_hhea.as_slice()),
             b"OS/2" if data.len() >= 6 => {
                 let mut os2 = data.to_vec();
                 if let Some(&(_, weight)) = values.iter().rev().find(|(t, _)| t == b"wght") {
                     os2[4..6].copy_from_slice(&(weight.round().clamp(1.0, 1000.0) as u16).to_be_bytes());
                 }
-                os2
+                Cow::Owned(os2)
             }
-            _ => data.to_vec(),
+            _ => Cow::Borrowed(*data),
         };
         out_tables.push((*tag, replaced));
     }
-    Some(write_sfnt(out_tables))
+    write_sfnt(out_tables)
 }
 
 fn checksum(data: &[u8]) -> u32 {
@@ -586,40 +617,54 @@ fn checksum(data: &[u8]) -> u32 {
     })
 }
 
-fn write_sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+fn write_sfnt(mut tables: Vec<([u8; 4], std::borrow::Cow<'_, [u8]>)>) -> Option<Vec<u8>> {
     tables.sort_by_key(|t| t.0);
     let count = tables.len();
-    let power = (count.max(1) as u32).ilog2();
+    if count == 0 || count > u16::MAX as usize / 16 {
+        return None;
+    }
+    let power = (count as u32).ilog2();
     let range = 16u16 << power;
+    let header = 12 + 16 * count;
+    let mut len = header;
+    for (_, data) in &tables {
+        len = len.checked_add(data.len().checked_add(3)? & !3)?;
+    }
+    u32::try_from(len).ok()?;
     let mut out = Vec::new();
+    out.try_reserve_exact(len).ok()?;
     out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
     out.extend_from_slice(&(count as u16).to_be_bytes());
     out.extend_from_slice(&range.to_be_bytes());
     out.extend_from_slice(&(power as u16).to_be_bytes());
     out.extend_from_slice(&((count as u16) * 16 - range).to_be_bytes());
-    let mut offset = 12 + 16 * count;
-    let mut body = Vec::new();
+    let mut offset = header;
+    let mut sum = 0u32;
     for (tag, data) in &tables {
+        let value = checksum(data);
+        sum = sum.wrapping_add(value);
         out.extend_from_slice(tag);
-        out.extend_from_slice(&checksum(data).to_be_bytes());
+        out.extend_from_slice(&value.to_be_bytes());
         out.extend_from_slice(&(offset as u32).to_be_bytes());
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        body.extend_from_slice(data);
-        while body.len() % 4 != 0 {
-            body.push(0);
-        }
-        offset = 12 + 16 * count + body.len();
+        offset += (data.len() + 3) & !3;
     }
-    out.extend_from_slice(&body);
-    // head's checkSumAdjustment: 0xB1B0AFBA less the whole font's sum.
-    let total = checksum(&out);
+    // Both the directory and every table are word-aligned, so their sums
+    // already give the whole font's checksum without another pass over it.
+    let total = checksum(&out).wrapping_add(sum);
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
     if let Some(head) = tables.iter().position(|t| &t.0 == b"head") {
         let at = u32_at(&out, 12 + 16 * head + 8).unwrap_or(0) as usize + 8;
         if at + 4 <= out.len() {
             out[at..at + 4].copy_from_slice(&0xB1B0_AFBAu32.wrapping_sub(total).to_be_bytes());
         }
     }
-    out
+    Some(out)
 }
 
 /// The file of `file`'s font (a site's face, its sfnt) at `weight`: written once to the font cache beside the decoded
@@ -639,14 +684,31 @@ pub fn instance_file(file: &str, weight: i32) -> Option<String> {
 
 /// The instance of `sfnt` at `values` in the font cache, named by the font's bytes and `suffix`: written once.
 fn written(sfnt: &[u8], suffix: &str, values: &[([u8; 4], f64)]) -> Option<String> {
-    let folder = crate::woff::cache_folder()?;
-    let name = format!("{:016x}-{suffix}.ttf", crate::woff::fnv1a(sfnt));
-    let path = if cfg!(windows) { crate::site::combine(&folder, &name) } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
-    if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+    let path = instance_path(crate::woff::fnv1a(sfnt), suffix)?;
+    if cached(&path) {
         return Some(path);
     }
+    write_instance(sfnt, path, values)
+}
+
+fn instance_path(hash: u64, suffix: &str) -> Option<String> {
+    // The axis tags come from the font and CSS. Keep them inside one filename.
+    if suffix.contains(['/', '\\', ':', '\0']) {
+        return None;
+    }
+    let folder = crate::woff::cache_folder()?;
+    let name = format!("{hash:016x}-{suffix}.ttf");
+    let path = if cfg!(windows) { crate::site::combine(&folder, &name) } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
+    Some(path)
+}
+
+fn cached(path: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+fn write_instance(sfnt: &[u8], path: String, values: &[([u8; 4], f64)]) -> Option<String> {
     let made = instance_at(sfnt, values)?;
-    std::fs::create_dir_all(&folder).ok()?;
+    std::fs::create_dir_all(std::path::Path::new(&path).parent()?).ok()?;
     let temporary = format!("{path}.{}.tmp", std::process::id());
     std::fs::write(&temporary, &made).ok()?;
     if std::fs::rename(&temporary, &path).is_err() {
@@ -675,16 +737,140 @@ fn plain_faces() -> &'static std::sync::Mutex<std::collections::HashSet<String>>
 fn has_opsz(face: &str) -> bool {
     let Some(file) = crate::site::face_file(face) else { return false };
     let variable = origins().lock().unwrap_or_else(|e| e.into_inner()).get(&file).map(|o| o.0.clone()).unwrap_or(file);
-    if variables().lock().unwrap_or_else(|e| e.into_inner()).get(&variable) == Some(&false) {
-        return false;
-    }
-    std::fs::read(&variable).ok().is_some_and(|sfnt| axis(&sfnt, b"opsz").is_some())
+    variable_info(&variable).is_some_and(|(info, _)| info.axis(b"opsz").is_some())
 }
 
-/// Whether a font file is variable (fvar and gvar), for each file `optical_face` read.
-fn variables() -> &'static std::sync::Mutex<std::collections::HashMap<String, bool>> {
-    static VARIABLES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::OnceLock::new();
-    VARIABLES.get_or_init(Default::default)
+/// Enough to look up all sizes of a variable face without reading and hashing
+/// the same multi-megabyte sfnt on every zoom step. No font bytes are retained.
+struct VariableInfo {
+    hash: u64,
+    axes: Vec<([u8; 4], f64, f64, f64)>,
+    /// Its `trak` table's normal track: sizes and what is added to each advance there, in ems (empty without one).
+    tracking: Vec<(f64, f64)>,
+}
+
+impl VariableInfo {
+    fn axis(&self, tag: &[u8; 4]) -> Option<(f64, f64, f64)> {
+        self.axes.iter().find(|a| &a.0 == tag).map(|a| (a.1, a.2, a.3))
+    }
+}
+
+/// Index the platform font and its axes on the page worker. Do not select
+/// a weight or register a site face until CSS asks for it. The shared cache
+/// retains the descriptor, never the font bytes.
+#[cfg(target_os = "macos")]
+pub fn prepare_ui_font() {
+    if let Some(path) = crate::site::platform_faces().get("system-ui") {
+        let _ = variable_info(path);
+    }
+}
+
+/// On a cold lookup return the exact bytes just fingerprinted to the caller
+/// making an instance. Only the small descriptor goes into the shared cache.
+fn variable_info(path: &str) -> Option<(std::sync::Arc<VariableInfo>, Option<Vec<u8>>)> {
+    type Seen = std::collections::HashMap<String, (u64, std::time::SystemTime, Option<std::sync::Arc<VariableInfo>>)>;
+    static INFO: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
+    let seen = INFO.get_or_init(Default::default);
+    let meta = std::fs::metadata(path).ok()?;
+    let stamp = meta.modified().ok();
+    if let Some((len, time, found)) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(path)
+        && *len == meta.len() && Some(*time) == stamp
+    {
+        return found.clone().map(|info| (info, None));
+    }
+    let sfnt = std::fs::read(path).ok()?;
+    let info = tables(&sfnt).and_then(|t| {
+        table(&t, b"gvar")?;
+        let axes = axes(table(&t, b"fvar")?)?;
+        let tracking = table(&t, b"trak").and_then(|trak| normal_track(trak, u16_at(table(&t, b"head")?, 18)?)).unwrap_or_default();
+        Some(std::sync::Arc::new(VariableInfo { hash: crate::woff::fnv1a(&sfnt), axes, tracking }))
+    });
+    if let Some(time) = stamp {
+        let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= 64 { seen.clear(); }
+        seen.insert(path.to_owned(), (meta.len(), time, info.clone()));
+    }
+    info.map(|info| (info, Some(sfnt)))
+}
+
+/// The platform's face `face` at `weight` when its file is variable in weight and is the family's only one for it
+/// (macOS's San Francisco: SFNS.ttf holds every weight, and only `system-ui` is registered): the font instanced there,
+/// registered as a face of its own ("system-ui 600"). None for any other face, or when `face` is at that weight
+/// already. Before, `font-weight: 600` in the system font was drawn, and measured, at 400: GitHub's titles.
+#[cfg(target_os = "macos")]
+pub fn platform_weight(face: &str, weight: i32) -> Option<String> {
+    let file = crate::site::platform_faces().get(face)?.clone();
+    if !matches!(file.rsplit('/').next(), Some("SFNS.ttf" | "SFNSItalic.ttf")) {
+        return None;
+    }
+    let (info, _) = variable_info(&file)?;
+    let (min, default, max) = info.axis(b"wght")?;
+    let at = f64::from(weight).clamp(min, max);
+    if (at - default).abs() < 0.5 {
+        return None;
+    }
+    let name = format!("{face} {weight}");
+    if derived().lock().unwrap_or_else(|e| e.into_inner()).contains_key(&name) {
+        return Some(name);
+    }
+    let suffix = format!("wght{at}");
+    let path = instance_path(info.hash, &suffix)?;
+    let path = if cached(&path) { path } else { written(&std::fs::read(&file).ok()?, &suffix, &[(*b"wght", at)])? };
+    // (`optical_face` sets the optical size of the variable font again, at this weight.)
+    origins().lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), (file, at));
+    crate::site::register_site_face(&name, &path);
+    derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+    Some(name)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn platform_weight(_: &str, _: i32) -> Option<String> {
+    None
+}
+
+/// A `trak` table's horizontal normal track (value 0): (size, ems) by size.
+fn normal_track(trak: &[u8], units_per_em: u16) -> Option<Vec<(f64, f64)>> {
+    let at = u16_at(trak, 6)? as usize;
+    if at == 0 || units_per_em == 0 {
+        return None;
+    }
+    let (tracks, count, sizes) = (u16_at(trak, at)? as usize, u16_at(trak, at + 2)? as usize, u32_at(trak, at + 4)? as usize);
+    let entry = (0..tracks).map(|i| at + 8 + 8 * i).find(|&e| fixed_at(trak, e) == Some(0.0))?;
+    let values = u16_at(trak, entry + 6)? as usize;
+    (0..count)
+        .map(|i| Some((fixed_at(trak, sizes + 4 * i)?, f64::from(u16_at(trak, values + 2 * i)? as i16) / f64::from(units_per_em))))
+        .collect()
+}
+
+/// What CoreText adds to each advance of `face` at `size` px, in px: the font's own tracking (its `trak` table), which
+/// a browser on macOS draws the system font with (San Francisco at 16 px: -0.31 px a letter; without it, its lines were
+/// 3 % too wide). 0 for a face without one.
+pub fn tracking(face: &str, size: f64) -> f64 {
+    if !cfg!(target_os = "macos") || !(size > 0.0) {
+        return 0.0;
+    }
+    type Tracks = std::collections::HashMap<String, Option<std::sync::Arc<VariableInfo>>>;
+    static TRACKS: std::sync::OnceLock<std::sync::Mutex<Tracks>> = std::sync::OnceLock::new();
+    let mut tracks = TRACKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    // (By the platform's face, which stays its file's for the process: a site's own fonts have no `trak` to speak of.)
+    let base = base_face(face);
+    let info = match tracks.get(&base) {
+        Some(info) => info.clone(),
+        None => {
+            let info = crate::site::platform_faces().get(&base).and_then(|file| variable_info(file)).map(|(info, _)| info).filter(|i| !i.tracking.is_empty());
+            tracks.insert(base, info.clone());
+            info
+        }
+    };
+    let Some(info) = info else { return 0.0 };
+    let track = &info.tracking;
+    let after = track.partition_point(|t| t.0 < size);
+    let ems = match (after.checked_sub(1).map(|i| track[i]), track.get(after)) {
+        (Some(a), Some(&b)) => a.1 + (b.1 - a.1) * (size - a.0) / (b.0 - a.0),
+        (Some(only), None) | (None, Some(&only)) => only.1,
+        (None, None) => 0.0,
+    };
+    ems * size
 }
 
 /// The faces `optical_face` made, each the face it was made of.
@@ -710,9 +896,15 @@ pub fn forget_faces() {
     derived().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
-/// The face `face` stands for when it is one `optical_face` made; else `face`.
+/// The face `face` stands for when it is one `optical_face` or `platform_weight` made (one of the other's too); else
+/// `face`.
 pub fn base_face(face: &str) -> String {
-    derived().lock().unwrap_or_else(|e| e.into_inner()).get(face).cloned().unwrap_or_else(|| face.to_string())
+    let derived = derived().lock().unwrap_or_else(|e| e.into_inner());
+    let mut at = face;
+    while let Some(base) = derived.get(at) {
+        at = base;
+    }
+    at.to_string()
 }
 
 /// `font-variation-settings`' axes: `"wght" 650, "opsz" 20` (quoted four-letter tags and numbers); empty for `normal`
@@ -778,28 +970,19 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
         Some((variable, weight)) => (variable, Some(weight)),
         None => (file.clone(), None),
     };
-    // (Most faces are not variable, the platform's among them: each file read once to tell.)
-    if variables().lock().unwrap_or_else(|e| e.into_inner()).get(&variable) == Some(&false) {
-        return None;
-    }
-    let sfnt = std::fs::read(&variable).ok()?;
-    let is_variable = tables(&sfnt).is_some_and(|t| table(&t, b"fvar").is_some() && table(&t, b"gvar").is_some());
-    variables().lock().unwrap_or_else(|e| e.into_inner()).insert(variable.clone(), is_variable);
-    if !is_variable {
-        return None;
-    }
+    let (info, source) = variable_info(&variable)?;
     let mut values: Vec<([u8; 4], f64)> = Vec::new();
     if let Some(w) = weight {
         values.push((*b"wght", w));
     }
     let mut changed = false;
-    if auto && let Some((min, default, max)) = axis(&sfnt, b"opsz") {
+    if auto && let Some((min, default, max)) = info.axis(b"opsz") {
         let opsz = size.clamp(min, max);
         changed |= (opsz - default).abs() >= 0.125;
         values.push((*b"opsz", opsz));
     }
     for (tag, v) in variation_settings(settings) {
-        if let Some((min, default, max)) = axis(&sfnt, &tag) {
+        if let Some((min, default, max)) = info.axis(&tag) {
             let now = values.iter().rev().find(|(t, _)| *t == tag).map_or(default, |x| x.1);
             changed |= (v.clamp(min, max) - now).abs() >= 0.125;
             values.retain(|(t, _)| *t != tag);
@@ -811,7 +994,17 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
     }
     let suffix: Vec<String> = values.iter().map(|(t, v)| format!("{}{}", String::from_utf8_lossy(t), (v * 100.0).round() / 100.0)).collect();
     let suffix = suffix.join("-");
-    let path = written(&sfnt, &suffix, &values)?;
+    let path = instance_path(info.hash, &suffix)?;
+    let path = if cached(&path) {
+        path
+    } else if let Some(sfnt) = source {
+        // A single read and fingerprint for this lookup. The key and outlines
+        // always describe the same snapshot, even if the file is replaced.
+        write_instance(&sfnt, path, &values)?
+    } else {
+        // The source may have changed between the lookup and the read.
+        written(&std::fs::read(&variable).ok()?, &suffix, &values)?
+    };
     let name = format!("{face} @{suffix}");
     crate::site::register_site_face(&name, &path);
     if let Some(family) = crate::site::site_family(face) {
@@ -827,6 +1020,79 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
 
 #[cfg(test)]
 mod tests {
+    // One glyph with a shared peak at 1 and an embedded intermediate
+    // region [0, 0.5, 1]. Both move the second horizontal phantom point.
+    fn test_gvar() -> Vec<u8> {
+        vec![
+            0,1,0,0, 0,1, 0,1, 0,0,0,24, 0,1, 0,0, 0,0,0,26,
+            0,0, 0,15, 0x40,0,
+            0,2, 0,18, 0,6, 0,0, 0,6, 0xc0,0, 0x20,0, 0,0, 0x40,0,
+            3,0,10,0,0,0x83, 3,0,20,0,0,0x83,
+        ]
+    }
+
+    fn test_font() -> Vec<u8> {
+        use std::borrow::Cow::Owned;
+        let mut hhea = vec![0; 36];
+        hhea[35] = 1;
+        let mut fvar = vec![0,1,0,0, 0,16, 0,2, 0,1, 0,20, 0,0, 0,8];
+        fvar.extend_from_slice(b"opsz");
+        for value in [10_i32, 20, 40] {
+            fvar.extend_from_slice(&(value << 16).to_be_bytes());
+        }
+        fvar.extend_from_slice(&[0,0,1,0]);
+        super::write_sfnt(vec![
+            (*b"head", Owned(vec![0; 54])), (*b"hhea", Owned(hhea)),
+            (*b"maxp", Owned(vec![0,1,0,0,0,1])), (*b"hmtx", Owned(vec![1,244,0,0])),
+            (*b"glyf", Owned(Vec::new())), (*b"loca", Owned(vec![0; 4])),
+            (*b"fvar", Owned(fvar)), (*b"gvar", Owned(test_gvar())),
+            (*b"test", Owned(vec![1,2,3])),
+        ]).unwrap()
+    }
+
+    #[test]
+    fn packed_tuples_keep_advances_and_table_checksums() {
+        let font = test_font();
+        for (size, width) in [(20.0, 500), (30.0, 525), (35.0, 518), (40.0, 510)] {
+            let bytes = super::instance_at(&font, &[(*b"opsz", size)]).unwrap();
+            let tables = super::tables(&bytes).unwrap();
+            assert_eq!(super::u16_at(super::table(&tables, b"hmtx").unwrap(), 0), Some(width));
+            assert_eq!(super::table(&tables, b"test"), Some([1u8, 2, 3].as_slice()));
+            assert!(super::table(&tables, b"gvar").is_none());
+            assert_eq!(super::checksum(&bytes), 0xB1B0_AFBA);
+        }
+        let mut bad = test_gvar();
+        bad[8..12].fill(0xff);
+        assert!(super::glyph_deltas(&bad, 0, &[0.0], 4, None).is_none());
+        // Even when the scalar would be zero, an incomplete region is invalid.
+        bad = test_gvar();
+        bad[23] = 8;
+        assert!(super::glyph_deltas(&bad, 0, &[0.0], 4, None).is_none());
+        assert!(super::instance_path(0, "opsz17-/../1").is_none());
+    }
+
+    #[test]
+    fn variable_lookup_returns_bytes_only_on_a_miss_and_refreshes_after_a_change() {
+        use std::io::Write;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("lf-variable-{}-{stamp}.ttf", std::process::id()));
+        let name = path.to_str().unwrap();
+        let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&path).unwrap();
+        let font = test_font();
+        file.write_all(&font).unwrap();
+        let (first, source) = super::variable_info(name).unwrap();
+        assert_eq!(first.hash, crate::woff::fnv1a(&font));
+        assert_eq!(source.as_deref(), Some(font.as_slice()));
+        let (hit, source) = super::variable_info(name).unwrap();
+        assert!(source.is_none() && std::sync::Arc::ptr_eq(&first, &hit));
+        file.write_all(&[1]).unwrap();
+        drop(file);
+        let (updated, source) = super::variable_info(name).unwrap();
+        assert_ne!(first.hash, updated.hash);
+        assert_eq!(updated.hash, crate::woff::fnv1a(&source.unwrap()));
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn packed_point_numbers_and_deltas_read_as_the_spec_writes_them() {
         // 3 points: a run of 3 bytes, 1, +2, +3 -> 1, 3, 6.

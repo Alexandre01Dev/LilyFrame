@@ -955,6 +955,25 @@ pub fn natural_size(svg: &str) -> Option<(f64, f64)> {
     })
 }
 
+/// The size an SVG with no width or no height of its own takes as a background or a mask in an area of `width` by
+/// `height` (CSS Images 3 §5.2 and §5.3, whose default object size is that area): with a view box, the largest of its
+/// ratio the area holds; with none, the area's, on each axis the image leaves open. None when it has both of its own
+/// (`natural_size`), or is not SVG.
+pub fn sizeless_in(svg: &str, width: f64, height: f64) -> Option<(f64, f64)> {
+    let root = load(svg)?;
+    let ratio = view_box(&root).filter(|b| b[2] > 0.0 && b[3] > 0.0).map(|b| b[2] / b[3]);
+    match (length(root.attr("width")), length(root.attr("height")), ratio) {
+        (Some(_), Some(_), _) => None,
+        (Some(w), None, Some(r)) => Some((w, w / r)),
+        (None, Some(h), Some(r)) => Some((h * r, h)),
+        (Some(w), None, None) => Some((w, height)),
+        (None, Some(h), None) => Some((width, h)),
+        (None, None, Some(r)) if width / height > r => Some((height * r, height)),
+        (None, None, Some(r)) => Some((width, width / r)),
+        (None, None, None) => Some((width, height)),
+    }
+}
+
 /// Whether the text is SVG this reads (an svg root element).
 pub fn is_svg(svg: &str) -> bool {
     load(svg).is_some()
@@ -2913,6 +2932,17 @@ mod tests {
         assert_eq!(natural_size("<svg viewBox='0 0 40 10'></svg>"), Some((300.0, 75.0)));
         assert_eq!(natural_size("<svg viewBox='0 0 10 10' width='30px'></svg>"), Some((30.0, 30.0)));
         assert_eq!(natural_size("<html/>"), None);
+    }
+
+    #[test]
+    fn a_sizeless_image_fills_its_area() {
+        assert_eq!(sizeless_in("<svg viewBox='0 0 20 20'/>", 48.0, 30.0), Some((30.0, 30.0)));
+        assert_eq!(sizeless_in("<svg viewBox='0 0 40 10'/>", 48.0, 30.0), Some((48.0, 12.0)));
+        assert_eq!(sizeless_in("<svg/>", 48.0, 30.0), Some((48.0, 30.0)));
+        assert_eq!(sizeless_in("<svg width='10'/>", 48.0, 30.0), Some((10.0, 30.0)));
+        assert_eq!(sizeless_in("<svg width='10' viewBox='0 0 20 10'/>", 48.0, 30.0), Some((10.0, 5.0)));
+        assert_eq!(sizeless_in("<svg width='20' height='10'/>", 48.0, 30.0), None);
+        assert_eq!(sizeless_in("<html/>", 48.0, 30.0), None);
     }
 
     #[test]

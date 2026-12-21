@@ -1334,6 +1334,12 @@ pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
 }
 
+/// The x-height of a face, in ems: None for a face the host does not have or whose file does not say it.
+pub fn x_height(face: &str) -> Option<f64> {
+    let font = loaded_font(&face_file(face)?)?;
+    (font.x_height > 0).then(|| f64::from(font.x_height) / f64::from(font.units_per_em))
+}
+
 /// A menu caption's intrinsic block size excludes the font's external leading.
 pub(crate) fn caption_height(face: &str, size: f64) -> Option<f64> {
     let font = loaded_font(&face_file(face)?)?;

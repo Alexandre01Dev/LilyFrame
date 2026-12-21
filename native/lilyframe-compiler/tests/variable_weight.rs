@@ -64,6 +64,28 @@ fn a_weight_range_gives_a_face_for_each_weight_asked() {
     assert!(files[0] != files[1] && files[1] != files[2], "{files:?}");
     let widths: Vec<f64> = faces.iter().map(|f| text_width(f, 20.0, "Hamburgefonts").unwrap()).collect();
     assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");
+    // A rule that declares no weight has all its file's (`auto`: nodejs.org's Open Sans); beside one that does, it is
+    // its family's normal face.
+    let faces_with = |rules: &str| {
+        std::fs::write(
+            folder.join("auto.html"),
+            format!(
+                "<!DOCTYPE html><html><head><style>{rules} p {{ font-family: 'Any', serif; font-size: 20px; font-optical-sizing: none }}</style></head>\
+                 <body><p id=\"w4\">Hamburgefonts</p><p id=\"w6\" style=\"font-weight: 600\">Hamburgefonts</p></body></html>"
+            ),
+        )
+        .unwrap();
+        let page = compile_site(&folder.to_string_lossy(), "auto.html", desktop_options(800.0, 600.0)).unwrap();
+        ["w4", "w6"].map(|id| {
+            let p = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect(id);
+            page.tree.nodes.iter().find(|n| n.parent == Some(p) && n.text.is_some()).and_then(|n| n.text_style.face.clone()).expect("its face")
+        })
+    };
+    assert_eq!(faces_with("@font-face { font-family: 'Any'; src: url(var.woff2) }"), ["any", "any semibold"]);
+    assert_eq!(
+        faces_with("@font-face { font-family: 'Any'; src: url(var.woff2) } @font-face { font-family: 'Any'; font-weight: 700; src: url(var.woff2) }"),
+        ["any", "any bold"]
+    );
     unsafe { std::env::remove_var("LILYFRAME_CACHE") };
     let _ = std::fs::remove_dir_all(&folder);
 }

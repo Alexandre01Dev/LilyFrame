@@ -1649,7 +1649,7 @@ impl inline::Source for PaintSource<'_> {
             let baseline = layout.inline_baseline.baseline(
                 (!entry.baseline.is_nan()).then_some(entry.baseline),
                 // The block axis's value, as the layout read it.
-                if layout.writing_mode.is_vertical() { layout.overflow } else { layout.overflow_y() },
+                layout.baseline_overflow(if layout.writing_mode.is_vertical() { layout.overflow } else { layout.overflow_y() }),
                 rect.height,
                 (margins.top, margins.bottom),
                 (layout.border.top + padding.top, layout.border.bottom + padding.bottom + bar),

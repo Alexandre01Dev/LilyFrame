@@ -236,6 +236,10 @@ pub struct ImageStore {
     /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size (300×150
     /// for one with none).
     svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
+    /// Files whose name does not tell their kind, and whether each is an SVG (`is_svg_file`).
+    svg_files: RefCell<HashMap<String, bool>>,
+    /// The addresses of SVG images found with a width and a height of their own (`size_in`).
+    sized_svgs: RefCell<HashSet<String>>,
     /// What an inline svg whose overflow is visible draws past its box, by `address|WxH` (`svg_overflow`).
     svg_overflows: RefCell<HashMap<String, Option<[f64; 4]>>>,
     /// Whether an SVG image has no view box, by address (`svg_without_view_box`).
@@ -452,6 +456,8 @@ impl ImageStore {
             textures: 0,
             texture_bytes: 0,
             svg_texts: RefCell::new(HashMap::new()),
+            svg_files: RefCell::new(HashMap::new()),
+            sized_svgs: RefCell::new(HashSet::new()),
             svg_overflows: RefCell::new(HashMap::new()),
             svg_plain: RefCell::new(HashMap::new()),
             root: None,
@@ -539,6 +545,8 @@ impl ImageStore {
     pub fn set_root(&mut self, root: Option<&str>) {
         self.root = root.and_then(crate::files::site_root);
         self.svg_texts.borrow_mut().clear();
+        self.svg_files.borrow_mut().clear();
+        self.sized_svgs.borrow_mut().clear();
         self.svg_overflows.borrow_mut().clear();
         self.svg_plain.borrow_mut().clear();
     }
@@ -924,7 +932,45 @@ impl ImageStore {
         let bytes = address.as_bytes();
         let ends = bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".svg");
         let data = bytes.get(..18).is_some_and(|start| start.eq_ignore_ascii_case(b"data:image/svg+xml"));
-        self.svgs.contains(address) || ends || data || web_image_is_svg(address)
+        self.svgs.contains(address) || ends || data || web_image_is_svg(address) || self.is_svg_file(address)
+    }
+
+    /// Whether a file whose name does not tell its kind (an address the main process answered: `load~4dd4.php`, the icons
+    /// of MediaWiki's pages) holds an SVG, by its first bytes, as a browser goes by its type. Looked at once.
+    fn is_svg_file(&self, address: &str) -> bool {
+        const RASTERS: [&str; 11] = ["png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "avif", "apng", "jfif", "cur"];
+        let name = address.rsplit(['/', '\\']).next().unwrap_or(address);
+        let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
+        if address.contains('|')
+            || address.contains("://")
+            || address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+            || lilyframe_compiler::gradient::is_gradient(address)
+            || RASTERS.iter().any(|r| extension.eq_ignore_ascii_case(r))
+        {
+            return false;
+        }
+        if let Some(&known) = self.svg_files.borrow().get(address) {
+            return known;
+        }
+        let Some(bytes) = self.read_svg(address) else { return false };
+        let svg = crate::svg::is_svg_text(&String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]));
+        self.svg_files.borrow_mut().insert(address.to_owned(), svg);
+        svg
+    }
+
+    /// The size an SVG with no width or no height of its own takes as a background or a mask in an area
+    /// (`crate::svg::sizeless_in`); None for one with both, and for another image. Whether an address has a size is kept:
+    /// its text is not read again at each frame.
+    pub fn size_in(&self, address: &str, width: f32, height: f32) -> Option<(f32, f32)> {
+        if !self.is_svg(address) || self.sized_svgs.borrow().contains(address) {
+            return None;
+        }
+        let (text, _) = self.svg_of(address)?;
+        let size = crate::svg::sizeless_in(&text, f64::from(width), f64::from(height)).map(|(w, h)| (w as f32, h as f32));
+        if size.is_none() {
+            self.sized_svgs.borrow_mut().insert(address.to_owned());
+        }
+        size
     }
 
     /// An SVG image the bundle does not carry, by its address or a sized key (`address|PWxPH|WxH`): its text and natural
@@ -1601,6 +1647,32 @@ mod tests {
         assert_eq!(&rgba[(y * tw as usize + x) * 4..][..4], &[255, 0, 0, 255]);
         // One whose overflow is hidden draws within its box.
         assert_eq!(store.svg_overflow(&address.replace(" overflow='visible'", ""), 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn a_sizeless_svg_takes_its_area_and_a_sized_one_its_size() {
+        let store = super::ImageStore::new(std::collections::HashMap::new());
+        let sizeless = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'/>";
+        assert_eq!(store.size_in(sizeless, 48.0, 30.0), Some((30.0, 30.0)));
+        let sized = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>";
+        assert_eq!((store.size_in(sized, 48.0, 30.0), store.size_in(sized, 48.0, 30.0)), (None, None));
+        assert_eq!(store.size_in("a.png", 48.0, 30.0), None);
+    }
+
+    #[test]
+    fn a_file_is_an_svg_by_its_content_when_its_name_does_not_tell() {
+        let folder = std::env::temp_dir().join(format!("lily-svg-by-content-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.html"), "<p>").unwrap();
+        std::fs::write(folder.join("load~4dd4.php"), "<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'/>").unwrap();
+        std::fs::write(folder.join("page.php"), "<!doctype html><p>text</p>").unwrap();
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        store.set_root(folder.to_str());
+        let at = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+        assert!(store.is_svg(&at("load~4dd4.php")) && store.is_svg(&at("load~4dd4.php")));
+        assert_eq!(store.size(&at("load~4dd4.php")), Some((20, 20)));
+        assert!(!store.is_svg(&at("page.php")) && !store.is_svg(&at("missing.php")));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

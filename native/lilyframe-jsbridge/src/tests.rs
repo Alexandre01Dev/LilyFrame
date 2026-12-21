@@ -589,6 +589,47 @@ fn navigator_has_the_media_session_gamepads_media_devices_and_notifications() {
     assert_eq!(w.eval("devices + ' ' + denied + ' ' + permission + ' ' + Notification.permission"), "0 NotFoundError denied denied");
 }
 
+/// The user's language as the host gives it (`language` in the first __lily_load), and Chromium's default without one.
+#[test]
+fn navigator_says_the_language_the_host_gives() {
+    let w = World::new();
+    w.call("__lily_load", &PAGE.replacen('{', r#"{"language":"fr-FR","#, 1));
+    assert_eq!(w.eval("navigator.language + '|' + navigator.languages.join() + '|' + (navigator.languages === navigator.languages)"), "fr-FR|fr-FR,fr|true");
+    let plain = World::new();
+    plain.call("__lily_load", &PAGE.replacen('{', r#"{"language":"no such; tag","#, 1));
+    assert_eq!(plain.eval("navigator.language + '|' + navigator.languages.join()"), "en-US|en-US,en");
+}
+
+/// A sheet's rules are of CSSOM's classes, which scripts ask for by name (Google's search page threw on CSSStyleRule).
+#[test]
+fn a_sheets_rules_are_of_their_own_classes() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.eval("globalThis.sheet = new CSSStyleSheet(); sheet.replaceSync(`.a, .b { width: 7px; .n { color: red } } @media (min-width: 1px) and print { .c { height: 1px } @supports (top: 0) { .d { top: 0 } } } @keyframes spin { from { top: 0 } 50% { top: 1px } to { top: 2px } } @font-face { font-family: X; src: url(x.woff2) } @layer base, page; @layer base { p { top: 0 } } @container card (width > 1px) { i { top: 0 } } @property --p { syntax: '<length>'; inherits: false; initial-value: 0px }`);");
+    assert_eq!(
+        w.eval("[...sheet.cssRules].map((r) => r.constructor.name + ':' + r.type).join()"),
+        "CSSStyleRule:1,CSSMediaRule:4,CSSKeyframesRule:7,CSSFontFaceRule:5,CSSLayerStatementRule:0,CSSLayerBlockRule:0,CSSContainerRule:0,CSSPropertyRule:0"
+    );
+    assert_eq!(w.eval("const [a, m, k, f, l, b, c, p] = sheet.cssRules; globalThis.R = { a, m, k, f, l, b, c, p }; [a.selectorText, a.style.width, a.cssRules.length, a instanceof CSSGroupingRule, a instanceof CSSRule].join('|')"), ".a, .b|7px|1|true|true");
+    assert_eq!(w.eval("[R.m.conditionText, R.m.media.mediaText, R.m.cssRules.length, R.m.cssRules[1].cssRules[0].selectorText, R.m.cssRules[0].parentRule === R.m, R.m.parentStyleSheet === sheet].join('|')"), "(min-width: 1px) and print|(min-width: 1px) and print|2|.d|true|true");
+    assert_eq!(w.eval("[R.k.name, R.k.length, R.k.findRule('0%').keyText, R.k.cssRules[1].style.top].join('|')"), "spin|3|from|1px");
+    assert_eq!(w.eval("[R.l.nameList.join('+'), R.b.name, R.c.containerName, R.c.containerQuery, R.p.name, R.p.syntax, R.p.inherits, R.p.initialValue].join('|')"), "base+page|base|card|(width > 1px)|--p|<length>|false|0px");
+    assert_eq!(w.eval("sheet.insertRule('.z { top: 0 }', sheet.cssRules.length); sheet.cssRules.item(8).selectorText + sheet.cssRules.item(9) + Object.prototype.toString.call(sheet.cssRules)"), ".znull[object CSSRuleList]");
+    assert_eq!(w.eval("try { new CSSStyleRule(); 'no' } catch (e) { e.message }"), "Illegal constructor");
+}
+
+/// A media element's text tracks: its <track>s' and those a script adds (svelte.dev reads textTracks[0].cues at once).
+#[test]
+fn a_media_element_lists_its_text_tracks() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.eval("const holder = document.createElement('div'); holder.innerHTML = '<video><track kind=captions srclang=en default><track label=two></video>'; globalThis.v = holder.firstChild;");
+    assert_eq!(w.eval("[v.textTracks.length, v.textTracks[0].kind, v.textTracks[0].language, v.textTracks[0].mode, v.textTracks[0].cues.length, v.textTracks[1].kind, v.textTracks[1].label, v.textTracks[1].cues].join('|')"), "2|captions|en|showing|0|subtitles|two|");
+    assert_eq!(w.eval("[v.querySelector('track').track === v.textTracks[0], v.textTracks === v.textTracks, [...v.textTracks].length, v.textTracks[2], v.querySelector('track').readyState].join('|')"), "true|true|2||0");
+    assert_eq!(w.eval("const t = v.addTextTrack('metadata'); const b = new VTTCue(2, 3, 'b'), a = new VTTCue(1, 2, 'a'); t.addCue(b); t.addCue(a); [v.textTracks[2] === t, t.mode, [...t.cues].map((c) => c.text).join(), a.track === t, t.removeCue(a), t.cues.length].join('|')"), "true|hidden|a,b|true||1");
+    assert_eq!(w.eval("v.textTracks.onaddtrack = () => {}; v.textTracks.addEventListener('change', () => { globalThis.heard = 1; }); v.textTracks.dispatchEvent(new Event('change')); heard + '|' + document.createElement('audio').textTracks.length"), "1|0");
+}
+
 /// The user agent the host gives a page (`userAgent` in its first __lily_load: an Electron app's webContents' user agent,
 /// which Chromium's renderer takes at commit) is navigator's, appVersion's and its requests'; a later __lily_load, which a
 /// page can make itself, keeps it; a page without one keeps the bridge's own.
@@ -1850,8 +1891,12 @@ fn an_apps_window_controls_overlay_display_mode_and_colour_scheme_are_the_hosts(
     let pointer = "['(pointer: fine)', '(pointer: coarse)', '(any-pointer)', '(hover)', '(hover: hover)', '(hover: none)'].map((q) => matchMedia(q).matches).join()";
     assert_eq!(w.eval(pointer), "true,false,true,true,true,false");
     w.eval("matchMedia('(pointer: coarse)').onchange = (e) => heard.push('coarse ' + e.matches);");
+    // (And its handlers, which a page takes for one: Wikipedia, Leaflet.)
+    let touch = "['ontouchstart' in window, 'ontouchstart' in document.documentElement, 'ontouchend' in document].join()";
+    assert_eq!(w.eval(touch), "false,false,false");
     w.call("__lily_window", r#"{"touch":true}"#);
     w.call("__lily_pump", "0");
+    assert_eq!(w.eval(touch), "true,true,true");
     assert_eq!(w.eval(pointer), "false,true,true,false,false,true");
     assert!(w.eval("heard.join('; ')").ends_with("coarse true"));
     // Only what a browser says of the screen: its size and work area; not where the window or the screen is on the desktop.
@@ -4842,4 +4887,21 @@ fn space_activates_a_mixed_checkbox_once_and_cancellation_restores_it() {
     assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), "false,true,0");
     assert_eq!(select_key(&w, " "), "prevented");
     assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), "true,false,1");
+}
+
+/// A control's state set before it is in the page is given to the host once it is inserted: a radio checked, a field
+/// filled, then appended (Wikipedia's appearance menu), were shown unchecked and empty.
+#[test]
+fn a_controls_state_set_before_its_insertion_reaches_the_host() {
+    let w = select_world();
+    w.call("__lily_mutations", "");
+    w.eval("const made = (type) => Object.assign(document.createElement('input'), { type });
+        const radio = made('radio'), field = made('text'), untouched = made('checkbox'), row = document.createElement('div');
+        radio.checked = true; field.value = 'typed'; row.append(radio, field, untouched); document.body.appendChild(row)");
+    let records = w.call("__lily_mutations", "");
+    assert_eq!(records.matches(r#""o":"prop""#).count(), 2, "{records}");
+    assert!(records.contains(r#""n":"checked","v":true"#), "{records}");
+    assert!(records.contains(r#""n":"value","v":"typed""#), "{records}");
+    let (inserted, set) = (records.find(r#""o":"insert""#).unwrap(), records.find(r#""o":"prop""#).unwrap());
+    assert!(inserted < set, "{records}");
 }

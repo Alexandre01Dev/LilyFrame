@@ -37,7 +37,34 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
                 add(&mut dimensions, name, size);
             }
         }
+        if e.tag == "img" {
+            match attribute(element, "align").map(|a| super::lower_invariant(&a)).as_deref() {
+                Some(side @ ("left" | "right")) => add(&mut dimensions, "float", side.to_string()),
+                Some("middle" | "center" | "absmiddle" | "abscenter") => add(&mut dimensions, "vertical-align", "middle".into()),
+                Some(edge @ ("top" | "texttop" | "bottom" | "baseline")) => {
+                    let value = match edge {
+                        "texttop" => "text-top",
+                        "bottom" => "baseline",
+                        other => other,
+                    };
+                    add(&mut dimensions, "vertical-align", value.to_string());
+                }
+                _ => {}
+            }
+            for (name, sides) in [("hspace", ["margin-left", "margin-right"]), ("vspace", ["margin-top", "margin-bottom"])] {
+                if let Some(size) = dimension(attribute(element, name).as_deref()) {
+                    sides.into_iter().for_each(|side| add(&mut dimensions, side, size.clone()));
+                }
+            }
+            if let Some(border) = pixels(attribute(element, "border").as_deref()).filter(|&b| b > 0) {
+                add(&mut dimensions, "border-width", format!("{border}px"));
+                add(&mut dimensions, "border-style", "solid".into());
+            }
+        }
         return dimensions;
+    }
+    if matches!(e.tag.as_str(), "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "font" | "hr" | "body") {
+        return text_hints(dom, element);
     }
     // A br's clear attribute (Chromium html_br_element.cc, CollectStyleForPresentationAttribute): `all` is `both`,
     // another value is given to `clear` as written (a keyword CSS does not know is dropped there); an empty one is
@@ -69,8 +96,8 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
     };
     let aligns = |out: &mut Vec<Declaration>| {
         if let Some(align) = attribute(element, "align").map(|a| super::lower_invariant(&a)) {
-            if matches!(align.as_str(), "left" | "right" | "center" | "justify") {
-                add(out, "text-align", align);
+            if let Some(value) = legacy_align(&align) {
+                add(out, "text-align", value.to_string());
             }
         }
         if let Some(valign) = attribute(element, "valign").map(|a| super::lower_invariant(&a)) {
@@ -92,9 +119,13 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
                 add(&mut out, "border-width", format!("{border}px"));
                 add(&mut out, "border-style", "outset".into());
             }
-            if attribute(element, "align").map(|a| super::lower_invariant(&a)).as_deref() == Some("center") {
-                add(&mut out, "margin-left", "auto".into());
-                add(&mut out, "margin-right", "auto".into());
+            match attribute(element, "align").map(|a| super::lower_invariant(&a)).as_deref() {
+                Some("center") => {
+                    add(&mut out, "margin-left", "auto".into());
+                    add(&mut out, "margin-right", "auto".into());
+                }
+                Some(side @ ("left" | "right")) => add(&mut out, "float", side.to_string()),
+                _ => {}
             }
         }
         "td" | "th" => {
@@ -138,6 +169,102 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
             }
         }
         _ => {}
+    }
+    out
+}
+
+/// The align attribute of a block, a cell or a row as Blink maps it: it places the blocks inside, not the lines alone.
+fn legacy_align(align: &str) -> Option<&'static str> {
+    Some(match align {
+        "center" | "middle" => "-webkit-center",
+        "left" => "-webkit-left",
+        "right" => "-webkit-right",
+        "justify" => "justify",
+        "absmiddle" => "center",
+        _ => return None,
+    })
+}
+
+/// An attribute's colour: a name or `#rgb` as written, a hexadecimal number without its `#` given one.
+fn attribute_color(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || !value.trim_start_matches('#').bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let bare = matches!(value.len(), 3 | 6) && value.bytes().all(|b| b.is_ascii_hexdigit());
+    Some(if bare { format!("#{value}") } else { value.to_string() })
+}
+
+/// The attributes of old HTML's text: a block's `align`, `<font>`'s colour, face and size, `<hr>`'s and `<body>`'s.
+fn text_hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
+    let e = &dom[element];
+    let mut out = Vec::new();
+    let attribute = |name: &str| e.attr(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let align = attribute("align").map(|a| super::lower_invariant(&a));
+    match e.tag.as_str() {
+        "font" => {
+            if let Some(color) = attribute("color").and_then(|c| attribute_color(&c)) {
+                add(&mut out, "color", color);
+            }
+            if let Some(face) = attribute("face") {
+                add(&mut out, "font-family", face);
+            }
+            // (HTML's legacy font sizes: 1 to 7, or so many from 3.)
+            if let Some(size) = attribute("size") {
+                let (relative, digits) = match size.as_bytes()[0] {
+                    b'+' => (1, &size[1..]),
+                    b'-' => (-1, &size[1..]),
+                    _ => (0, size.as_str()),
+                };
+                if let Some(n) = pixels(Some(digits)) {
+                    let n = if relative == 0 { n } else { 3 + relative * n.min(7) };
+                    let keyword = ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"][n.clamp(1, 7) as usize - 1];
+                    add(&mut out, "font-size", keyword.to_string());
+                }
+            }
+        }
+        "hr" => {
+            if let Some(width) = dimension(attribute("width").as_deref()) {
+                add(&mut out, "width", width);
+            }
+            match align.as_deref() {
+                Some("left") => {
+                    add(&mut out, "margin-left", "0px".into());
+                    add(&mut out, "margin-right", "auto".into());
+                }
+                Some("right") => {
+                    add(&mut out, "margin-left", "auto".into());
+                    add(&mut out, "margin-right", "0px".into());
+                }
+                _ => {}
+            }
+            let color = attribute("color").and_then(|c| attribute_color(&c));
+            if color.is_some() || e.has_attr("noshade") {
+                let color = color.unwrap_or_else(|| "gray".into());
+                add(&mut out, "border-style", "solid".into());
+                add(&mut out, "border-color", color.clone());
+                add(&mut out, "background-color", color);
+            }
+            if let Some(size) = pixels(attribute("size").as_deref()) {
+                if size <= 1 {
+                    add(&mut out, "border-bottom-width", "0px".into());
+                } else {
+                    add(&mut out, "height", format!("{}px", size - 2));
+                }
+            }
+        }
+        "body" => {
+            for (name, property) in [("bgcolor", "background-color"), ("text", "color")] {
+                if let Some(color) = attribute(name).and_then(|c| attribute_color(&c)) {
+                    add(&mut out, property, color);
+                }
+            }
+        }
+        _ => {
+            if let Some(value) = align.as_deref().and_then(legacy_align) {
+                add(&mut out, "text-align", value.to_string());
+            }
+        }
     }
     out
 }

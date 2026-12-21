@@ -627,7 +627,10 @@
     'timeupdate toggle volumechange waiting webkitanimationend webkitanimationiteration webkitanimationstart webkittransitionend wheel ' +
     'animationstart animationiteration animationend animationcancel transitionrun transitionstart transitionend transitioncancel ' +
     'gotpointercapture lostpointercapture pointerdown pointermove pointerrawupdate pointerup pointercancel pointerover pointerout ' +
-    'pointerenter pointerleave touchstart touchend touchmove touchcancel').split(' ');
+    'pointerenter pointerleave').split(' ');
+  // There on a touch screen alone, as in Chromium: a page takes `'ontouchstart' in document.documentElement` for one
+  // (Wikipedia loaded neither its link previews nor their style).
+  const TOUCH_HANDLERS = ['touchstart', 'touchend', 'touchmove', 'touchcancel'];
   const WINDOW_HANDLERS = ('afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide ' +
     'pagereveal pageshow pageswap popstate rejectionhandled storage unhandledrejection unload').split(' ');
   const BODY_FORWARDED = new Set(['blur', 'error', 'focus', 'load', 'resize', 'scroll', ...WINDOW_HANDLERS]);
@@ -715,8 +718,17 @@
   defineHandlers(SVGElement.prototype, GLOBAL_HANDLERS);
   defineHandlers(MathMLElement.prototype, GLOBAL_HANDLERS);
   defineHandlers(Document.prototype, GLOBAL_HANDLERS.concat(['fullscreenchange', 'fullscreenerror', 'pointerlockchange', 'pointerlockerror', 'freeze', 'resume', 'prerenderingchange']));
+  defineHandlers(TextTrackCue.prototype, ['enter', 'exit']);
+  defineHandlers(TextTrack.prototype, ['cuechange']);
+  defineHandlers(TextTrackList.prototype, ['change', 'addtrack', 'removetrack']);
   for (const tag of ['body', 'frameset']) defineHandlers(HTML_INTERFACES[tag].prototype, WINDOW_HANDLERS);
-  const HANDLER_ATTRIBUTES = new Set(GLOBAL_HANDLERS.map((t) => 'on' + t));
+  const HANDLER_ATTRIBUTES = new Set(GLOBAL_HANDLERS.concat(TOUCH_HANDLERS).map((t) => 'on' + t));
+  function touchHandlers(on) {
+    for (const { prototype } of [HTMLElement, SVGElement, MathMLElement, Document, Window]) {
+      if (on) defineHandlers(prototype, TOUCH_HANDLERS);
+      else for (const name of TOUCH_HANDLERS) delete prototype['on' + name];
+    }
+  }
   const WINDOW_HANDLER_ATTRIBUTES = new Set(WINDOW_HANDLERS.map((t) => 'on' + t));
   // A content attribute onX on an element of HTML, SVG or MathML: the handler is its text, compiled when first run.
   function handlerAttributeChanged(e, local, ns, value) {

@@ -1860,11 +1860,18 @@ impl LiveSite {
     /// The `__lily_load` NODE tree of the DOM from `n` (ids, tags, attributes, raw texts, children).
     fn tree_json(&self, dom: &Dom, n: ElementId) -> String {
         let mut out = String::new();
-        self.write_json(dom, n, &mut out);
+        let mut comments = Comments::default();
+        for c in dom.comments.iter() {
+            match c.before {
+                Some(before) => comments.before.entry(before).or_default().push(&c.text),
+                None => comments.last.entry(c.parent).or_default().push(&c.text),
+            }
+        }
+        self.write_json(dom, n, &comments, &mut out);
         out
     }
 
-    fn write_json(&self, dom: &Dom, n: ElementId, out: &mut String) {
+    fn write_json(&self, dom: &Dom, n: ElementId, comments: &Comments, out: &mut String) {
         let e = &dom[n];
         let id = self.ids.get(&n).copied().unwrap_or(-1);
         if e.is_text() {
@@ -1886,11 +1893,25 @@ impl LiveSite {
             return;
         }
         out.push_str(",\"c\":[");
-        for (i, &c) in e.children.iter().enumerate() {
-            if i > 0 {
+        let mut first = true;
+        let mut comma = |out: &mut String| {
+            if !std::mem::take(&mut first) {
                 out.push(',');
             }
-            self.write_json(dom, c, out);
+        };
+        // (A comment has no id: the host draws none, and is told of none.)
+        let write = |text: &str, out: &mut String| out.push_str(&format!("{{\"t\":\"#comment\",\"x\":{}}}", json::quote(text)));
+        for &c in &e.children {
+            for text in comments.before.get(&c).into_iter().flatten() {
+                comma(out);
+                write(text, out);
+            }
+            comma(out);
+            self.write_json(dom, c, comments, out);
+        }
+        for text in comments.last.get(&n).into_iter().flatten() {
+            comma(out);
+            write(text, out);
         }
         out.push_str("]}");
     }
@@ -2562,6 +2583,13 @@ impl LiveSite {
             }
         }
     }
+}
+
+/// A page's comments by the node they are before, and by the element they end (`Live::write_json`).
+#[derive(Default)]
+struct Comments<'a> {
+    before: HashMap<ElementId, Vec<&'a str>>,
+    last: HashMap<ElementId, Vec<&'a str>>,
 }
 
 /// The site's DOM as its scripts change it, each element they change noted (`LiveSite::take_touched`): what the page's

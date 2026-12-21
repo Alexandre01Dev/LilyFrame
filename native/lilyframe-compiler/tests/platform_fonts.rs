@@ -170,8 +170,11 @@ fn on_macos_the_generic_families_have_files_and_a_page_is_set_in_them() {
     .unwrap();
     let page = compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
     // The page's own font (no font-family) stays CSS's initial Times New Roman, which macOS has too.
-    for (id, face) in [("a", "system-ui"), ("b", "helvetica"), ("c", "segoe ui"), ("d", "times new roman"), ("e", "courier")] {
-        assert_eq!(face_of(&page, id).as_deref(), Some(face), "{id}");
+    // (monospace is Menlo there, as Chromium 152 draws it.)
+    for (id, face) in [("a", "system-ui"), ("b", "helvetica"), ("c", "segoe ui"), ("d", "times new roman"), ("e", "menlo")] {
+        // (The system font's instance at the text's optical size, "system-ui @opsz17", is the same face.)
+        let found = face_of(&page, id).expect("its face");
+        assert_eq!(found.split(" @").next(), Some(face), "{id}");
     }
     let _ = std::fs::remove_dir_all(&folder);
 }

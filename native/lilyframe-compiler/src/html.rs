@@ -99,11 +99,23 @@ pub fn class_words(classes: &str) -> impl Iterator<Item = &str> {
 #[derive(Clone, Debug)]
 pub struct Dom {
     pub nodes: Nodes,
+    /// The page's comments, beside the tree: no style, no box and no selector reads them, but the page's scripts do
+    /// (React finds the bounds of a streamed Suspense boundary by its `<!--$-->` and `<!--/$-->`, and draws the whole
+    /// page again when they are missing).
+    pub comments: std::sync::Arc<Vec<Comment>>,
+}
+
+/// A comment of the source and its place: before the node `before`, or after `parent`'s last child.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub parent: ElementId,
+    pub before: Option<ElementId>,
+    pub text: String,
 }
 
 impl Default for Dom {
     fn default() -> Self {
-        Dom { nodes: Nodes(vec![std::sync::Arc::new(Element::new("#document"))]) }
+        Dom { nodes: Nodes(vec![std::sync::Arc::new(Element::new("#document"))]), comments: Default::default() }
     }
 }
 
@@ -456,6 +468,8 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
     let n = b.len();
     let mut i = 0usize;
     let mut text: Vec<u8> = Vec::new();
+    // The comments read: their parent, how many children it had then, and their text.
+    let mut comments: Vec<(ElementId, usize, String)> = Vec::new();
     while i < n {
         if b[i] != b'<' || i + 1 >= n || !(b[i + 1].is_ascii_alphabetic() || matches!(b[i + 1], b'/' | b'!' | b'?')) {
             text.push(b[i]);
@@ -464,10 +478,15 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         }
         flush_text(&mut dom, &mut open, &mut text);
         if b[i..].starts_with(b"<!--") {
-            i = match find(b, b"-->", i + 4) {
-                Some(end) => end + 3,
-                None => n,
+            // (`<!-->` and `<!--->` are empty comments.)
+            let start = i + 4;
+            let (end, next) = match find(b, b"-->", i + 2) {
+                Some(end) => (end.max(start), end + 3),
+                None => (n, n),
             };
+            let top = *open.last().unwrap();
+            comments.push((top, dom[top].children.len(), html[start.min(end)..end].to_string()));
+            i = next;
             continue;
         }
         let Some(close) = tag_end(b, i) else { break };
@@ -515,6 +534,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         if dom[*open.last().unwrap()].tag == "p" && closes_paragraph(&name) {
             open.pop();
         }
+        end_implied(&dom, &mut open, &name);
         // A table's implied parts, as HTML's parser adds them.
         if matches!(name.as_str(), "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "caption" | "colgroup" | "col") {
             table_parts(&mut dom, &mut open, &name);
@@ -527,6 +547,12 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         }
     }
     flush_text(&mut dom, &mut open, &mut text);
+    // Placed by the node that follows them, before the implied elements move any.
+    let placed = comments
+        .into_iter()
+        .map(|(parent, at, text)| Comment { parent, before: dom[parent].children.get(at).copied(), text })
+        .collect();
+    dom.comments = std::sync::Arc::new(placed);
     imply_html_head_and_body(&mut dom);
     dom
 }
@@ -618,12 +644,57 @@ fn raw_text(html: &str, i: usize, name: &str) -> (String, usize) {
     (raw, next)
 }
 
+/// What a start tag ends without its end tag being written: an `<li>` the one before it in the same list, a `<dt>` or a
+/// `<dd>` the ones before it, an `<option>` an option, an `<optgroup>` an option and a group, ruby's parts one another
+/// (HTML's "in body" and "in select" rules). The search for an item stops at an element that holds others (the list, a
+/// table cell): HTML's special elements but address, div and p.
+fn end_implied(dom: &Dom, open: &mut Vec<ElementId>, name: &str) {
+    let ends: &[&str] = match name {
+        "li" => &["li"],
+        "dt" | "dd" => &["dt", "dd"],
+        "option" => &["option"],
+        "optgroup" => &["option", "optgroup"],
+        "rt" | "rp" => &["rt", "rp"],
+        _ => return,
+    };
+    if !matches!(name, "li" | "dt" | "dd") {
+        while open.len() > 1 && ends.contains(&dom[*open.last().unwrap()].tag.as_str()) {
+            open.pop();
+        }
+        return;
+    }
+    for at in (1..open.len()).rev() {
+        let tag = dom[open[at]].tag.as_str();
+        if ends.contains(&tag) {
+            open.truncate(at);
+            return;
+        }
+        if holds_items(tag) {
+            return;
+        }
+    }
+}
+
+/// HTML's special elements but `address`, `div` and `p`: where the search for an open item ends.
+fn holds_items(tag: &str) -> bool {
+    matches!(
+        tag,
+        "applet" | "article" | "aside" | "blockquote" | "body" | "button" | "caption" | "center" | "col" | "colgroup" | "dd" | "details"
+            | "dir" | "dl" | "dt" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "frameset" | "h1" | "h2" | "h3" | "h4"
+            | "h5" | "h6" | "head" | "header" | "hgroup" | "html" | "iframe" | "li" | "listing" | "main" | "marquee" | "menu" | "nav"
+            | "object" | "ol" | "pre" | "search" | "section" | "select" | "summary" | "table" | "tbody" | "td" | "template"
+            | "textarea" | "tfoot" | "th" | "thead" | "tr" | "ul" | "svg" | "math"
+    )
+}
+
 /// A block's start tag: it ends an open paragraph, as HTML's parser closes it.
 fn closes_paragraph(name: &str) -> bool {
     matches!(
         name,
         "div" | "p" | "section" | "ul" | "ol" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "footer"
-            | "article" | "aside" | "nav" | "main" | "blockquote" | "pre" | "form" | "hr" | "figure" | "dl"
+            | "article" | "aside" | "nav" | "main" | "blockquote" | "pre" | "form" | "hr" | "figure" | "dl" | "address" | "center"
+            | "details" | "dialog" | "dir" | "fieldset" | "figcaption" | "hgroup" | "menu" | "search" | "summary" | "li" | "dt" | "dd"
+            | "listing" | "plaintext" | "xmp"
     )
 }
 

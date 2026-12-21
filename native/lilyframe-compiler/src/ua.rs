@@ -22,7 +22,8 @@ ul[type="circle" i], li[type="circle" i] { list-style-type: circle; }
 ul[type="square" i], li[type="square" i] { list-style-type: square; }
 table { display: table; border-collapse: separate; border-spacing: 2px; border-color: gray; box-sizing: border-box;
   text-indent: initial; }
-caption { display: table-caption; text-align: center; }
+caption { display: table-caption; text-align: -webkit-center; }
+center { text-align: -webkit-center; }
 colgroup { display: table-column-group; }
 col { display: table-column; }
 thead { display: table-header-group; vertical-align: middle; border-color: inherit; }

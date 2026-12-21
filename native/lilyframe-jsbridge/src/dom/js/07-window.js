@@ -2281,7 +2281,7 @@
     if (typeof w.displayMode === 'string' && w.displayMode !== displayMode) { displayMode = w.displayMode; media = true; }
     if ((w.colorScheme === 'dark' || w.colorScheme === 'light') && w.colorScheme !== colorScheme) { colorScheme = w.colorScheme; media = true; }
     if (typeof w.forcedColors === 'boolean' && w.forcedColors !== forcedColors) { forcedColors = w.forcedColors; media = true; }
-    if (typeof w.touch === 'boolean' && w.touch !== touchPointer) { touchPointer = w.touch; media = true; }
+    if (typeof w.touch === 'boolean' && w.touch !== touchPointer) { touchPointer = w.touch; touchHandlers(touchPointer); media = true; }
     if (Array.isArray(w.screen) && w.screen.length >= 6) screenInfo = w.screen.slice(0, 6).map((v) => Number(v) || 0);
     // (Reading the clipboard is the `clipboard-read` capability, declared by the host with the world: no field of the
     // window's grants it.)
@@ -2640,16 +2640,134 @@
     }
     return rules.filter(Boolean).map((r) => r.replace(/^\/\*[\s\S]*?\*\/\s*/, ''));
   }
-  function makeRule(text) {
-    const rule = Object.create(CSSRule.prototype);
-    const at = /^@([a-z-]+)/i.exec(text);
-    const type = at ? { media: 4, 'font-face': 5, page: 6, keyframes: 7, import: 3, namespace: 10, supports: 12, charset: 2 }[at[1].toLowerCase()] || 0 : 1;
+  // CSSOM's rule classes (CSSOM 1 §6.4, CSS Conditional 3, CSS Cascade 5...): a rule is of its own class, which scripts
+  // ask for (`rule instanceof CSSStyleRule`, `CSSMediaRule.prototype`); before, CSSRule alone was there and the others'
+  // names threw. A rule is read from its text as it is asked: a snapshot, as before.
+  const ruleState = new WeakMap(); // rule -> { text, prelude, body, sheet, parent, style, rules }
+  const ruleBody = (rule) => ruleState.get(rule).body ?? '';
+  const rulePrelude = (rule) => ruleState.get(rule).prelude;
+  const ruleStyle = (rule) => { const s = ruleState.get(rule); return s.style ??= makeDeclaration({ element: 0, text: null, decls: parseDeclarations(s.body ?? '') }); };
+  const unquoteCss = (text) => text.replace(/^(['"])([\s\S]*)\1$/, '$2');
+  const ruleClass = (name, base, members) => {
+    const cls = { [name]: class extends base {} }[name];
+    const own = Object.getOwnPropertyDescriptors(members || {});
+    for (const key of Object.keys(own)) own[key].enumerable = true;
+    Object.defineProperties(cls.prototype, own);
+    Object.defineProperty(cls.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    return cls;
+  };
+  Object.defineProperties(CSSRule.prototype, {
+    cssText: { get() { return ruleState.get(this).text; }, set() {}, enumerable: true, configurable: true },
+    type: { get() { return RULE_TYPES.get(ruleState.get(this).name) || 0; }, enumerable: true, configurable: true },
+    parentRule: { get() { return ruleState.get(this).parent; }, enumerable: true, configurable: true },
+    parentStyleSheet: { get() { return ruleState.get(this).sheet; }, enumerable: true, configurable: true },
+    [Symbol.toStringTag]: { value: 'CSSRule', configurable: true },
+  });
+  const RULE_TYPES = new Map([['', 1], ['charset', 2], ['import', 3], ['media', 4], ['font-face', 5], ['page', 6], ['keyframes', 7], ['-webkit-keyframes', 7],
+    [':keyframe', 8], ['namespace', 10], ['counter-style', 11], ['supports', 12], ['font-feature-values', 14]]);
+  class CSSRuleList {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    item(index) { return this[Number(index) >>> 0] ?? null; }
+  }
+  Object.defineProperties(CSSRuleList.prototype, {
+    [Symbol.iterator]: { value: Array.prototype.values, writable: true, configurable: true },
+    [Symbol.toStringTag]: { value: 'CSSRuleList', configurable: true },
+  });
+  // (Each rule made as it is asked for: a library that inserts a rule at `cssRules.length` reads no other.)
+  function ruleList(texts, sheet, parent = null, name) {
+    const list = Object.create(CSSRuleList.prototype, { length: { value: texts.length } });
+    texts.forEach((text, i) => {
+      let rule = null;
+      Object.defineProperty(list, i, { get() { return rule ??= makeRule(text, sheet, parent, name); }, enumerable: true, configurable: true });
+    });
+    return list;
+  }
+  const mediaListOf = (text) => {
+    const queries = text.split(',').map((q) => q.trim()).filter(Boolean);
+    return { mediaText: text, length: queries.length, item: (i) => queries[i] ?? null, toString: () => text };
+  };
+  const CSSGroupingRule = ruleClass('CSSGroupingRule', CSSRule, {
+    get cssRules() { const s = ruleState.get(this); return s.rules ??= ruleList(splitRules(s.body ?? ''), s.sheet, this); },
+  });
+  const CSSConditionRule = ruleClass('CSSConditionRule', CSSGroupingRule, { get conditionText() { return rulePrelude(this); } });
+  const CSSStyleRule = ruleClass('CSSStyleRule', CSSGroupingRule, {
+    get selectorText() { return rulePrelude(this); },
+    get style() { return ruleStyle(this); },
+    // (Nested rules: what the body holds in braces of its own, after the last declaration before it.)
+    get cssRules() {
+      const s = ruleState.get(this);
+      return s.rules ??= ruleList((s.body ?? '').includes('{') ? splitRules(s.body).filter((r) => r.endsWith('}')) : [], s.sheet, this);
+    },
+  });
+  const CSSMediaRule = ruleClass('CSSMediaRule', CSSConditionRule, { get media() { return mediaListOf(rulePrelude(this)); } });
+  const CSSSupportsRule = ruleClass('CSSSupportsRule', CSSConditionRule);
+  const CSSContainerRule = ruleClass('CSSContainerRule', CSSConditionRule, {
+    get containerName() { return /^(?!not\b)[-\w]+(?=\s|$)/i.exec(rulePrelude(this))?.[0] ?? ''; },
+    get containerQuery() { return rulePrelude(this).slice(this.containerName.length).trim(); },
+  });
+  const CSSLayerBlockRule = ruleClass('CSSLayerBlockRule', CSSGroupingRule, { get name() { return rulePrelude(this); } });
+  const CSSLayerStatementRule = ruleClass('CSSLayerStatementRule', CSSRule, { get nameList() { return Object.freeze(rulePrelude(this).split(',').map((n) => n.trim())); } });
+  const CSSScopeRule = ruleClass('CSSScopeRule', CSSGroupingRule, {
+    get start() { return /^\(([^)]*)\)/.exec(rulePrelude(this))?.[1].trim() ?? null; },
+    get end() { return /\bto\s*\(([^)]*)\)\s*$/i.exec(rulePrelude(this))?.[1].trim() ?? null; },
+  });
+  const CSSStartingStyleRule = ruleClass('CSSStartingStyleRule', CSSGroupingRule);
+  const CSSKeyframeRule = ruleClass('CSSKeyframeRule', CSSRule, { get keyText() { return rulePrelude(this); }, get style() { return ruleStyle(this); } });
+  const CSSKeyframesRule = ruleClass('CSSKeyframesRule', CSSRule, {
+    get name() { return unquoteCss(rulePrelude(this)); },
+    get cssRules() { const s = ruleState.get(this); return s.rules ??= ruleList(splitRules(s.body ?? ''), s.sheet, this, ':keyframe'); },
+    get length() { return this.cssRules.length; },
+    findRule(select) {
+      const key = (t) => String(t).split(',').map((k) => k.trim().toLowerCase().replace(/^from$/, '0%').replace(/^to$/, '100%')).join();
+      return [...this.cssRules].reverse().find((r) => key(r.keyText) === key(select)) ?? null;
+    },
+  });
+  const CSSFontFaceRule = ruleClass('CSSFontFaceRule', CSSRule, { get style() { return ruleStyle(this); } });
+  const CSSPageRule = ruleClass('CSSPageRule', CSSGroupingRule, { get selectorText() { return rulePrelude(this); }, get style() { return ruleStyle(this); } });
+  const importParts = (rule) => /^(?:url\(\s*("[^"]*"|'[^']*'|[^)]*?)\s*\)|("[^"]*"|'[^']*'))\s*([\s\S]*)$/i.exec(rulePrelude(rule)) || ['', '', '', ''];
+  const CSSImportRule = ruleClass('CSSImportRule', CSSRule, {
+    get href() { const m = importParts(this); return unquoteCss(m[1] || m[2] || ''); },
+    get media() { return mediaListOf(importParts(this)[3].replace(/^layer(?:\([^)]*\))?\s*/i, '').replace(/^supports\((?:[^()]|\([^)]*\))*\)\s*/i, '')); },
+    get layerName() { const m = /^layer(?:\(([^)]*)\))?(?=\s|$)/i.exec(importParts(this)[3]); return m ? (m[1] || '').trim() : null; },
+    get supportsText() { return /\bsupports\(((?:[^()]|\([^)]*\))*)\)/i.exec(importParts(this)[3])?.[1].trim() ?? null; },
+    get styleSheet() { return null; },
+  });
+  const CSSNamespaceRule = ruleClass('CSSNamespaceRule', CSSRule, {
+    get prefix() { return /^([-\w]+)\s+(?:url\(|['"])/i.exec(rulePrelude(this))?.[1] ?? ''; },
+    get namespaceURI() { const m = /(?:url\(\s*("[^"]*"|'[^']*'|[^)]*?)\s*\)|("[^"]*"|'[^']*'))\s*$/i.exec(rulePrelude(this)); return m ? unquoteCss(m[1] || m[2]) : ''; },
+  });
+  const CSSCounterStyleRule = ruleClass('CSSCounterStyleRule', CSSRule, { get name() { return rulePrelude(this); } });
+  const CSSPropertyRule = ruleClass('CSSPropertyRule', CSSRule, {
+    get name() { return rulePrelude(this); },
+    get syntax() { return unquoteCss(ruleStyle(this).getPropertyValue('syntax') || propertyDescriptor(this, 'syntax') || ''); },
+    get inherits() { return propertyDescriptor(this, 'inherits') === 'true'; },
+    get initialValue() { return propertyDescriptor(this, 'initial-value'); },
+  });
+  // (An @property's descriptors are no properties: a declaration block may not keep them.)
+  function propertyDescriptor(rule, name) {
+    for (const part of splitRules(ruleBody(rule) + ';')) {
+      const m = /^([-\w]+)\s*:\s*([\s\S]*?)\s*;?$/.exec(part);
+      if (m && m[1].toLowerCase() === name) return m[2];
+    }
+    return null;
+  }
+  const RULE_CLASSES = { '': CSSStyleRule, ':keyframe': CSSKeyframeRule, media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule,
+    layer: CSSLayerBlockRule, scope: CSSScopeRule, 'starting-style': CSSStartingStyleRule, keyframes: CSSKeyframesRule, '-webkit-keyframes': CSSKeyframesRule,
+    'font-face': CSSFontFaceRule, page: CSSPageRule, import: CSSImportRule, namespace: CSSNamespaceRule, 'counter-style': CSSCounterStyleRule, property: CSSPropertyRule };
+  const RULE_INTERFACES = { CSSRuleList, CSSGroupingRule, CSSConditionRule, CSSStyleRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSLayerBlockRule,
+    CSSLayerStatementRule, CSSScopeRule, CSSStartingStyleRule, CSSKeyframeRule, CSSKeyframesRule, CSSFontFaceRule, CSSPageRule, CSSImportRule, CSSNamespaceRule,
+    CSSCounterStyleRule, CSSPropertyRule };
+  function makeRule(text, sheet = null, parent = null, name = undefined) {
+    const at = name === undefined ? /^@([-a-z]+)\s*/i.exec(text) : null;
+    name ??= at ? at[1].toLowerCase() : '';
     const brace = text.indexOf('{');
-    Object.defineProperties(rule, {
-      cssText: { value: text, enumerable: true },
-      type: { value: type, enumerable: true },
-      selectorText: { value: type === 1 ? text.slice(0, brace).trim() : undefined, enumerable: true },
-      style: { value: type === 1 ? makeDeclaration({ element: 0, text: null, decls: parseDeclarations(text.slice(brace + 1, -1)) }) : undefined },
+    const statement = brace < 0;
+    const cls = name === 'layer' && statement ? CSSLayerStatementRule : Object.hasOwn(RULE_CLASSES, name) ? RULE_CLASSES[name] : CSSRule;
+    const rule = Object.create(cls.prototype);
+    ruleState.set(rule, {
+      text, name, sheet, parent, style: null, rules: null,
+      prelude: (statement ? text.replace(/;$/, '') : text.slice(0, brace)).slice(at ? at[0].length : 0).trim(),
+      body: statement ? null : text.slice(brace + 1, text.endsWith('}') ? -1 : undefined),
     });
     return rule;
   }
@@ -2663,7 +2781,7 @@
       sheetState.set(self, { element: 0, rules: [], media: options.media ? String(options.media) : '', disabled: !!options.disabled, constructed: true });
       return self;
     }
-    get cssRules() { return sheetRules(this).map(makeRule); }
+    get cssRules() { return ruleList(sheetRules(this), this); }
     get rules() { return this.cssRules; }
     get ownerNode() { return wrap(sheetState.get(this).element || 0); }
     get ownerRule() { return null; }
@@ -3004,12 +3122,16 @@
   // own, as Chromium says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).
   const defaultUserAgent = (typeof N.userAgent === 'function' && N.userAgent()) || `Mozilla/5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36`;
   let pageUserAgent = null;
+  // The user's language, the host's for this page (`language` in its first __lily_load: an Electron app's locale, else the
+  // system's), and the languages as Chromium's Accept-Language lists them (fr-FR, fr). Without one: en-US, Chromium's.
+  let pageLanguages = Object.freeze(['en-US', 'en']);
+  const languagesOf = (tag) => { const base = tag.split('-')[0]; return Object.freeze(base === tag ? [tag] : [tag, base]); };
   const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
     get userAgent() { return pageUserAgent || defaultUserAgent; },
     // Everything in the user agent past its first "/", as Blink's NavigatorID::appVersion (navigator_id.cc).
     get appVersion() { const agent = pageUserAgent || defaultUserAgent; return agent.slice(agent.indexOf('/') + 1); },
     appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko', productSub: '20030107',
-    vendor: '', vendorSub: '', platform: lilyMacintosh ? 'MacIntel' : 'Win32', language: 'fr-FR', languages: Object.freeze(['fr-FR', 'fr', 'en']), onLine: true,
+    vendor: '', vendorSub: '', platform: lilyMacintosh ? 'MacIntel' : 'Win32', get language() { return pageLanguages[0]; }, get languages() { return pageLanguages; }, onLine: true,
     cookieEnabled: true, hardwareConcurrency: 4, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false,
     deviceMemory: 8,
     clipboard: Object.freeze({

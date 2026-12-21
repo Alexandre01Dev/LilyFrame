@@ -1663,6 +1663,95 @@
       contentWindow: { get() { return null; }, configurable: true },
     });
   });
+  // Text tracks (HTML §4.8.11.11): a <track>'s and addTextTrack's, listed by their media element. No media is played
+  // here, so no track's file is read: its cues are those a script adds. Before, a <track> had no `track` and textTracks
+  // was always empty (svelte.dev reads `video.textTracks[0].cues` as it starts, and showed its error page).
+  const TRACK_KINDS = ['subtitles', 'captions', 'descriptions', 'chapters', 'metadata'];
+  const trackState = new WeakMap(); // TextTrack -> { element, kind, label, language, mode, cues, active, list }
+  const cueState = new WeakMap(); // TextTrackCue -> { track }
+  const indexed = (proto, items) => new Proxy(Object.create(proto), {
+    get(t, key) {
+      if (typeof key === 'string' && isIndex(key)) return items()[key];
+      if (key === 'length') return items().length;
+      return Reflect.get(t, key);
+    },
+    has: (t, key) => typeof key === 'string' && isIndex(key) ? +key < items().length : Reflect.has(t, key),
+    ownKeys: (t) => [...items().keys()].map(String).concat(Reflect.ownKeys(t)),
+    getOwnPropertyDescriptor(t, key) {
+      if (typeof key !== 'string' || !isIndex(key)) return Reflect.getOwnPropertyDescriptor(t, key);
+      return +key < items().length ? { value: items()[key], writable: false, enumerable: true, configurable: true } : undefined;
+    },
+    set: (t, key, value) => !(typeof key === 'string' && isIndex(key)) && Reflect.set(t, key, value),
+  });
+  class TextTrackCue extends EventTarget {
+    constructor(startTime, endTime) {
+      if (new.target === TextTrackCue) throw new TypeError('Illegal constructor');
+      super();
+      cueState.set(this, { track: null });
+      Object.assign(this, { id: '', startTime: Number(startTime), endTime: Number(endTime), pauseOnExit: false });
+    }
+    get track() { return cueState.get(this).track; }
+  }
+  class VTTCue extends TextTrackCue {
+    constructor(startTime, endTime, text) {
+      if (arguments.length < 3) throw new TypeError(`Failed to construct 'VTTCue': 3 arguments required, but only ${arguments.length} present.`);
+      super(startTime, endTime);
+      Object.assign(this, { text: String(text), region: null, vertical: '', snapToLines: true, line: 'auto', lineAlign: 'start', position: 'auto', positionAlign: 'auto', size: 100, align: 'center' });
+    }
+    getCueAsHTML() { const f = wrap(N.main()).createDocumentFragment(); f.append(this.text.replace(/<[^>]*>/g, '')); return f; }
+  }
+  class TextTrackCueList {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    getCueById(id) { id = String(id); return (id && [...this].find((c) => c.id === id)) || null; }
+    [Symbol.iterator]() { return Array.prototype.values.call(this); }
+  }
+  class TextTrack extends EventTarget {
+    constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); }
+    get kind() { const s = trackState.get(this); return s.element ? wrap(s.element).kind : s.kind; }
+    get label() { const s = trackState.get(this); return s.element ? getA(s.element, 'label') ?? '' : s.label; }
+    get language() { const s = trackState.get(this); return s.element ? getA(s.element, 'srclang') ?? '' : s.language; }
+    get id() { const s = trackState.get(this); return s.element ? getA(s.element, 'id') ?? '' : ''; }
+    get inBandMetadataTrackDispatchType() { return ''; }
+    get mode() { const s = trackState.get(this); return s.mode ?? (s.element && getA(s.element, 'default') !== null ? 'showing' : 'disabled'); }
+    set mode(v) { if (['disabled', 'hidden', 'showing'].includes(String(v))) trackState.get(this).mode = String(v); }
+    get cues() { return this.mode === 'disabled' ? null : trackState.get(this).cueList; }
+    get activeCues() { return this.mode === 'disabled' ? null : trackState.get(this).activeList; }
+    addCue(cue) {
+      const c = cueState.get(cue);
+      if (!c) throw new TypeError("Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'.");
+      if (c.track) c.track.removeCue(cue);
+      c.track = this;
+      const { cues } = trackState.get(this);
+      const at = cues.findIndex((o) => o.startTime > cue.startTime || (o.startTime === cue.startTime && o.endTime < cue.endTime));
+      cues.splice(at < 0 ? cues.length : at, 0, cue);
+    }
+    removeCue(cue) {
+      const { cues } = trackState.get(this);
+      const at = cues.indexOf(cue);
+      if (at < 0) throw fail('NotFoundError', "Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues.");
+      cues.splice(at, 1);
+      cueState.get(cue).track = null;
+    }
+  }
+  class TextTrackList extends EventTarget {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    getTrackById(id) { id = String(id); return (id && [...this].find((t) => t.id === id)) || null; }
+    [Symbol.iterator]() { return Array.prototype.values.call(this); }
+  }
+  function makeTrack(state) {
+    allowConstruct++;
+    let track;
+    try { track = new TextTrack(); } finally { allowConstruct--; }
+    const cues = [];
+    trackState.set(track, { element: 0, kind: 'subtitles', label: '', language: '', mode: null, cues, cueList: indexed(TextTrackCueList.prototype, () => cues), activeList: indexed(TextTrackCueList.prototype, () => []), ...state });
+    return track;
+  }
+  // (Each kept by its element's wrapper, as the other lists of an element's: perNode.)
+  const elementTracks = new WeakMap(), addedTracks = new WeakMap(), trackLists = new WeakMap();
+  const trackOf = (id) => perNode(elementTracks, id, () => makeTrack({ element: id }));
+  const addedTo = (id) => perNode(addedTracks, id, () => []);
+  const tracksOf = (id) => childElementIds(id).filter((c) => isHtml(c, 'track')).map(trackOf).concat(addedTo(id));
+
   const HTMLMediaElement = htmlInterface('HTMLMediaElement', '', class extends HTMLElement {
     get paused() { return control(this[ID]).paused !== false; }
     play() {
@@ -1693,7 +1782,13 @@
     get buffered() { return { length: 0, start() { return 0; }, end() { return 0; } }; }
     get seekable() { return this.buffered; }
     get played() { return this.buffered; }
-    get textTracks() { return []; }
+    get textTracks() { const id = this[ID]; return perNode(trackLists, id, () => indexed(TextTrackList.prototype, () => tracksOf(id))); }
+    addTextTrack(kind, label = '', language = '') {
+      if (!TRACK_KINDS.includes(String(kind))) throw new TypeError(`Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value '${kind}' is not a valid enum value of type TextTrackKind.`);
+      const track = makeTrack({ kind: String(kind), label: String(label), language: String(language), mode: 'hidden' });
+      addedTo(this[ID]).push(track);
+      return track;
+    }
     get currentSrc() { return this.src; }
   });
   reflect(HTMLMediaElement, 'src:u autoplay:b loop:b controls:b defaultMuted:b:muted preload');
@@ -1706,7 +1801,15 @@
   });
   reflect(G.HTMLVideoElement, 'width:n height:n poster:u playsInline:b:playsinline');
   htmlInterface('HTMLAudioElement', 'audio', class extends HTMLMediaElement {});
-  iface('HTMLTrackElement', 'track', (c) => reflect(c, 'kind src:u srclang label default:b'));
+  iface('HTMLTrackElement', 'track', (c) => {
+    reflect(c, 'src:u srclang label default:b');
+    enumerated(c, 'kind', 'kind', TRACK_KINDS, 'subtitles', 'metadata');
+    Object.defineProperties(c.prototype, {
+      track: { get() { return trackOf(this[ID]); }, enumerable: true, configurable: true },
+      readyState: { get() { return 0; }, enumerable: true, configurable: true },
+    });
+    constants(c, { NONE: 0, LOADING: 1, LOADED: 2, ERROR: 3 });
+  });
   iface('HTMLMapElement', 'map', (c) => {
     reflect(c, 'name');
     Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id, '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'))); }, configurable: true });

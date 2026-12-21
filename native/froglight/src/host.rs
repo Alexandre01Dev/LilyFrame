@@ -636,6 +636,10 @@ impl Host for EngineHost<'_> {
         self.images.size(key)
     }
 
+    fn image_size_in(&self, address: &str, width: f32, height: f32) -> Option<(f32, f32)> {
+        self.images.size_in(address, width, height)
+    }
+
     fn image_pending(&self, key: &str) -> bool {
         self.images.pending(key)
     }

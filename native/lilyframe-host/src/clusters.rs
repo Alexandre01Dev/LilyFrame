@@ -46,9 +46,15 @@ fn engine() -> Option<&'static Engine> {
 
 /// Whether a text may hold a sequence its face shapes: a joiner, a keycap, a variation selector, a skin tone, a tag or
 /// an ideographic variation selector (most texts have none, and the engine is not asked). As the C# `MayShape`.
+///
+/// On macOS also a flag's letters, and the scripts whose marks and conjuncts CoreText places (combining marks, Indic,
+/// Thai, Lao, Tibetan, Myanmar and Khmer): set a code point at a time, Thonburi draws a dotted circle under each mark.
 pub fn may_shape(text: &str) -> bool {
     text.chars().any(|c| {
-        matches!(c as u32, 0x200D | 0x20E3 | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0000..=0xE03FF)
+        let c = c as u32;
+        matches!(c, 0x200D | 0x20E3 | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0000..=0xE03FF)
+            || cfg!(target_os = "macos")
+                && matches!(c, 0x0300..=0x036F | 0x0900..=0x0DFF | 0x0E31..=0x0E4E | 0x0EB1..=0x0ECE | 0x0F00..=0x109F | 0x1780..=0x17FF | 0x1F1E6..=0x1F1FF)
     })
 }
 

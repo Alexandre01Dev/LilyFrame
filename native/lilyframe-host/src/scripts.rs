@@ -1458,13 +1458,14 @@ impl Scripts {
         // is a secure context.)
         let schemes = crate::electron::page_schemes(&dom.href);
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\"{window}{schemes}{},\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\",\"language\":{}{window}{schemes}{},\"document\":{}}}",
             json::quote(&dom.href),
             json::quote(name),
             viewport.0,
             viewport.1,
             scripts.viewport.2,
             if dark { "dark" } else { "light" },
+            json::quote(&crate::electron::page_language()),
             // (Whether the page around is of another origin: this one opaque, or not its origin, as `target_matches`
             // compares them; the frame's world reaches it as HTML's cross-origin WindowProxy then, 09-host.js.)
             // (And whether this one is opaque, a sandbox's without allow-same-origin or a data: page's: no storage, no

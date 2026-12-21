@@ -17,7 +17,10 @@ fn face(html: &str, faces: &[&str], installed: &[&str], matching: WeightMatching
     );
     let t = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some("t")).expect("the paragraph");
     let text = page.tree.nodes.iter().find(|n| n.parent == Some(t) && n.text.is_some()).expect("its text");
-    Some(text.text_style.face.clone()?)
+    // (On macOS the system font stands in for these: its instance at the text's optical size, "segoe ui @opsz17", is
+    // the same face.)
+    let face = text.text_style.face.clone()?;
+    Some(face.split(" @").next().unwrap().to_string())
 }
 
 #[test]

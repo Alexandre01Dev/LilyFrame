@@ -89,7 +89,7 @@ pub fn mac_generic(name: &str, script: &str) -> Option<&'static str> {
     Some(match name {
         "serif" => "times",
         "sans-serif" => "helvetica",
-        "monospace" => "courier",
+        "monospace" => "menlo",
         "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => "system-ui",
         "ui-monospace" => "menlo",
         _ => return None,

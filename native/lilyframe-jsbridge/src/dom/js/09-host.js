@@ -6,7 +6,7 @@
   /* global currentScript:writable, connectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
   /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
   /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
-  /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, readyState:writable, clock:writable */
+  /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable */
   /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable, opaqueOrigin:writable */
 
   const mainDocument = N.main();
@@ -106,6 +106,21 @@
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'prop', i: h, n: name, v: value }));
   };
+  // A control put in the page (a new one, or one moved): what no attribute tells of it, set before it was there or while
+  // the host showed it elsewhere (an insertion gives the host the element's attributes alone). Before, a radio checked,
+  // or a field given its value, then inserted, was shown unchecked, or empty.
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      const c = controls.size ? controls.get(id) : undefined;
+      if (!c) return;
+      if (c.dirty) hostProperty(id, 'value', c.value);
+      if (c.checkedDirty) hostProperty(id, 'checked', !!c.checked);
+      if (c.selectedDirty) hostProperty(id, 'selected', !!c.selected);
+      if (c.indeterminate) hostProperty(id, 'indeterminate', true);
+    };
+  }
   // The canvases drawn into during the call: their pixels to the host, which shows them in their boxes. As they are
   // ('canvas.rgba': host id, width, height and a line break, then the RGBA bytes); a host that does not take them so (no
   // answer, or not "1": an engine's glue that left the bytes out) is given them in base64 from then on ('canvas': host
@@ -285,7 +300,7 @@
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
     Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
     HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
-    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection,
+    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection,
     DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
     Range, StaticRange, AbstractRange,
     MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver,
@@ -293,7 +308,7 @@
     Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, ClipboardItem, ImageData, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, TextMetrics, Headers, Request,
     OffscreenCanvas, OffscreenCanvasRenderingContext2D, ImageBitmap, createImageBitmap,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
-    MediaMetadata, MediaSession, MediaDevices, Notification,
+    MediaMetadata, MediaSession, MediaDevices, Notification, TextTrack, TextTrackList, TextTrackCue, TextTrackCueList, VTTCue,
     WebSocket,
     ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,
     ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
@@ -1315,7 +1330,14 @@
       const top = lists[lists.length - 1];
       if (top[1] >= top[0].length) { lists.pop(); continue; }
       const c = top[0][top[1]++], parent = top[2], ns = top[3];
-      if (c.t === '#comment') continue;
+      if (c.t === '#comment') {
+        const comment = N.createText(mainDocument, 8, String(c.x ?? ''));
+        N.setRecording(false);
+        N.insert(parent, comment, 0);
+        N.setRecording(true);
+        if (registered.size) queueChildList(parent, [comment], [], N.prev(comment), 0);
+        continue;
+      }
       const id = buildNode(c, ns);
       N.setRecording(false);
       N.insert(parent, id, 0);
@@ -1900,6 +1922,7 @@
         }
         // (The user agent the host gives this page: navigator's, and its requests'.)
         if (typeof m.userAgent === 'string' && m.userAgent.trim()) pageUserAgent = m.userAgent;
+        if (typeof m.language === 'string' && /^[a-z]{2,8}(-[a-z0-9]{1,8})*$/i.test(m.language)) pageLanguages = languagesOf(m.language);
         if (Array.isArray(m.standardSchemes)) {
           for (const scheme of m.standardSchemes) if (typeof scheme === 'string' && /^[a-z][a-z0-9+.-]*$/.test(scheme)) standardSchemes.add(scheme + ':');
         }

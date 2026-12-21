@@ -518,12 +518,17 @@ impl Compilation {
                 "em" => Some(n * font_size),
                 "rem" => Some(n * rem_size),
                 "ex" if ahem => Some(n * font_size * 0.8),
-                // In a MathML box (the math font): its x-height (MathML Core's mtd padding is 0.5ex).
+                // The font's x-height, a math font's its own reader's (MathML Core's mtd padding is 0.5ex); half an em
+                // where it says none (CSS Values 4 §6.1.1). A length in ex was dropped with any other font before
+                // (sqlite.org's menu had no padding).
                 "ex" => math_font
                     .as_ref()
                     .and_then(|m| m(&face_of()))
                     .filter(|m| m.x_height > 0)
-                    .map(|m| n * font_size * m.x_height as f64 / m.units_per_em as f64),
+                    .map(|m| m.x_height as f64 / m.units_per_em as f64)
+                    .or_else(|| crate::site::x_height(&face_of()))
+                    .or(Some(0.5))
+                    .map(|x| n * font_size * x),
                 "ch" if ahem => Some(n * font_size),
                 "ch" => metrics.as_ref().and_then(|m| m(&face_of(), font_size)).map(|f| n * f.0),
                 "lh" if c.line_height_kind == LineHeightKind::Normal => {
@@ -1030,7 +1035,7 @@ impl Compilation {
                     };
                     return true;
                 }
-                if value.starts_with("-webkit-") {
+                if value.starts_with("-webkit-") && !matches!(value, "-webkit-center" | "-webkit-left" | "-webkit-right") {
                     return false;
                 }
                 c.text_align = value.into();

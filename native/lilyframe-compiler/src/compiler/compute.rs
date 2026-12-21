@@ -871,7 +871,13 @@ impl Compilation {
     /// host's `MaskOf`, 188d523e).
     pub(crate) fn mask_of(&mut self, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
         let layer = c.mask_image.clone()?;
-        let mut image = self.layer_image(&layer, c, paint)?;
+        let mut image = match self.layer_image(&layer, c, paint) {
+            Some(image) => image,
+            // A picture not there, or not yet: transparent black, so nothing of the element shows (CSS Masking 1 §4.1:
+            // an icon drawn by its mask stays unseen, not a square of its colour). One of this document (`url(#id)`, an
+            // svg mask) is not read: the element is drawn whole.
+            None => Image::new(&super::paint::url(&layer, &mut HashSet::new()).filter(|url| !url.starts_with('#'))?),
+        };
         image.is_background = true;
         image.size = c.mask_size.clone().unwrap_or_else(|| "auto".into());
         image.position = c.mask_position.clone().unwrap_or_else(|| "0% 0%".into());
@@ -931,7 +937,7 @@ impl Compilation {
                 sink.insert(format!("text in a font the host does not measure ({face})"));
             }
         }
-        if !matches!(c.text_align.as_str(), "start" | "left" | "match-parent" | "center" | "right" | "end" | "justify") {
+        if !matches!(c.text_align.as_str(), "start" | "left" | "match-parent" | "center" | "right" | "end" | "justify" | "-webkit-center" | "-webkit-left" | "-webkit-right") {
             sink.insert(format!("text-align: {} on text", c.text_align));
         }
         if !matches!(c.white_space.as_str(), "normal" | "nowrap" | "pre" | "pre-wrap" | "pre-line" | "break-spaces") {
@@ -994,6 +1000,12 @@ impl Compilation {
         }
         let family = self.family_of(c);
         let face = self.weighted_face(&family, c.font_weight, italic);
+        // One variable file holds every weight of macOS's system font: the face named is its regular one. (A family with
+        // faces of its own for its weights has them matched above.)
+        let alone = !self.options.font_faces.as_ref().is_some_and(|faces| {
+            WEIGHT_NAMES.iter().any(|&(suffix, _)| !suffix.is_empty() && faces.contains(&format!("{family} {suffix}")))
+        });
+        let face = if alone { crate::var_instance::platform_weight(&face, c.font_weight).unwrap_or(face) } else { face };
         let mut memo = self.face_memo.borrow_mut();
         if memo.0 != known {
             *memo = (known, HashMap::new());

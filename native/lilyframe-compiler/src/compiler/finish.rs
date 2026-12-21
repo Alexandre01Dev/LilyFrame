@@ -118,6 +118,24 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     if c.display == "none" {
         s.display = UiDisplay::None;
     }
+    // `<center>` and the align attribute (`text-align: -webkit-center`) place the blocks too, not their lines alone: a
+    // child without margins on the line goes as if they were auto (Blink's ComputeMarginsForInlineDirection). One with
+    // margins of its own keeps them (Blink centres its margin box; a cell no wider than it, Hacker News' vote arrows,
+    // shows the same). A table takes none of it into its cells (StyleAdjuster).
+    if !blockify
+        && matches!(s.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Flex | UiDisplay::Grid | UiDisplay::Table)
+        && [s.margin.left, s.margin.right].iter().all(|m| *m == UiLength::Zero || *m == UiLength::Points(0.0))
+    {
+        match parent.text_align.as_str() {
+            "-webkit-center" => (s.margin.left, s.margin.right) = (UiLength::Auto, UiLength::Auto),
+            "-webkit-right" if parent.direction != "rtl" => s.margin.left = UiLength::Auto,
+            "-webkit-left" if parent.direction == "rtl" => s.margin.right = UiLength::Auto,
+            _ => {}
+        }
+    }
+    if tag == "table" && c.text_align.starts_with("-webkit-") {
+        c.text_align = "start".into();
+    }
     // What tables inherit, in the fields the core reads on a table and a caption.
     s.border_collapse = if c.border_collapse { UiBorderCollapse::Collapse } else { UiBorderCollapse::Separate };
     (s.border_spacing_x, s.border_spacing_y) = (c.border_spacing_x, c.border_spacing_y);

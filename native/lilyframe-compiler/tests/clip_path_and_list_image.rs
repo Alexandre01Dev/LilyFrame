@@ -86,6 +86,7 @@ fn the_masks_first_layer_is_its_picture_sized_placed_and_repeated() {
          #fade { background: red; -webkit-mask-image: linear-gradient(to right, black, transparent); }\
          #short { background: green; -webkit-mask: url(dot.svg) center / 2em no-repeat; font-size: 10px; }\
          #none { background: blue; mask: none; }\
+         #none::after { content: ''; display: inline-block; width: 12px; height: 12px; background: blue; mask: url(after.svg) no-repeat; }\
          </style></head><body>\
          <span id=\"icon\"></span><div id=\"fade\"></div><div id=\"short\"></div><div id=\"none\"></div>\
          </body></html>",
@@ -99,7 +100,25 @@ fn the_masks_first_layer_is_its_picture_sized_placed_and_repeated() {
     let dot = mask("short").unwrap();
     assert_eq!((dot.address.as_str(), dot.repeat.as_str(), dot.size.as_str()), ("C:/site/dot.svg", "no-repeat", "20px"));
     assert!(mask("none").is_none());
+    // A pseudo-element's too (before, it was drawn whole: a square of its colour in place of an icon).
+    assert_eq!(mask("::after").unwrap().address, "C:/site/after.svg");
     assert!(!page.elements.iter().any(|e| e.not_drawn.iter().any(|r| r.starts_with("mask") || r.starts_with("-webkit-mask"))));
+}
+
+/// A mask whose picture is not there still masks: transparent black, nothing of the element shown (CSS Masking 1 §4.1).
+/// (Before, the element was drawn whole: an icon not fetched was a square of its colour.) An svg mask of the document
+/// (`url(#id)`) is not read: no mask.
+#[test]
+fn a_mask_whose_picture_is_missing_hides_its_element() {
+    let page = compile(
+        "<!DOCTYPE html><html><head><style>\
+         #gone { background: #36c; mask-image: url(gone.svg); } #inner { background: #36c; mask-image: url(#shape); }\
+         </style></head><body><div id=\"gone\"></div><div id=\"inner\"></div></body></html>",
+        CompileOptions { best_effort: true, resolve_image: Some(Rc::new(|_: &str| None)), ..CompileOptions::default() },
+    );
+    let mask = |id: &str| page.tree.nodes.iter().find(|n| n.name.as_deref() == Some(id)).unwrap().mask.as_deref().cloned();
+    assert_eq!(mask("gone").unwrap().address, "gone.svg");
+    assert!(mask("inner").is_none());
 }
 
 /// An img's object-fit and object-position are its picture's size and position in its box (CSS Images 3 §5.5, §5.6),

@@ -46,6 +46,8 @@ pub struct TrueType<M: Measure> {
     /// The width of the box every glyph fits in (head's xMax - xMin), in font units: Chromium's maximum character width
     /// on Windows, which sizes a text field (`size`).
     pub box_width: u32,
+    /// OS/2's sxHeight (version 2 and later), in font units: what CSS's `ex` is. 0 where the font does not say it.
+    pub x_height: i16,
     advances: Vec<u16>,
     glyphs: CharacterMap,
     vertical: Vertical,
@@ -280,6 +282,8 @@ impl<M: Measure> TrueType<M> {
             vertical.win_ascent = u16_at(os2, 74)? as i32;
             vertical.win_descent = u16_at(os2, 76)? as i32;
         }
+        // (sxHeight: in version 2 of the table and later.)
+        let x_height = table(b"OS/2").filter(|t| t.len() >= 88 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 86)).unwrap_or(0) as i16;
         let kerning = Kerning::read(table(b"GPOS").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
         let gdi = if M::GDI_CLASSIC {
             // Blink asks no embedded bitmaps of two families (`blocked_family`): they keep their fractional advances at
@@ -291,7 +295,7 @@ impl<M: Measure> TrueType<M> {
             [0; 4]
         };
         let glyphs = character_map(table(b"cmap")?)?;
-        Some(TrueType { units_per_em, box_width, advances, glyphs, vertical, kerning, gdi, measure: PhantomData })
+        Some(TrueType { units_per_em, box_width, x_height, advances, glyphs, vertical, kerning, gdi, measure: PhantomData })
     }
 
     /// Whether the font maps `c` to a glyph (glyph 0, "missing", does not count); a glyph code point names one.

@@ -1046,6 +1046,7 @@ impl Compilation {
         let size = c.font_size;
         let line_height = line_height_ratio(c);
         let face = self.leaf_face(c);
+        let tracking = crate::var_instance::tracking(&self.face_of(c), size);
         let text = text_transformed(text, c);
         // Its glyphs' fill: -webkit-text-fill-color over its colour.
         let mut color = fade(c.text_fill_color.unwrap_or(c.color), if c.visible { c.group_opacity() } else { 0.0 });
@@ -1081,7 +1082,7 @@ impl Compilation {
             font_size: size,
             rgba: color,
             line_height,
-            letter_spacing: c.letter_spacing,
+            letter_spacing: c.letter_spacing + tracking,
             face,
             underline: c.underline_own || c.underline_inherited,
             overline: c.overline_own || c.overline_inherited,
@@ -1093,7 +1094,9 @@ impl Compilation {
             decoration_thickness: if c.underline_own || c.underline_inherited || c.overline_own || c.overline_inherited || c.line_through_own || c.line_through_inherited { decoration_thickness_of(c) } else { None },
         };
         let make = |part: &str, part_face: Option<String>| -> Node {
-            let mut n = Node::text(part, TextStyle { face: part_face, ..ts.clone() }, Some(leaf));
+            // (The font's own tracking is its characters' alone, not those of a run another font draws.)
+            let letter_spacing = if part_face == ts.face { ts.letter_spacing } else { c.letter_spacing };
+            let mut n = Node::text(part, TextStyle { face: part_face, letter_spacing, ..ts.clone() }, Some(leaf));
             n.name = Some("#text".into());
             n.selectable = c.selectable;
             n.no_pointer = c.pointer_none || !c.visible;

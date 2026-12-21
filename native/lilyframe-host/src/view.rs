@@ -152,6 +152,11 @@ pub trait Host: Textures {
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture>;
     /// An image's natural size, without uploading it.
     fn image_size(&self, key: &str) -> Option<(u32, u32)>;
+    /// The size an SVG with no width or no height of its own takes as a background or a mask in an area
+    /// (`Images::size_in`); None for one with both: its natural size (`image_size`).
+    fn image_size_in(&self, _address: &str, _width: f32, _height: f32) -> Option<(f32, f32)> {
+        None
+    }
     /// Whether an image's raster is being made (a large gradient on a worker): drawn once made.
     fn image_pending(&self, _key: &str) -> bool {
         false
@@ -4831,6 +4836,11 @@ impl View {
                 continue;
             };
             let (nw, nh) = natural;
+            let (nw, nh) = if image.is_background && gradient.is_none() {
+                host.image_size_in(&image.address, area.w, area.h).unwrap_or((nw, nh))
+            } else {
+                (nw, nh)
+            };
             if nw <= 0.0 || nh <= 0.0 {
                 continue;
             }

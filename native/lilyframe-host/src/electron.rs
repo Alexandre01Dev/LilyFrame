@@ -70,6 +70,8 @@ pub struct Init {
     /// The page's user agent (its webContents' as the main process says it: the one set on it, its session's, or
     /// `app.userAgentFallback`), navigator's in the page; none from an older main process.
     pub user_agent: Option<String>,
+    /// The app's locale (`app.getLocale()`), navigator's language in the page; none from an older main process.
+    pub locale: Option<String>,
 }
 
 #[derive(Default)]
@@ -421,7 +423,8 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                     crate::froglet::mark_network_page();
                 }
                 let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
-                break Init { text, preload, url, standard_schemes, secure_schemes, network, user_agent };
+                let locale = json.get("locale").and_then(|l| l.str()).and_then(crate::language::tag);
+                break Init { text, preload, url, standard_schemes, secure_schemes, network, user_agent, locale };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -463,6 +466,11 @@ const WEB_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "file", "data", "bl
 pub fn page_schemes(href: &str) -> String {
     let Some(link) = link() else { return String::new() };
     page_schemes_of(&link.init, href)
+}
+
+/// The language of the window's page (navigator's): the app's locale as its main process says it, else the system's.
+pub fn page_language() -> String {
+    link().and_then(|l| l.init.locale.clone()).unwrap_or_else(|| crate::language::system().to_owned())
 }
 
 fn page_schemes_of(init: &Init, href: &str) -> String {

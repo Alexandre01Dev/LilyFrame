@@ -933,8 +933,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                     let height = laid.height + margins.vertical();
                     // An inline-block's last line box's baseline (CSS 2.1 §10.8.1), an inline-flex's or inline-table's
-                    // first baseline; its bottom margin edge when it has none or clips its content, unless its style
-                    // says otherwise (a button's, `InlineBaseline`).
+                    // first baseline; its bottom margin edge when it has none or, an inline-block, clips its content,
+                    // unless its style says otherwise (a button's, `InlineBaseline`).
                     let own = if matches!(
                         style.display,
                         Display::Flex | Display::Table | Display::Grid | Display::Math
@@ -948,7 +948,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         // the block end, its own is that far from its other edge (Chromium's
                         // `LogicalBoxFragment::BaselineMetrics`).
                         match own {
-                            Some(baseline) if style.overflow == Overflow::Visible => {
+                            Some(baseline) if style.baseline_overflow(style.overflow) == Overflow::Visible => {
                                 if mode.flipped {
                                     margins.bottom + laid.height - baseline
                                 } else {
@@ -963,7 +963,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         let bar = if laid.flags & HORIZONTAL_BAR != 0 { style.scrollbar_width } else { 0.0 };
                         style.inline_baseline.baseline(
                             own,
-                            style.overflow_y(),
+                            style.baseline_overflow(style.overflow_y()),
                             laid.height,
                             (margins.top, margins.bottom),
                             (

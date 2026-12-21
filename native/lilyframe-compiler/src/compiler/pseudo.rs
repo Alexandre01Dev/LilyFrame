@@ -90,10 +90,11 @@ impl Compilation {
         let declarations: Vec<Declaration> = all.iter().filter(|p| p.0 == which).map(|p| (*p.1.declaration).clone()).collect();
         let content = declarations.iter().rev().find(|d| d.property == "content")?;
         let mut value = content.value.trim().to_string();
-        if super::apply::has_substitution(&value) {
-            value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "none".into());
-        }
-        if matches!(lower_invariant(&value).as_str(), "none" | "normal" | "initial" | "unset" | "inherit" | "revert" | "revert-layer") {
+        let no_box = |value: &str| {
+            matches!(lower_invariant(value).as_str(), "none" | "normal" | "initial" | "unset" | "inherit" | "revert" | "revert-layer")
+        };
+        let substituted = super::apply::has_substitution(&value);
+        if !substituted && no_box(&value) {
             return None;
         }
         let mut sink = HashSet::new();
@@ -108,6 +109,15 @@ impl Compilation {
             self.viewport_elements.insert(element);
         }
         self.uses_viewport |= before;
+        // Its var()s are its own custom properties', known now: Tailwind's `before:` utilities declare
+        // `--tw-content: ""; content: var(--tw-content)` in one rule, and no box was made of them (an empty line of
+        // code, which such an inline-block holds open, was lost on nodejs.org).
+        if substituted {
+            value = self.substitute(&value, &p.custom, 0).unwrap_or_else(|| "none".into()).trim().to_string();
+            if no_box(&value) {
+                return None;
+            }
+        }
         if p.display == "none" {
             return None;
         }
@@ -136,6 +146,7 @@ impl Compilation {
             style.width = UiLength::Zero;
         }
         let backdrop = self.backdrop(&p, &mut not_drawn);
+        let mask = self.mask_of(&p, &mut not_drawn);
         self.finish_paint(&mut style, &p, &mut not_drawn, backdrop.is_some());
         style.text_align = super::build::text_align_of(&p);
         let shadows = super::build::shadows_of(&p);
@@ -151,6 +162,9 @@ impl Compilation {
         let mut node = Node::new(style);
         node.name = Some(format!("::{which}"));
         node.background = backdrop.map(Box::new);
+        // Its mask, as an element's: an icon drawn as a ::before or an ::after (Wikipedia's chevrons, MDN's) was a square
+        // of its colour.
+        node.mask = mask.map(Box::new);
         node.shadows = shadows;
         node.radii_percent = crate::node::boxed_corners(p.radii_percent);
         node.radii_y_percent = crate::node::boxed_corners(p.radii_y_percent);
