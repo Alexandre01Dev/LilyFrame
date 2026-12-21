@@ -468,6 +468,9 @@ pub struct Compilation {
     /// with, each on a copy.
     pub(crate) apply_in_place: bool,
     pub(crate) apply_refused: bool,
+    /// The value applied has its units resolved (`apply`): its lengths in px are already in the element's zoom, not
+    /// to be scaled again by `resolve_units`.
+    pub(crate) units_resolved: bool,
     pub(crate) pass: Option<states::RestylePass>,
     pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
     pub(crate) page_state: states::PageState,
@@ -677,6 +680,7 @@ impl Compilation {
             root_dark: false,
             apply_in_place: false,
             apply_refused: false,
+            units_resolved: false,
             pass: None,
             state_rules: HashMap::new(),
             page_state: (None, None, None, false),

@@ -1258,6 +1258,34 @@ const UNIT_NUMBER_UNITS: &[&str] =
 
 /// `(?<![\w#.-])(?<n>number)(?<u>em|rem|…|pc)(?![\w%-])` replaced left to right by `f(number, unit)` (None keeps it).
 pub fn replace_unit_numbers(value: &str, f: &mut dyn FnMut(&str, &str) -> Option<String>) -> String {
+    replace_numbers_in(value, UNIT_NUMBER_UNITS, f)
+}
+
+/// Each length in px of a value multiplied by `k` (a zoom: CSS Viewport 1 §5), but in a string or a url().
+pub fn scale_px(value: &str, k: f64) -> String {
+    let scale = |part: &str| replace_numbers_in(part, &["px"], &mut |n, _| number(n).map(|n| format!("{}px", format(n * k))));
+    if !value.contains(['"', '\'', '(']) {
+        return scale(value);
+    }
+    let (b, mut out, mut from, mut i) = (value.as_bytes(), String::with_capacity(value.len()), 0, 0);
+    while i < b.len() {
+        let end = match b[i] {
+            q @ (b'"' | b'\'') => b[i + 1..].iter().position(|&c| c == q).map_or(b.len(), |e| i + 2 + e),
+            b'(' if value[..i].to_ascii_lowercase().ends_with("url") => b[i..].iter().position(|&c| c == b')').map_or(b.len(), |e| i + 1 + e),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        out.push_str(&scale(&value[from..i]));
+        out.push_str(&value[i..end]);
+        (from, i) = (end, end);
+    }
+    out.push_str(&scale(&value[from..]));
+    out
+}
+
+fn replace_numbers_in(value: &str, units: &[&'static str], f: &mut dyn FnMut(&str, &str) -> Option<String>) -> String {
     let b = value.as_bytes();
     let mut out = String::with_capacity(value.len());
     let mut copied = 0;
@@ -1267,7 +1295,7 @@ pub fn replace_unit_numbers(value: &str, f: &mut dyn FnMut(&str, &str) -> Option
             i += 1;
             continue;
         }
-        if let Some((end, unit)) = unit_number_at(value, i) {
+        if let Some((end, unit)) = unit_number_at(value, i, units) {
             let after = end + unit.len();
             if let Some(replacement) = f(&value[i..end], unit) {
                 out.push_str(&value[copied..i]);
@@ -1285,13 +1313,13 @@ pub fn replace_unit_numbers(value: &str, f: &mut dyn FnMut(&str, &str) -> Option
 
 /// A number with one of `UNIT_NUMBER_UNITS` at `i` (a char boundary), a whole word: where its number ends, and its
 /// unit.
-fn unit_number_at(value: &str, i: usize) -> Option<(usize, &'static str)> {
+fn unit_number_at(value: &str, i: usize, units: &[&'static str]) -> Option<(usize, &'static str)> {
     let before_ok = value[..i].chars().next_back().is_none_or(|c| !(is_word_char(c) || c == '#' || c == '.' || c == '-'));
     if !before_ok {
         return None;
     }
     let end = scan_number(value.as_bytes(), i, true)?;
-    let unit = UNIT_NUMBER_UNITS.iter().find(|u| value[end..].starts_with(*u))?;
+    let unit = units.iter().find(|u| value[end..].starts_with(*u))?;
     let after = end + unit.len();
     let after_ok = value[after..].chars().next().is_none_or(|c| !(is_word_char(c) || c == '%' || c == '-'));
     after_ok.then_some((end, *unit))
@@ -1443,6 +1471,7 @@ mod tests {
             Some("X".into())
         });
         assert_eq!(r, "X X a1em #3em 4em%");
+        assert_eq!(scale_px("1px calc(2.5px + 1em) url(a10px.png) \"3px\" -4px 5pt", 2.0), "2px calc(5px + 1em) url(a10px.png) \"3px\" -8px 5pt");
         assert_eq!(collapse("  a \n\t b  "), "a b");
         assert_eq!(text_of(" a  b \n  c ", "pre-line", false), "a b\nc");
     }

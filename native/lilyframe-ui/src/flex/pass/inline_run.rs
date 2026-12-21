@@ -961,7 +961,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         // the block end, its own is that far from its other edge (Chromium's
                         // `LogicalBoxFragment::BaselineMetrics`).
                         match own {
-                            Some(baseline) if style.baseline_overflow(style.overflow) == Overflow::Visible => {
+                            Some(baseline) if !style.baseline_overflow(style.overflow).scrollable() => {
                                 if mode.flipped {
                                     margins.bottom + laid.height - baseline
                                 } else {

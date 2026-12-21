@@ -8033,8 +8033,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             });
             ws.column_runs.extend(own.runs.iter().map(|&run| multicol::ColumnRun { children, ..run }));
         }
-        if style.overflow_y() != Overflow::Visible {
-            // A scroll container's baseline does not leave its box (Chromium clamps it).
+        if style.overflow_y().scrollable() {
+            // A scroll container's baseline does not leave its box (Chromium clamps it); one that clips its overflow
+            // without scrolling keeps it (`overflow: clip`, paint containment: Chromium 152, WPT css-contain
+            // `contain-paint-baseline-001`, a line below a box 5 high).
             first_baseline = first_baseline.map(|baseline| f64::min(baseline, height));
             last_baseline = last_baseline.map(|baseline| f64::min(baseline, height));
         }
@@ -8048,7 +8050,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.collapses.push(collapse)?;
             index as u32
         };
-        let (first_baseline, last_baseline) = if style.overflow_y() != Overflow::Visible {
+        let (first_baseline, last_baseline) = if style.overflow_y().scrollable() {
             self.scroll_container_baselines(record, first_baseline, last_baseline)
         } else {
             (first_baseline, last_baseline)

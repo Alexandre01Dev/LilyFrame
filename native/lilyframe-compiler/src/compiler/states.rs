@@ -485,16 +485,26 @@ impl Compilation {
     pub(super) fn document_order(&self, elements: &HashSet<ElementId>) -> Vec<ElementId> {
         // Many elements (a resize restyles a whole page): their order from one walk of the document, rather than from each
         // one's path from the top, which costs its depth (100,000 nested divs, 512 deep: 6 s of a resize, audit of
-        // 2026-11-25 D4). A few (a hover): their paths, cheaper than the whole page. One the walk does not meet (not in the
-        // document) is ordered by the paths, as before.
+        // 2026-11-25 D4); into the elements that hold some alone, what comes to a page not costing what is there (the
+        // comments of a video). A few (a hover): their paths. One the walk does not meet (not in the document) is
+        // ordered by the paths, as before.
         if elements.len() > 64 {
+            let mut hold: HashSet<ElementId> = HashSet::with_capacity(elements.len());
+            for &e in elements {
+                let mut at = self.dom[e].parent;
+                while let Some(p) = at.filter(|&p| hold.insert(p)) {
+                    at = self.dom[p].parent;
+                }
+            }
             let mut order = Vec::with_capacity(elements.len());
             let mut stack = vec![crate::html::DOCUMENT];
             while let Some(e) = stack.pop() {
                 if elements.contains(&e) {
                     order.push(e);
                 }
-                stack.extend(self.dom[e].children.iter().rev());
+                if hold.contains(&e) {
+                    stack.extend(self.dom[e].children.iter().rev());
+                }
             }
             if order.len() == elements.len() {
                 return order;
@@ -1176,7 +1186,8 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         }
     };
     let in_text_clip = |c: &Computed| c.in_text_clip || c.background_clip.as_deref() == Some("text");
-    a.font_size == b.font_size
+    a.zoom == b.zoom
+        && a.font_size == b.font_size
         && a.line_height == b.line_height
         && a.line_height_kind == b.line_height_kind
         && a.font_family == b.font_family

@@ -3798,6 +3798,48 @@ fn an_inline_block_sits_on_its_last_line() {
     assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
 }
 
+/// An inline-block with `overflow: clip` is no scroll container and keeps its last line's baseline; one that hides
+/// its overflow sits on its bottom margin edge (Blink 158's `UseBlockEndMarginEdgeForInlineBlockBaseline`; Edge 158,
+/// WPT css-viewport `zoom/column-rule-width`: an `overflow: clip` multicol inline-block on its lines). Its two lines
+/// 36 high: "ab" 19 down on the last, 24 on the edge.
+#[test]
+fn an_inline_block_that_clips_keeps_its_baseline() {
+    for (overflow, ab_top) in [(Overflow::Clip, 19.0), (Overflow::Hidden, 24.0)] {
+        let (ab, boxed) = beside_ab(
+            |font, text| {
+                let mut style = text_leaf(Style::default(), font, text, "cd ef");
+                style.layout.overflow = overflow;
+                style
+            },
+            |_, _, _, _| {},
+        );
+        assert_eq!(ab, (0.0, ab_top, 16.0, 16.0), "{overflow:?}");
+        assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0), "{overflow:?}");
+    }
+}
+
+/// Its baseline stays where its last line is when the box is shorter than its lines (10 high): 19 down with
+/// `overflow: clip`, which does not keep it in the box as a scroll container's is kept (Chromium 152, WPT css-contain
+/// `contain-paint-baseline-001`); with `hidden`, on its bottom edge, 13 down as "ab"'s baseline (1 down).
+#[test]
+fn an_inline_block_shorter_than_its_lines_that_clips_keeps_its_baseline() {
+    for (overflow, ab_top, box_top) in [(Overflow::Clip, 19.0, 0.0), (Overflow::Hidden, 1.0, 3.0)] {
+        let (ab, boxed) = beside_ab(
+            |font, text| {
+                let mut style = text_leaf(Style::default(), font, text, "cd ef");
+                style.layout.overflow = overflow;
+                style
+            },
+            |operations, at, _, _| {
+                if let Mutation::Insert { style, .. } = &mut operations[at] {
+                    style.layout.height = Length::Points(10.0);
+                }
+            },
+        );
+        assert_eq!((ab.1, boxed.1, boxed.3), (ab_top, box_top, 10.0), "{overflow:?}");
+    }
+}
+
 /// An inline-flex that clips its content sits on its first item's baseline as one that does not (Blink: only a block
 /// container's inline box takes its bottom margin edge for its overflow; Wikipedia's icon buttons, `inline-flex` with
 /// `overflow: hidden`, made their lines 3 px taller).
@@ -17127,6 +17169,41 @@ fn a_clipping_box_is_split_between_columns() {
     }
 }
 
+/// Blink 158 splits a `flow-root` (a fieldset) and a single-line column flex container between columns as a block, its
+/// children or items stacked; a box with size containment is monolithic (`LayoutBox::IsMonolithic`) and stays whole
+/// (WPT css-break `fieldset-002`, `flexbox/single-line-column-flex-fragmentation-*`, `flexbox/monolithic-overflow-001`):
+/// four blocks 30 high in two columns, 60 high in each, or 120 in the first.
+#[test]
+fn flow_roots_and_column_flex_containers_are_split_between_columns() {
+    use crate::flex::{FlexDirection, contain};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let split = (vec![(0.0, 0.0, 144.0, 60.0), (156.0, 0.0, 144.0, 60.0)], (156.0, 30.0, 144.0, 30.0));
+    let whole = (vec![(0.0, 0.0, 144.0, 120.0)], (0.0, 90.0, 144.0, 30.0));
+    for (case, (fills, last)) in [("flow-root", split.clone()), ("column flex", split), ("size-contained", whole)] {
+        let (mut page, _) = document();
+        let mut boxed = column_block(None);
+        boxed.rgba = 0xcccc_ccff;
+        match case {
+            "flow-root" => boxed.layout.display = Display::FlowRoot,
+            "column flex" => {
+                boxed.layout.display = Display::Flex;
+                boxed.layout.direction = FlexDirection::Column;
+                boxed.layout.align_items = Align::Stretch;
+            }
+            _ => {
+                boxed.layout.contain = contain::SIZE;
+                boxed.layout.height = Length::Points(120.0);
+            }
+        }
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns_of_count(2)), insert(Some(1), boxed)];
+        operations.extend((0..4).map(|_| insert(Some(2), column_block(Some(30.0)))));
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(fills_of_node(&page, ids[2]), fills, "{case}");
+        assert_eq!(rects_of(&page, &ids)[6], last, "{case}");
+    }
+}
+
 /// Audit of multicol step 2c, C2: a box is painted with its own fragments only. An empty record's layout identity
 /// starts where the list of children ends, and so did the next one the columns gave a cut box: a red block 10 high
 /// after an empty block cut in two was filled with that block's two fragments, outside the container. In two columns:
@@ -17312,8 +17389,14 @@ fn nested_spanners_split_the_blocks_around_them_as_edge_does() {
     assert_eq!((rects[1].3, rects[6]), (second + h40, (0.0, h40 + 10.0, 300.0, 30.0)), "n3");
     assert_eq!((rects[4], rects[8]), ((0.0, 0.0, 300.0, second + h40), (104.0, second, 196.0, h40)), "n3");
 
-    // n4 and n5: in a block with `overflow: hidden`, whole in a column, or in a `flow-root`, no spanner.
-    for (case, display, overflow) in [("n4", Display::Block, Overflow::Hidden), ("n5", Display::FlowRoot, Overflow::Visible)] {
+    // n4 and n5: in a block with `overflow: hidden`, whole in a column, or in a `flow-root`, no spanner. The
+    // `flow-root` is split as a block is, what would have spanned with it (Chromium 152 splits a `flow-root` around a
+    // `column-span: all` in balanced columns: WPT css-multicol `intrinsic-size-004`; 70 high in three columns).
+    let flow_root = (0.0, 0.0, 300.0, 23.343_75);
+    for (case, display, overflow, expected) in [
+        ("n4", Display::Block, Overflow::Hidden, ((0.0, 0.0, 92.0, 70.0), (0.0, 20.0, 92.0, 30.0))),
+        ("n5", Display::FlowRoot, Overflow::Visible, (flow_root, flow_root)),
+    ] {
         let (mut page, _) = document();
         let mut inner = column_block(None);
         (inner.layout.display, inner.layout.overflow) = (display, overflow);
@@ -17327,7 +17410,7 @@ fn nested_spanners_split_the_blocks_around_them_as_edge_does() {
         ];
         let ids = apply(&mut page, &operations, "");
         let rects = rects_of(&page, &ids);
-        assert_eq!((rects[2], rects[4]), ((0.0, 0.0, 92.0, 70.0), (0.0, 20.0, 92.0, 30.0)), "{case}");
+        assert_eq!((rects[2], rects[4]), expected, "{case}");
     }
 
     // n6: a spanner first in a block 5 down (its margin of 4 below that): at 9; the block's bottom margin of 7 is cut

@@ -327,6 +327,9 @@ pub struct Computed {
     pub scrollbar_keyword: Atom,
     pub logical: i32,
     // Inherited.
+    /// The effective zoom (CSS Viewport 1 §5, inherited): the product of the element's zoom and its ancestors'. The
+    /// lengths here are computed in its multiples, as Chromium computes them (in a float, as Chromium keeps it).
+    pub zoom: f32,
     pub font_size: f64,
     /// How the font size was given (a keyword 1 to 8, else absolute or relative), inherited with it.
     pub font_size_keyword: i32,
@@ -555,7 +558,73 @@ impl std::ops::DerefMut for Computed {
     }
 }
 
+/// The inherited text properties kept as written (`text_other`) whose length in px Chromium scales (not tab-size's).
+const ZOOMED_TEXT: [&str; 4] = ["word-spacing", "text-indent", "text-underline-offset", "text-decoration-thickness"];
+
 impl Computed {
+    /// Its inherited lengths times `r`: what an element inherits from a parent of another zoom, in its own (CSS
+    /// Viewport 1 §5; Chromium scales them so: a 12px line height inherited under zoom: 2 is 24px).
+    pub fn rezoom_inherited(&mut self, r: f64) {
+        self.font_size *= r;
+        if self.line_height_kind == LineHeightKind::Length {
+            self.line_height *= r;
+        }
+        self.letter_spacing *= r;
+        (self.border_spacing_x, self.border_spacing_y) = (self.border_spacing_x * r, self.border_spacing_y * r);
+        if let Some(shadows) = self.text_shadows.as_mut() {
+            for s in Rc::make_mut(shadows) {
+                (s.x, s.y, s.blur, s.spread) = (s.x * r, s.y * r, s.blur * r, s.spread * r);
+            }
+        }
+        if ZOOMED_TEXT.iter().any(|n| self.text_other.contains_key(*n)) {
+            let other = Rc::make_mut(&mut self.text_other);
+            for name in ZOOMED_TEXT {
+                if let Some(v) = other.get_mut(name) {
+                    *v = crate::values::scale_px(v, r);
+                }
+            }
+        }
+    }
+
+    /// The initial values of an element of that zoom: its lengths in it (medium font and border widths).
+    pub fn initial_in(zoom: f32) -> Computed {
+        let mut c = Computed::initial();
+        if zoom != 1.0 {
+            let z = zoom as f64;
+            c.font_size *= z;
+            (c.border_left, c.border_top, c.border_right, c.border_bottom, c.outline_width) = (3.0 * z, 3.0 * z, 3.0 * z, 3.0 * z, 3.0 * z);
+        }
+        c
+    }
+
+    /// All its lengths in a box's geometry times `r`: what `inherit` copies to a child of another zoom (the column gap
+    /// too, not the row gap, which Chromium 152 copies as it is: WPT css-viewport `zoom/column-gap`, `zoom/row-gap`).
+    pub fn rezoomed(&self, r: f64) -> Computed {
+        use crate::ui::{UiLength, UiLengthUnit};
+        let mut c = self.clone();
+        c.rezoom_inherited(r);
+        let scale = |l: &mut UiLength| {
+            if l.unit == UiLengthUnit::Points {
+                l.value *= r;
+            }
+        };
+        let s = &mut *c.style;
+        for l in [&mut s.basis, &mut s.width, &mut s.height, &mut s.min_width, &mut s.min_height, &mut s.max_width, &mut s.max_height, &mut s.column_gap] {
+            scale(l);
+        }
+        for e in [&mut s.padding, &mut s.margin, &mut s.inset] {
+            for l in [&mut e.left, &mut e.top, &mut e.right, &mut e.bottom] {
+                scale(l);
+            }
+        }
+        (c.border_left, c.border_top, c.border_right, c.border_bottom) = (c.border_left * r, c.border_top * r, c.border_right * r, c.border_bottom * r);
+        c.outline_width *= r;
+        if c.column_width > 0.0 {
+            c.column_width *= r;
+        }
+        c
+    }
+
     /// The element's opacity with its ancestors'.
     pub fn group_opacity(&self) -> f64 {
         if self.clipped_away() || self.clip_path_empty { 0.0 } else { self.opacity * self.inherited_opacity }
@@ -600,6 +669,7 @@ impl Computed {
             overflow_y: "visible".into(),
             scrollbar_keyword: "auto".into(),
             logical: 0,
+            zoom: 1.0,
             font_size: 16.0,
             font_size_keyword: 4,
             font_size_absolute: false,
@@ -697,6 +767,7 @@ impl Computed {
     /// The initial values, with the inherited ones (and custom properties) taken from `parent`.
     pub fn inherit(parent: &Computed) -> Computed {
         let mut c = Computed::initial();
+        c.zoom = parent.zoom;
         c.font_size = parent.font_size;
         c.font_size_keyword = parent.font_size_keyword;
         c.font_size_absolute = parent.font_size_absolute;

@@ -155,6 +155,16 @@ impl Compilation {
         if is_root_element {
             self.apply_window_border_tokens(&c.custom);
         }
+        // zoom before any length (CSS Viewport 1 §5): they are computed in the multiples of the element's, and what it
+        // inherits, or copies with `inherit`, is its parent's computed in it.
+        let rezoomed;
+        let parent = match self.apply_zoom(c, parent, list, sink) {
+            Some(scaled) => {
+                rezoomed = scaled;
+                &rezoomed
+            }
+            None => parent,
+        };
         // A font shorthand with a var() (expand kept it whole): split now that the custom properties are known, in its
         // place, so that a longhand after it still wins (font: var(--body); font-size: 10px). Invalid at computed-value
         // time: unset (CSS Variables 1 §3).
@@ -209,11 +219,46 @@ impl Compilation {
             !d.property.starts_with("--")
                 && !matches!(
                     d.property.as_str(),
-                    "color" | "font-family" | "font-size" | "line-height" | "content" | "writing-mode" | "math-style" | "math-shift" | "math-depth"
+                    "color" | "font-family" | "font-size" | "line-height" | "content" | "writing-mode" | "math-style" | "math-shift" | "math-depth" | "zoom"
                 )
         }) {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
+    }
+
+    /// The element's effective zoom (`Computed::zoom`): its parent's times the last of its zoom declarations that
+    /// holds (a number or a percentage, 0 and normal being 1, as Chromium's StyleBuilderConverter::ConvertZoom has
+    /// them). Then its inherited lengths and the initial border widths (medium) in it; the parent as seen from it (what
+    /// `inherit` copies) when the two zooms differ.
+    fn apply_zoom(&mut self, c: &mut Computed, parent: &Computed, list: &[Rc<Declaration>], sink: &mut HashSet<String>) -> Option<Computed> {
+        let mut own = None;
+        for d in list.iter().filter(|d| d.property == "zoom") {
+            let value = if has_substitution(&d.value) { self.substitute(&d.value, &c.custom, 0) } else { Some(d.value.clone()) };
+            let value = lower_invariant(value.as_deref().unwrap_or("unset").trim());
+            if !is_valid("zoom", &value) {
+                continue;
+            }
+            let number = value.strip_suffix('%').map_or_else(|| number(&value), |p| number(p).map(|p| p / 100.0));
+            own = match (value.as_str(), number) {
+                ("normal" | "initial" | "unset" | "revert" | "revert-layer", _) => Some(1.0),
+                (_, Some(z)) if z >= 0.0 => Some(if z == 0.0 { 1.0 } else { z as f32 }),
+                _ => {
+                    sink.insert(format!("zoom: {value}"));
+                    own
+                }
+            };
+        }
+        c.zoom = parent.zoom * own.unwrap_or(1.0);
+        if c.zoom != 1.0 {
+            let medium = 3.0 * c.zoom as f64;
+            (c.border_left, c.border_top, c.border_right, c.border_bottom, c.outline_width) = (medium, medium, medium, medium, medium);
+        }
+        if c.zoom == parent.zoom {
+            return None;
+        }
+        let r = c.zoom as f64 / parent.zoom as f64;
+        c.rezoom_inherited(r);
+        Some(parent.rezoomed(r))
     }
 
     /// A font shorthand's longhands with its var() substituted from the element's custom properties; invalid at
@@ -495,7 +540,7 @@ impl Compilation {
                 return;
             }
             let inherit = value == "inherit" || (value == "unset" && INHERITED.contains(&property.as_str()));
-            let source = if inherit { parent.clone() } else { Computed::initial() };
+            let source = if inherit { parent.clone() } else { Computed::initial_in(c.zoom) };
             if !copy(c, &source, &property) {
                 sink.insert(format!("{property}: {value}"));
             }
@@ -503,12 +548,13 @@ impl Compilation {
         }
         let reference = if property == "font-size" { parent.font_size } else { c.font_size };
         let rem = if is_root_element { 16.0 } else { self.root_font_size };
-        let resolved = self.resolve_units(&value, reference, rem, c);
+        let lined = if matches!(property.as_str(), "font-size" | "line-height") { parent } else { &*c };
+        let resolved = self.resolve_units_lh(&value, reference, rem, c, lined);
         let math = resolve_math(&resolved);
         // (Only what a math function gave: a negative length written as such is no valid declaration.)
         let resolved = if math != resolved { crate::validity::clamp_resolved_math(&property, &math).unwrap_or(math) } else { math };
         if self.apply_in_place {
-            if self.apply_one(c, parent, &property, &resolved) {
+            if self.apply_one_resolved(c, parent, &property, &resolved) {
                 if property == "font-size" {
                     font_size_kind(c, &value);
                 }
@@ -518,7 +564,7 @@ impl Compilation {
             return;
         }
         let mut attempt = c.clone();
-        if self.apply_one(&mut attempt, parent, &property, &resolved) {
+        if self.apply_one_resolved(&mut attempt, parent, &property, &resolved) {
             if property == "font-size" {
                 font_size_kind(&mut attempt, &value);
             }
@@ -585,8 +631,24 @@ impl Compilation {
         px
     }
 
-    /// Relative and absolute units in pixels: em, rem, ex and ch (in Ahem), lh, viewport units, cm, in, pt…
+    /// Relative and absolute units in pixels: em, rem, ex and ch (in Ahem), lh, viewport units, cm, in, pt…, in the
+    /// multiples of the element's zoom (CSS Viewport 1 §5: `font_size` and the line height are already, `rem_size` is
+    /// the root's font size out of the root's zoom).
     pub(crate) fn resolve_units(&mut self, value: &str, font_size: f64, rem_size: f64, c: &Computed) -> String {
+        self.resolve_units_lh(value, font_size, rem_size, c, c)
+    }
+
+    /// [`Self::resolve_units`], `lh` the line height of `lined` (in font-size and line-height, the parent's: CSS
+    /// Values 4 §6.1.1).
+    fn resolve_units_lh(&mut self, value: &str, font_size: f64, rem_size: f64, c: &Computed, lined: &Computed) -> String {
+        let zoom = c.zoom as f64;
+        let scaled;
+        let value = if zoom == 1.0 || self.units_resolved {
+            value
+        } else {
+            scaled = scale_px(value, zoom);
+            &scaled
+        };
         if value.strip_suffix("px").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.'))) {
             return value.to_owned();
         }
@@ -601,7 +663,7 @@ impl Compilation {
             let face_of = || face.get_or_init(|| self.face_of(c)).clone();
             let px = match unit {
                 "em" => Some(n * font_size),
-                "rem" => Some(n * rem_size),
+                "rem" => Some(n * rem_size * zoom),
                 "ex" if ahem => Some(n * font_size * 0.8),
                 // The font's x-height, a math font's its own reader's (MathML Core's mtd padding is 0.5ex); half an em
                 // where it says none (CSS Values 4 §6.1.1). A length in ex was dropped with any other font before
@@ -616,11 +678,14 @@ impl Compilation {
                     .map(|x| n * font_size * x),
                 "ch" if ahem => Some(n * font_size),
                 "ch" => metrics.as_ref().and_then(|m| m(&face_of(), font_size)).map(|f| n * f.0),
-                "lh" if c.line_height_kind == LineHeightKind::Normal => {
-                    metrics.as_ref().and_then(|m| m(&face_of(), c.font_size)).map(|f| n * f.1)
+                "lh" if lined.line_height_kind == LineHeightKind::Normal => {
+                    // (The parent's, out of the element's zoom: its font's line spacing at its own size, rounded, then zoomed.)
+                    let face = if std::ptr::eq(lined, c) { face_of() } else { self.face_of(lined) };
+                    let r = (c.zoom / lined.zoom) as f64;
+                    metrics.as_ref().and_then(|m| m(&face, lined.font_size / r)).map(|f| n * f.1 * r)
                 }
-                "lh" if c.line_height_kind == LineHeightKind::Number => Some(n * c.line_height * c.font_size),
-                "lh" if c.line_height_kind == LineHeightKind::Length => Some(n * c.line_height),
+                "lh" if lined.line_height_kind == LineHeightKind::Number => Some(n * lined.line_height * lined.font_size),
+                "lh" if lined.line_height_kind == LineHeightKind::Length => Some(n * lined.line_height),
                 "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" | "vb" | "svb" | "lvb" | "dvb" | "vh" | "svh"
                 | "lvh" | "dvh" | "svmin" | "lvmin" | "dvmin" | "svmax" | "lvmax" | "dvmax" => {
                     // CSS Values 4 §6.1.2: the small, large or dynamic viewport (`CompileOptions::small_viewport`), the
@@ -632,7 +697,7 @@ impl Compilation {
                         _ => self.options.large_viewport.unwrap_or((vw, vh)),
                     };
                     let axis = unit.trim_start_matches(['s', 'l', 'd']);
-                    Some(n / 100.0 * match axis {
+                    Some(zoom * n / 100.0 * match axis {
                         "vw" | "vi" => w,
                         "vh" | "vb" => h,
                         "vmin" => w.min(h),
@@ -654,14 +719,14 @@ impl Compilation {
                 "vmin" | "vmax" => {
                     uses = true;
                     let (w, h) = self.options.large_viewport.unwrap_or((vw, vh));
-                    Some(n / 100.0 * if unit == "vmin" { w.min(h) } else { w.max(h) })
+                    Some(zoom * n / 100.0 * if unit == "vmin" { w.min(h) } else { w.max(h) })
                 }
-                "in" => Some(n * 96.0),
-                "cm" => Some(n * 96.0 / 2.54),
-                "mm" => Some(n * 96.0 / 25.4),
-                "q" => Some(n * 96.0 / 101.6),
-                "pt" => Some(n * 96.0 / 72.0),
-                "pc" => Some(n * 16.0),
+                "in" => Some(zoom * n * 96.0),
+                "cm" => Some(zoom * n * 96.0 / 2.54),
+                "mm" => Some(zoom * n * 96.0 / 25.4),
+                "q" => Some(zoom * n * 96.0 / 101.6),
+                "pt" => Some(zoom * n * 96.0 / 72.0),
+                "pc" => Some(zoom * n * 16.0),
                 _ => None,
             };
             px.map(|p| format!("{}px", format(p)))
@@ -670,6 +735,14 @@ impl Compilation {
             self.viewport_px(0.0);
         }
         out
+    }
+
+    /// `apply_one` of a value `resolve_units` gave: what resolves its units again leaves its px as they are.
+    fn apply_one_resolved(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str) -> bool {
+        let held = std::mem::replace(&mut self.units_resolved, true);
+        let applied = self.apply_one(c, parent, property, value);
+        self.units_resolved = held;
+        applied
     }
 
     /// One declaration (lower case, units resolved) applied to the computed values; false when it cannot be compiled.
@@ -952,7 +1025,8 @@ impl Compilation {
             "right" => edge(value, true, &mut c.style.inset, 2),
             "bottom" => edge(value, true, &mut c.style.inset, 3),
             "border-width" => {
-                let Some(w) = four(&parts, border_width) else { return false };
+                let zoom = c.zoom as f64;
+                let Some(w) = four(&parts, |p| zoomed_border_width(p, zoom)) else { return false };
                 (c.border_top, c.border_right, c.border_bottom, c.border_left) = (w[0], w[1], w[2], w[3]);
                 true
             }
@@ -963,12 +1037,12 @@ impl Compilation {
             }
             "border" | "border-left" | "border-top" | "border-right" | "border-bottom" => {
                 // A width, a style and a colour in any order; the ones left out are reset (medium, none).
-                let mut width = 3.0;
+                let mut width = 3.0 * c.zoom as f64;
                 let mut styled = false;
                 for part in &parts {
                     if let Some(visible) = border_style(part) {
                         styled = visible;
-                    } else if let Some(w) = border_width(part) {
+                    } else if let Some(w) = zoomed_border_width(part, c.zoom as f64) {
                         width = w;
                     }
                 }
@@ -987,7 +1061,7 @@ impl Compilation {
                 true
             }
             "border-left-width" | "border-top-width" | "border-right-width" | "border-bottom-width" => {
-                let Some(w) = border_width(value) else { return false };
+                let Some(w) = zoomed_border_width(value, c.zoom as f64) else { return false };
                 match property.as_bytes()[7] {
                     b'l' => c.border_left = w,
                     b't' => c.border_top = w,
@@ -1365,7 +1439,8 @@ impl Compilation {
                 if value != "none" && super::transform::functions(value, &super::transform::compiled_length).is_none() {
                     return false;
                 }
-                c.with_motion(|m| m.transform = (value != "none").then(|| value.to_string()));
+                let value = super::transform::zoomed(value, c.zoom as f64);
+                c.with_motion(|m| m.transform = (value != "none").then_some(value));
                 true
             }
             "translate" | "rotate" | "scale" => {
@@ -1572,7 +1647,7 @@ fn font_size_kind(c: &mut Computed, value: &str) {
         let keyword = k as i32 + 1;
         c.font_size_keyword = keyword;
         c.font_size_absolute = false;
-        c.font_size = keyword_font_size(keyword, is_monospace(&c.font_family));
+        c.font_size = keyword_font_size(keyword, is_monospace(&c.font_family)) * c.zoom as f64;
         return;
     }
     let relative = value == "smaller" || value == "larger" || value.contains('%') || has_relative_unit(value);
@@ -1587,10 +1662,15 @@ fn generic_family_change(c: &mut Computed, parent: &Computed) {
         return;
     }
     c.font_size = if c.font_size_keyword > 0 {
-        keyword_font_size(c.font_size_keyword, monospace)
+        keyword_font_size(c.font_size_keyword, monospace) * c.zoom as f64
     } else {
         c.font_size * if monospace { 13.0 / 16.0 } else { 16.0 / 13.0 }
     };
+}
+
+/// A border width: a keyword's in the element's zoom (thin is 2px under zoom: 2), a length's already is.
+fn zoomed_border_width(value: &str, zoom: f64) -> Option<f64> {
+    border_width(value).map(|w| if matches!(value, "thin" | "medium" | "thick") { w * zoom } else { w })
 }
 
 /// Best effort: how a value the compiler refuses is laid out instead. A sticky box stays in flow.
@@ -2238,7 +2318,15 @@ impl Compilation {
             let Some(value) = c.custom.get(&d.property).map(str::to_string) else { continue };
             let value = if has_substitution(&value) { self.substitute(&value, &c.custom, 0) } else { Some(value) };
             let rem = if is_root_element { 16.0 } else { self.root_font_size };
-            let value = value.map(|v| resolve_math(&self.resolve_units(&v, c.font_size, rem, c)));
+            // (Out of the element's zoom, as Chromium keeps them: zoomed where a property uses them, and only there.)
+            let unzoomed;
+            let base = if c.zoom != 1.0 {
+                unzoomed = Computed { zoom: 1.0, ..c.rezoomed(1.0 / c.zoom as f64) };
+                &unzoomed
+            } else {
+                &*c
+            };
+            let value = value.map(|v| resolve_math(&self.resolve_units(&v, base.font_size, rem, base)));
             let now = match value.and_then(|v| r.syntax.compute(&v)) {
                 Some(v) => Some(v),
                 None if r.inherits => parent.custom.get(&d.property).map(str::to_string).or_else(|| r.initial.clone()),

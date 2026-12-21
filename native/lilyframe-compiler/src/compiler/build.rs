@@ -82,7 +82,19 @@ impl Compilation {
     /// nested to the parser's 512 (`html::MAX_DEPTH`) is compiled on a thread of 1 MiB (it took 14 KiB a level: 70
     /// nested `<div>`s overflowed FrogLight's main thread).
     pub(super) fn build(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool, elements: &mut Vec<CompiledElement>) -> NodeId {
-        let node = self.build_element(element, parent, is_root, hidden, elements);
+        let node = match self.build_entered(element, parent, is_root, hidden, elements) {
+            Ok((mut open, mut around)) => {
+                for k in 0..open.children_ids.len() {
+                    if self.enter_child(&mut open, &mut around, k) {
+                        let hidden = open.inside || around.unrendered;
+                        let built = self.build(open.children_ids[k], &open.c, false, hidden, elements);
+                        self.leave_child(&mut open, &mut around, built);
+                    }
+                }
+                self.build_close(open, elements)
+            }
+            Err(node) => node,
+        };
         self.note_coming(element);
         self.note_counters_end(element);
         node
@@ -101,14 +113,15 @@ impl Compilation {
         }
     }
 
-    /// `build`'s work, but for the counters noted at the element's end.
-    fn build_element(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool, elements: &mut Vec<CompiledElement>) -> NodeId {
+    /// The element entered, its children still to build; or its node, when it has none to build (kept, a formula).
+    #[inline(never)]
+    fn build_entered(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool, elements: &mut Vec<CompiledElement>) -> Result<(Box<Open>, Around), NodeId> {
         let opened = self.build_open(element, parent, is_root, hidden, elements);
         self.note_coming(element);
-        let mut open = match opened {
+        let open = match opened {
             Ok(open) => open,
-            Err(Opened::Done(node)) => return node,
-            Err(Opened::Math(c, node, mut own)) => return self.build_math(element, &c, node, elements, &mut own),
+            Err(Opened::Done(node)) => return Err(node),
+            Err(Opened::Math(c, node, mut own)) => return Err(self.build_math(element, &c, node, elements, &mut own)),
         };
         // A <details> without `open` shows its first <summary> child and nothing else (HTML Standard §15.6, the details
         // element's rendering: its other content is in a slot that is not rendered, whatever display the page gives
@@ -117,40 +130,56 @@ impl Compilation {
         // margins take effect, the button 17 px too high and the page under it 16 px too high.)
         let closed = open.tag == "details" && !self.dom[element].has_attr("open");
         let entered = self.pass.as_ref().map(|pass| pass.first_line);
-        let mut line = entered.map_or(FirstLine::No, |entered| self.starts_line(&open, entered));
+        let line = entered.map_or(FirstLine::No, |entered| self.starts_line(&open, entered));
         let summary = closed.then(|| open.children_ids.iter().copied().find(|&ch| self.dom[ch].tag == "summary")).flatten();
-        for k in 0..open.children_ids.len() {
-            let child = open.children_ids[k];
-            if open.inside && self.makes_no_node(child) {
-                continue;
-            }
-            if !self.dom[child].is_text() {
-                if self.build_depth >= MAX_BUILD_DEPTH {
-                    self.unsupported.insert(TOO_DEEP.to_string());
-                    continue;
-                }
-                self.build_depth += 1;
-                if let Some(pass) = self.pass.as_mut() {
-                    pass.first_line = line;
-                }
-                let unrendered = closed && Some(child) != summary;
-                let built = self.build(child, &open.c, false, open.inside || unrendered, elements);
-                self.build_depth -= 1;
-                if unrendered {
-                    // (Built as what lies under an element that is not rendered, and not rendered itself.)
-                    self.tree[built].style.display = UiDisplay::None;
-                }
-                open.children.push(built);
-            } else if closed {
-                continue;
-            } else if open.runs && !self.said_before(&open, k) {
-                self.text_child(&mut open, k, child);
-            }
-            if line != FirstLine::No && open.children.last().is_some_and(|&n| super::pseudo::in_line_flow(&self.tree[n])) {
-                line = FirstLine::No;
-            }
+        Ok((open, Around { closed, summary, line, unrendered: false }))
+    }
+
+    /// The `k`th child met: whether it is an element to build now (`leave_child` after it); a text is built here.
+    #[inline(never)]
+    fn enter_child(&mut self, open: &mut Open, around: &mut Around, k: usize) -> bool {
+        let child = open.children_ids[k];
+        if open.inside && self.makes_no_node(child) {
+            return false;
         }
-        self.build_close(open, elements)
+        if !self.dom[child].is_text() {
+            if self.build_depth >= MAX_BUILD_DEPTH {
+                self.unsupported.insert(TOO_DEEP.to_string());
+                return false;
+            }
+            self.build_depth += 1;
+            if let Some(pass) = self.pass.as_mut() {
+                pass.first_line = around.line;
+            }
+            around.unrendered = around.closed && Some(child) != around.summary;
+            return true;
+        }
+        if !around.closed {
+            if open.runs && !self.said_before(open, k) {
+                self.text_child(open, k, child);
+            }
+            self.line_begun(open, around);
+        }
+        false
+    }
+
+    /// The child `enter_child` said to build, built.
+    #[inline(never)]
+    fn leave_child(&mut self, open: &mut Open, around: &mut Around, built: NodeId) {
+        self.build_depth -= 1;
+        if around.unrendered {
+            // (Built as what lies under an element that is not rendered, and not rendered itself.)
+            self.tree[built].style.display = UiDisplay::None;
+        }
+        open.children.push(built);
+        self.line_begun(open, around);
+    }
+
+    /// Whether the last child built begins the first line, which those after it are then not on.
+    fn line_begun(&self, open: &Open, around: &mut Around) {
+        if around.line != FirstLine::No && open.children.last().is_some_and(|&n| super::pseudo::in_line_flow(&self.tree[n])) {
+            around.line = FirstLine::No;
+        }
     }
 
     /// Whether a child of an element that is not rendered makes no node (`CompileOptions::sparse_hidden`): all of them but
@@ -456,7 +485,9 @@ impl Compilation {
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);
             node.multicol = if inside { None } else { super::finish::multicol_of(&c).map(Box::new) };
-            node.natural = if inside { None } else { self.natural.map(Box::new) };
+            // (In the element's zoom, as Blink's LayoutReplaced scales its intrinsic size.)
+            let zoom = c.zoom as f64;
+            node.natural = if inside { None } else { self.natural.map(|(w, h)| Box::new((w * zoom, h * zoom))) };
         }
         node.border_sides = if inside { None } else { self.sides_of(&c, &style, &mut paint).map(Box::new) };
         node.border_image = border_image.map(Box::new);
@@ -1974,6 +2005,17 @@ pub(super) struct Open {
 pub(super) enum Opened {
     Done(NodeId),
     Math(Box<Computed>, NodeId, HashSet<String>),
+}
+
+/// What the children of an element being built (`Open`) are built in.
+struct Around {
+    /// A closed <details>: all but its `summary` is built and not rendered.
+    closed: bool,
+    summary: Option<ElementId>,
+    /// What the first line still waits for.
+    line: FirstLine,
+    /// Whether the child being built is not rendered.
+    unrendered: bool,
 }
 
 /// The kind of editable field an element is, if it is one.

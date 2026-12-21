@@ -115,6 +115,38 @@ pub fn of(
     Some(source.matrix().unwrap_or(IDENTITY))
 }
 
+/// A `transform` list in an element's zoom (CSS Viewport 1 §5): its lengths are already; a matrix's translation is a
+/// length in px too (Blink's TransformationMatrix::Zoom: matrix3d's perspective terms divided).
+pub fn zoomed(value: &str, zoom: f64) -> String {
+    let lower = value.to_ascii_lowercase();
+    if zoom == 1.0 || !lower.contains("matrix") {
+        return value.to_string();
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut at = 0;
+    while let Some(found) = lower[at..].find("matrix") {
+        let start = at + found;
+        let Some(open) = lower[start..].find('(').map(|o| start + o) else { break };
+        let Some(close) = crate::filter::matching_parenthesis(value.as_bytes(), open) else { break };
+        let name = lower[start..open].trim();
+        let args = arguments(&value[open + 1..close]);
+        let scaled = |i: usize, v: &str| -> String {
+            let k = match (name, args.len(), i) {
+                ("matrix", 6, 4 | 5) | ("matrix3d", 16, 12 | 13 | 14) => zoom,
+                ("matrix3d", 16, 3 | 7 | 11) => 1.0 / zoom,
+                _ => return v.to_string(),
+            };
+            number(v.trim()).map_or_else(|| v.trim().to_string(), |n| crate::values::format(n * k))
+        };
+        out.push_str(&value[at..open + 1]);
+        out.push_str(&args.iter().enumerate().map(|(i, v)| scaled(i, v)).collect::<Vec<_>>().join(", "));
+        out.push(')');
+        at = close + 1;
+    }
+    out.push_str(&value[at..]);
+    out
+}
+
 /// A `transform` list's functions, composed left to right; None when one is not valid or there is none.
 pub fn functions(value: &str, length: &dyn Fn(&str) -> Option<Length>) -> Option<CssTransform> {
     let list = primitives(value, length)?;
@@ -837,6 +869,16 @@ pub fn angle(s: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_matrix_s_translation_is_zoomed_with_the_lengths() {
+        assert_eq!(zoomed("translate(2px) MATRIX(1, 0, 0, 1, 10, -5) rotate(1deg)", 2.0), "translate(2px) MATRIX(1, 0, 0, 1, 20, -10) rotate(1deg)");
+        assert_eq!(
+            zoomed("matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 3,4,5,1)", 2.0),
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 6, 8, 10, 1)"
+        );
+        assert_eq!(zoomed("matrix(1, 0, 0, 1, 10, 5)", 1.0), "matrix(1, 0, 0, 1, 10, 5)");
+    }
 
     #[test]
     fn folds_as_the_csharp() {

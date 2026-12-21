@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage};
+use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
 use lilyframe_compiler::html;
 use lilyframe_compiler::site::{
     desktop_options, full_path, set_scheme_files, set_scheme_pictures, set_scheme_site, site_options, PictureAnswer,
@@ -41,7 +41,7 @@ fn gif(w: u16, h: u16) -> Vec<u8> {
     data
 }
 
-const PICTURES: [(&str, u16, u16); 9] = [
+const PICTURES: [(&str, u16, u16); 10] = [
     ("plain.gif", 120, 80),
     ("sized.gif", 300, 200),
     ("wide.gif", 640, 100),
@@ -51,6 +51,7 @@ const PICTURES: [(&str, u16, u16); 9] = [
     ("mark.gif", 9, 9),
     ("inside.gif", 33, 44),
     ("far.gif", 50, 60),
+    ("face.gif", 80, 80),
 ];
 
 const PAGE: &str = "<!doctype html><html><head><style>
@@ -67,6 +68,7 @@ const PAGE: &str = "<!doctype html><html><head><style>
     <div id=back></div><div id=mask></div><p id=gen>x</p>
     <ul id=list><li>a</li><li>b</li></ul>
     <svg width=40 height=40><image href=inside.gif width=33 height=44 /></svg>
+    <svg id=face width=40 height=40><foreignObject width=32 height=32><div><img id=held src=face.gif></div></foreignObject></svg>
     <div id=hidden><img src=far.gif></div>
     <p><img id=missing src=missing.gif alt='not found'> end</p>
     <img id=cdn src='https://cdn.test/p/far.gif?x=1'>
@@ -108,7 +110,7 @@ fn answer(address: &str) {
 }
 
 fn addresses() -> Vec<String> {
-    let mut all: Vec<String> = ["plain", "sized", "wide", "back", "before", "mark", "inside", "far", "missing"]
+    let mut all: Vec<String> = ["plain", "sized", "wide", "back", "before", "mark", "inside", "far", "face", "missing"]
         .iter()
         .map(|n| format!("https://app.test/{n}.gif"))
         .collect();
@@ -214,4 +216,35 @@ fn a_page_whose_compilation_is_not_kept_waits_for_its_pictures() {
     assert!(!page.awaits_pictures());
     let natural: Vec<_> = page.tree.nodes.iter().filter_map(|n| n.natural.as_ref().map(|n| (n.0 as f64, n.1 as f64))).collect();
     assert!(natural.contains(&(120.0, 80.0)), "read as before: {natural:?}");
+}
+
+/// A picture in a svg's foreignObject, as Discord shows its accounts: made by a script (its name keeps its capitals), it
+/// is in the svg's picture once it has come, and so is the one its img names afterwards.
+#[test]
+fn a_picture_a_script_puts_in_a_foreign_object_shows_once_it_has_come() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_site, options) = site("foreign");
+    let mut dom = html::parse_with(PAGE, false, true);
+    let foreign = dom[id(&dom, "face")].children[0];
+    dom[foreign].tag = "foreignObject".into();
+    let mut page = compile_dom(dom, options.clone());
+    let shown = |page: &CompiledPage, name: &str| {
+        let node = &page.tree[page.element_nodes().unwrap().of(id(&page.dom, "face"))];
+        node.image.as_ref().or(node.background.as_ref()).is_some_and(|i| i.address.contains(name))
+    };
+    assert!(!shown(&page, "face.gif"));
+    answer("https://app.test/face.gif");
+    assert_eq!(bring_in(&mut page), 1);
+    assert!(shown(&page, "face.gif"));
+    // Its img names another, not come yet.
+    let held = id(&page.dom, "held");
+    let mut changes = DomChanges::default();
+    changes.note_previous(held, "src", page.dom[held].attr("src"));
+    changes.attributes.insert(held);
+    page.dom[held].set_attr("src", "plain.gif".into());
+    page.restructure(&changes).expect("in place");
+    assert!(!shown(&page, "gif"));
+    answer("https://app.test/plain.gif");
+    assert!(bring_in(&mut page) >= 1);
+    assert!(shown(&page, "plain.gif"));
 }

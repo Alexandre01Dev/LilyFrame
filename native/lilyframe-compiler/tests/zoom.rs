@@ -1,0 +1,98 @@
+//! CSS zoom (CSS Viewport 1 §5, as Chromium computes it): the lengths of an element are computed in the multiples of
+//! its effective zoom, its own times its ancestors'; what it inherits from a parent of another zoom is scaled to its own.
+
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::node::Node;
+use lilyframe_compiler::ui::*;
+
+fn page(css: &str, body: &str) -> CompiledPage {
+    let html = format!("<!doctype html><html><head><style>body {{ margin: 0 }} {css}</style></head><body>{body}</body></html>");
+    compile(&html, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, ..CompileOptions::default() })
+}
+
+fn node<'a>(p: &'a CompiledPage, name: &str) -> &'a Node {
+    let id = p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(name));
+    &p.tree[id.unwrap_or_else(|| panic!("no {name}"))]
+}
+
+/// The first text leaf under a node.
+fn text_of<'a>(p: &'a CompiledPage, name: &str) -> &'a Node {
+    let named = p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(name)).unwrap();
+    &p.tree[p.tree.descendants_and_self(named).into_iter().find(|&n| p.tree[n].text.is_some()).expect("a text")]
+}
+
+fn px(v: f64) -> UiLength {
+    UiLength { unit: UiLengthUnit::Points, reserved: 0, value: v }
+}
+
+#[test]
+fn lengths_are_computed_in_the_effective_zoom() {
+    let p = page(
+        ".z { zoom: 2 } .a { width: 100px; height: 1in; margin-left: 10%; padding-top: 2vw; border: thin solid; font-size: medium }\
+         .b { zoom: 150%; width: 10px; height: 1em; border-left: 1px solid }",
+        "<div class=z><div id=a class=a>x</div><div id=b class=b></div></div><div id=c class=a>x</div>",
+    );
+    let a = &node(&p, "a").style;
+    assert_eq!((a.width, a.height, a.margin.left, a.padding.top), (px(200.0), px(192.0), UiLength::Percent(10.0), px(32.0)));
+    assert_eq!((a.border.left, text_of(&p, "a").text_style.font_size), (2.0, 32.0));
+    // 2 × 1.5: 30px wide, its font (inherited, 32px in a zoom of 2) 48px; a 3px border floored to device pixels.
+    let b = &node(&p, "b").style;
+    assert_eq!((b.width, b.height, b.border.left), (px(30.0), px(48.0), 3.0));
+    let c = &node(&p, "c").style;
+    assert_eq!((c.width, c.border.left, text_of(&p, "c").text_style.font_size), (px(100.0), 1.0, 16.0));
+}
+
+#[test]
+fn what_is_inherited_is_scaled_to_the_child_s_zoom() {
+    let p = page(
+        ".p { font-size: 12px; line-height: 12px; letter-spacing: 2px; width: 50px; position: relative; top: 5px }\
+         .z { zoom: 2 } .w { width: inherit; top: inherit; position: absolute }",
+        "<div class=p><div id=a class=z>x</div><div id=b class='z w'></div></div>",
+    );
+    let a = &text_of(&p, "a").text_style;
+    // (The text's line height in its font's multiples: 24px.)
+    assert_eq!((a.font_size, a.line_height, a.letter_spacing), (24.0, 1.0, 4.0));
+    let b = &node(&p, "b").style;
+    assert_eq!((b.width, b.inset.top), (px(100.0), px(10.0)));
+}
+
+#[test]
+fn rem_is_the_root_s_font_size_out_of_its_zoom_in_the_element_s() {
+    let p = page(":root { font-size: 10px; zoom: 2 } .z { zoom: 2 }", "<div id=a style='width: 1rem'></div><div class=z><div id=b style='width: 1rem; height: 1vw'></div></div>");
+    assert_eq!(node(&p, "a").style.width, px(20.0));
+    let b = &node(&p, "b").style;
+    assert_eq!((b.width, b.height), (px(40.0), px(32.0)));
+}
+
+/// In font-size and line-height, `lh` is the parent's line height (CSS Values 4 §6.1.1), in the element's zoom (WPT
+/// css-viewport `zoom/relative-units-from-parent`): 1lh under a line height of 2 at 10px is 20px, at any font size of
+/// the element's; 2lh under 15px, zoomed twice, 60px.
+#[test]
+fn lh_in_the_line_height_is_the_parent_s() {
+    let p = page(
+        ".p { font-size: 10px; line-height: 2 } .q { font-size: 10px; line-height: 15px }\
+         .c { font-size: 20px; line-height: 1lh } .z { zoom: 2; font-size: 2em; line-height: 2lh }",
+        "<div class=p><div id=a class=c>x</div></div><div class=q><div id=b class=z>x</div></div>",
+    );
+    let a = &text_of(&p, "a").text_style;
+    assert_eq!((a.font_size, a.line_height), (20.0, 1.0));
+    let b = &text_of(&p, "b").text_style;
+    assert_eq!((b.font_size, b.line_height), (40.0, 1.5));
+}
+
+/// A custom property is tokens, not a length: zoomed once, where a property uses it, inherited or not (WPT
+/// css-viewport `zoom/custom-property`: `--test: 100px; width: var(--test); zoom: 2` is 200 wide).
+#[test]
+fn a_custom_property_is_zoomed_where_it_is_used() {
+    let p = page(
+        ".o { --t: 100px }",
+        "<div id=a style='--t: 100px; width: var(--t); zoom: 2'></div><div class=o><div id=b style='--t: inherit; width: var(--t); zoom: 2'></div></div>",
+    );
+    assert_eq!((node(&p, "a").style.width, node(&p, "b").style.width), (px(200.0), px(200.0)));
+    // Registered, a length's computed value is out of the zoom too.
+    let p = page(
+        "@property --t { syntax: '<length-percentage>'; inherits: false; initial-value: 0px } .o { --t: 100px }",
+        "<div id=a style='--t: 100px; width: var(--t); zoom: 2'></div><div class=o><div id=b style='--t: inherit; width: var(--t); zoom: 2'></div></div>",
+    );
+    assert_eq!((node(&p, "a").style.width, node(&p, "b").style.width), (px(200.0), px(200.0)));
+}

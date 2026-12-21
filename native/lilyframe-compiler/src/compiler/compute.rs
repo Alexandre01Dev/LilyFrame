@@ -112,11 +112,12 @@ impl Compilation {
                     }
                     _ => UiLength::Points(extra + super::build::points(v)),
                 };
-                let (left, right) = if c.direction == "rtl" { (16.0, 4.0) } else { (4.0, 16.0) };
+                let z = c.zoom as f64;
+                let (left, right) = if c.direction == "rtl" { (16.0 * z, 4.0 * z) } else { (4.0 * z, 16.0 * z) };
                 s.padding.left = add(s.padding.left, left);
                 s.padding.right = add(s.padding.right, right);
-                s.padding.top = add(s.padding.top, 1.0);
-                s.padding.bottom = add(s.padding.bottom, 1.0);
+                s.padding.top = add(s.padding.top, z);
+                s.padding.bottom = add(s.padding.bottom, z);
             }
             let face = self.face_of(c);
             let widest = option_texts(&self.dom, element)
@@ -142,10 +143,10 @@ impl Compilation {
         if input.as_deref() == Some("range") {
             // Chromium's slider: 129 by 16 where CSS gives no size (Edge 158), its 2 px margins from the sheet.
             if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(129.0);
+                s.width = UiLength::Points(129.0 * c.zoom as f64);
             }
             if s.height.unit == UiLengthUnit::Auto {
-                s.height = UiLength::Points(16.0);
+                s.height = UiLength::Points(16.0 * c.zoom as f64);
             }
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
@@ -172,10 +173,10 @@ impl Compilation {
         }
         if is_toggle(&self.dom, element).is_some() {
             if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(13.0);
+                s.width = UiLength::Points(13.0 * c.zoom as f64);
             }
             if s.height.unit == UiLengthUnit::Auto {
-                s.height = UiLength::Points(13.0);
+                s.height = UiLength::Points(13.0 * c.zoom as f64);
             }
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
@@ -294,12 +295,9 @@ impl Compilation {
         None
     }
 
-    /// An inline svg as an SVG image (a data: URL): its markup, what its uses point to, the page's fill on it.
-    fn inline_svg(&mut self, svg: ElementId, c: &Computed) -> Option<Image> {
-        if self.dom[svg].children.is_empty() {
-            return None;
-        }
-        let color = format!("#{:06x}", c.color >> 8);
+    /// The first element of the page with an id. (Every id is gathered at the first question after a change, and few pages
+    /// have svgs that ask: a page's comments, each with its icons, had every id of the page gathered at each load.)
+    fn element_by_id(&mut self, id: &str) -> Option<ElementId> {
         if self.elements_by_id.is_none() {
             let mut by_id: std::collections::HashMap<String, ElementId> = std::collections::HashMap::new();
             let mut walk = vec![DOCUMENT];
@@ -307,26 +305,33 @@ impl Compilation {
                 if let Some(id) = self.dom[e].id() {
                     by_id.entry(id.to_string()).or_insert(e);
                 }
-                for &child in &self.dom[e].children {
-                    walk.push(child);
-                }
+                walk.extend(self.dom[e].children.iter().rev());
             }
             self.elements_by_id = Some(by_id);
         }
-        let by_id = self.elements_by_id.as_ref().unwrap();
-        let mut referenced: Vec<String> = Vec::new();
+        self.elements_by_id.as_ref()?.get(id).copied()
+    }
+
+    /// An inline svg as an SVG image (a data: URL): its markup, what its uses point to, the page's fill on it.
+    fn inline_svg(&mut self, svg: ElementId, c: &Computed) -> Option<Image> {
+        if self.dom[svg].children.is_empty() {
+            return None;
+        }
+        let color = format!("#{:06x}", c.color >> 8);
         // What the svg's elements point to: a use's href, and each `url(#id)` of their attributes and styles (a mask, a
         // clip-path, a gradient's fill, a filter, a marker), and what those point to in turn. A page often keeps them in
         // another svg: Discord's avatars mask their picture and their status dot with masks of one hidden svg of the
         // page's, so the dot was drawn as an unmasked square and the picture's mask was lost.
         // (A walk of its own, not a recursion: an svg may nest as deep as the parser lets it.)
-        fn references(dom: &crate::html::Dom, by_id: &std::collections::HashMap<String, ElementId>, root: ElementId, referenced: &mut Vec<String>) {
-            let mut walk: Vec<ElementId> = dom[root].children.iter().rev().copied().collect();
+        let mut referenced: Vec<(String, Option<ElementId>)> = Vec::new();
+        {
+            let mut walk: Vec<ElementId> = self.dom[svg].children.iter().rev().copied().collect();
             let mut ids: Vec<String> = Vec::new();
             while let Some(child) = walk.pop() {
+                let dom = &self.dom;
                 ids.clear();
                 // (A gradient, a pattern or a filter names its template so too, in another svg of the page's or not.)
-                if matches!(dom[child].tag.as_str(), "use" | "lineargradient" | "radialgradient" | "pattern" | "filter") {
+                if matches!(svg_name(&dom[child].tag), "use" | "linearGradient" | "radialGradient" | "pattern" | "filter") {
                     let href = dom[child].attr("href").or_else(|| dom[child].attr("xlink:href"));
                     if let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) {
                         ids.push(href[1..].to_string());
@@ -338,18 +343,16 @@ impl Compilation {
                 // Its children first, then what it points to, itself and its children (as the recursion went).
                 let mut next: Vec<ElementId> = Vec::new();
                 for id in ids.drain(..) {
-                    if !referenced.contains(&id) {
-                        referenced.push(id.clone());
-                        if let Some(&target) = by_id.get(&id) {
-                            next.push(target);
-                        }
+                    if !referenced.iter().any(|(known, _)| *known == id) {
+                        let target = self.element_by_id(&id);
+                        next.extend(target);
+                        referenced.push((id, target));
                     }
                 }
-                walk.extend(dom[child].children.iter().rev().copied());
+                walk.extend(self.dom[child].children.iter().rev().copied());
                 walk.extend(next.into_iter().rev());
             }
         }
-        references(&self.dom, by_id, svg, &mut referenced);
         // The page's SVG properties on the svg itself, from the cascade (presentation attributes lose to it): viewBox is
         // theirs as much as fill's, and an icon's `stroke: currentColor` on the svg's class is what colours its paths.
         let inline = self.dom[svg].attr("style").map(str::to_string);
@@ -371,10 +374,7 @@ impl Compilation {
         // style before the element's own, since Edge cascades the page's CSS into an inline svg and presentation
         // attributes lose to it (sb-new-age's gradient stops take their stop-color from the page).
         let mut walk: Vec<ElementId> = self.dom[svg].children.clone();
-        {
-            let by_id = self.elements_by_id.as_ref().unwrap();
-            walk.extend(referenced.iter().filter_map(|id| by_id.get(id).copied()).filter(|&t| !is_inside(&self.dom, t, svg)));
-        }
+        walk.extend(referenced.iter().filter_map(|(_, target)| *target).filter(|&t| !is_inside(&self.dom, t, svg)));
         let mut page_styles: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
         let mut page_motion: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
         // (The page's SVG properties on the svg itself, which its elements inherit: what an animation goes back to.)
@@ -392,7 +392,7 @@ impl Compilation {
         // `display: none` (180 elements of 263), and writes the others' attributes at each frame.
         let mut undrawn: std::collections::HashSet<ElementId> = std::collections::HashSet::new();
         while let Some(e) = walk.pop() {
-            if self.dom[e].tag == "foreignobject" {
+            if svg_name(&self.dom[e].tag) == "foreignObject" {
                 if let Some(held) = self.foreign_picture(e).or_else(|| self.foreign_box(e, svg, c)) {
                     pictures.insert(e, held);
                 }
@@ -480,18 +480,16 @@ impl Compilation {
             }
         }
         let root_style = (!root_style.is_empty()).then(|| root_style.join(";"));
-        let by_id = self.elements_by_id.as_ref().unwrap();
         let mut markup = String::new();
         #[allow(clippy::too_many_arguments)]
         fn write(
             dom: &crate::html::Dom,
-            by_id: &std::collections::HashMap<String, ElementId>,
             e: ElementId,
             root: bool,
             svg: ElementId,
             color: &str,
             root_style: &Option<String>,
-            referenced: &[String],
+            referenced: &[(String, Option<ElementId>)],
             custom: PageValues,
             page_styles: &std::collections::HashMap<ElementId, String>,
             page_motion: &std::collections::HashMap<ElementId, String>,
@@ -508,7 +506,7 @@ impl Compilation {
                 markup.push_str(&html_encode(el.text.as_deref().unwrap_or("")));
                 return;
             }
-            if el.tag == "foreignobject" {
+            if svg_name(&el.tag) == "foreignObject" {
                 // Its picture as an image in its place, with its own attributes (its mask, clip-path, opacity).
                 if let Some(held) = pictures.get(&e) {
                     let shape = match held {
@@ -551,12 +549,7 @@ impl Compilation {
             if el.tag == "script" {
                 return;
             }
-            let tag = match el.tag.as_str() {
-                "lineargradient" => "linearGradient",
-                "radialgradient" => "radialGradient",
-                "clippath" => "clipPath",
-                t => t,
-            };
+            let tag = svg_name(&el.tag);
             markup.push('<');
             markup.push_str(tag);
             if root {
@@ -621,23 +614,23 @@ impl Compilation {
             markup.push('>');
             if root && !referenced.is_empty() {
                 markup.push_str("<defs>");
-                for id in referenced {
-                    if let Some(&target) = by_id.get(id) {
+                for (_, target) in referenced {
+                    if let Some(target) = *target {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, undrawn, markup);
+                            write(dom, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, undrawn, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, undrawn, markup);
+                write(dom, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, undrawn, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &root_style, &referenced, custom, &page_styles, &page_motion, &pictures, &undrawn, &mut markup);
+        write(&self.dom, svg, true, svg, &color, &root_style, &referenced, custom, &page_styles, &page_motion, &pictures, &undrawn, &mut markup);
         if overflow_visible {
             // (First among its attributes: the page's rules win over its own overflow attribute.)
             const ROOT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"";
@@ -936,7 +929,9 @@ impl Compilation {
         }
         let Some((site, directory)) = self.options.site.clone() else { return };
         let mut images = Vec::new();
-        let mut walk: Vec<ElementId> = roots.iter().rev().copied().collect();
+        // (One under another is walked with it.)
+        let all: HashSet<ElementId> = roots.iter().copied().collect();
+        let mut walk: Vec<ElementId> = roots.iter().rev().copied().filter(|&e| !self.dom[e].parent.is_some_and(|p| all.contains(&p))).collect();
         while let Some(e) = walk.pop() {
             let element = &self.dom[e];
             if element.tag == "img" && !self.node_of.contains_key(&e) {
@@ -1747,7 +1742,8 @@ impl Compilation {
             None
         };
         if is_root_element || self.dom[element].tag == "html" {
-            self.root_font_size = c.font_size;
+            // (Out of the root's zoom: rem is the root's font size in each element's own, `resolve_units`.)
+            self.root_font_size = c.font_size / c.zoom as f64;
         }
         // A query container: its size as far as its style gives it (`query_box`), for the container queries and units
         // of what it holds. Read from the viewport: compiled again as it changes, never kept in the cache. So is what a
@@ -2132,6 +2128,13 @@ fn view_box_ratio(view_box: Option<&str>) -> f64 {
 enum Held {
     Picture(String, &'static str),
     Box(String),
+}
+
+/// An SVG element's name as SVG writes it: the names of a parsed page are in lower case, one a script made keeps its
+/// capitals (`createElementNS(svg, 'foreignObject')`: the pictures of Discord's accounts, all left out before).
+fn svg_name(tag: &str) -> &str {
+    const NAMES: [&str; 4] = ["foreignObject", "linearGradient", "radialGradient", "clipPath"];
+    NAMES.into_iter().find(|n| n.eq_ignore_ascii_case(tag)).unwrap_or(tag)
 }
 
 /// Those an inline svg inherits from the boxes around it (SVG 2: fill, stroke and theirs are inherited properties, on an

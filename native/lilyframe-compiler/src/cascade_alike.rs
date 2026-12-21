@@ -17,19 +17,33 @@ const MOST: usize = 20_000;
 /// Past so many lists of the other rules for one signature, they are weighed again.
 const MOST_WITH: usize = 16;
 
+/// What the elements alike share of a rule.
+pub(super) enum Kind {
+    /// They match it or not alike: it reads the names and the attributes of its element and of those above it alone.
+    Plain,
+    /// It reads states, places or siblings too: they may match it alike, by its selector without those.
+    Eased(Box<Complex>),
+    /// Nothing.
+    Other,
+}
+
 /// What the elements of one signature match.
 struct Alikes {
     /// The plain rules, in order.
     rules: Box<[u32]>,
     found: Rc<[(u32, u32)]>,
     pseudo: OfPseudo,
+    /// The eased rules one of them may match, in order: each tries these alone.
+    may: Box<[u32]>,
     /// With such other rules besides.
     with: RefCell<Vec<(Box<[u32]>, Rc<[(u32, u32)]>, OfPseudo)>>,
 }
 
 pub(super) struct Alike {
     reads: Rc<Reads>,
-    /// The rules that are not plain, tried on each element.
+    /// The eased rules, tried on the first element of a signature.
+    eased: Option<Rc<RuleIndex>>,
+    /// The others, tried on each element.
     others: Option<Rc<RuleIndex>>,
     shared: ByHash<Rc<Alikes>>,
     /// Each class list met, as the rules read it on the element and above one.
@@ -49,59 +63,88 @@ pub fn set_alike(on: bool) {
     ON.with(|c| c.set(on));
 }
 
-/// Whether the rule matches by the names and the attributes of its element and of those above it alone.
-fn is_plain(entry: &Entry) -> bool {
-    match entry.plain.get() {
-        Some(plain) => plain,
-        None => {
-            let plain = entry.unknown.is_none()
-                && (entry.sheets == EVERY_TREE || entry.sheets == DOCUMENT_SHEETS)
-                && !entry.conditions.iter().any(|c| c.starts_with(CONTAINER_MARK))
-                && plain_selector(&entry.selector);
-            entry.plain.set(Some(plain));
-            plain
+fn kind(entry: &Entry) -> &Kind {
+    entry.kind.get_or_init(|| {
+        if entry.unknown.is_some() || (entry.sheets != EVERY_TREE && entry.sheets != DOCUMENT_SHEETS) {
+            Kind::Other
+        } else if !in_container(entry) && plain_selector(&entry.selector) {
+            Kind::Plain
+        } else {
+            eased(&entry.selector).map_or(Kind::Other, |s| Kind::Eased(Box::new(s)))
         }
-    }
+    })
+}
+
+fn is_plain(entry: &Entry) -> bool {
+    matches!(kind(entry), Kind::Plain)
+}
+
+/// Whether a condition of the rule asks the size of its element's containers.
+fn in_container(entry: &Entry) -> bool {
+    entry.conditions.iter().any(|c| c.starts_with(CONTAINER_MARK))
 }
 
 fn plain_selector(selector: &Complex) -> bool {
-    selector.combinators.iter().all(|c| matches!(c, b' ' | b'>'))
-        && selector.compounds.iter().flat_map(|c| c.parts.iter()).all(|part| match part {
-            Simple::Type(_) | Simple::Id(_) | Simple::Class(_) => true,
-            // (What is written in these is each element's own: read, no two would be alike.)
-            Simple::Attribute(a) => a.op.is_none() || !["href", "src", "style", "title"].iter().any(|n| a.name.eq_ignore_ascii_case(n)),
-            Simple::Pseudo(p) => match p.name.as_str() {
-                "not" | "is" | "where" | "matches" => p.selectors.as_ref().is_some_and(|l| l.selectors.iter().all(plain_selector)),
-                "root" | "scope" | "defined" | "link" | "any-link" | "-webkit-any-link" => true,
-                _ => false,
-            },
-        })
+    selector.combinators.iter().all(|c| matches!(c, b' ' | b'>')) && selector.compounds.iter().all(|c| c.parts.iter().all(plain_part))
+}
+
+fn plain_part(part: &Simple) -> bool {
+    match part {
+        Simple::Type(_) | Simple::Id(_) | Simple::Class(_) => true,
+        // (What is written in these is each element's own: read, no two would be alike.)
+        Simple::Attribute(a) => a.op.is_none() || !["href", "src", "style", "title"].iter().any(|n| a.name.eq_ignore_ascii_case(n)),
+        Simple::Pseudo(p) => match p.name.as_str() {
+            "not" | "is" | "where" | "matches" => p.selectors.as_ref().is_some_and(|l| l.selectors.iter().all(plain_selector)),
+            "root" | "scope" | "defined" | "link" | "any-link" | "-webkit-any-link" => true,
+            _ => false,
+        },
+    }
+}
+
+/// The selector without what is not plain in it, the elements before the others among their siblings with it: it matches
+/// every element the selector does. None when it goes through a shadow tree.
+fn eased(selector: &Complex) -> Option<Complex> {
+    if !selector.combinators.iter().all(|c| matches!(c, b' ' | b'>' | b'+' | b'~')) {
+        return None;
+    }
+    let beside = |i: usize| matches!(selector.combinators.get(i), Some(b'+' | b'~'));
+    let compounds = selector.compounds.iter().enumerate().filter(|(i, _)| !beside(*i)).map(|(_, c)| selector::Compound {
+        parts: c.parts.iter().filter(|p| plain_part(p)).cloned().collect(),
+        pseudo_element: c.pseudo_element.clone(),
+    });
+    let combinators = selector.combinators.iter().copied().filter(|c| matches!(c, b' ' | b'>'));
+    Some(Complex { compounds: compounds.collect(), combinators: combinators.collect(), specificity: selector.specificity })
 }
 
 impl Alike {
     fn new(entries: &[Rc<Entry>]) -> Alike {
         let mut reads = Reads::default();
-        let others = read(entries, 0..entries.len(), &mut reads);
-        Alike::of(Rc::new(reads), Some(others).filter(|o| !o.is_empty()).map(|o| Rc::new(RuleIndex::new(entries, o))))
+        let [eased, others] = read(entries, 0..entries.len(), &mut reads)
+            .map(|rules| (!rules.is_empty()).then(|| Rc::new(RuleIndex::new(entries, rules))));
+        Alike::of(Rc::new(reads), eased, others)
     }
 
-    fn of(reads: Rc<Reads>, others: Option<Rc<RuleIndex>>) -> Alike {
-        Alike { reads, others, shared: Default::default(), classes: HashMap::new(), above: Default::default(), pass: 0 }
+    fn of(reads: Rc<Reads>, eased: Option<Rc<RuleIndex>>, others: Option<Rc<RuleIndex>>) -> Alike {
+        Alike { reads, eased, others, shared: Default::default(), classes: HashMap::new(), above: Default::default(), pass: 0 }
     }
 
     /// The same for `entries`, whose rules from `first` to `was` are now those from `first` to `now`: what the rules
     /// gone read is still read, which only tells apart elements that are alike.
     pub(super) fn spliced(&self, entries: &[Rc<Entry>], first: usize, was: usize, now: usize) -> Alike {
         let mut reads = self.reads.clone();
-        let added = if first == now { Vec::new() } else { read(entries, first..now, Rc::make_mut(&mut reads)) };
-        let others = match &self.others {
-            Some(old) if first == was && first == now => Some(old.clone()),
-            Some(old) => Some(Rc::new(RuleIndex::spliced(old, entries, first, was, now, added))),
-            None => (!added.is_empty()).then(|| Rc::new(RuleIndex::new(entries, added))),
+        let added = if first == now { Default::default() } else { read(entries, first..now, Rc::make_mut(&mut reads)) };
+        let spliced = |old: &Option<Rc<RuleIndex>>, added: Vec<usize>| {
+            match old {
+                Some(old) if first == was && first == now => Some(old.clone()),
+                Some(old) => Some(Rc::new(RuleIndex::spliced(old, entries, first, was, now, added))),
+                None => (!added.is_empty()).then(|| Rc::new(RuleIndex::new(entries, added))),
+            }
+            .filter(|index| !index.rules.is_empty())
         };
-        let others = others.filter(|o| !o.rules.is_empty());
+        let [eased, others] = added;
+        let (eased, others) = (spliced(&self.eased, eased), spliced(&self.others, others));
         let classes = if Rc::ptr_eq(&reads, &self.reads) { self.classes.clone() } else { HashMap::new() };
-        Alike { classes, ..Alike::of(reads, others) }
+        Alike { classes, ..Alike::of(reads, eased, others) }
     }
 
     /// The matches found let go: a media query answers otherwise.
@@ -164,9 +207,17 @@ impl Alike {
     }
 }
 
-/// Adds to `reads` what the plain rules among `these` read; the others.
-fn read(entries: &[Rc<Entry>], these: std::ops::Range<usize>, reads: &mut Reads) -> Vec<usize> {
-    these.filter(|&i| !is_plain(&entries[i]) || !reads.add_own(&entries[i].selector)).collect()
+/// Adds to `reads` what the plain rules among `these` read, and the eased ones as they are eased; these, and the others.
+fn read(entries: &[Rc<Entry>], these: std::ops::Range<usize>, reads: &mut Reads) -> [Vec<usize>; 2] {
+    let (mut eased, mut others) = (Vec::new(), Vec::new());
+    for i in these {
+        match kind(&entries[i]) {
+            Kind::Plain if reads.add_own(&entries[i].selector) => {}
+            Kind::Eased(selector) if reads.add_own(selector) => eased.push(i),
+            _ => others.push(i),
+        }
+    }
+    [eased, others]
 }
 
 impl Cascade {
@@ -185,10 +236,6 @@ impl Cascade {
     fn match_as(&mut self, alike: &mut Alike, dom: &Dom, element: ElementId) -> Option<(MatchState, Rc<[(u32, u32)]>, OfPseudo)> {
         let signature = alike.signature(dom, element)?;
         let state = selector::state();
-        let mut others = Vec::new();
-        if let Some(index) = &alike.others {
-            self.match_these(dom, element, index, |_| true, &mut others, &mut true)?;
-        }
         let shared = match alike.shared.get(&signature) {
             Some(shared) => shared.clone(),
             None => {
@@ -201,7 +248,8 @@ impl Cascade {
                 let (mut rules, mut sure) = (Vec::new(), true);
                 self.match_these(dom, element, &index, is_plain, &mut rules, &mut sure)?;
                 let (found, pseudo) = self.weighed(&rules);
-                let shared = Rc::new(Alikes { rules: rules.into(), found, pseudo, with: RefCell::default() });
+                let may = alike.eased.as_ref().map_or_else(Vec::new, |index| self.may_match_eased(index, dom, element));
+                let shared = Rc::new(Alikes { rules: rules.into(), found, pseudo, may: may.into(), with: RefCell::default() });
                 if sure {
                     if alike.shared.len() >= MOST {
                         alike.shared.clear();
@@ -211,9 +259,15 @@ impl Cascade {
                 shared
             }
         };
+        let mut others = Vec::new();
+        self.match_eased(dom, element, &shared.may, &mut others)?;
+        if let Some(index) = &alike.others {
+            self.match_these(dom, element, index, |_| true, &mut others, &mut true)?;
+        }
         if others.is_empty() {
             return Some((state, shared.found.clone(), shared.pseudo.clone()));
         }
+        others.sort_unstable();
         let mut with = shared.with.borrow_mut();
         if let Some((_, found, pseudo)) = with.iter().find(|w| *w.0 == *others) {
             return Some((state, found.clone(), pseudo.clone()));
@@ -227,6 +281,56 @@ impl Cascade {
         }
         with.push((others.into(), found.clone(), pseudo.clone()));
         Some((state, found, pseudo))
+    }
+
+    /// The eased rules an element alike `element` may match.
+    fn may_match_eased(&mut self, index: &RuleIndex, dom: &Dom, element: ElementId) -> Vec<u32> {
+        let mut ancestors = None;
+        let mut may = Vec::new();
+        for candidate in index.candidates(dom, element) {
+            let entry = self.entries[candidate].clone();
+            let Kind::Eased(eased) = kind(&entry) else { continue };
+            // (Those above it named as the rule wants are read by the signature, `Reads`: as is what the eased one asks.)
+            if !entry.ancestor_keys.is_empty() {
+                let filter = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
+                if entry.ancestor_keys.iter().any(|&key| !filter.may_contain(key)) {
+                    continue;
+                }
+            }
+            // (A media query answering otherwise lets all of it go, `forget`; a container is its element's own.)
+            if !in_container(&entry) && !entry.conditions.is_empty() && !self.holds(&entry.conditions) {
+                continue;
+            }
+            if selector::matches(dom, eased, element, &mut None) != Match::No {
+                may.push(candidate as u32);
+            }
+        }
+        may
+    }
+
+    /// Those of these eased rules, which the elements alike may match, that this one does, added to `out`; None past the
+    /// budget.
+    fn match_eased(&mut self, dom: &Dom, element: ElementId, may: &[u32], out: &mut Vec<u32>) -> Option<()> {
+        if may.is_empty() {
+            return Some(());
+        }
+        let within = self.trees.around(dom, element);
+        for &rule in may {
+            let entry = self.entries[rule as usize].clone();
+            if !selector::spend(1, &mut None) {
+                return None;
+            }
+            if entry.origin == Origin::UserAgent && dom[element].is_foreign() || in_container(&entry) && !self.may_apply(dom, element, rule as usize, &mut None) {
+                continue;
+            }
+            let mut why = None;
+            match entry.matches(dom, element, &within, &mut why) {
+                Match::No => {}
+                Match::Yes => out.push(rule),
+                Match::Unknown => self.note_unsupported(format!("{} ({})", why.unwrap_or_default(), entry.source())),
+            }
+        }
+        Some(())
     }
 
     /// These rules' declarations as `matched_rules` keeps them.

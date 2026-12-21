@@ -77,6 +77,10 @@ pub(crate) struct ColumnItem {
     pub margin_after: f64,
     pub flags: u32,
     pub sliceable: bool,
+    /// The block-start border and padding of a piece that may be cut, never cut: the piece goes to the next column
+    /// when they do not fit in this one (Chromium 158 breaks before a box whose block-start border and padding would
+    /// be split; WPT css-break `increase-fragmentainer-size-tall-border`: a 50 px top border 10 px from the column's end).
+    pub head: f64,
     pub group: u32,
     pub line: u32,
     pub lines: u32,
@@ -295,6 +299,7 @@ impl ColumnItem {
             margin_after,
             flags: flags & multicol_flags::BREAK_AFTER,
             sliceable: false,
+            head: 0.0,
             group: NONE,
             line: 0,
             lines: 0,
@@ -392,7 +397,9 @@ fn fill(
             let used = item.bottom() - column_top;
             // An item that may be cut goes to the next column only when it starts past this one's end.
             let breaks = if sliced {
-                forced || item.top >= column_top + height - 1e-9
+                forced
+                    || item.top >= column_top + height - 1e-9
+                    || item.top + item.head > column_top + height + 1e-9 && item.top > column_top + 1e-9
             } else {
                 forced || used > height + 1e-9
             };
@@ -850,6 +857,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             margin_after: 0.0,
             flags: 0,
             sliceable: false,
+            head: 0.0,
             group: if lines > 0 { 0 } else { NONE },
             line,
             lines,
@@ -1266,24 +1274,37 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         style.float == Float::None
             && !style.position.out_of_flow()
             && !self.spanner(node)
-            && self.splits_by_style(node, style)
+            && self.splits_by_style(node, style, false)
     }
 
     /// Whether the columns may split a box, by its style: a block in the block direction of the columns, with no
     /// formatting context of its own (`overflow: clip` makes none and is split: Blink 158's `LayoutBox::IsMonolithic`,
     /// core/layout/layout_box.cc, keeps whole only `HasUnsplittableScrollingOverflow`, a scroll container), not to be
     /// kept whole (`break-inside: avoid`, an outline or a transformation),
-    /// not measured, replaced or a multi-column container.
-    fn splits_by_style(&self, node: u32, style: &Style) -> bool {
+    /// not measured, replaced, size-contained or a multi-column container.
+    /// `flow_root`: a `flow-root` too (a fieldset), which the columns split as a block (Blink 158 fragments any block
+    /// flow that is not monolithic), and a single-line column flex container, whose items stack as blocks do (Blink
+    /// 158's `FlexLayoutAlgorithm` breaks between and inside them; WPT css-break `flexbox/single-line-column-flex-*`),
+    /// though no spanner leaves either.
+    fn splits_by_style(&self, node: u32, style: &Style, flow_root: bool) -> bool {
         let source = self.source_of(node);
         let flags = self.source.multicol(source).map_or(0, |own| own.flags);
-        style.display == Display::Block
+        let own_context = if flow_root && style.display == Display::FlowRoot {
+            style.align_content != AlignContent::Stretch
+        } else if flow_root && style.display == Display::Flex {
+            style.direction != FlexDirection::Column || style.wrap != FlexWrap::NoWrap
+        } else {
+            style.display != Display::Block || independent_context(style)
+        };
+        !own_context
             && !style.inline
             && matches!(style.overflow, Overflow::Visible | Overflow::Clip)
             && matches!(style.overflow_y(), Overflow::Visible | Overflow::Clip)
             && style.writing_mode == WritingMode::HorizontalTb
-            && !independent_context(style)
             && flags & multicol_flags::AVOID_BREAK_INSIDE == 0
+            // (Size containment makes it monolithic: Blink 158's `LayoutBox::IsMonolithic`; WPT css-break
+            // `flexbox/monolithic-overflow-001`.)
+            && style.contain & crate::flex::contain::BLOCK_SIZE == 0
             && !self.is_measured(node)
             && !self.source.is_replaced(source)
             && !self.source.unbreakable(source)
@@ -1302,7 +1323,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if node & VARIANT != 0 || record.height <= 0.0 {
             return Fragmentation::Whole;
         }
-        if !self.splits_by_style(node, self.own_style(node)) {
+        if !self.splits_by_style(node, self.own_style(node), true) {
             return Fragmentation::Whole;
         }
         if record.child_count == 0 {
@@ -1310,9 +1331,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         let children = record.children as usize..record.children as usize + record.child_count as usize;
         let mut inline = 0usize;
+        // (A flex container's items in their order, as they stack: one moved by `order` keeps it whole.)
+        let flex = self.own_style(node).display == Display::Flex;
         for &child in &self.ws.record_children[children.clone()] {
             let child = &self.ws.records[child as usize];
-            if child.flags & PENDING != 0 || !self.in_flow(child.node) || self.floating(child.node) {
+            if child.flags & PENDING != 0
+                || !self.in_flow(child.node)
+                || self.floating(child.node)
+                || flex && self.own_style(child.node).order != 0
+            {
                 return Fragmentation::Whole;
             }
             inline += usize::from(self.inline_level(child.node));
@@ -1353,6 +1380,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             stack.extend_from_slice(&self.ws.record_children[range]);
         }
         Some(at as u32)
+    }
+
+    /// A box's block-start border and padding: what its first fragment starts with.
+    fn head_of(&self, record: &BoxRecord) -> f64 {
+        (self.own_style(record.node).border.top + record.padding.top).max(0.0)
     }
 
     /// A box's block-end border and padding (step 2c): what its last fragment ends with.
@@ -1518,6 +1550,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 margin_after: 0.0,
                 flags: if line == 0 { flags } else { 0 },
                 sliceable: false,
+                head: 0.0,
                 group,
                 line: line as u32,
                 lines: run.count,
@@ -1581,8 +1614,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let reserve = |boxes: &mut Vec<ColumnBox>, items: &mut Vec<ColumnItem>| {
             boxes.try_reserve(1).and_then(|()| items.try_reserve(1)).map_err(|_| FlexError::AllocationFailed)
         };
-        // The open boxes being split, and the next child of each to visit.
-        let mut open: Vec<(usize, u32)> = Vec::new();
+        // The open boxes being split, the next child of each to visit, and whether spanners may be among its children
+        // (it and the boxes around it carry them: a spanner in a `flow-root` the columns split spans nothing).
+        let mut open: Vec<(usize, u32, bool)> = Vec::new();
         let before = std::cell::Cell::new(0u32);
         let mut visit = |pass: &Self,
                          record: u32,
@@ -1590,13 +1624,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                          (x, y): (f64, f64),
                          boxes: &mut Vec<ColumnBox>,
                          items: &mut Vec<ColumnItem>,
-                         open: &mut Vec<(usize, u32)>|
+                         open: &mut Vec<(usize, u32, bool)>,
+                         spanners: bool|
          -> Result<(), FlexError> {
             reserve(boxes, items)?;
             let laid = pass.ws.records[record as usize];
             // A spanner: the row of columns before it ends there (`share_columns`), and it goes across the content
             // box, laid out as wide (`Pass::span_width`).
-            if pass.spanner(laid.node) {
+            if spanners && pass.spanner(laid.node) {
                 breaks.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                 breaks.push((items.len() as u32, boxes.len() as u32));
                 boxes.push(ColumnBox {
@@ -1667,6 +1702,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         flags: if line == 0 { before.get() } else { 0 }
                             | if last { flags & multicol_flags::BREAK_AFTER } else { 0 },
                         sliceable: false,
+                        head: 0.0,
                         group: index as u32,
                         line: line as u32,
                         lines: set.count,
@@ -1682,7 +1718,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 boxes[index].last = items.len() as u32;
             } else if fragmentation == Fragmentation::Split {
                 open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-                open.push((index, 0));
+                open.push((index, 0, spanners && pass.carries_spanners(laid.node, &pass.style(laid.node))));
             } else {
                 items.push(ColumnItem {
                     top: y - content_top,
@@ -1690,6 +1726,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     margin_after: laid.margins.bottom,
                     flags: before.get() | (flags & multicol_flags::BREAK_AFTER),
                     sliceable: fragmentation == Fragmentation::Slice,
+                    head: pass.head_of(&laid),
                     group: NONE,
                     line: 0,
                     lines: 0,
@@ -1702,8 +1739,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             Ok(())
         };
-        visit(self, top, NONE, (0.0, 0.0), boxes, items, &mut open)?;
-        while let Some(&(index, next)) = open.last() {
+        visit(self, top, NONE, (0.0, 0.0), boxes, items, &mut open, true)?;
+        while let Some(&(index, next, spanners)) = open.last() {
             let laid = self.ws.records[boxes[index].record as usize];
             if next < laid.child_count {
                 let origin = (boxes[index].x, boxes[index].y);
@@ -1720,7 +1757,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 open.last_mut().expect("an open box").1 += 1;
                 let child = self.ws.record_children[children + next as usize];
-                visit(self, child, index as u32, origin, boxes, items, &mut open)?;
+                visit(self, child, index as u32, origin, boxes, items, &mut open, spanners)?;
             } else {
                 open.pop();
                 // Its block-end border and padding: a piece of their own after its last child's (step 2c).
@@ -2316,6 +2353,7 @@ mod tests {
             margin_after: 0.0,
             flags: 0,
             sliceable: false,
+            head: 0.0,
             group: NONE,
             line: 0,
             lines: 0,
@@ -2631,6 +2669,25 @@ mod tests {
         // A column 0 high cuts nothing.
         let (used, _, _) = fill(&[block], 0.0, &mut placement, None).unwrap();
         assert_eq!(used, 1);
+    }
+
+    /// A piece that may be cut is not cut in its block-start border and padding (`head`): 50 high after a block 50
+    /// high in columns 60 high, it goes whole to the second column (Chromium 158, WPT css-break
+    /// `increase-fragmentainer-size-tall-border`); with no head, it is cut at the first's end; at a column's top, it
+    /// stays there whatever its head.
+    #[test]
+    fn a_cut_item_s_head_is_not_cut() {
+        let place = |head: f64, before: bool| {
+            let mut items = if before { vec![item(0.0, 50.0)] } else { Vec::new() };
+            let at = items.len() as f64 * 50.0;
+            items.push(ColumnItem { sliceable: true, head, ..item(at, 50.0) });
+            let mut placement = vec![(0, 0); items.len()];
+            fill(&items, 60.0, &mut placement, None).unwrap();
+            *placement.last().unwrap()
+        };
+        assert_eq!(place(50.0, true), (1, 1));
+        assert_eq!(place(0.0, true), (0, 1));
+        assert_eq!(place(70.0, false), (0, 0));
     }
 
     #[test]

@@ -857,7 +857,7 @@ pub enum BaselineEdge {
 impl InlineBaseline {
     /// An inline-level box's baseline from its margin box's top, as Blink's `LogicalBoxFragment::BaselineMetrics`
     /// (`logical_box_fragment.cc`, @158.0.8127.100, BSD; read and reimplemented): `own` (from its border box's top)
-    /// unless it has none or `overflow` hides it; else its edge's bottom. `height` is its border box's,
+    /// unless it has none or `overflow` hides it (a scroll container's); else its edge's bottom. `height` is its border box's,
     /// `margins` its top and bottom margins, `insets` its border, padding and scrollbar above and below its content
     /// box (only the content edge reads them).
     pub(crate) fn baseline(
@@ -869,7 +869,9 @@ impl InlineBaseline {
         insets: (f64, f64),
     ) -> f64 {
         match own {
-            Some(own) if overflow == Overflow::Visible || self.ignores_overflow => margins.0 + own,
+            // (A scroll container's hides it: `overflow: clip` makes none and keeps it, as Blink's
+            // `UseBlockEndMarginEdgeForInlineBlockBaseline`; Edge 158, WPT css-viewport `zoom/column-rule-width`.)
+            Some(own) if !overflow.scrollable() || self.ignores_overflow => margins.0 + own,
             _ => match self.edge {
                 BaselineEdge::Margin => margins.0 + height + margins.1,
                 BaselineEdge::Border => margins.0 + height,

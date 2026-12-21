@@ -214,8 +214,8 @@ struct Entry {
     /// `content_hash`, once asked: the state rules of a cascade made again for a style sheet change are found in it by
     /// their content (each of VS Code's pane toggles hashed every state rule's declarations, 1.7 ms a toggle).
     hashed: std::cell::Cell<Option<u64>>,
-    /// Whether it matches alike the elements alike (`alike::is_plain`), once asked.
-    plain: std::cell::Cell<Option<bool>>,
+    /// What the elements alike share of it (`alike::Kind`), once asked.
+    kind: std::cell::OnceCell<alike::Kind>,
 }
 
 impl Entry {
@@ -1999,7 +1999,7 @@ impl Cascade {
                 selectors: entry_selectors.clone(),
                 conditions: self.conditions.clone(),
                 hashed: std::cell::Cell::new(None),
-                plain: std::cell::Cell::new(None),
+                kind: std::cell::OnceCell::new(),
             }));
         }
         self.index = None;

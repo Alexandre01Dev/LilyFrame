@@ -23,7 +23,7 @@ fn copy(dom: &mut Dom, from: ElementId) -> ElementId {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [file, sheets, tag, rest @ ..] = &args[..] else { panic!("page_bench <page.html> <style sheets' folder> <tag> [copies] [rounds]") };
+    let [file, sheets, tag, rest @ ..] = &args[..] else { panic!("page_bench <page.html> <style sheets' folder> <tag> [copies] [rounds] [first compiles]") };
     let number = |i: usize, or: usize| rest.get(i).and_then(|a| a.parse().ok()).unwrap_or(or);
     let (copies, rounds) = (number(0, 30), number(1, 5));
     let map: std::collections::HashMap<String, String> = std::fs::read_to_string(format!("{sheets}/map.txt"))
@@ -40,6 +40,13 @@ fn main() {
     };
     let text = std::fs::read_to_string(file).expect("the page");
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    // (The first compile alone, over and over: what a profiler looks at.)
+    for _ in 1..number(2, 1) {
+        let dom = html::parse_with(&text, false, true);
+        let t = Instant::now();
+        let page = compile_dom(dom, options.clone());
+        println!("compiled in {:.0} ms, {} nodes", ms(t), page.tree.nodes.len());
+    }
     let t = Instant::now();
     let dom = html::parse_with(&text, false, true);
     let parsed = ms(t);
