@@ -228,12 +228,21 @@ impl Cascade {
         // (What a rule gives a pseudo-element is kept without the rule it is of.)
         let generated = before.entries[first..was].iter().any(|e| e.selector.pseudo_element().is_some());
         let mut kept = std::mem::take(&mut before.matched_rules);
+        // (Each list of rules moved once, for all the elements that share it.)
+        let mut moved: HashMap<*const (u32, u32), (Rc<[(u32, u32)]>, Rc<[(u32, u32)]>)> = HashMap::new();
         kept.retain(|_, (_, found, pseudo)| {
             if generated && !pseudo.is_empty() || found.iter().any(|&(at, _)| (first..was).contains(&(at as usize))) {
                 return false;
             }
             if was != now && found.iter().any(|&(at, _)| at as usize >= was) {
-                *found = found.iter().map(|&(at, i)| (if (at as usize) < was { at } else { (at as usize - was + now) as u32 }, i)).collect();
+                *found = moved
+                    .entry(found.as_ptr())
+                    .or_insert_with(|| {
+                        let now = found.iter().map(|&(at, i)| (if (at as usize) < was { at } else { (at as usize - was + now) as u32 }, i)).collect();
+                        (found.clone(), now)
+                    })
+                    .1
+                    .clone();
             }
             true
         });
@@ -357,7 +366,7 @@ mod tests {
                 }
             }
             assert_eq!(said(&mut again, &dom), said(&mut whole, &dom), "step {n}");
-            let reaches = |c: &mut Cascade| format!("{:?}", c.positional_reach().element.all);
+            let reaches = |c: &mut Cascade| format!("{:?}", c.positional_reach().iter().map(|p| p.element.all).collect::<Vec<_>>());
             assert_eq!(reaches(&mut again), reaches(&mut whole), "step {n}");
             for features in [(2, "a"), (2, "b"), (2, "c"), (3, "class"), (4, "hover")] {
                 let of = |c: &mut Cascade| {

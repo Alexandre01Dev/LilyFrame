@@ -1870,6 +1870,7 @@ impl LiveSite {
         let options = CompileOptions {
             cascade_seed: Some(std::rc::Rc::new(std::cell::RefCell::new(Default::default()))),
             keep_compilation: true,
+            sparse_hidden: std::env::var_os("LF_DENSE_HIDDEN").is_none(),
             match_window: Some(Default::default()),
             resolve_image: Some(resolve_image),
             image_size: Some(image_size),
@@ -1990,7 +1991,7 @@ impl LiveSite {
         {
             return None;
         }
-        let mut data = b"LFEL\x02".to_vec();
+        let mut data = b"LFEL\x03".to_vec();
         let canvas = WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed);
         data.extend_from_slice(&canvas.to_le_bytes());
         data.push(self.color_scheme_dark() as u8);

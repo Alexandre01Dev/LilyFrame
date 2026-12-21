@@ -321,6 +321,7 @@ impl Compilation {
             }
         }
         parents.extend(undrawn_under.into_iter().filter(|q| !changes.parents.contains(q) || changes.attributes.contains(q)));
+        let not_rendered = self.hidden_above(&parents);
         // What a rule can reach from them: themselves, their subtrees (descendant and child combinators, inheritance,
         // :nth-child and the like for children), their next siblings' (+ and ~); and the elements above or before them
         // whose :has() looks at them (`has_reach`, below). (An element whose children alone changed reaches less:
@@ -347,8 +348,13 @@ impl Compilation {
         let mut keeps_rules: HashSet<ElementId> = HashSet::new();
         let mut reached: HashSet<ElementId> = region.clone();
         let mut siblings_walked: HashSet<ElementId> = HashSet::new();
+        for e in not_rendered {
+            region.insert(e);
+            keeps_rules.insert(e);
+        }
         for p in parents {
-            match self.reach_of_children(p, &mut siblings_walked) {
+            let turned = self.turned_for_siblings(changes, p);
+            match self.reach_of_children(p, turned.then_some(&mut siblings_walked)) {
                 Some(reach) => {
                     // (The element first, then what it reaches.)
                     reached.extend(reach.iter().skip(1).copied());
@@ -786,9 +792,10 @@ impl Compilation {
     /// `siblings_walked`: the next siblings already looked at for another element whose children changed (what they
     /// reach is the same from any of their previous siblings): the walk ends at the first of them. 5,908 rows of a list
     /// of 3,000 put to sleep at once walked 9 million siblings (9.3 s).
-    fn reach_of_children(&mut self, p: ElementId, siblings_walked: &mut HashSet<ElementId>) -> Option<Vec<ElementId>> {
+    fn reach_of_children(&mut self, p: ElementId, siblings_walked: Option<&mut HashSet<ElementId>>) -> Option<Vec<ElementId>> {
         let node = self.node_of.get(&p)?;
-        let drawn = self.drawn_children(p, node);
+        let before = self.drawn_children(node);
+        let drawn: Vec<ElementId> = before.iter().copied().filter(|&c| self.dom[c].parent == Some(p)).collect();
         let children: Vec<ElementId> = self.dom[p].children.iter().copied().filter(|&c| !self.dom[c].is_text()).collect();
         let staying: HashSet<ElementId> = drawn.iter().copied().collect();
         let in_order: Vec<ElementId> = children.iter().copied().filter(|c| staying.contains(c)).collect();
@@ -801,31 +808,59 @@ impl Compilation {
         let positional = self.cascade.positional_reach();
         // The rules scoped by an ancestor (`Positional::scoped`) that one of the ancestors of the element's children
         // (itself and those above it), or of its next siblings (those above it), is.
-        let scoped_under = |from: Option<ElementId>| -> Vec<&(crate::cascade::Invalidation, crate::cascade::Invalidation)> {
-            let mut found = Vec::new();
+        type Scoped<'a> = Vec<&'a (crate::cascade::Invalidation, crate::cascade::Invalidation)>;
+        let scoped_under = |from: Option<ElementId>, sides: u8| -> [Scoped; 4] {
+            let mut found: [Scoped; 4] = Default::default();
             let mut at = from.filter(|&a| a != crate::html::DOCUMENT);
             while let Some(a) = at {
-                positional.scoped.of(&self.dom[a], &mut found);
+                for (k, found) in found.iter_mut().enumerate().filter(|(k, _)| sides & 1 << k != 0) {
+                    positional[k].scoped.of(&self.dom[a], found);
+                }
                 at = self.dom[a].parent.filter(|&q| q != crate::html::DOCUMENT);
             }
             found
         };
-        let (for_children, for_siblings) = (scoped_under(Some(p)), scoped_under(self.dom[p].parent));
-        let reach = |element: &crate::html::Element, parent: Option<&crate::html::Element>, scoped: &[&(crate::cascade::Invalidation, crate::cascade::Invalidation)]| -> (bool, bool) {
-            let subtree = positional.subtree.may_match(element)
-                || parent.is_some_and(|q| positional.subtrees_of.may_match(q))
-                || scoped.iter().any(|s| s.1.may_match(element));
-            let itself = positional.element.may_match(element)
-                || parent.is_some_and(|q| positional.children_of.may_match(q))
-                || scoped.iter().any(|s| s.0.may_match(element));
+        // (What of its place changed: `cascade::PRECEDING` and the others, a bit each.)
+        let reach = |element: &crate::html::Element, parent: Option<&crate::html::Element>, scoped: &[Scoped; 4], turned: u8| -> (bool, bool) {
+            let (mut subtree, mut itself) = (false, false);
+            for (k, p) in positional.iter().enumerate().filter(|(k, _)| turned & 1 << k != 0) {
+                subtree |= p.subtree.may_match(element)
+                    || parent.is_some_and(|q| p.subtrees_of.may_match(q))
+                    || scoped[k].iter().any(|s| s.1.may_match(element));
+                itself |= p.element.may_match(element)
+                    || parent.is_some_and(|q| p.children_of.may_match(q))
+                    || scoped[k].iter().any(|s| s.0.may_match(element));
+            }
             (subtree, itself)
         };
+        // The children alike from the first, and from the last, before the change and now. (In a shadow tree or around one
+        // the siblings the rules count are not those drawn: every child's place may be another then.)
+        let shadowed = |e: ElementId| self.dom[e].tree != 0 || self.dom[e].shadow != 0;
+        let known = !shadowed(p) && !children.iter().chain(&before).any(|&c| shadowed(c));
+        let alike = |a: &mut dyn Iterator<Item = (&ElementId, &ElementId)>| if known { a.take_while(|(x, y)| x == y).count() } else { 0 };
+        let first = alike(&mut before.iter().zip(&children));
+        let last = alike(&mut before.iter().rev().zip(children.iter().rev()));
+        let turned = |i: usize, c: ElementId| -> u8 {
+            use crate::cascade::{FIRST, FOLLOWING, LAST, PRECEDING};
+            let end = children.len() - 1;
+            u8::from(i >= first) << PRECEDING
+                | u8::from(i < children.len() - last) << FOLLOWING
+                | u8::from(!known || (i == 0) != (before.first() == Some(&c))) << FIRST
+                | u8::from(!known || (i == end) != (before.last() == Some(&c))) << LAST
+        };
+        let sides = children.iter().enumerate().filter(|(_, c)| staying.contains(c)).fold(0, |all, (i, &c)| all | turned(i, c));
+        let for_children = scoped_under(Some(p), sides);
         let mut out = vec![p];
-        for c in children {
-            let (subtree, itself) = reach(&self.dom[c], Some(&self.dom[p]), &for_children);
+        // (What makes no node has nothing kept to forget: `take_out`, `with_resolved`.)
+        let sparse = self.options.sparse_hidden && self.not_rendered(p, node);
+        for (i, &c) in children.iter().enumerate() {
+            if sparse && !staying.contains(&c) {
+                continue;
+            }
+            let (subtree, itself) = reach(&self.dom[c], Some(&self.dom[p]), &for_children, turned(i, c));
             // LF_TRACE_POSITIONAL=1: why a child that stays is restyled with all that is under it.
             if subtree && staying.contains(&c) && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
-                self.trace_positional(c, p, &positional);
+                self.trace_positional(c, p, turned(i, c), &positional);
             }
             if !staying.contains(&c) || subtree {
                 out.extend(self.dom.descendants_and_self(c));
@@ -834,15 +869,19 @@ impl Compilation {
             }
         }
         let grand = self.dom[p].parent.filter(|&q| q != crate::html::DOCUMENT);
-        for sibling in self.dom.next_elements(p) {
-            if !siblings_walked.insert(sibling) {
-                break;
-            }
-            let (subtree, itself) = reach(&self.dom[sibling], grand.map(|q| &self.dom[q]), &for_siblings);
-            if subtree {
-                out.extend(self.dom.descendants_and_self(sibling));
-            } else if itself {
-                out.push(sibling);
+        if let Some(walked) = siblings_walked {
+            let turned = 1 << crate::cascade::PRECEDING;
+            let for_siblings = scoped_under(self.dom[p].parent, turned);
+            for sibling in self.dom.next_elements(p) {
+                if !walked.insert(sibling) {
+                    break;
+                }
+                let (subtree, itself) = reach(&self.dom[sibling], grand.map(|q| &self.dom[q]), &for_siblings, turned);
+                if subtree {
+                    out.extend(self.dom.descendants_and_self(sibling));
+                } else if itself {
+                    out.push(sibling);
+                }
             }
         }
         if std::env::var_os("LF_TRACE_REGION").is_some() {
@@ -852,20 +891,48 @@ impl Compilation {
         Some(out)
     }
 
-    /// An element's children drawn as its children, its node's (the nearest element's node above each one's node is its
-    /// own: not one drawn deeper under it before, moved up), in the order of their nodes: the elements' own nodes under
-    /// its node with none between (anonymous boxes passed, nothing under another element's node looked at: all of VS
-    /// Code's editor lines were walked for each line changed).
-    fn drawn_children(&self, p: ElementId, node: NodeId) -> Vec<ElementId> {
+    /// What is around the `parents` that are not rendered, up to the element that is `display: none`: whether each still
+    /// holds what needs a node may have changed with what is under it (`makes_no_node`).
+    fn hidden_above(&self, parents: &[ElementId]) -> HashSet<ElementId> {
+        let mut found = HashSet::new();
+        for &p in parents.iter().filter(|_| self.options.sparse_hidden) {
+            let mut at = p;
+            while self.hidden_elements.contains(&at)
+                && let Some(around) = self.dom[at].parent
+                && self.node_of.contains_key(&around)
+                && found.insert(around)
+            {
+                at = around;
+            }
+        }
+        found
+    }
+
+    /// Whether what is in the element of `node` is not rendered: it is `display: none`, or it is in an element that is.
+    fn not_rendered(&self, element: ElementId, node: NodeId) -> bool {
+        self.hidden_elements.contains(&element) || self.tree[node].style.display == crate::ui::UiDisplay::None
+    }
+
+    /// Whether the change of an element's children may turn a rule about its next siblings (`p:empty + div`,
+    /// `form:valid ~ button`): it is empty and was not, or the other way round, and a rule asks for it.
+    fn turned_for_siblings(&mut self, changes: &DomChanges, p: ElementId) -> bool {
+        // (Not known what it was: as if it changed. One whose own children did not change is what it was.)
+        let empty = || changes.parents.contains(&p) && changes.empty_before.get(&p).copied().flatten() != Some(crate::selector::is_empty(&self.dom, p));
+        let form = matches!(self.dom[p].tag.as_str(), "form" | "fieldset");
+        let empty = empty();
+        empty && self.cascade.names_pseudo(&["empty"]) || form && self.cascade.names_pseudo(&["valid", "invalid", "user-valid", "user-invalid"])
+    }
+
+    /// The elements drawn as the children of a node's element before the change, those it took out with them (the nearest
+    /// element's node above each one's node is its own: not one drawn deeper under it before, moved up), in the order of
+    /// their nodes: the elements' own nodes under its node with none between (anonymous boxes passed, nothing under
+    /// another element's node looked at: all of VS Code's editor lines were walked for each line changed).
+    fn drawn_children(&self, node: NodeId) -> Vec<ElementId> {
         let mut drawn = Vec::new();
         let mut walk: Vec<NodeId> = self.tree[node].children.iter().rev().copied().collect();
         while let Some(n) = walk.pop() {
             match self.element_of.get(&n) {
-                Some(e) if self.node_of.get(&e) == Some(n) => {
-                    if self.dom[e].parent == Some(p) {
-                        drawn.push(e);
-                    }
-                }
+                Some(e) if self.node_of.get(&e) == Some(n) => drawn.push(e),
                 _ => walk.extend(self.tree[n].children.iter().rev()),
             }
         }
@@ -873,7 +940,10 @@ impl Compilation {
     }
 
     /// LF_TRACE_POSITIONAL=1: why a child `c` of `p` that stays is restyled with all that is under it.
-    fn trace_positional(&self, c: ElementId, p: ElementId, positional: &crate::cascade::Positional) {
+    fn trace_positional(&self, c: ElementId, p: ElementId, turned: u8, positional: &crate::cascade::ByPlace) {
+        let Some(positional) = positional.iter().enumerate().find(|(k, r)| turned & 1 << k != 0 && r.subtree.may_match(&self.dom[c])).map(|(_, r)| r) else {
+            return;
+        };
         let e = &self.dom[c];
         let classes: Vec<&str> = e.attr("class").map(|k| crate::html::class_words(k).filter(|w| positional.subtree.classes.contains(*w)).collect()).unwrap_or_default();
         eprintln!(
@@ -937,6 +1007,10 @@ impl Compilation {
     fn count_on(&mut self, top: ElementId, st: &mut Reconcile) {
         let mut at = top;
         while st.failed.is_none() {
+            // (Nothing that is not rendered counts, nor is noted.)
+            if self.hidden_elements.contains(&at) {
+                return;
+            }
             let pass = self.pass.as_ref().unwrap();
             if pass.counters_unknown {
                 st.failed = Some("a counter's value a change would show is not known");
@@ -1237,12 +1311,7 @@ impl Compilation {
                     && !adopted_elements.contains(&e)
                     && self.node_of.get(&e) == Some(n)
                 {
-                    self.node_of.remove(&e);
-                    self.computed.remove(&e);
-                    self.hidden_elements.remove(&e);
-                    self.viewport_elements.remove(&e);
-                    self.visibility_held.remove(&e);
-                    self.cascade.forget(e);
+                    self.let_go(e);
                 }
                 self.moved_to_viewport.remove(&n);
                 self.viewport_inputs.remove(&n);

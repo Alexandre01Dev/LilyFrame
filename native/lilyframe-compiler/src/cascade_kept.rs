@@ -83,7 +83,7 @@ impl Hasher for Same {
 
 /// Sets and maps of what is hashed already.
 type Hashes = HashSet<u64, BuildHasherDefault<Same>>;
-type ByHash<T> = HashMap<u64, T, BuildHasherDefault<Same>>;
+pub(super) type ByHash<T> = HashMap<u64, T, BuildHasherDefault<Same>>;
 
 fn text(kind: u8, s: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -92,7 +92,7 @@ fn text(kind: u8, s: &str) -> u64 {
     h.finish()
 }
 
-fn mixed(parts: &[u64]) -> u64 {
+pub(super) fn mixed(parts: &[u64]) -> u64 {
     let mut h = DefaultHasher::new();
     for &p in parts {
         h.write_u64(p);
@@ -136,7 +136,7 @@ struct Features {
 
 /// What the kept rules read: of the element itself, of those above it, and of those before it among its siblings.
 #[derive(Default, Clone, PartialEq, Debug)]
-struct Reads {
+pub(super) struct Reads {
     own: Features,
     above: Features,
     beside: Features,
@@ -162,6 +162,25 @@ enum Of {
 const CONTROLS: &[&str] = &["input", "button", "select", "textarea", "option", "optgroup", "fieldset", "progress"];
 
 impl Reads {
+    /// Adds what the selector of a rule that reads neither siblings nor states does (`alike`); false for another's.
+    pub(super) fn add_own(&mut self, selector: &Complex) -> bool {
+        self.add(selector, Of::Own)
+    }
+
+    /// What such rules read of a class list, on their element and above it.
+    pub(super) fn classes(&self, list: &str) -> [u64; 2] {
+        let mut all: Vec<u64> = class_words(list).map(|w| text(2, w)).collect();
+        all.sort_unstable();
+        all.dedup();
+        [&self.own, &self.above].map(|f| if all.iter().any(|c| f.classes.contains(c)) { f.read_classes(&all) } else { 0 })
+    }
+
+    /// What they read of an element, its class list read already: as theirs (`above` 0), or as one above theirs (1).
+    pub(super) fn element(&self, dom: &Dom, element: ElementId, above: usize, classes: u64) -> u64 {
+        let features = if above == 0 { &self.own } else { &self.above };
+        mixed(&[features.signed(dom, element, &Place::default(), &[]), classes])
+    }
+
     fn of(&mut self, of: Of) -> &mut Features {
         match of {
             Of::Own => &mut self.own,
@@ -748,14 +767,22 @@ impl Cascade {
         }
     }
 
-    /// The rules of `of` that match the element, added to `out`; None past the budget, and `sure` false when one could
-    /// not be decided.
-    fn match_these(&mut self, dom: &Dom, element: ElementId, of: &RuleIndex, out: &mut Vec<u32>, sure: &mut bool) -> Option<()> {
+    /// The rules of `of` (those that `are`) that match the element, added to `out`; None past the budget, and `sure`
+    /// false when one could not be decided.
+    pub(super) fn match_these(
+        &mut self,
+        dom: &Dom,
+        element: ElementId,
+        of: &RuleIndex,
+        are: fn(&Entry) -> bool,
+        out: &mut Vec<u32>,
+        sure: &mut bool,
+    ) -> Option<()> {
         let within = self.trees.around(dom, element);
         let mut ancestors = None;
         for candidate in of.candidates(dom, element) {
             let entry = self.entries[candidate].clone();
-            if !entry.is_of(&within) {
+            if !are(&entry) || !entry.is_of(&within) {
                 continue;
             }
             if !selector::spend(1 + entry.ancestor_keys.len() as u64, &mut None) {
@@ -781,7 +808,7 @@ impl Cascade {
     }
 
     /// These rules' declarations as `cascade` sorts them.
-    fn weigh(&self, rules: &[u32]) -> (Vec<Found>, Vec<(String, Found)>) {
+    pub(super) fn weigh(&self, rules: &[u32]) -> (Vec<Found>, Vec<(String, Found)>) {
         let (mut found, mut generated) = (Vec::new(), Vec::new());
         for &r in rules {
             self.entries[r as usize].push_found(r as usize, self.orders[r as usize], None, &mut found, &mut generated);
@@ -822,7 +849,7 @@ impl Cascade {
                     }
                     if let Some(added) = &kept.added {
                         let had = rules.len();
-                        self.match_these(dom, element, added, &mut rules, &mut sure)?;
+                        self.match_these(dom, element, added, |_| true, &mut rules, &mut sure)?;
                         reused &= rules.len() == had;
                     }
                 } else {
@@ -830,17 +857,12 @@ impl Cascade {
                         let of = kept.rules.keys.iter().enumerate().filter(|k| *k.1 != 0).map(|k| k.0).collect();
                         RuleIndex::new(&self.entries, of)
                     });
-                    self.match_these(dom, element, every, &mut rules, &mut sure)?;
+                    self.match_these(dom, element, every, |_| true, &mut rules, &mut sure)?;
                     kept.anew |= sure;
                 }
                 rules.sort_unstable();
-                let (found, generated) = self.weigh(&rules);
-                let shared = Rc::new(Shared {
-                    rules: rules.into(),
-                    found: found.iter().map(|f| (f.entry, f.index as u32)).collect(),
-                    pseudo: generated.into_iter().map(|(n, f)| (n, f.value)).collect(),
-                    reused,
-                });
+                let (found, pseudo) = self.weighed(&rules);
+                let shared = Rc::new(Shared { rules: rules.into(), found, pseudo, reused });
                 // (One that could not be decided is matched again: what is said of it is said on every load.)
                 if sure {
                     kept.shared.insert(signature, shared.clone());
@@ -850,7 +872,7 @@ impl Cascade {
         };
         let mut always = Vec::new();
         if let Some(live) = &kept.live {
-            self.match_these(dom, element, live, &mut always, &mut true)?;
+            self.match_these(dom, element, live, |_| true, &mut always, &mut true)?;
         }
         kept.report.elements += 1;
         kept.report.reused += shared.reused as u32;
@@ -859,9 +881,8 @@ impl Cascade {
         }
         always.extend_from_slice(&shared.rules);
         always.sort_unstable();
-        let (found, generated) = self.weigh(&always);
-        let found = found.iter().map(|f| (f.entry, f.index as u32)).collect();
-        Some((MatchState::default(), found, generated.into_iter().map(|(n, f)| (n, f.value)).collect()))
+        let (found, pseudo) = self.weighed(&always);
+        Some((MatchState::default(), found, pseudo))
     }
 }
 

@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+#[path = "cascade_alike.rs"]
+mod alike;
 #[path = "cascade_inspect.rs"]
 mod inspect;
 #[path = "cascade_kept.rs"]
@@ -212,6 +214,8 @@ struct Entry {
     /// `content_hash`, once asked: the state rules of a cascade made again for a style sheet change are found in it by
     /// their content (each of VS Code's pane toggles hashed every state rule's declarations, 1.7 ms a toggle).
     hashed: std::cell::Cell<Option<u64>>,
+    /// Whether it matches alike the elements alike (`alike::is_plain`), once asked.
+    plain: std::cell::Cell<Option<bool>>,
 }
 
 impl Entry {
@@ -554,6 +558,8 @@ pub struct Cascade {
     /// Each declaration kept as its rule (its place in `entries`) and its index there, 8 bytes, the rule giving the rest
     /// when it is served (`Entry::found`): a `Found` kept whole was 72, 2 to 3 MB of them on a workbench page.
     matched_rules: HashMap<ElementId, (selector::MatchState, Rc<[(u32, u32)]>, OfPseudo)>,
+    /// What the elements alike match, found once for them (`alike`).
+    alike: Option<Box<alike::Alike>>,
     /// What a load before this one kept of the page, while it is compiled (`kept`).
     kept: Option<Box<kept::Kept>>,
     /// Parsed style attributes shared by elements, independent of selector matches and computed values.
@@ -570,7 +576,7 @@ pub struct Cascade {
     subject_cache: [HashMap<selector::Name, Rc<(Invalidation, Invalidation)>>; 4],
     /// What a change of an element's children can restyle among its children and next siblings that stay
     /// (`positional_reach`); None until first asked.
-    positional: Option<Rc<Positional>>,
+    positional: Option<Rc<ByPlace>>,
     /// Valid CSS the compiler cannot evaluate yet, once in the stylesheets.
     pub unsupported: HashSet<String>,
     /// What the browser drops: invalid selectors and the like.
@@ -758,6 +764,55 @@ pub struct Positional {
     pub subtrees_of: Invalidation,
 }
 
+/// `Positional`, apart for each change of an element's place that may turn a rule's match: a comment added after the others
+/// of a video turns no `:first-child` nor `:nth-child()` of theirs, and `:last-child` for one of them.
+pub type ByPlace = [Positional; 4];
+/// Something before the element among its siblings changed (`:nth-child()`, `:first-of-type`, `+`, `~`).
+pub const PRECEDING: usize = 0;
+/// Something after it did (`:nth-last-child()`, `:last-of-type`).
+pub const FOLLOWING: usize = 1;
+/// It is the first one now and was not, or the other way round (`:first-child`, `:only-child`).
+pub const FIRST: usize = 2;
+/// The last one, likewise (`:last-child`, `:only-child`).
+pub const LAST: usize = 3;
+
+/// The changes of its element's place (bits `1 << PRECEDING`…) that may turn a compound's match, those of what its selector
+/// lists hold with them (not `:has()`'s).
+fn places_in(compound: &selector::Compound) -> u8 {
+    let mut bits = 0;
+    for part in compound.parts.iter() {
+        let Simple::Pseudo(p) = part else { continue };
+        bits |= match p.name.as_str() {
+            "has" => continue,
+            "first-child" => 1 << FIRST,
+            "last-child" => 1 << LAST,
+            "only-child" => 1 << FIRST | 1 << LAST,
+            "nth-child" | "nth-of-type" | "first-of-type" => 1 << PRECEDING,
+            "nth-last-child" | "nth-last-of-type" | "last-of-type" => 1 << FOLLOWING,
+            "only-of-type" => 1 << PRECEDING | 1 << FOLLOWING,
+            _ => 0,
+        };
+        for complex in p.selectors.iter().flat_map(|list| &list.selectors) {
+            for j in 0..complex.compounds.len() {
+                bits |= places_at(complex, j);
+            }
+        }
+    }
+    bits
+}
+
+/// The changes among its siblings that may turn whether an element matches compound `i` of a selector, with the compounds
+/// its sibling combinators name before it: `a:nth-last-child(3) + b` turns for `b` with what is after `a`.
+fn places_at(s: &Complex, i: usize) -> u8 {
+    let mut bits = places_in(&s.compounds[i]);
+    let mut j = i;
+    while j > 0 && matches!(s.combinators[j - 1], b'+' | b'~') {
+        j -= 1;
+        bits |= 1 << PRECEDING | places_in(&s.compounds[j]);
+    }
+    bits
+}
+
 /// The pseudo-classes that match by an element's place among its siblings.
 const POSITIONAL: &[&str] = &[
     "first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type", "nth-child", "nth-last-child",
@@ -790,7 +845,7 @@ fn by_place(compound: &selector::Compound) -> bool {
 /// `.innercollapse > :is(p, table, thead + tbody)` in Wikipedia's sheet, each script put in the head built the whole
 /// article again. Not `:has()`'s list: what it looks at is built again from the elements it was asked of
 /// (`Compilation::has_reach`), and its places and siblings are those of what is under or after its element.
-fn add_lists(p: &mut Positional, compound: &selector::Compound, keys: &Invalidation, places: &mut Vec<Invalidation>) {
+fn add_lists(p: &mut ByPlace, compound: &selector::Compound, keys: &Invalidation, places: &mut Vec<(Invalidation, u8)>) {
     for part in compound.parts.iter() {
         let Simple::Pseudo(pseudo) = part else { continue };
         if pseudo.name == "has" {
@@ -803,18 +858,20 @@ fn add_lists(p: &mut Positional, compound: &selector::Compound, keys: &Invalidat
                 let mut inner_places = Vec::new();
                 add_lists(p, inner, &inner_keys, &mut inner_places);
                 if is_positional(inner) || j > 0 && matches!(complex.combinators[j - 1], b'+' | b'~') {
-                    inner_places.push(inner_keys);
+                    inner_places.push((inner_keys, places_at(complex, j)));
                 }
                 if j == last {
                     // The compound's element itself: what the list says it is, when the compound says nothing (but
                     // `:nth-child(2 of .a)`, whose element is counted among others the list matches otherwise).
                     let named_here = !keys.all || pseudo.name.starts_with("nth-");
-                    places.extend(inner_places.into_iter().map(|k| if named_here { keys.clone() } else { k }));
+                    places.extend(inner_places.into_iter().map(|(k, turned)| (if named_here { keys.clone() } else { k }, turned)));
                 } else if selector::reaches_down(complex.combinators[j]) {
-                    for k in inner_places {
-                        match named_ancestor(complex, j) {
-                            Some(ancestor) => p.scoped.at(&ancestor).1.add(&k),
-                            None => p.subtree.add(&k),
+                    for (k, turned) in inner_places {
+                        for p in turned_by(p, turned) {
+                            match named_ancestor(complex, j) {
+                                Some(ancestor) => p.scoped.at(&ancestor).1.add(&k),
+                                None => p.subtree.add(&k),
+                            }
                         }
                     }
                 }
@@ -822,6 +879,11 @@ fn add_lists(p: &mut Positional, compound: &selector::Compound, keys: &Invalidat
             }
         }
     }
+}
+
+/// The reaches of the changes of place in `bits`.
+fn turned_by(p: &mut ByPlace, bits: u8) -> impl Iterator<Item = &mut Positional> {
+    p.iter_mut().enumerate().filter(move |(k, _)| bits & 1 << k != 0).map(|(_, p)| p)
 }
 
 /// LF_TRACE_RULES=1: the rules a style sheet's change added and removed.
@@ -886,28 +948,26 @@ fn reach_of_rule(entry: &Rc<Entry>) -> Invalidation {
 
 /// What compound `i` of an entry's selector adds to the positional reach (`Cascade::positional_reach`): Break when
 /// every element's subtree is reached, nothing more to add.
-fn add_positional(p: &mut Positional, entry: &Entry, i: usize) -> ControlFlow<()> {
+fn add_positional(p: &mut ByPlace, entry: &Entry, i: usize) -> ControlFlow<()> {
     let s = &entry.selector;
     let compound = &s.compounds[i];
     let keys = keys_of(compound);
     let mut places = Vec::new();
     add_lists(p, compound, &keys, &mut places);
     if is_positional(compound) || i > 0 && matches!(s.combinators[i - 1], b'+' | b'~') {
-        places.push(keys);
+        places.push((keys, places_at(s, i)));
     }
     let subject = i == s.compounds.len() - 1;
     // (A sibling combinator after it: the sibling it reaches is the compound past that combinator, itself taken by its
     // own turn. Whatever comes after a descendant or child combinator is in its subtree.)
     if subject || selector::reaches_down(s.combinators[i]) {
-        for keys in &places {
-            add_place(p, entry, i, keys, subject);
+        for (keys, turned) in &places {
+            for p in turned_by(p, *turned).filter(|p| !p.subtree.all) {
+                add_place(p, entry, i, keys, subject);
+            }
         }
     }
-    // LF_TRACE_POSITIONAL=1: the rules that reach every child (or subtree) of any element.
-    if p.subtree.all && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
-        eprintln!("positional: every subtree from {}", entry.source());
-    }
-    if p.subtree.all { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+    if p.iter().all(|p| p.subtree.all) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
 }
 
 /// An element compound `i` of an entry's selector may match otherwise after a change among its siblings, `keys` what it
@@ -1419,6 +1479,7 @@ impl Cascade {
             state_reach_unbounded: false,
             state_reach: HashMap::new(),
             matched_rules: HashMap::new(),
+            alike: None,
             kept: None,
             inline_styles: InlineStyles::default(),
             invalidation_index: None,
@@ -1580,7 +1641,7 @@ impl Cascade {
         }
         self.ratio = ratio;
         self.holds.clear();
-        self.matched_rules.clear();
+        self.forget_matches();
         true
     }
 
@@ -1595,7 +1656,15 @@ impl Cascade {
         }
         self.viewport = value;
         self.holds.clear();
+        self.forget_matches();
+    }
+
+    /// What the elements match may be otherwise: a condition may hold no longer.
+    fn forget_matches(&mut self) {
         self.matched_rules.clear();
+        if let Some(alike) = &mut self.alike {
+            alike.forget();
+        }
     }
 
     /// Whether every media query list of `lists` holds for the viewport (one that cannot be answered does).
@@ -1930,6 +1999,7 @@ impl Cascade {
                 selectors: entry_selectors.clone(),
                 conditions: self.conditions.clone(),
                 hashed: std::cell::Cell::new(None),
+                plain: std::cell::Cell::new(None),
             }));
         }
         self.index = None;
@@ -1941,6 +2011,7 @@ impl Cascade {
         self.invalidation_cache = Default::default();
         self.subject_cache = Default::default();
         self.positional = None;
+        self.alike = None;
         self.matched_rules.clear();
     }
 
@@ -1999,6 +2070,14 @@ impl Cascade {
             && cached_found.iter().all(|&(at, i)| self.entries.get(at as usize).is_some_and(|e| (i as usize) < e.declarations.len()))
         {
             return Self::cached_cascade(&self.entries, &self.orders, &mut self.inline_styles, cached_found, cached_pseudo, inline_style);
+        }
+        if !cur_state.any_state
+            && edits.is_none()
+            && let Some(matched) = self.match_alike(dom, element)
+        {
+            let own = Self::cached_cascade(&self.entries, &self.orders, &mut self.inline_styles, &matched.1, &matched.2, inline_style);
+            self.matched_rules.insert(element, matched);
+            return own;
         }
         let mut found: Vec<Found> = Vec::new();
         let mut generated: Vec<(String, Found)> = Vec::new();
@@ -2582,6 +2661,7 @@ impl Cascade {
             self.conditional = self.conditional.take().or_else(|| before.conditional.clone());
             self.invalidation_index = self.invalidation_index.take().or_else(|| before.invalidation_index.clone());
             self.positional = self.positional.take().or_else(|| before.positional.clone());
+            self.alike = self.alike.take().or_else(|| before.alike.as_ref().map(|a| Box::new(a.spliced(&self.entries, n, n, n))));
         } else {
             let (was, now) = (before.entries.len() - last, n - last);
             let spliced = |old: &Option<Rc<RuleIndex>>, keep: fn(&Entry) -> bool| {
@@ -2594,6 +2674,9 @@ impl Cascade {
             self.index = self.index.take().or(index);
             self.stateful = self.stateful.take().or(stateful);
             self.conditional = self.conditional.take().or(conditional);
+            if self.alike.is_none() {
+                self.alike = before.alike.as_ref().map(|a| Box::new(a.spliced(&self.entries, first, was, now)));
+            }
             if self.invalidation_index.is_none()
                 && let Some(old) = &before.invalidation_index
             {
@@ -2764,6 +2847,9 @@ impl Cascade {
     pub(crate) fn set_aside(&mut self) {
         self.state_reach = HashMap::new();
         self.matched_rules = HashMap::new();
+        if let Some(alike) = &mut self.alike {
+            alike.forget();
+        }
     }
 
     /// The cascade set aside and taken again for the same stylesheets (`Compilation::reload_sheets`): what it remembers
@@ -2825,11 +2911,11 @@ impl Cascade {
     /// none, or a selector list inside a pseudo-class has a combinator. As Blink, which marks a parent whose children
     /// positional rules match (ChildrenAffectedByForwardPositionalRules and its backward kin) and restyles only those
     /// when its children change (core/css/style_engine.cc, PossiblyScheduleNthPseudoInvalidations).
-    pub fn positional_reach(&mut self) -> Rc<Positional> {
+    pub fn positional_reach(&mut self) -> Rc<ByPlace> {
         if let Some(p) = &self.positional {
             return p.clone();
         }
-        let mut p = Positional::default();
+        let mut p = ByPlace::default();
         // (Each Invalidation names its elements by tag, id or class; `all` when it names none: every element.)
         'entries: for entry in &self.entries {
             if entry.unknown.is_some() {
@@ -2844,6 +2930,13 @@ impl Cascade {
         let p = Rc::new(p);
         self.positional = Some(p.clone());
         p
+    }
+
+    /// Whether a rule names one of these pseudo-classes, its selector lists read too.
+    pub fn names_pseudo(&mut self, names: &[&str]) -> bool {
+        let _ = self.invalidation(&[]);
+        let index = &self.invalidation_index.as_ref().unwrap()[3];
+        names.iter().any(|name| index.get_key_value(name).is_some())
     }
 
     /// What a change of these (kind 1 an id, 2 a class, 3 an attribute's name, 4 a pseudo-class whose match it may turn,

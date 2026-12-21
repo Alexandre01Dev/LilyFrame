@@ -980,6 +980,11 @@ pub fn pass_number() -> u64 {
     PASSES.with(Cell::get)
 }
 
+/// Whether the thread is in a pass now: outside any, the DOM may change between two matchings.
+pub(crate) fn passing() -> bool {
+    PASS.with(Cell::get).active
+}
+
 /// A compilation's or a restyling pass's matching budget: `MAX_MATCH_STEPS`, or what is left of
 /// `MAX_MATCH_STEPS_PER_SECOND` in the page's current second or of `MAX_MATCH_STEPS_PER_MINUTE` in its current minute
 /// (of `MAX_MATCH_STEPS_A_BUNDLE`, for a window whose passes are counted together); none when the page is refused

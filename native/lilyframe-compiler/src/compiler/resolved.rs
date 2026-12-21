@@ -202,6 +202,7 @@ impl Compilation {
         };
         for (e, (pseudo_of, viewport, scheme, dependents, container)) in absent.iter().zip(known) {
             self.computed.remove(e);
+            self.cascade.forget(*e);
             if !pseudo_of {
                 self.pseudo_of.remove(e);
             }

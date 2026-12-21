@@ -684,11 +684,7 @@ impl Compilation {
                     && !adopted.contains(&e)
                     && self.node_of.get(&e) == Some(n)
                 {
-                    self.node_of.remove(&e);
-                    self.computed.remove(&e);
-                    self.hidden_elements.remove(&e);
-                    self.viewport_elements.remove(&e);
-                    self.visibility_held.remove(&e);
+                    self.let_go(e);
                 }
                 self.moved_to_viewport.remove(&n);
                 self.viewport_inputs.remove(&n);
@@ -700,6 +696,21 @@ impl Compilation {
         }
         self.restructured += 1;
         added
+    }
+
+    /// An element whose node a change took out: nothing it was built with is kept, as a change of what has no node is not
+    /// followed (`CompileOptions::sparse_hidden`): its rules are matched again once it is built.
+    pub(super) fn let_go(&mut self, e: ElementId) {
+        self.node_of.remove(&e);
+        self.computed.remove(&e);
+        self.hidden_elements.remove(&e);
+        self.viewport_elements.remove(&e);
+        self.visibility_held.remove(&e);
+        self.state_rules.remove(&e);
+        self.conditions_of.remove(&e);
+        self.has_asked.remove(&e);
+        self.pseudo_of.remove(&e);
+        self.cascade.forget(e);
     }
 
     /// A field's box whose children a change rearranged: hidden, a field has no text (its value kept); shown again, the

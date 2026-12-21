@@ -121,6 +121,9 @@ impl Compilation {
         let summary = closed.then(|| open.children_ids.iter().copied().find(|&ch| self.dom[ch].tag == "summary")).flatten();
         for k in 0..open.children_ids.len() {
             let child = open.children_ids[k];
+            if open.inside && self.makes_no_node(child) {
+                continue;
+            }
             if !self.dom[child].is_text() {
                 if self.build_depth >= MAX_BUILD_DEPTH {
                     self.unsupported.insert(TOO_DEEP.to_string());
@@ -148,6 +151,24 @@ impl Compilation {
             }
         }
         self.build_close(open, elements)
+    }
+
+    /// Whether a child of an element that is not rendered makes no node (`CompileOptions::sparse_hidden`): all of them but
+    /// those the host finds by their nodes without a box, and what is around these: a frame (its page runs all the same),
+    /// a sound or a video, a field its label sets.
+    fn makes_no_node(&self, child: ElementId) -> bool {
+        if !self.options.sparse_hidden {
+            return false;
+        }
+        let mut walk = vec![child];
+        while let Some(e) = walk.pop() {
+            let element = &self.dom[e];
+            if matches!(element.tag.as_str(), "iframe" | "frame" | "object" | "embed" | "video" | "audio" | "input" | "select" | "textarea") {
+                return false;
+            }
+            walk.extend_from_slice(&element.children);
+        }
+        true
     }
 
     /// Whether a text child was built with the text before it: in a flex or grid container, texts with no element between
@@ -630,7 +651,7 @@ impl Compilation {
         if let Some(Some(alt)) = &fallback {
             self.alt_text_boxes(alt, &c, &mut children);
         }
-        if has_text && !has_elements {
+        if has_text && !has_elements && !(inside && self.options.sparse_hidden) {
             // In a table, a row or a row group, the texts of white space alone before the first other one make no box
             // (table_white_space).
             let first = if in_table {

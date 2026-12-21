@@ -144,6 +144,10 @@ pub struct CompileOptions {
     /// The compilation kept with the page even without states (a page whose scripts change it: its DOM's changes are
     /// compiled into its tree, `CompiledPage::restructure`).
     pub keep_compilation: bool,
+    /// What is under an element with `display: none` makes no node (`Compilation::makes_no_node`), as it makes no box in a
+    /// browser: its values are computed when they are asked for (`resolved`), its nodes made when it is shown. A page
+    /// of YouTube holds two elements of three so. False: a node for each of them, hidden.
+    pub sparse_hidden: bool,
     /// The page's matching over its compilations and restyles (`selector::MatchWindow`): a live page compiled again
     /// after its scripts changed it goes on in its second, and stays refused once refused. None: the compilation's own.
     pub match_window: Option<crate::selector::PageWindow>,
@@ -185,6 +189,7 @@ impl Default for CompileOptions {
             weight_matching: if cfg!(windows) { WeightMatching::DirectWrite } else { WeightMatching::Css },
             cascade_seed: None,
             keep_compilation: false,
+            sparse_hidden: false,
             match_window: None,
         }
     }
