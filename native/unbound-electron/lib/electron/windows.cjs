@@ -25,6 +25,7 @@ const ports = require('./ports.cjs');
 const versions = require('./versions.cjs');
 const titleBar = require('./title-bar.cjs');
 const devtools = require('./devtools.cjs');
+const { inputsOf } = require('./input-events.cjs');
 
 const lazy = {
   get app() {
@@ -499,6 +500,11 @@ class WebContents extends EventEmitter {
   }
   toggleDevTools() {
     devtools.toggle(this);
+  }
+  /** The user's input, made up: the page hears it as its window's. */
+  sendInputEvent(event) {
+    if (this._destroyed) return;
+    for (const input of inputsOf(event)) this._win._command({ op: 'input', input: JSON.stringify(input) });
   }
   inspectElement() {
     devtools.open(this);

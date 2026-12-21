@@ -920,6 +920,14 @@ impl Host for EngineHost<'_> {
         self.images.next_change()
     }
 
+    fn image_stays(&self) -> Option<u64> {
+        self.images.stays()
+    }
+
+    fn image_again(&mut self, texture: u32, stays: u64) -> bool {
+        self.images.again(texture, stays)
+    }
+
     fn has_image(&self, key: &str) -> bool {
         self.images.has(key)
     }

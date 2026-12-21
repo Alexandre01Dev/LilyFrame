@@ -105,6 +105,13 @@ struct WebImages {
 }
 
 static WEB_IMAGES: OnceLock<Mutex<WebImages>> = OnceLock::new();
+/// How many times a web image was put in the store (`web_images_changed`).
+static WEB_IMAGES_CHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Another number each time the pictures the page's scripts loaded change: an address may then name another picture.
+pub(crate) fn web_images_changed() -> u64 {
+    WEB_IMAGES_CHANGED.load(std::sync::atomic::Ordering::Relaxed)
+}
 static GRANTED_IMAGE_ROOTS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
 fn web_images() -> &'static Mutex<WebImages> {
@@ -167,6 +174,7 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
     };
     let size = entry.size;
     let mut store = web_images().lock().ok()?;
+    WEB_IMAGES_CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(prev) = store.entries.remove(url) {
         store.total_bytes = store.total_bytes.saturating_sub(prev.byte_len);
         store.order.retain(|k| k != url);
@@ -389,6 +397,11 @@ pub struct ImageStore {
     inner_hrefs: Vec<String>,
     /// Each texture uploaded: its bytes, and the last of the host's frames that drew it (`release_undrawn`).
     held: HashMap<u32, (usize, u64)>,
+    /// When each texture uploaded was (`uploads`, another for each), and the raster image it is of: what the view draws
+    /// again without asking for it by its key (`again`); and whether the last picture asked stays as it is (`stays`).
+    made: HashMap<u32, (u64, Option<Rc<str>>)>,
+    uploads: u64,
+    steady: Option<u32>,
     /// How long a decode is waited for (`decode::MAX_TIME`; a test sets less).
     pub decode_time: std::time::Duration,
     /// The moment the inline svgs' CSS animations are drawn at (`svg_motion`, ms; `set_motion_time`), the moment each
@@ -422,6 +435,7 @@ struct Variant {
     pixels: u64,
     used: u64,
     frame: u64,
+    texture: u32,
 }
 
 /// A raster image decoded by a worker: its natural size, and its pixels at the size they are kept at (its own, or the
@@ -581,6 +595,9 @@ impl ImageStore {
             late: Vec::new(),
             inner_hrefs: Vec::new(),
             held: HashMap::new(),
+            made: HashMap::new(),
+            uploads: 0,
+            steady: None,
             decode_time: crate::decode::MAX_TIME,
             motion_time: 0.0,
             moments: AddressMap::default(),
@@ -599,12 +616,40 @@ impl ImageStore {
             self.textures = self.textures.saturating_sub(1);
             self.texture_bytes = self.texture_bytes.saturating_sub(old);
         }
+        self.uploads += 1;
+        self.made.insert(texture, (self.uploads, None));
         self.textures += 1;
         self.texture_bytes += bytes;
     }
 
+    /// Whether the picture `image` gave last stays the one its key names until the page's pictures change: when its
+    /// texture was uploaded, for `again`. None for one that moves, or that waits for a picture in it.
+    pub fn stays(&self) -> Option<u64> {
+        self.steady.and_then(|t| self.made.get(&t)).map(|m| m.0)
+    }
+
+    /// A texture that stays, drawn in this frame as it is: false when it was let go since it was given (`stays`).
+    pub fn again(&mut self, texture: u32, stays: u64) -> bool {
+        let Some((made, of)) = self.made.get(&texture) else { return false };
+        if *made != stays {
+            return false;
+        }
+        if let Some(held) = self.held.get_mut(&texture) {
+            held.1 = self.frame;
+        }
+        // (A raster image's sizes are let go by when each was drawn last.)
+        if let Some(of) = of {
+            self.clock += 1;
+            if let Some(v) = self.variants.get_mut(&**of).and_then(|all| all.iter_mut().find(|v| v.texture == texture)) {
+                (v.used, v.frame) = (self.clock, self.frame);
+            }
+        }
+        true
+    }
+
     /// A texture let go: no longer counted.
     fn uncount(&mut self, texture: u32) {
+        self.made.remove(&texture);
         if let Some((bytes, _)) = self.held.remove(&texture) {
             self.textures = self.textures.saturating_sub(1);
             self.texture_bytes = self.texture_bytes.saturating_sub(bytes);
@@ -1228,10 +1273,19 @@ impl ImageStore {
         shown: (f32, f32),
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> Option<ImageTexture> {
+        self.steady = None;
         let t = match key.strip_suffix("|mask") {
             None => self.image_as(key, rounded, shown, upload, false),
             Some(base) => self.image_as(base, rounded, shown, upload, true),
         };
+        let moves = |name: &str| self.moments.contains_key(name) || self.incomplete.contains(name) || self.animations.contains_key(name);
+        // (An animated image by its address, an svg by its raster's whole name, its corners' too.)
+        let steady = !moves(split_copies(key.strip_suffix("|mask").unwrap_or(key)).0)
+            && match rounded {
+                None => !moves(key),
+                Some((w, h, r)) => !moves(&format!("{key}|{w:.0}x{h:.0}|{r:.1}")),
+            };
+        self.steady = t.filter(|t| steady && t.texture != 0).map(|t| t.texture);
         // (Drawn in this frame: not let go by `release_undrawn`.)
         if let Some(t) = t
             && let Some(held) = self.held.get_mut(&t.texture)
@@ -1439,7 +1493,9 @@ impl ImageStore {
         if texture != 0 {
             self.count_upload(texture, rgba.len());
             self.raster_texture_pixels += pixels;
-            self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: self.frame });
+            self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: self.frame, texture });
+            let of = self.shared(key);
+            self.made.insert(texture, (self.uploads, Some(of)));
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
@@ -1699,6 +1755,7 @@ impl ImageStore {
         self.textures = 0;
         self.texture_bytes = 0;
         self.held.clear();
+        self.made.clear();
         self.uploaded.drain().map(|(_, t)| t.texture).filter(|&t| t != 0).collect()
     }
 

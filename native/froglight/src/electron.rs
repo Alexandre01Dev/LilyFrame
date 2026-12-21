@@ -109,6 +109,8 @@ pub struct Outcome {
     pub stats: Option<String>,
     /// The commands for the system's web view in the window (webview.rs `SystemView`), in their order.
     pub webview: Vec<String>,
+    /// The input the main process gives the page (`webContents.sendInputEvent`), oldest first.
+    pub inputs: Vec<lilyframe_host::view_link::Input>,
     /// The commands for the inspector (inspector.rs `Panel::command`), in their order.
     pub inspector: Vec<String>,
     #[cfg(windows)]
@@ -802,6 +804,10 @@ impl ElectronWindow {
                     if let Some(dark) = cmd.get("scheme").and_then(Json::str).and_then(electron::color_scheme) {
                         lilyframe_host::set_color_scheme(dark);
                     }
+                }
+                "input" => {
+                    out.inputs.extend(cmd.get("input").and_then(Json::str).and_then(lilyframe_host::view_link::Input::parse).map(|(input, _)| input));
+                    out.redraw = false;
                 }
                 "stats" => {
                     out.stats = Some(cmd.get("folder").and_then(Json::str).unwrap_or("").to_owned());

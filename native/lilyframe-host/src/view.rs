@@ -19,6 +19,8 @@ use crate::scroll::{ScrollAnimation, ScrollBehavior};
 use crate::scrollbar::{Geometry, Scrollbar, ScrollbarStyle, Textures};
 use crate::selection::{SelectionStyle, TextSelection};
 
+#[path = "view_painted.rs"]
+mod painted;
 #[path = "view_pictures.rs"]
 mod pictures;
 #[path = "view_dormant.rs"]
@@ -194,6 +196,15 @@ pub trait Host: Textures {
     fn svg_motion_time(&mut self, _time: f64) {}
     /// Whether an svg drawn in the last frame has animations still running (the window is drawn again).
     fn svg_moving(&self) -> bool {
+        false
+    }
+    /// Whether the last picture `image` gave stays the one its key names until the page's pictures change (it does not
+    /// move, nothing of it is still to come): what `image_again` wants back; None when it may be another next time.
+    fn image_stays(&self) -> Option<u64> {
+        None
+    }
+    /// The texture of a picture that stays, drawn again as it is: false when it was let go since.
+    fn image_again(&mut self, _texture: u32, _stays: u64) -> bool {
         false
     }
     /// When the next frame of an animated raster image (GIF, WebP) drawn in the last frame comes, on `svg_motion_time`'s
@@ -734,6 +745,8 @@ pub struct View {
     shown_rasters: NodeRasters,
     twin_rasters: NodeRasters,
     rasters_pending: bool,
+    /// The pictures drawn, kept for the next frame (`view_painted`).
+    painted: painted::PaintedPictures,
     /// The svg being drawn on another thread for a node whose picture a script changes at each frame (`Host::svg_late`).
     late_svgs: HashMap<usize, String>,
     /// A raster image drawn by the last frame is still being decoded by a worker (`media_loading`).
@@ -1269,6 +1282,7 @@ impl View {
             shown_rasters: NodeRasters::default(),
             twin_rasters: NodeRasters::default(),
             rasters_pending: false,
+            painted: painted::PaintedPictures::default(),
             late_svgs: HashMap::new(),
             images_decoding: false,
             previous: None,
@@ -2825,6 +2839,7 @@ impl View {
         remap_in_place(&mut self.shown_rasters.0, &place);
         remap_in_place(&mut self.twin_rasters.0, &place);
         remap_in_place(&mut self.late_svgs, &place);
+        self.painted.remap(&place);
         self.sticky_of.clear();
         self.sticky_boxes.clear();
         self.sticky_for = (u64::MAX, u64::MAX);
@@ -3452,6 +3467,7 @@ impl View {
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
         self.images_decoding = false;
+        self.painted.begin_frame(self.frames);
         self.wake = None;
         self.fit_states(bounds.w, bounds.h);
         self.refused(list)?;
@@ -5048,8 +5064,9 @@ impl View {
                 image.origin = origin;
                 // One colour, over all of its clip box (its size its box's, repeated or its box holding the clip's).
                 let covers = matches!(image.size.as_str(), "auto" | "auto auto" | "cover" | "contain" | "100% 100%") && (image.repeat == "repeat" || origin <= clip);
-                let plain = lilyframe_compiler::gradient::Gradient::parse(&image.address)
-                    .filter(|_| covers && lilyframe_compiler::gradient::is_gradient(&image.address))
+                let plain = (covers && lilyframe_compiler::gradient::is_gradient(&image.address))
+                    .then(|| lilyframe_compiler::gradient::Gradient::parse(&image.address))
+                    .flatten()
                     .and_then(|g| g.plain_alpha())
                     .and_then(|a| match a {
                         255 => Some(true),
@@ -5114,7 +5131,9 @@ impl View {
         match shown {
             Shown::Nothing => {}
             Shown::All => list.rect(rect, 0xFFFF_FFFF, 0.0, None),
-            Shown::Layer(i) => self.paint_image_list(host, list, n, vec![images[*i].clone()], rect, 0.0, scale, true, None, None),
+            Shown::Layer(i) => {
+                self.paint_image_list(host, list, n, std::slice::from_ref(&images[*i]), rect, 0.0, scale, true, None, None);
+            }
             Shown::Either(a, b) => {
                 self.paint_shown(host, list, n, images, b, rect, scale);
                 self.paint_shown(host, list, n, images, a, rect, scale);
@@ -5162,7 +5181,7 @@ impl View {
                 list.push_clip(at);
                 false
             };
-            self.paint_image_list(host, list, n, vec![layer], rect, corners[0], scale, false, Some(placement), None);
+            self.paint_image_list(host, list, n, std::slice::from_ref(&layer), rect, corners[0], scale, false, Some(placement), None);
             if at != rect {
                 list.pop_rounded_clip(layered);
             }
@@ -5210,14 +5229,6 @@ impl View {
 
     #[allow(clippy::too_many_arguments)]
     fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32, backgrounds: bool) {
-        // Its background layers, the lowest first (`Image::under`), then its picture.
-        let mut images: Vec<crate::page::Image> = Vec::new();
-        if backgrounds && let Some(background) = self.page.nodes[n].background.as_deref() {
-            images.extend(background.layers().into_iter().map(|l| crate::page::Image { under: None, ..l.clone() }));
-        }
-        if let Some(picture) = self.page.nodes[n].image.as_deref() {
-            images.push(picture.clone());
-        }
         // Its gradients dithered at their place on the page (the document's coordinates: less the view's corner and the
         // box's scroll shift), on the tiles Edge would cut a view this size into (the C# host's PaintImages, 4baaf022).
         let (tile_width, tile_height) =
@@ -5229,27 +5240,50 @@ impl View {
             let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
             Rect::new(self.bounds.x + sideways, self.bounds.y, self.bounds.w, self.bounds.h)
         });
-        self.paint_image_list(host, list, n, images, border, radius, scale, false, Some(placement), canvas);
+        // As they were drawn in the last frame, when nothing they come from changed (not the canvas's, which are the
+        // window's; and each is looked at when the pictures are traced).
+        let place = (canvas.is_none() && !crate::images::trace_images()).then(|| self.painted_place(list, n, border, radius, scale, &placement));
+        if let Some(place) = &place
+            && self.paint_again(host, list, n, place, backgrounds, placement)
+        {
+            return;
+        }
+        // Its background layers, the lowest first (`Image::under`), then its picture.
+        let mut images: Vec<crate::page::Image> = Vec::new();
+        if backgrounds && let Some(background) = self.page.nodes[n].background.as_deref() {
+            images.extend(background.layers().into_iter().map(|l| crate::page::Image { under: None, ..l.clone() }));
+        }
+        if let Some(picture) = self.page.nodes[n].image.as_deref() {
+            images.push(picture.clone());
+        }
+        let pictures = self.paint_image_list(host, list, n, &images, border, radius, scale, false, Some(placement), canvas);
+        if let Some(place) = place {
+            self.keep_painted(n, images, place, pictures);
+        }
     }
 
     /// A node's images drawn in its border box; with `mask`, a mask's picture in white (its alpha the coverage the mask
     /// layer multiplies the background by), without the grey of a picture not there yet. With `placement`, its gradients
     /// dithered as Edge's GPU raster dithers them (not a mask's). The root element's background images are painted over
     /// `canvas` (the canvas, as much of it as is seen), positioned in its box all the same (CSS Backgrounds 3 §2.11.1).
+    /// Gives what it drew, when the same is to be drawn as long as nothing of it changes (`view_painted`); None when one
+    /// of them is still to come, moves, or is drawn by the part of it the window shows.
     #[allow(clippy::too_many_arguments)]
     fn paint_image_list(
         &mut self,
         host: &mut dyn Host,
         list: &mut DrawList,
         n: usize,
-        images: Vec<crate::page::Image>,
+        images: &[crate::page::Image],
         border: Rect,
         radius: f32,
         scale: f32,
         mask: bool,
         placement: Option<Placement>,
         canvas: Option<Rect>,
-    ) {
+    ) -> Option<Vec<painted::DrawnPicture>> {
+        let mut drawn_as = Vec::new();
+        let mut stays = true;
         for image in images {
             // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
             let gradient = lilyframe_compiler::gradient::is_gradient(&image.address)
@@ -5261,6 +5295,7 @@ impl View {
             // (An svg a script changes at each frame: what it is depends on its picture before, none of it read here.)
             let mut before = if gradient.is_none() && !mask && !image.is_background && radius <= 0.5 { self.svg_before(host, n, &image.address) } else { None };
             if image.alpha <= 0.0 || (gradient.is_none() && before.is_none() && !host.has_image(&image.address)) {
+                stays &= image.alpha <= 0.0;
                 if gradient.is_none() && image.alpha <= 0.0 {
                     crate::images::trace_image!("transparent", image.address, "{}: named by the page, at opacity 0 (nothing drawn)", crate::images::traced(&image.address));
                 } else if gradient.is_none() {
@@ -5289,6 +5324,7 @@ impl View {
                 None => host.image_size(&image.address).map(|(w, h)| (w as f32, h as f32)),
             };
             let Some(natural) = natural else {
+                stays = false;
                 crate::images::trace_image!("unsized", image.address, "{}: no natural size (a grey box drawn in its place)", crate::images::traced(&image.address));
                 if !mask {
                     list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
@@ -5322,6 +5358,7 @@ impl View {
                 (repeat_x, repeat_y) = (false, true);
             }
             let density = scale.max(1.0);
+            let halves = painted::halves([x, y, x + w, y + h], density);
             if !repeat_x && !repeat_y {
                 (x, y, w, h) = paint::snap_image(x, y, w, h, density);
             }
@@ -5355,6 +5392,7 @@ impl View {
                 let (cw, ch) = self.laid_out_size(n, w, h);
                 late = self.svg_late(host, n, &image.address, &format!("|{pw}x{ph}|{cw}x{ch}"), &b);
             }
+            stays &= late.is_none();
             if late.is_some() {
                 // (Shown below, at its box.)
             } else if let Some(gradient) = &gradient {
@@ -5467,6 +5505,7 @@ impl View {
                     && ky > 0.0
                     && host.svg_without_view_box(&image.address)
                 {
+                    stays = false;
                     let view = self.bounds;
                     let unit = |p: f32, o: f32, k: f32| f64::from((p - o) / k);
                     let a = [
@@ -5504,6 +5543,8 @@ impl View {
                 None if inner > 0.5 => host.image(&key, Some((area.w, area.h, inner)), shown),
                 None => host.image(&key, None, shown),
             };
+            let stamp = host.image_stays().filter(|_| texture.is_some());
+            stays &= stamp.is_some();
             if gradient.is_some() && texture.is_none() && host.image_pending(&key) {
                 // Not made yet (a large gradient on a worker, or one whose size has not stood still: a window resized
                 // live): the size a pixel away, else the size it was last drawn at, stretched to this one. (Only the
@@ -5560,6 +5601,7 @@ impl View {
             // (More than that: only those within a window's size of the window, where nothing moves them.)
             const MOST_TILES: u32 = 16384;
             if ((end_x - start_x) / w).ceil() * ((end_y - start_y) / h).ceil() > 1024.0 && !list.has_matrix() {
+                stays = false;
                 let b = self.bounds;
                 let near = |start: f32, end: f32, size: f32, from: f32, length: f32| {
                     (start + ((from - length - start) / size).floor().max(0.0) * size, end.min(from + 2.0 * length))
@@ -5567,16 +5609,27 @@ impl View {
                 (start_x, end_x) = near(start_x, end_x, w, b.x, b.w);
                 (start_y, end_y) = near(start_y, end_y, h, b.y, b.h);
             }
+            let mut picture = painted::DrawnPicture {
+                clip,
+                texture: texture.texture,
+                stays: stamp.unwrap_or(0),
+                alpha,
+                band,
+                band_vertical,
+                placed: !local && placement.is_some(),
+                halves,
+                tiles: Vec::new(),
+            };
+            let place = placement.unwrap_or(Placement { x: 0.0, y: 0.0, tile_width: 0, tile_height: 0 });
             let mut tiles = 0;
             let mut ty = start_y;
             while ty < end_y && tiles < MOST_TILES {
                 let mut tx = start_x;
                 while tx < end_x && tiles < MOST_TILES {
                     let tile = Rect::new(tx, ty, w, h);
-                    if band > 0 {
-                        add_band(list, texture.texture, tile, band, band_vertical, if local { None } else { placement }, density, 0xFFFFFF00 | alpha);
-                    } else {
-                        list.image(texture.texture, tile, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFF00 | alpha);
+                    painted::draw_tile(list, &picture, tile, place, density);
+                    if stays && painted::kept_tiles(picture.tiles.len() + 1) {
+                        picture.tiles.push(tile);
                     }
                     tx += w;
                     tiles += 1;
@@ -5584,7 +5637,12 @@ impl View {
                 ty += h;
             }
             list.pop_clip();
+            stays &= picture.tiles.len() == tiles as usize;
+            if stays {
+                drawn_as.push(picture);
+            }
         }
+        stays.then_some(drawn_as)
     }
 
     /// The picture an inline svg's node showed last, when `address` is that svg changed by a script (the same root

@@ -165,9 +165,8 @@ fn push(e: Event) {
 }
 
 /// Input another process gave the page as its window's (a page host's view, macOS; a windowless browser's app,
-/// unbound-cef's frames section on Windows): queued as the window's own; the modifiers a scroll or a pinch was made
+/// unbound-cef's frames section on Windows; an Electron app's `sendInputEvent`): queued as the window's own; the modifiers a scroll or a pinch was made
 /// with kept in `held_mods`.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn push_given(input: lilyframe_host::view_link::Input, held_mods: &mut i32) {
     use lilyframe_host::view_link::Input as Given;
     match input {
@@ -3718,6 +3717,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             if let Some(z) = out.zoom {
                 view.set_zoom(z);
+            }
+            for input in out.inputs {
+                push_given(input, &mut held_mods);
             }
             if let Some(folder) = out.stats {
                 window_stats = window_stats::WindowStats::asked(std::path::Path::new(&folder), started);
