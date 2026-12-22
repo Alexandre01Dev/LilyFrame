@@ -150,7 +150,7 @@ impl Compilation {
         // (`counts_otherwise` last: an element it keeps is counted.)
         // (A stand-in has no children: the table's parts a `display: contents` box holds are its parent's to place.)
         let parts = old.is_some_and(|n| self.tree[n].table_parts != TableParts::None);
-        if again || parts || in_line(self) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
+        if again || parts || in_line(self) || self.makes_scroll_parts(element) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
             let pass = self.pass.as_mut().unwrap();
             pass.visited.insert(element);
             if let Some(before) = self.computed.remove(&element) {
@@ -582,6 +582,9 @@ impl Compilation {
         self.include_legend_groups(&mut restyled);
         let owners: Vec<ElementId> = restyled.iter().filter_map(|e| self.line_owner(self.node_of.get(e)?)).collect();
         restyled.extend(owners);
+        let owners: Vec<ElementId> = restyled.iter().filter_map(|&e| self.beside_owner(e)).collect();
+        restyled.extend(owners);
+        self.beside.clear();
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         let _late = crate::site::LatePictures::during(true);
@@ -664,7 +667,7 @@ impl Compilation {
             for &(element, fresh) in tops.iter() {
                 if Some(element) != self.root_element
                     && self.tree[fresh].name.as_deref() != Some(KEPT_NAME)
-                    && outer_kind(&self.tree[self.node_of.of(element)]) != outer_kind(&self.tree[fresh])
+                    && (outer_kind(&self.tree[self.node_of.of(element)]) != outer_kind(&self.tree[fresh]) || self.beside.contains_key(&fresh))
                     && let Some(p) = self.dom[element].parent
                     && let Some(parent) = self.with_node(p)
                     && !parents.contains(&parent)
@@ -745,6 +748,7 @@ impl Compilation {
         self.conditions_of.remove(&e);
         self.has_asked.remove(&e);
         self.pseudo_of.remove(&e);
+        self.beside_of.remove(&e);
         self.cascade.forget(e);
     }
 

@@ -127,6 +127,7 @@ impl Compilation {
         };
         self.note_coming(element);
         self.note_counters_end(element);
+        self.leave_scroll_parts(element, node);
         if outermost {
             *self.lines.get_mut() = None;
         }
@@ -216,7 +217,11 @@ impl Compilation {
             // (Built as what lies under an element that is not rendered, and not rendered itself.)
             self.tree[built].style.display = UiDisplay::None;
         }
+        // (With the boxes beside its own: `scroll_parts`.)
+        let beside = if self.beside.is_empty() { None } else { self.beside.remove(&built) }.unwrap_or_default();
+        open.children.extend(beside.before);
         open.children.push(built);
+        open.children.extend(beside.after);
         self.line_begun(open, around);
     }
 
@@ -726,6 +731,7 @@ impl Compilation {
         let before = if bare { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
         let after = if bare { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
         let after_counters = self.pending_after.take();
+        self.enter_scroll_parts(element, &c, inside, &mut own, &mut paint);
         self.unsupported.extend(own.iter().cloned());
         self.not_drawn.extend(paint.iter().cloned());
         let mut own_sorted: Vec<String> = own.iter().cloned().collect();

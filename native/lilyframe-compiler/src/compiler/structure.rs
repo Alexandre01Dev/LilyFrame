@@ -1282,6 +1282,11 @@ impl Compilation {
     fn rebuild_top(&mut self, element: ElementId, counters_read: bool, st: &mut Reconcile) {
         // (From the list item whose marker is in its first line: the marker is that one's to put there.)
         let mut top = self.line_owner(self.node_of.of(element)).unwrap_or(element);
+        // (Or from the box that holds those beside its own, `scroll_parts`.)
+        if let Some(owner) = self.beside_owner(top) {
+            top = self.line_owner(self.node_of.of(owner)).unwrap_or(owner);
+        }
+        self.beside.clear();
         self.pass.as_mut().unwrap().restyled.insert(top);
         // One that goes into the top layer or comes out of it is another node (`same_layer`): its parent's build puts it.
         while self.changes_layer(top)
@@ -1303,7 +1308,7 @@ impl Compilation {
         // a state's change (a block put in an inline box makes a block of those around it too).
         while st.failed.is_none()
             && Some(top) != self.root_element
-            && super::states::outer_kind(&self.tree[self.node_of.of(top)]) != kind
+            && (super::states::outer_kind(&self.tree[self.node_of.of(top)]) != kind || !self.beside.is_empty())
             && let Some(around) = self.dom[top].parent.and_then(|p| self.with_node(p))
         {
             let around = self.line_owner(self.node_of.of(around)).unwrap_or(around);
@@ -1311,6 +1316,7 @@ impl Compilation {
                 st.failed = Some("an element whose parent's values are not kept");
                 return;
             };
+            self.beside.clear();
             top = around;
             kind = super::states::outer_kind(&self.tree[self.node_of.of(top)]);
             self.pass.as_mut().unwrap().restyled.insert(top);
@@ -1967,6 +1973,7 @@ impl CompiledPage {
             all.extend(c.counters_end.keys());
             all.extend(&c.line_starts);
             all.extend(&c.rubies);
+            all.extend(&c.beside_of);
             all.extend(c.coming.keys());
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
@@ -2038,6 +2045,7 @@ impl Compilation {
             self.counters_end.remove(&e);
             self.line_starts.remove(&e);
             self.rubies.remove(&e);
+            self.beside_of.remove(&e);
             self.coming.remove(&e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);

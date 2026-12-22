@@ -657,6 +657,8 @@ pub struct Cascade {
     invalidation_index: Option<Rc<[Lists; 4]>>,
     /// What the rules' `:has()` name in their arguments (`has_may_see`), for so many rules and so many starting ones.
     has_names: Option<(usize, usize, HashSet<(u8, selector::Name)>)>,
+    /// Whether a rule styles a part of a scroll container (`has_scroll_parts`), for as many rules.
+    scroll_parts: Option<(usize, bool)>,
     /// What a change of each reaches, found once asked.
     invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 4],
     /// The subjects' compounds of the rules naming each in their subject (`changes_own_rules`): by their types, and by
@@ -1614,6 +1616,7 @@ impl Cascade {
             inline_styles: InlineStyles::default(),
             invalidation_index: None,
             has_names: None,
+            scroll_parts: None,
             invalidation_cache: Default::default(),
             subject_cache: Default::default(),
             positional: None,
@@ -2187,6 +2190,7 @@ impl Cascade {
         self.all_conditions = None;
         self.invalidation_index = None;
         self.has_names = None;
+        self.scroll_parts = None;
         self.invalidation_cache = Default::default();
         self.subject_cache = Default::default();
         self.positional = None;
@@ -2959,6 +2963,20 @@ impl Cascade {
             }
         }
         false
+    }
+
+    /// Whether a rule is for the parts of a scroll container (`::scroll-button()`, `::scroll-marker-group`,
+    /// `::scroll-marker`).
+    pub fn has_scroll_parts(&mut self) -> bool {
+        let count = self.entries.len();
+        match self.scroll_parts {
+            Some((of, has)) if of == count => has,
+            _ => {
+                let has = self.entries.iter().any(|e| e.selector.pseudo_element().is_some_and(|name| name.starts_with("scroll-")));
+                self.scroll_parts = Some((count, has));
+                has
+            }
+        }
     }
 
     /// Whether a change of these (as `invalidation` takes them) on an element may turn what some rule's `:has()` finds: one

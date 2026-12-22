@@ -640,7 +640,7 @@ fn containable(s: &UiStyle) -> bool {
 /// where a transformation applies; layout and paint containment, and content-visibility, where they apply;
 /// `will-change: position`, of the absolute ones alone, as `offset-path` before it moves the box. And, for layout
 /// containment, no baseline.
-fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
+pub(super) fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
     use crate::computed::context::*;
     if matches!(s.display, UiDisplay::None | UiDisplay::Contents) {
         return UiContain::None;

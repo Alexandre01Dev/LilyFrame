@@ -93,7 +93,7 @@ fn is_apart(property: &str) -> bool {
         || matches!(
             property,
             "app-region" | "-webkit-app-region" | "-lilyframe-inert" | "pointer-events" | "font" | "quotes" | super::compute::FONT_RESET | "counter-reset"
-                | "counter-increment" | "counter-set" | "window-border" | "window-border-inactive" | "window-radius"
+                | "counter-increment" | "counter-set" | "window-border" | "window-border-inactive" | "window-radius" | "scroll-marker-group"
         )
 }
 

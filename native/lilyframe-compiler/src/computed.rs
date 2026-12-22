@@ -307,6 +307,8 @@ pub struct RareComputed {
     pub decoration_style: Option<String>,
     /// `app-region` (not inherited): `node::APP_REGION_DRAG`, `APP_REGION_NO_DRAG` or 0 (none).
     pub app_region: u8,
+    /// `scroll-marker-group` (not inherited): 0 none, else `scroll_parts::GROUP_BEFORE` or `GROUP_AFTER`.
+    pub scroll_marker_group: u8,
     /// Transforms, animations and transitions (none for most elements).
     pub motion: Option<Box<ComputedMotion>>,
     pub scrollbar: Option<CompiledScrollbar>,
@@ -638,6 +640,7 @@ impl RareComputed {
             radii_y_percent: NO_CORNERS,
             decoration_style: None,
             app_region: 0,
+            scroll_marker_group: 0,
             motion: None,
             scrollbar: None,
             paint_contained: false,

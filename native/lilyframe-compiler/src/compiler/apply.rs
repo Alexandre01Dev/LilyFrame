@@ -553,6 +553,17 @@ impl Compilation {
             };
             return true;
         }
+        // [ before | after ] || [ links | tabs ] (CSS Overflow 5 §3.1); what its markers are to a reader is not kept.
+        if property == "scroll-marker-group" {
+            use super::scroll_parts::{GROUP_AFTER, GROUP_BEFORE};
+            c.scroll_marker_group = match lower_invariant(d.value.trim()).split_ascii_whitespace().find(|word| !matches!(*word, "links" | "tabs")) {
+                Some("before") => GROUP_BEFORE,
+                Some("after") => GROUP_AFTER,
+                Some("inherit") => parent.scroll_marker_group,
+                _ => 0,
+            };
+            return true;
+        }
         // (The user agent sheet's own.)
         if property == "-lilyframe-inert" {
             c.inert = d.value.trim() == "inert";

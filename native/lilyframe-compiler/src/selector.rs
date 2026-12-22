@@ -1934,12 +1934,12 @@ fn parse_compound_in(s: &str, i: &mut usize, parts: &mut Vec<Simple>) -> Result<
             }
             let (element, pname, argument) = read_pseudo(s, i)?;
             if element || matches!(pname.as_str(), "before" | "after" | "first-line" | "first-letter") {
-                pseudo_element = Some(checked_pseudo_element(pname, pseudo_element.as_deref())?);
+                pseudo_element = Some(checked_pseudo_element(pname, argument.as_deref(), pseudo_element.as_deref())?);
                 continue;
             }
             if let Some(pe) = pseudo_element.as_mut() {
                 // A state of the pseudo-element stays in its name, read only by what asks for that state.
-                if pseudo_element_state(&pname) {
+                if pseudo_element_state(&pname) || pe.starts_with("scroll-") && scroll_part_state(&pname) {
                     pe.push(':');
                     pe.push_str(&pname);
                 }
@@ -2023,18 +2023,28 @@ fn pseudo_element_state(name: &str) -> bool {
     is_state(name) || matches!(name, "window-inactive" | "disabled")
 }
 
+/// What `::scroll-button()` and `::scroll-marker` match by besides (CSS Overflow 5 §2.1.2 and §3.3).
+fn scroll_part_state(name: &str) -> bool {
+    matches!(name, "enabled" | "target-current" | "target-before" | "target-after")
+}
+
 fn pseudo_element_name(name: &str) -> bool {
     PSEUDO_ELEMENTS.contains(&name) || name.starts_with("-webkit-") || name.starts_with("-internal-")
 }
 
 /// A compound's pseudo-element: one at most, a known one or a vendor's; or the marker of the box `::before` or `::after`
-/// makes (CSS Pseudo-Elements 4 §4.1).
-fn checked_pseudo_element(pname: String, already: Option<&str>) -> Result<String, ParseError> {
+/// makes (CSS Pseudo-Elements 4 §4.1). `::scroll-button()` keeps the way it scrolls in its name.
+fn checked_pseudo_element(pname: String, argument: Option<&str>, already: Option<&str>) -> Result<String, ParseError> {
     if let Some(of) = already {
         return if pname == "marker" && matches!(of, "before" | "after") { Ok(format!("{of}::marker")) } else { invalid("two pseudo-elements in one compound") };
     }
     if !pseudo_element_name(&pname) {
         return invalid(format!("unknown pseudo-element ::{pname}"));
+    }
+    if pname == "scroll-button" {
+        const WAYS: [&str; 9] = ["*", "up", "down", "left", "right", "block-start", "block-end", "inline-start", "inline-end"];
+        let way = argument.map(|a| a.trim().lower_invariant()).unwrap_or_default();
+        return if WAYS.contains(&way.as_str()) { Ok(format!("{pname}({way})")) } else { invalid(format!("::{pname}({way})")) };
     }
     Ok(pname)
 }

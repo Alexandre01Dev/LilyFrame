@@ -25,6 +25,7 @@ pub(crate) mod paint;
 pub(crate) mod pseudo;
 pub(crate) mod resolved;
 mod ruby;
+pub(crate) mod scroll_parts;
 mod states;
 mod structure;
 mod text_case;
@@ -586,6 +587,11 @@ pub struct Compilation {
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
+    /// The elements being built, where a rule styles the parts of a scroll container (`scroll_parts`); the boxes to put
+    /// beside a node just built; the elements that have such boxes.
+    pub(crate) scroll_scopes: Vec<scroll_parts::Scope>,
+    pub(crate) beside: HashMap<NodeId, scroll_parts::Beside>,
+    pub(crate) beside_of: std::collections::HashSet<ElementId>,
     /// The elements built without a picture of theirs, asked and to come, with its address (their ::before's and ::after's,
     /// a background, a mask: each its own): built again once it has come (`CompiledPage::pictures_come`).
     pub(crate) coming: HashMap<ElementId, Vec<String>>,
@@ -808,6 +814,9 @@ impl Compilation {
             annotations: Default::default(),
             columns: Default::default(),
             lines: Default::default(),
+            scroll_scopes: Vec::new(),
+            beside: HashMap::new(),
+            beside_of: Default::default(),
             coming: HashMap::new(),
             coming_sheets: Vec::new(),
             last_note: Rc::new(pseudo::CountersNoted::empty()),

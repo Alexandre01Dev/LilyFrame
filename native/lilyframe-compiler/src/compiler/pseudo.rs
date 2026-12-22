@@ -106,11 +106,7 @@ impl Compilation {
         // the page, and most have none. The last a browser keeps.)
         let content = all.iter().rev().find(|p| p.0 == which && p.1.declaration.property == "content" && content_valid(&p.1.declaration.value))?;
         let mut value = content.1.declaration.value.trim().to_string();
-        let no_box = |value: &str| {
-            matches!(lower_invariant(value).as_str(), "none" | "normal" | "initial" | "unset" | "inherit" | "revert" | "revert-layer")
-        };
-        let substituted = super::apply::has_substitution(&value);
-        if !substituted && no_box(&value) {
+        if makes_no_box(&value) {
             return None;
         }
         let declarations: Vec<Rc<Declaration>> = all.iter().filter(|p| p.0 == which).map(|p| p.1.declaration.clone()).collect();
@@ -127,18 +123,7 @@ impl Compilation {
             self.viewport_elements.insert(element);
         }
         self.uses_viewport |= before;
-        // Its var()s are its own custom properties', known now: Tailwind's `before:` utilities declare
-        // `--tw-content: ""; content: var(--tw-content)` in one rule, and no box was made of them (an empty line of
-        // code, which such an inline-block holds open, was lost on nodejs.org).
-        if substituted {
-            value = self.substitute(&value, &p.custom, 0).unwrap_or_else(|| "none".into()).trim().to_string();
-            if no_box(&value) || !content_valid(&value) {
-                return None;
-            }
-        }
-        if has_image_set(&value) {
-            value = self.pick_image_sets(&value);
-        }
+        value = self.shown_content(value, &p)?;
         self.follow_scheme(element, &p);
         if p.display == "none" {
             return None;
@@ -173,6 +158,23 @@ impl Compilation {
         own.extend(sink.iter().map(|reason| format!("{reason} (::{which})")));
         paint.extend(not_drawn);
         Some(node)
+    }
+
+    /// The `content` a generated box shows: its var()s the box's own custom properties', known once it is styled (Tailwind's
+    /// `before:` utilities declare `--tw-content: ""; content: var(--tw-content)` in one rule, and no box was made of them:
+    /// an empty line of code, which such an inline-block holds open, was lost on nodejs.org), one image of each
+    /// image-set(). None: it makes no box.
+    pub(super) fn shown_content(&mut self, mut value: String, p: &Computed) -> Option<String> {
+        if super::apply::has_substitution(&value) {
+            value = self.substitute(&value, &p.custom, 0).unwrap_or_else(|| "none".into()).trim().to_string();
+            if !content_valid(&value) {
+                return None;
+            }
+        }
+        if makes_no_box(&value) {
+            return None;
+        }
+        Some(if has_image_set(&value) { self.pick_image_sets(&value) } else { value })
     }
 
     /// The marker of the box `node` that `::before` or `::after` makes, a list item (`::before::marker`'s rules), once its
@@ -228,7 +230,7 @@ impl Compilation {
     }
 
     /// The node of a pseudo-element's box, of the values `p` over its element's `c`.
-    fn pseudo_box(&mut self, which: &str, p: &mut Computed, c: &Computed, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> Node {
+    pub(super) fn pseudo_box(&mut self, which: &str, p: &mut Computed, c: &Computed, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> Node {
         // Its opacity, and a filter's opacity(), as an element's (build.rs): one picture faded as a whole on its node, its
         // colours compiled at opacity 1; each of them was faded apart, its text over its background showing through.
         let group_opacity = fade_as_group(p);
@@ -1754,6 +1756,11 @@ const CONTAINED: &str = "\u{1}contained";
 /// Whether a value holds an `image-set()`.
 pub(super) fn has_image_set(value: &str) -> bool {
     value.contains('(') && value.to_ascii_lowercase().contains("image-set(")
+}
+
+/// Whether a `content` makes no box, as it is written.
+fn makes_no_box(value: &str) -> bool {
+    matches!(lower_invariant(value).as_str(), "none" | "normal" | "initial" | "unset" | "inherit" | "revert" | "revert-layer")
 }
 
 /// Whether a browser keeps a `content` value (CSS Generated Content 3 §1.1): a keyword alone, or strings, images,
