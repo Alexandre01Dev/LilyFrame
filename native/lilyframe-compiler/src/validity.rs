@@ -23,6 +23,7 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "font-optical-sizing" | "font-synthesis-weight" => vec!["auto", "none"],
         "-webkit-font-smoothing" => vec!["auto", "none", "antialiased", "subpixel-antialiased"],
         "font-synthesis-style" => vec!["auto", "none", "oblique-only"],
+        "image-orientation" => vec!["none", "from-image"],
         "transform-box" => vec!["content-box", "border-box", "fill-box", "stroke-box", "view-box"],
         "ruby-align" => vec!["start", "center", "space-between", "space-around"],
         "ruby-position" => vec!["over", "under"],

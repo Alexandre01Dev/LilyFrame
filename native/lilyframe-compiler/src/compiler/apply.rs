@@ -1649,6 +1649,13 @@ impl Compilation {
             // Inherited: a text set across its vertical line (`combine.rs`), none not recorded.
             "text-combine-upright" => text(c, property, value, &["none"]),
             "-webkit-text-combine" => text(c, "text-combine-upright", if value == "horizontal" { "all" } else { "none" }, &["none"]),
+            // Read for its natural size (`natural_size`).
+            "image-orientation" => {
+                if value == "none" || c.text_other.contains_key(property) {
+                    text(c, property, value, &["from-image", "initial"]);
+                }
+                true
+            }
             // Inherited: where words are hyphenated (`build`), manual (at the soft hyphens) not recorded.
             "hyphens" => text(c, property, value, &["manual"]),
             // Inherited: how a ruby's annotations stand by their bases (`ruby.rs`), the initial values not recorded.

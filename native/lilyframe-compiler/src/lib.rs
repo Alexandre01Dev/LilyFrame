@@ -21,6 +21,7 @@ pub mod device;
 // for both crates.
 #[path = "../../lilyframe-jsbridge/src/dom/entities.rs"]
 pub mod entities;
+pub mod exif;
 pub mod fallback;
 pub mod fast;
 mod dictionary;

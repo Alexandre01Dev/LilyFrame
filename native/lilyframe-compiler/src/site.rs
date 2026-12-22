@@ -1421,7 +1421,7 @@ fn image_size_of(data: &[u8]) -> Option<(f64, f64)> {
     if svg || is_svg(data) {
         return svg_size(&String::from_utf8_lossy(data));
     }
-    raster_size(data)
+    raster_size(data).map(|(w, h)| if (5..=8).contains(&crate::exif::orientation(data)) { (h, w) } else { (w, h) })
 }
 
 /// Whether an image's bytes (its beginning) are an SVG's: markup whose first element is an svg.
@@ -1481,6 +1481,14 @@ pub fn unsized_image(address: &str) -> Unsized {
         || crate::avif::named(&head);
     if known { Unsized::Unread } else { Unsized::Broken }
 }
+
+/// The EXIF orientation of the image at an address (`exif::orientation`); of 5 to 8, `image_size` swapped its sides.
+pub fn image_orientation(address: &str) -> u8 {
+    read_image_head(address, 32 * 1024).map_or(1, |(head, _)| crate::exif::orientation(&head))
+}
+
+/// The end of the address of a picture drawn as its file has it, its orientation left out (`image-orientation: none`).
+pub const AS_IN_FILE: &str = "|unturned";
 
 fn be32(d: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]])

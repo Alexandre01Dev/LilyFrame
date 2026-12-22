@@ -326,7 +326,7 @@ impl Compilation {
             rgba: FILL_MARKER,
             ..UiStyle::initial()
         };
-        let mut image = crate::node::Image::new(&address);
+        let mut image = crate::node::Image::new(&self.drawn_from(address, p));
         image.is_background = true;
         image.size = "100% 100%".into();
         image.repeat = "no-repeat".into();

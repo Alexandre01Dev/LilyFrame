@@ -71,6 +71,33 @@ fn size_containment_leaves_an_image_no_ratio() {
 }
 
 #[test]
+fn an_image_is_not_turned_by_its_orientation_where_the_page_says_so() {
+    // A PNG of an orientation of 6, which `image_size` tells as it shows: 50 by 100.
+    let turned = "data:image/png;base64,iVBORw0KGgoAAAAaZVhJZk1NACoAAAAIAAEBEgADAAAAAQAGAAAAAAAAAAAAAA==";
+    let of = |style: &str, tag: &str| {
+        let p = compile(
+            &format!("<!DOCTYPE html><html><body style=\"{style}\">{tag}</body></html>"),
+            CompileOptions {
+                best_effort: true,
+                site: Some(("/site".into(), "/site".into())),
+                resolve_image: Some(Rc::new(|src: &str| Some(src.to_string()))),
+                image_size: Some(Rc::new(|_: &str| Some((50.0, 100.0)))),
+                ..CompileOptions::default()
+            },
+        );
+        let n = node(&p, "a");
+        (n.natural.as_deref().copied().unwrap(), n.image.as_deref().unwrap().address.ends_with(lilyframe_compiler::site::AS_IN_FILE))
+    };
+    let image = format!("<img id=\"a\" src=\"{turned}\">");
+    let shown = format!("<div id=\"a\" style=\"content: url({turned})\"></div>");
+    for tag in [&image, &shown] {
+        assert_eq!(of("", tag), ((50.0, 100.0), false), "{tag}");
+        assert_eq!(of("image-orientation: none", tag), ((100.0, 50.0), true), "{tag}: its pixels as in its file too");
+        assert_eq!(of("image-orientation: from-image", tag), ((50.0, 100.0), false), "{tag}");
+    }
+}
+
+#[test]
 fn an_svg_document_s_own_ratio_is_before_the_page_s_auto_one() {
     let view = "<svg id=\"a\" viewBox=\"0 0 10 20\" style=\"width: 100px; aspect-ratio: RATIO\"><path d=\"M0 0h1\"/></svg>";
     assert_eq!(natural(&view.replace("RATIO", "auto 5/1")).1, -0.5);

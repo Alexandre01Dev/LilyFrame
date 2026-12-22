@@ -1586,9 +1586,9 @@ impl Compilation {
     fn replaced_sized(&mut self, element: ElementId, tag: &str, c: &Computed) -> bool {
         match tag {
             _ if shown_by_content(&self.dom, &self.options, element, c).is_some() => true,
-            "img" => self.natural_size(element).is_some(),
-            "embed" if is_image_embed(&self.dom, element) => self.natural_size(element).is_some(),
-            "input" if input_type(&self.dom, element).as_deref() == Some("image") => self.natural_size(element).is_some(),
+            "img" => self.natural_size(element, c).is_some(),
+            "embed" if is_image_embed(&self.dom, element) => self.natural_size(element, c).is_some(),
+            "input" if input_type(&self.dom, element).as_deref() == Some("image") => self.natural_size(element, c).is_some(),
             // An object showing an image: as an img (its data's natural size); one of no data shows nothing.
             "object" => !self.dom[element].has_attr("data") || self.object_size(element).is_some(),
             "canvas" => true,

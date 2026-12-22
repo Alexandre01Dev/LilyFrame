@@ -229,13 +229,13 @@ impl Compilation {
         }
         if let Some(shown) = super::build::shown_by_content(&self.dom, &self.options, element, c) {
             let density = self.densities.get(shown).copied().unwrap_or(1.0);
-            match self.natural_of(shown, density) {
+            match self.natural_of(shown, density, c) {
                 Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
                 Some(Natural { width, height, ratio: true, .. }) => self.natural(s, width, height),
                 Some(Natural { width, height, .. }) => self.natural = Some((width, height)),
                 None => self.natural = Some((0.0, 0.0)),
             }
-            let mut image = Image::new(&self.options.resolve_image.as_ref().and_then(|r| r(shown))?);
+            let mut image = Image::new(&self.drawn_from(self.options.resolve_image.as_ref().and_then(|r| r(shown))?, c));
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
@@ -271,7 +271,7 @@ impl Compilation {
         if tag != "img" && input.as_deref() != Some("image") && !super::build::is_image_embed(&self.dom, element) {
             return None;
         }
-        let natural = self.natural_size(element);
+        let natural = self.natural_size(element, c);
         let mut part = None;
         match natural {
             Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
@@ -290,7 +290,7 @@ impl Compilation {
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
-            let mut image = Image::new(&address);
+            let mut image = Image::new(&self.drawn_from(address, c));
             (image.size, image.position) = object_fit(c);
             // Stretched, the part `object-view-box` shows fills the box: the whole picture that much larger, around it.
             if let Some(([x, y, w, h], width, height)) = part.filter(|_| image.size == "100% 100%") {
@@ -784,10 +784,10 @@ impl Compilation {
     }
 
     /// An image's natural size: its file's (its address, `image_source`), else its width and height attributes'.
-    pub(crate) fn natural_size(&mut self, element: ElementId) -> Option<Natural> {
+    pub(crate) fn natural_size(&mut self, element: ElementId, c: &Computed) -> Option<Natural> {
         // A srcset candidate's file at its density: a 1900w file shown for 1000 CSS px is 1000 wide (HTML §4.8.4.3.6).
         if let Some((src, density)) = self.image_choice(element)
-            && let Some(natural) = self.natural_of(&src, density)
+            && let Some(natural) = self.natural_of(&src, density, c)
         {
             return Some(natural);
         }
@@ -801,10 +801,13 @@ impl Compilation {
     }
 
     /// The natural size of the picture at an address, at its density; None where there is none.
-    fn natural_of(&mut self, source: &str, density: f64) -> Option<Natural> {
+    fn natural_of(&mut self, source: &str, density: f64, c: &Computed) -> Option<Natural> {
         match self.size_of_file(source) {
             // (An SVG's side may be 0, and is then its natural one.)
-            Some(((w, h), stretched)) => Some(Natural { width: w / density, height: h / density, ratio: w > 0.0 && h > 0.0, stretched }),
+            Some(((w, h), stretched)) => {
+                let (w, h) = if self.unturned(source, c) { (h, w) } else { (w, h) };
+                Some(Natural { width: w / density, height: h / density, ratio: w > 0.0 && h > 0.0, stretched })
+            }
             None => self.unsized_svg(source).map(|(width, height)| Natural { width, height, ratio: false, stretched: 0.0 }),
         }
     }
@@ -1315,7 +1318,7 @@ impl Compilation {
                 // Where the last line goes (document ABI 48, text_align's bits 8 to 11).
                 "text-align-last" | "text-justify" | "text-autospace" => true,
                 // What generated content writes (`pseudo::quote_mark`).
-                "quotes" => true,
+                "quotes" | "image-orientation" => true,
                 // Where a ruby's annotations go (`ruby.rs`).
                 "ruby-align" | "ruby-position" | "ruby-overhang" => true,
                 // Its marks, drawn by the host (`emphasis.rs`).
@@ -2287,6 +2290,25 @@ impl Compilation {
         (alone.is_empty() || alone.starts_with('/')).then(|| super::paint::url(&value[..end], &mut HashSet::new()))?
     }
 
+    /// The orientation the page leaves out of the picture at an address (`image-orientation: none`); 1 for none. (Only a
+    /// file's or a data: URL's: one the host fetched is shown turned.)
+    fn orientation_left_out(&self, address: &str, c: &Computed) -> u8 {
+        let none = self.options.site.is_some() && c.text_other.get("image-orientation").is_some_and(|o| o == "none");
+        if none { crate::site::image_orientation(address) } else { 1 }
+    }
+
+    /// Whether the picture at `source` has the sides its file gives them, the other way round from what `image_size` tells.
+    fn unturned(&self, source: &str, c: &Computed) -> bool {
+        // (Asked for every picture: the address is found only where the page has the property.)
+        c.text_other.contains_key("image-orientation")
+            && self.options.resolve_image.as_ref().and_then(|r| r(source)).is_some_and(|a| (5..=8).contains(&self.orientation_left_out(&a, c)))
+    }
+
+    /// The address an element's picture is drawn from: marked where its orientation is left out.
+    pub(super) fn drawn_from(&self, address: String, c: &Computed) -> String {
+        if self.orientation_left_out(&address, c) == 1 { address } else { address + crate::site::AS_IN_FILE }
+    }
+
     /// The size of an SVG image that says one of its sides or none (`image_size` has none for it): the default object size's
     /// for what it does not say (CSS Images 3 §5.3). None for another kind of file.
     fn unsized_svg(&self, source: &str) -> Option<(f64, f64)> {
@@ -2311,6 +2333,7 @@ impl Compilation {
         let size = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0);
         let scale = c.zoom as f64 / self.densities.get(source).copied().unwrap_or(1.0);
         let size = size.or_else(|| self.unsized_svg(source));
+        let size = size.map(|(w, h)| if self.unturned(source, c) { (h, w) } else { (w, h) });
         size.map_or((0.0, 0.0), |(w, h)| (w * scale, h * scale))
     }
 
