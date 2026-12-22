@@ -272,7 +272,7 @@
  "publish.title": "Publication",
  "publish.running": "Fabrication du site…",
  "publish.wait": "Attendez la fin de l'enregistrement",
- "publish.others": "et {0} autres fichiers copiés tels quels",
+ "publish.others": "Déjà dans ce dossier et laissés tels quels : {0} fichiers",
  "publish.note": "Le site est dans ce dossier de votre ordinateur. Il n'est pas encore en ligne : copiez ce dossier chez votre hébergeur.",
  "prefs.title": "Studio",
  "prefs.language": "Langue",
@@ -683,5 +683,11 @@
  "step.brief-demand": "Demande : {0}",
  "step.brief-change": "Cahier : {0}",
  "step.brief-remove": "Demande retirée : {0}",
- "step.brief-link": "Lien du cahier : {0}"
+ "step.brief-link": "Lien du cahier : {0}",
+ "publish.site": "Le site",
+ "publish.count": "{0} fichiers, {1} Ko",
+ "publish.server": "Le serveur des flux",
+ "publish.note-server": "Rien n'est encore en ligne. Ce projet a des flux : copiez les deux dossiers chez votre hébergeur et lancez ce petit serveur, il montre le site et répond aux pages.",
+ "publish.needs": "À lui donner là-bas, comme variables d'environnement :",
+ "publish.copy": "Copier la commande"
 }

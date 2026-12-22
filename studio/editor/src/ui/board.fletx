@@ -1,5 +1,5 @@
 /// What the interface shows and follows. The project itself is in the desk: `version` says it changed.
-import ui.types.{Frame, Problem, Notice, Shape, FileEntry};
+import ui.types.{Frame, Problem, Notice, Shape, FileEntry, Shipped};
 
 store {
     language: String = ""
@@ -40,7 +40,7 @@ store {
     files: List<FileEntry> = []
     codeFile: String = ""
     token: String = ""
-    published: List<String> = []
+    published: Shipped? = null
     publishing: Bool = false
     native: String = ""
     nativeOf: String = ""

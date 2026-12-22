@@ -1470,3 +1470,9 @@ style demandinput {
 }
 
 style taskline { display: grid; grid: minmax(0, 1fr) 104px; gap: 8px; align: center; height: 34px }
+
+// ==== What was published ====
+
+style parcel { display: grid; gap: 6px; padding: 2px 10px 6px; min-width: 0 }
+
+style path { min-width: 0; flex: 1; font: 12px ui-monospace, "SF Mono", Menlo, monospace; line-height: 17px; overflow-wrap: anywhere; user-select: text }

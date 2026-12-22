@@ -95,7 +95,7 @@
         },
         async publish() {
             const p = await ask("POST", "publish", {});
-            tell("published", p.id, p.folder, ...problems(p.problems), ...list(p.files, (f) => [f.path, f.size]), ...list(p.others));
+            tell("published", p.id, p.folder, ...problems(p.problems), ...list(p.files ?? [], (f) => [f.path, f.size]), ...list(p.others ?? []), p.server?.folder ?? "", ...list(p.server?.files ?? []), ...list(p.server?.needs ?? []));
         },
         async native(r) {
             const [frame, build, page, width, height, platform, form] = r.rest();

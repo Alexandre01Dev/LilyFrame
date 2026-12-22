@@ -61,6 +61,8 @@ export class Flows {
             .filter((n) => NAME.test(n) && n !== "steps" && n !== "data");
     }
 
+    source(name) { return this.files.read(`${this.compiler.folders().sources}/flows/${name}.flet`).text; }
+
     async state() {
         const { flows } = this.services.read();
         return { flows: await Promise.all(flows.map(async (f) => ({
@@ -149,13 +151,13 @@ export class Flows {
     /// Writes what runs the flows elsewhere beside the published site: the programs, this host and a small server.
     async publish(folder) {
         const flows = this.services.read().flows.filter((f) => this.names().includes(f.name) && (f.when === "page" || until(String(f.when ?? "")) !== null));
-        if (flows.length === 0) { return { files: [], problems: [] }; }
+        if (flows.length === 0) { return { folder: "", files: [], needs: [], problems: [] }; }
         const to = `${folder}-server`, written = [];
         const put = (path, act) => { mkdirSync(dirname(join(to, path)), { recursive: true }); act(join(to, path)); written.push(`${basename(to)}/${path}`); };
         const list = {};
         for (const f of flows) {
             const built = await this.module(f.name, {}, []);
-            if (!built.out) { return { files: written, problems: built.problems }; }
+            if (!built.out) { return { folder: "", files: written, needs: [], problems: built.problems }; }
             for (const file of [`${f.name}.js`, "froglet-vm.js"]) { put(`flows/${f.name}/${file}`, (at) => copyFileSync(join(built.out, file), at)); }
             list[f.name] = { when: f.when, secrets: [].concat(f.secrets ?? []) };
         }
@@ -163,7 +165,14 @@ export class Flows {
         put("flow-host.mjs", (at) => copyFileSync(beside("flow-host.mjs"), at));
         put("serve.mjs", (at) => copyFileSync(beside("serve.mjs"), at));
         put("package.json", (at) => { if (!existsSync(at)) { writeFileSync(at, JSON.stringify({ private: true, type: "module", scripts: { start: "node serve.mjs" }, engines: { node: ">=22" } }, null, 2) + "\n"); } });
-        return { files: written, problems: [] };
+        // What has to be given to the server where it runs, by what its flows use.
+        const code = flows.map((f) => this.source(f.name)).join("\n");
+        const needs = [
+            ...(/\bquery\(/.test(code) ? ["DATABASE_URL"] : []), ...(/\bmail\(/.test(code) ? ["SMTP_URL", "MAIL_FROM"] : []),
+            ...[...code.matchAll(/\bprogram\("([^"\\]+)"/g)].map((m) => `PROGRAM_${m[1].toUpperCase().replaceAll("-", "_")}`),
+            ...Object.values(list).flatMap((f) => f.secrets),
+        ];
+        return { folder: basename(to), files: written, needs: [...new Set(needs)], problems: [] };
     }
 
     close() {

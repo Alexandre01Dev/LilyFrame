@@ -27,6 +27,16 @@ export class FileEntry {
     var size: Int = 0;
 }
 
+/// What publishing wrote: the site's folder and, when the project has flows, the server that runs them with what it needs.
+export class Shipped {
+    var folder: String = "";
+    var files: Int = 0;
+    var kilobytes: Int = 0;
+    var others: Int = 0;
+    var server: String = "";
+    var needs: List<String> = [];
+}
+
 /// The platforms the editor offers. The sizes are those of common devices; the form and the system are what the page's
 /// styles can name (`@mobile`, `@ios`).
 export fun platforms(): List<Frame> {

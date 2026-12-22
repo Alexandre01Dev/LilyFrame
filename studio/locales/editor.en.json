@@ -272,7 +272,7 @@
  "publish.title": "Publish",
  "publish.running": "Making the site…",
  "publish.wait": "Wait until everything is saved",
- "publish.others": "and {0} other files copied as they are",
+ "publish.others": "Already in this folder and left as they were: {0} files",
  "publish.note": "The site is in this folder on your computer. It is not online yet: copy this folder to your host.",
  "prefs.title": "Studio",
  "prefs.language": "Language",
@@ -683,5 +683,11 @@
  "step.brief-demand": "Demand: {0}",
  "step.brief-change": "Brief: {0}",
  "step.brief-remove": "Demand removed: {0}",
- "step.brief-link": "Link of the brief: {0}"
+ "step.brief-link": "Link of the brief: {0}",
+ "publish.site": "The site",
+ "publish.count": "{0} files, {1} KB",
+ "publish.server": "The server of the flows",
+ "publish.note-server": "Nothing is online yet. This project has flows: copy both folders to your host and start this small server, it shows the site and answers its pages.",
+ "publish.needs": "To give it there, as environment variables:",
+ "publish.copy": "Copy the command"
 }

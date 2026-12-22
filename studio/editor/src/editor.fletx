@@ -7,7 +7,7 @@ import core.wire.{Wire};
 import core.markup.{Mark, Screen};
 import core.operations.{Operation};
 import core.project.{Project, NodeRef, nodeRef, nodeName};
-import ui.types.{Problem, Notice, Frame};
+import ui.types.{Problem, Notice, Frame, Shipped};
 import ui.words.{t, tt, learnWord};
 import ui.kit.{Icon, Lily, Round, Quiet, Strong};
 import ui.desk.{project, past, host, opened, undo, redo, wasSaved, notSaved, retrySave, takeTheirs, keepMine, look, compared, readProblems, wasBuilt, rememberFrames, measuredFrame, frameReady, tookValues, setText, setAttribute, setZoom, fit, selectNames, primary, refuse, say, askBuild, pageAddress, exists, run, build};
@@ -99,15 +99,19 @@ fun published(wire: Wire): Void {
         refuse("does-not-compile", "");
         return;
     }
-    List<String> out = [folder];
-    Int count = wire.number();
-    for (i in 0..count) {
+    Shipped out = Shipped();
+    out.folder = folder;
+    out.files = wire.number();
+    var bytes = 0;
+    for (i in 0..out.files) {
         String path = wire.next();
-        Int size = wire.number();
-        out.add(path + "   " + (if (size < 1024) "1" else str(size / 1024)) + " KB");
+        bytes += wire.number();
     }
-    List<String> others = wire.list();
-    if (others.length > 0) { out.add(tt("publish.others", str(others.length), "")); }
+    out.kilobytes = (bytes + 1023) / 1024;
+    out.others = wire.list().length;
+    out.server = wire.next();
+    List<String> written = wire.list();
+    out.needs = wire.list();
     board.setPublished(out);
 }
 
@@ -264,7 +268,7 @@ fun Bar(): Node {
         <Quiet word="do.preview" onPress={fun(): Void { previewTicket = askBuild("preview", project(), false); }}/>
         <Strong word="do.publish" onPress={fun(): Void {
             if (board.saving() != "saved") { say("publish.wait", "", false); return; }
-            board.setPublished(List<String>());
+            board.setPublished(null);
             board.setPublishing(true);
             board.setMenu("published");
             host("publish", []);

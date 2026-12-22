@@ -234,7 +234,7 @@ test("a real project: tried in the editor, answered in the preview, published", 
         // Published: the site, and a server beside it with nothing to install.
         const made = await ask("POST", "publish", {});
         assert.deepEqual(made.problems.filter((p) => p.level === "error"), []);
-        assert.ok(made.server.includes("dist-server/serve.mjs"), JSON.stringify(made.server));
+        assert.ok(made.server.files.includes("dist-server/serve.mjs"), JSON.stringify(made.server));
         const server = spawn(process.execPath, [join(folder, "dist-server/serve.mjs")], { env: { PATH: process.env.PATH, PORT: "0", SHOP_KEY: "s3cret-key" }, stdio: ["ignore", "pipe", "inherit"] });
         try {
             const at = await new Promise((done) => { let b = ""; server.stdout.on("data", (d) => { b += d; const m = /http:\/\/127\.0\.0\.1:\d+/.exec(b); if (m) { done(m[0]); } }); });

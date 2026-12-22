@@ -136,7 +136,7 @@ export async function launch({ folder, frog: asked, engine: askedEngine, port = 
             const made = await compiler.publish(pages ? TRANSPORT : "");
             if (!made.folder) { return made; }
             const server = await flows.publish(made.folder);
-            return { ...made, problems: [...made.problems, ...server.problems], server: server.files };
+            return { ...made, problems: [...made.problems, ...server.problems], server: { folder: server.folder, files: server.files, needs: server.needs } };
         },
         "GET flows": async () => ({ ...flows.kit(), ...(await flows.state()) }),
         "POST flow/run": (wanted) => flows.start(wanted),

@@ -3,9 +3,9 @@ include std.dom;
 include "look.moss" as s;
 include ui.board as board;
 import core.history.{History, Step};
-import ui.types.{Past, Problem};
+import ui.types.{Past, Problem, Shipped};
 import ui.words.{t, tt};
-import ui.kit.{Icon, Quiet, Strong, Typed};
+import ui.kit.{Icon, Round, Quiet, Strong, Typed};
 import ui.desk.{host, past, travel, site};
 import ui.assistant.{helperNow, canAsk, Helper};
 
@@ -114,12 +114,27 @@ export fun HistoryMenu(): Node {
 
 // ==== Publishing ====
 
+fun Parcel(x: Shipped): Node {
+    return <div class={s.parcel}>
+        <b class={s.strongly}>{t("publish.site")}</b>
+        <span class={s.path}>{x.folder}</span>
+        <span class={s.small}>{tt("publish.count", str(x.files), str(x.kilobytes))}</span>
+        {if (x.others > 0) <span class={s.small}>{tt("publish.others", str(x.others), "")}</span>}
+        <p class={s.explain}>{t(if (x.server == "") "publish.note" else "publish.note-server")}</p>
+        {if (x.server != "") <b class={s.strongly}>{t("publish.server")}</b>}
+        {if (x.server != "") <div class={s.row}><span class={s.path}>{commandOf(x)}</span><Round icon="copy" word="publish.copy" small={true} onPress={fun(): Void { host("copy", [commandOf(x)]); }}/></div>}
+        {if (x.needs.length > 0) <p class={s.explain}>{t("publish.needs")}</p>}
+        {for (n in x.needs) <span class={s.path}>{n}</span>}
+    </div>;
+}
+
+fun commandOf(x: Shipped): String { return "node ${x.server}/serve.mjs"; }
+
 export fun Published(): Node {
     Element panel = <div class={s.panel} data-menu="published" role="dialog" aria-label={t("publish.title")}>
         <h3 class={s.heading}>{t("publish.title")}</h3>
         {if (board.publishing()) <p class={s.para}>{t("publish.running")}</p>}
-        {for (x in board.published()) <div class={s.item}>{x}</div>}
-        <p class={s.para}>{t("publish.note")}</p>
+        {if (board.published() != null) <Parcel x={board.published() as Shipped}/>}
     </div> as Element;
     panel.style.setProperty("right", "10px");
     panel.style.setProperty("top", "48px");
