@@ -28,6 +28,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { lilyframe } = require('./lilyframe.cjs');
 
 /** What the windows need of the bridge: what it is, the LilyFrame commit that brought it, a line of its source. */
 const BRIDGE_FEATURES = [
@@ -282,7 +283,7 @@ function commitsSince(repo, commit, git) {
  * lacks none, when there is no bridge, or when `repo` is no checkout (a package). It never refuses: refusing is
  * bridgeProblem's, for the features the windows need.
  */
-function bridgeStampCheck(bridge, { repo = path.resolve(__dirname, '..', '..', '..'), git = 'git' } = {}) {
+function bridgeStampCheck(bridge, { repo = lilyframe(), git = 'git' } = {}) {
   if (!bridge || !fs.existsSync(bridge)) return null;
   if (!fs.existsSync(path.join(repo, '.git')) || !fs.existsSync(path.join(repo, ...FOLDER.split('/')))) return null;
   const note = (why) => ({ level: 'note', text: `whether the JS bridge ${bridge} lacks commits of this checkout is not known: ${why}` });

@@ -40,12 +40,13 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { froglightPath, enginePath, bridgePath, platform, filesFor } = require('../lib/froglight.cjs');
 const { makeExecutable } = require('../lib/file-mode.cjs');
+const { lilyframe } = require('../lib/lilyframe.cjs');
 const slimIcu = require('./slim-icu.cjs');
 const { bridgeProblem, bridgeStampCheck } = require('../lib/bridge-check.cjs');
 
 const NAME = 'unbound_electron';
 const ROOT = path.resolve(__dirname, '..');
-const REPO = path.resolve(ROOT, '..', '..');
+const REPO = lilyframe(ROOT);
 /** frog's limits on a package (Froglet.Packages FrogArchive): what it unpacks at most. */
 const MAX_EXTRACTED = 200 * 1024 * 1024;
 /** The launchers in cli/: the shell's and cmd's pick a Node, then start the runtime's entry point. */

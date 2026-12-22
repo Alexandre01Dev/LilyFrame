@@ -25,12 +25,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { lilyframe } = require('../lilyframe.cjs');
 
 const PACKAGE = 'lilyframe_cronet';
 const MANIFEST = 'froglet.fletproj';
 const EXE = process.platform === 'win32' ? '.exe' : '';
-/** The LilyFrame checkout this file is in, when it is in one (lib/electron → unbound-electron → native → the repository). */
-const REPO = path.resolve(__dirname, '..', '..', '..', '..');
+/** The LilyFrame checkout whose build is used, when there is one. */
+const REPO = lilyframe();
 
 /** This process's platform as Frog packages name it: `osx-arm64`, `win-x64`, `linux-x64`. */
 function platform(system = process.platform, arch = process.arch) {
