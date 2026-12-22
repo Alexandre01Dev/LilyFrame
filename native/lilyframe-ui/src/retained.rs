@@ -610,6 +610,10 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
     fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
         strut(&self.styles[node.0 as usize], self.fonts)
     }
+
+    fn ellipsis(&self, node: flex::NodeId) -> f64 {
+        ellipsis(&self.styles[node.0 as usize], self.fonts)
+    }
 }
 
 /// The font numbered `number` (from 1), when the document holds it.
@@ -635,6 +639,12 @@ fn inline_content<'a>(
         text: &texts[index],
         style: &text.style,
     })
+}
+
+/// The width of a container's ellipsis, in its strut's font.
+fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
+    let of = |strut: &Strut| font_at(fonts, strut.font).map(|font| crate::inline::ellipsis(font, &strut.style).1);
+    style.strut.as_ref().and_then(of).unwrap_or(0.0)
 }
 
 /// A container's strut and line alignment.
@@ -4157,6 +4167,10 @@ impl UiDocument {
             fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 strut(&self.document.styles[slot], &self.document.fonts)
+            }
+
+            fn ellipsis(&self, node: flex::NodeId) -> f64 {
+                self.slots.get(node.0 as usize).map_or(0.0, |&slot| ellipsis(&self.document.styles[slot as usize], &self.document.fonts))
             }
         }
         let mut replay = Replay {

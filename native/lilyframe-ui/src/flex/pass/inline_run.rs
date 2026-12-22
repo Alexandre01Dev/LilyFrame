@@ -429,6 +429,10 @@ struct RunSink<'a> {
     /// The current line's ruby columns, and their entries.
     ruby: inline::RubyLine,
     columns: Vec<u32>,
+    /// The lines a line clamp lets the run have (0: no clamp), and the forced break that ends the last of them: its node
+    /// and how far it is in the line's content.
+    clamp: u32,
+    clamped_break: Option<(u32, f64)>,
 }
 
 impl RunSink<'_> {
@@ -661,6 +665,9 @@ impl inline::Sink for RunSink<'_> {
         self.edge(node, x, baseline);
         if flat && let Some(extent) = self.extent(node) {
             extent.flat = true;
+        }
+        if self.line + 1 == self.clamp {
+            self.clamped_break = Some((node, x - self.line_start));
         }
     }
 
@@ -1293,11 +1300,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         floats: Option<(f64, f64)>,
     ) -> inline::Lines {
         let base = self.floats.base;
+        let owner = self.source_of(container);
         let first = self.source_of(run.first);
         let rooms_at = self.ws.float_rooms.len();
         let measurer = self.measurer.as_deref();
         let strut: Option<Strut> =
-            measurer.and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
+            measurer.and_then(|measurer| measurer.strut(NodeId(owner)));
         let mode = self.line_mode(container);
         let (metrics, align): (Option<LineMetrics>, TextAlign) = strut
             .map_or((None, TextAlign::Start), |strut| {
@@ -1376,8 +1384,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             source: &source,
             ruby: inline::RubyLine::EMPTY,
             columns: Vec::new(),
+            clamp: self.clamp.unwrap_or(0),
+            clamped_break: None,
         };
         let lines = breaker.lay_out(&mut sink);
+        // The ellipsis of a clamp's last line is the box of the forced break that ends the line, when the line has room
+        // for both (Chromium 152, whose ellipsis takes the place of the line's last child; WPT css-overflow
+        // `line-clamp/webkit-line-clamp-034`).
+        if let Some((node, at)) = sink.clamped_break
+            && lines.count > sink.clamp as usize
+        {
+            let [top, height, _] = sink.lines.get(sink.clamp as usize - 1).copied().unwrap_or_default();
+            let room = shape.as_ref().map_or(width, |shape| inline::Shape::room(&shape.inner, top, height).1);
+            let ellipsis = measurer.map_or(0.0, |measurer| measurer.ellipsis(NodeId(owner)));
+            if at + ellipsis <= room + EPSILON
+                && let Some(extent) = sink.extent(node)
+            {
+                extent.right += ellipsis;
+            }
+        }
         ws.run_places.sort_unstable_by_key(|placed| placed.node);
         // The rooms the lines got go with the container, for the painter; none at all when one could not be kept.
         if let Some(complete) = shape.map(|shape| !shape.failed.get()) {

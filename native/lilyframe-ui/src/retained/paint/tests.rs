@@ -12400,8 +12400,7 @@ fn a_column_wrap_item_fits_in_its_line() {
     );
 }
 
-/// Paint text runs separated by forced breaks. The face uses 8 px letters,
-/// 4 px spaces and a 12 px ellipsis or three 4 px dots.
+/// Paint text runs separated by forced breaks (`clamped_lines`).
 fn painted_clamp(
     width: f64,
     lines: u32,
@@ -12410,6 +12409,22 @@ fn painted_clamp(
     ellipsis: bool,
     runs: &[&str],
 ) -> DisplayList {
+    let (document, _) = clamped_lines(width, lines, height, style, ellipsis, runs);
+    let list = document.display_list();
+    assert_eq!(list, document.display_list());
+    list
+}
+
+/// Text runs separated by forced breaks in a clamping block: the document and the rects of the breaks. The face uses
+/// 8 px letters, 4 px spaces and a 12 px ellipsis or three 4 px dots.
+fn clamped_lines(
+    width: f64,
+    lines: u32,
+    height: Length,
+    style: TextStyle,
+    ellipsis: bool,
+    runs: &[&str],
+) -> (UiDocument, Vec<(f64, f64, f64, f64)>) {
     use crate::retained::Strut;
     let (mut document, _) = document();
     let mut glyphs = vec![(32, 4.0), (46, 4.0)];
@@ -12428,8 +12443,10 @@ fn painted_clamp(
     br.line_break = true;
     let mut text = String::new();
     let mut ops = vec![insert(None, static_block(400.0, 200.0)), insert(Some(0), block)];
+    let mut breaks = Vec::new();
     for (index, run) in runs.iter().enumerate() {
         if index > 0 {
+            breaks.push(ops.len());
             ops.push(insert(Some(1), br));
         }
         if !run.is_empty() {
@@ -12438,10 +12455,29 @@ fn painted_clamp(
             ops.push(insert(Some(1), word));
         }
     }
-    apply(&mut document, &ops, &text);
-    let list = document.display_list();
-    assert_eq!(list, document.display_list());
-    list
+    let ids = apply(&mut document, &ops, &text);
+    let rects = rects_of(&document, &ids);
+    (document, breaks.into_iter().map(|index| rects[index]).collect())
+}
+
+/// The break that ends a clamp's last line is the box of the ellipsis, when more follows and the line has room for both
+/// (Chromium 152, WPT css-overflow `line-clamp/webkit-line-clamp-034` and `-051`).
+#[test]
+fn the_break_of_a_clamped_line_is_as_wide_as_its_ellipsis() {
+    for (width, lines, height, align, runs, expected) in [
+        (84.0, 2, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"][..], [(16.0, 0.0), (16.0, 12.0)]),
+        (84.0, 1, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 12.0), (16.0, 0.0)]),
+        (28.0, 2, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 0.0), (16.0, 12.0)]),
+        (27.0, 2, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 0.0), (16.0, 0.0)]),
+        (28.0, 2, Length::Auto, TextAlign::End, &["aa", "bb", "cc"], [(28.0, 0.0), (28.0, 12.0)]),
+        (84.0, 2, Length::Auto, TextAlign::Start, &["aa", "bb", ""], [(16.0, 0.0), (16.0, 0.0)]),
+        (84.0, 2, Length::Points(90.0), TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 0.0), (16.0, 0.0)]),
+        (84.0, 0, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 0.0), (16.0, 0.0)]),
+    ] {
+        let (_, breaks) = clamped_lines(width, lines, height, TextStyle { align, ..SET }, true, runs);
+        let found: Vec<_> = breaks.iter().map(|&(x, _, wide, _)| (x, wide)).collect();
+        assert_eq!(found, expected, "{width} {lines} {align:?} {runs:?}");
+    }
 }
 
 /// The marker only appears when another line follows. A final break alone

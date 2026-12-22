@@ -1643,12 +1643,13 @@ struct EllipsizedLine<'a> {
     trimmed: bool,
 }
 
-impl EllipsizedLine<'_> {
-    fn marker(font: &Font, style: &TextStyle) -> (&'static str, f64) {
-        let dots = if font.advance('…') > 0.0 { "…" } else { "..." };
-        (dots, text::word_width(font, style, dots))
-    }
+/// The ellipsis a font has, and its width.
+pub(crate) fn ellipsis(font: &Font, style: &TextStyle) -> (&'static str, f64) {
+    let dots = if font.advance('…') > 0.0 { "…" } else { "..." };
+    (dots, text::word_width(font, style, dots))
+}
 
+impl EllipsizedLine<'_> {
     fn text_node(&self, node: u32) -> u32 {
         // A link's own colour and font stop with the link. Use a direct text
         // child of the block for the marker when the run starts with one.
@@ -1663,7 +1664,7 @@ impl EllipsizedLine<'_> {
 
     fn room(&self, owner: u32, x: f64) -> f64 {
         let Item::Text { font, style, .. } = self.source.item(owner) else { return 0.0 };
-        let width = Self::marker(font, style).1;
+        let width = ellipsis(font, style).1;
         // Chromium keeps the existing alignment when the complete text and
         // marker fit the line, even when end alignment clips the marker.
         if width <= self.spare + FIT_EPSILON { f64::INFINITY } else { self.edge - width - x }
@@ -1673,7 +1674,7 @@ impl EllipsizedLine<'_> {
         // A blank line between two forced breaks can use the run's first face.
         let node = self.owner.unwrap_or(self.run.first);
         if let Item::Text { font, style, .. } = self.source.item(node) {
-            let (dots, width) = Self::marker(font, style);
+            let (dots, width) = ellipsis(font, style);
             self.sink.word(node, dots, self.end, width, baseline);
         }
     }

@@ -133,6 +133,11 @@ pub trait ContentMeasurer {
     fn strut(&self, _node: NodeId) -> Option<Strut> {
         None
     }
+
+    /// How wide the ellipsis a line clamp puts on a line of a block container is, in the container's own font.
+    fn ellipsis(&self, _node: NodeId) -> f64 {
+        0.0
+    }
 }
 
 /// What an inline-level leaf holds, for line layout.
