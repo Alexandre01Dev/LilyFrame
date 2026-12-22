@@ -1221,17 +1221,26 @@ pub fn with_flattened(tree: &Tree, patched: &std::collections::HashSet<NodeId>) 
     (all, refusal)
 }
 
-/// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
-/// root) and its record; no deeper than the core lays out (`core_parents`).
-pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
+/// The nodes a bundle holds, in pre-order: each one's parent's place (-1 for the root) and its record; no deeper than the
+/// core lays out (`core_parents`).
+pub fn node_records(tree: &Tree, root: NodeId) -> Vec<(i32, Vec<u8>)> {
     let nodes = tree.placed(root);
-    let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+    let mut index = vec![-1; tree.nodes.len()];
+    for (place, &n) in nodes.iter().enumerate() {
+        index[n] = place as i32;
+    }
     let (parents, _) = core_tree(tree, &nodes, &index);
-    let mut w = Writer::default();
-    w.i32(nodes.len() as i32);
-    for (&n, &parent) in nodes.iter().zip(&parents) {
-        w.i32(parent);
-        w.raw(&record(tree, n, &index));
+    parents.into_iter().zip(&nodes).map(|(parent, &n)| (parent, record(tree, n, &index))).collect()
+}
+
+/// The bundle's `NODE` section body: the count, then each node's parent's place and record (`node_records`).
+pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
+    let records = node_records(tree, root);
+    let mut w = Writer { bytes: Vec::with_capacity(4 + records.iter().map(|(_, record)| 4 + record.len()).sum::<usize>()) };
+    w.i32(records.len() as i32);
+    for (parent, record) in &records {
+        w.i32(*parent);
+        w.raw(record);
     }
     w.bytes
 }

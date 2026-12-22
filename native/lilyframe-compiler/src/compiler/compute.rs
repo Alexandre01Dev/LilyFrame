@@ -1581,7 +1581,13 @@ impl Compilation {
             return None;
         }
         let fallback = self.options.font_fallback.as_ref()?;
-        if !site_face && text.chars().all(|ch| (' '..='~').contains(&ch)) {
+        // (A text whose characters were each found in the face already is not asked about again: an accent or a curly
+        // quote sent every other text of a French page to CoreText, 4 % of the page's compilation.)
+        let printable = |ch: char| (' '..='~').contains(&ch);
+        if !site_face
+            && (text.chars().all(printable)
+                || self.own_characters.borrow().get(face).is_some_and(|own| text.chars().all(|ch| printable(ch) || own.contains(&ch))))
+        {
             return None;
         }
         let (rest, first, monospace) = self.font_group(c);
@@ -1598,6 +1604,10 @@ impl Compilation {
         };
         let runs = fallback(&request);
         if runs.is_empty() || runs.iter().all(|r| r.family.is_none()) {
+            if !site_face && crate::site::face_file(face).is_some() {
+                let mut own = self.own_characters.borrow_mut();
+                own.entry(face.to_string()).or_default().extend(text.chars().filter(|&ch| !printable(ch) && asked_alone(ch)));
+            }
             return None;
         }
         let units: Vec<u16> = text.encode_utf16().collect();
@@ -1986,6 +1996,12 @@ impl Compilation {
             hidden: false,
         })
     }
+}
+
+/// Whether the fallback judges a character by itself, whatever is beside it: a Latin letter or sign, a quote, a dash, a
+/// currency. (No mark, joiner or variation selector, nor a script's letters: what they join goes to one font.)
+fn asked_alone(ch: char) -> bool {
+    matches!(ch, '\u{A0}'..='\u{24F}' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205E}' | '\u{20A0}'..='\u{20BF}' | '\u{2100}'..='\u{214F}')
 }
 
 /// The width `::-webkit-scrollbar` gives the element's scrollbars, 0 for `display: none`; None when no rule sets it.

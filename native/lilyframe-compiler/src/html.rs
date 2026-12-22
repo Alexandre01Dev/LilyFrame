@@ -1165,32 +1165,22 @@ pub fn is_white(c: char) -> bool {
 /// A start tag's name, in lower case, and its attributes (the first of a name wins); `xml`, their values normalized as
 /// XML does (a tab or a line break is a space; a character reference stays what it names).
 pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
-    let t: Vec<(usize, char)> = tag.char_indices().collect();
-    let at = |k: usize| if k < t.len() { t[k].0 } else { tag.len() };
-    let mut i = 0;
-    while i < t.len() && !is_white(t[i].1) {
-        i += 1;
-    }
-    let name = tag[..at(i)].lower_invariant();
+    let b = tag.as_bytes();
+    let mut i = past(tag, 0, |i| white_at(tag, i) == 0);
+    let name = tag[..i].lower_invariant();
     let mut element = Element::new(&name);
-    while i < t.len() {
-        while i < t.len() && (is_white(t[i].1) || t[i].1 == '/') {
-            i += 1;
-        }
+    while i < b.len() {
+        i = past_white(tag, i, b'/');
         let name_start = i;
-        while i < t.len() && !is_white(t[i].1) && t[i].1 != '=' {
-            i += 1;
-        }
-        let attribute = tag[at(name_start)..at(i)].lower_invariant();
+        i = past(tag, i, |i| b[i] != b'=' && white_at(tag, i) == 0);
+        let attribute = tag[name_start..i].lower_invariant();
         if attribute.is_empty() {
             break;
         }
-        while i < t.len() && is_white(t[i].1) {
-            i += 1;
-        }
+        i = past_white(tag, i, b' ');
         let mut value = "";
-        if i < t.len() && t[i].1 == '=' {
-            (value, i) = attribute_value(tag, &t, i + 1);
+        if i < b.len() && b[i] == b'=' {
+            (value, i) = attribute_value(tag, i + 1);
         }
         if xml {
             element.try_add_attr(&attribute, decode_with(&value.replace(['\t', '\n', '\r'], " "), true));
@@ -1203,24 +1193,43 @@ pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
     (element, name)
 }
 
-/// An attribute's value in a start tag whose characters are `t`, from `i` (past its `=`): quoted, or up to the next
-/// white space. The value, and the index past it.
-fn attribute_value<'a>(tag: &'a str, t: &[(usize, char)], mut i: usize) -> (&'a str, usize) {
-    let at = |k: usize| if k < t.len() { t[k].0 } else { tag.len() };
-    while i < t.len() && is_white(t[i].1) {
-        i += 1;
+/// How many bytes the white space at `i` of a tag has; 0 when what is there is none (or is within a character).
+fn white_at(tag: &str, i: usize) -> usize {
+    match tag.as_bytes()[i] {
+        c if c.is_ascii() => usize::from(is_white(c as char)),
+        _ if tag.is_char_boundary(i) => tag[i..].chars().next().filter(|&c| is_white(c)).map_or(0, char::len_utf8),
+        _ => 0,
     }
-    if i < t.len() && (t[i].1 == '"' || t[i].1 == '\'') {
-        let quote = t[i].1;
-        i += 1;
-        let end = (i..t.len()).find(|&k| t[k].1 == quote).unwrap_or(t.len());
-        return (&tag[at(i)..at(end)], end + 1);
+}
+
+/// The first place from `i` of a tag where `more` does not hold, or its end.
+fn past(tag: &str, i: usize, more: impl Fn(usize) -> bool) -> usize {
+    (i..tag.len()).find(|&i| !more(i)).unwrap_or(tag.len())
+}
+
+/// The first place from `i` of a tag that holds neither white space nor `also`, or its end.
+fn past_white(tag: &str, mut i: usize, also: u8) -> usize {
+    while i < tag.len() {
+        i += match white_at(tag, i) {
+            0 if tag.as_bytes()[i] != also => break,
+            0 => 1,
+            length => length,
+        };
     }
-    let start = i;
-    while i < t.len() && !is_white(t[i].1) {
-        i += 1;
+    i
+}
+
+/// An attribute's value in a start tag, from `i` (past its `=`): quoted, or up to the next white space. The value, and
+/// the place past it.
+fn attribute_value(tag: &str, i: usize) -> (&str, usize) {
+    let b = tag.as_bytes();
+    let i = past_white(tag, i, b' ');
+    if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+        let end = past(tag, i + 1, |k| b[k] != b[i]);
+        return (&tag[i + 1..end], (end + 1).min(b.len()));
     }
-    (&tag[at(start)..at(i)], i)
+    let end = past(tag, i, |k| white_at(tag, k) == 0);
+    (&tag[i..end], end)
 }
 
 /// Whether a page is laid out in quirks mode, as the HTML Standard decides it from the doctype (see the C#).
@@ -1385,6 +1394,25 @@ fn find_ignore_case(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tags read a character at a time before, kept as they were read: white space of any script, quotes, slashes.
+    #[test]
+    fn a_tag_is_read_whatever_its_white_space_and_characters() {
+        let read = |tag: &str| {
+            let (element, name) = parse_tag(tag, false);
+            (name, element.attributes.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("|"))
+        };
+        let is = |name: &str, attributes: &str| (name.to_string(), attributes.to_string());
+        assert_eq!(read("a"), is("a", ""));
+        assert_eq!(read("A HREF = \"x y\"  b='c\"d'/e"), is("a", "href=x y|b=c\"d|e="));
+        assert_eq!(read("img alt=été\u{a0}src=\u{3000}à\u{2003}c"), is("img", "alt=été|src=à|c="));
+        assert_eq!(read("p title=\"日本\u{3000}語"), is("p", "title=日本\u{3000}語"));
+        assert_eq!(read("p É='&eacute;' é=2 =x y=3"), is("p", "é=é"));
+        assert_eq!(read("p a=1 a=2 ="), is("p", "a=1"));
+        assert_eq!(read("p a="), is("p", "a="));
+        assert_eq!(read("p a=\""), is("p", "a="));
+        assert_eq!(read("p a=b/ c"), is("p", "a=b/|c="));
+    }
 
     #[test]
     fn the_top_of_a_page_ends_after_so_many_elements() {

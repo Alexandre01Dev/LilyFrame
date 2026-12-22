@@ -74,18 +74,6 @@ pub struct Style(pub [u8; STYLE_SIZE]);
 #[derive(Clone, Default)]
 pub struct SharedStyle(std::rc::Rc<Style>);
 
-impl SharedStyle {
-    /// The one copy of `style` in `table` (added there when it is new).
-    pub fn interned(style: Style, table: &mut std::collections::HashMap<Style, SharedStyle>) -> SharedStyle {
-        if let Some(shared) = table.get(&style) {
-            return shared.clone();
-        }
-        let shared = SharedStyle(std::rc::Rc::new(style.clone()));
-        table.insert(style, shared.clone());
-        shared
-    }
-}
-
 /// The styles of a live page's nodes, one copy each (`Page::rebase`): each node a restyle or a script's change brings
 /// was given a style of its own, 976 bytes, the same as its siblings' (a list of 3,000 rows, 50 MB). Keyed by a quick
 /// hash of the bytes (a page made again in full hashes each of its nodes' styles); the styles no node has any more are
@@ -105,6 +93,15 @@ impl StyleTable {
             h = (h.rotate_left(5) ^ w).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
         }
         h
+    }
+
+    /// The table's copy of a style read from a record, added there when it is new: no copy is made of one it has.
+    pub fn of(&mut self, style: Style) -> SharedStyle {
+        let h = Self::quick_hash(&style);
+        if let Some(found) = self.by_hash.get(&h).and_then(|list| list.iter().find(|s| *s.0 == style)) {
+            return found.clone();
+        }
+        self.intern(&style.into())
     }
 
     /// `style` as the table's copy of it (`style` itself, added, when it is new).

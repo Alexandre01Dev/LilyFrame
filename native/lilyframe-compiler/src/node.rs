@@ -18,19 +18,35 @@ pub struct SharedStyle(Rc<UiStyle>);
 impl SharedStyle {
     /// The one copy of this style in `table` (added there when it is new), found by its bytes.
     pub fn interned(&self, table: &mut Styles) -> SharedStyle {
-        let asked = ByBytes(self.clone());
-        if let Some(one) = table.0.get(&asked) {
-            return one.0.clone();
+        // One already shared was most often asked about before, by another that shares it: found by where it is.
+        let at = Rc::as_ptr(&self.0);
+        let shared = Rc::strong_count(&self.0) > 1;
+        if let Some((_, one)) = table.asked.get(&at).filter(|_| shared) {
+            return one.clone();
         }
-        table.0.insert(asked);
-        self.clone()
+        let asked = ByBytes(self.clone());
+        let one = match table.kept.get(&asked) {
+            Some(one) => one.0.clone(),
+            None => {
+                table.kept.insert(asked);
+                self.clone()
+            }
+        };
+        if shared {
+            table.asked.insert(at, (self.clone(), one.clone()));
+        }
+        one
     }
 }
 
 /// One copy of each of a page's styles (`SharedStyle::interned`), hashed eight bytes at a time: with a copy of its 976
 /// bytes for each node asked about and SipHash over them, they were a tenth of Wikipedia's compilation.
 #[derive(Default)]
-pub struct Styles(HashSet<ByBytes, StyleHashing>);
+pub struct Styles {
+    kept: HashSet<ByBytes, StyleHashing>,
+    /// The shared styles asked about, by where each is, with its one copy (held, so that no other takes its place).
+    asked: HashMap<*const UiStyle, (SharedStyle, SharedStyle)>,
+}
 
 /// A style as its bytes tell it from others (0 and -0, or two NaNs, are not one style: the core is handed the bytes).
 struct ByBytes(SharedStyle);
@@ -1254,6 +1270,25 @@ impl std::ops::IndexMut<NodeId> for Tree {
 }
 
 impl Tree {
+    /// Each node's style is the first equal one's, numbers compared as numbers (0 and -0 are equal): one copy for the
+    /// nodes that have it. The C# compiler shares equal styles so while it compiles a page (`LilyNode.SharingStyles`, by
+    /// .NET's equality): a node whose style differs from an earlier one's only by a zero's sign carries the earlier
+    /// one's (`margin-left: -0.00px` after `+00px`).
+    pub fn share_equal_styles(&mut self) {
+        let hashing = StyleHashing::default();
+        // By the hash of their bytes once every zero is positive: those bytes, and the first style that has them.
+        let mut first: HashMap<u64, Vec<(Box<UiStyle>, SharedStyle)>> = HashMap::new();
+        for node in &mut self.nodes {
+            let mut key = *node.style;
+            key.zeroes_positive();
+            let same = first.entry(hashing.hash_one(key.as_bytes())).or_default();
+            match same.iter().find(|(known, _)| known.as_bytes() == key.as_bytes()) {
+                Some((_, style)) => node.style = style.clone(),
+                None => same.push((Box::new(key), node.style.clone())),
+            }
+        }
+    }
+
     /// One copy of each distinct style (in `table`), shared by the nodes that have it, and child lists no longer than
     /// their children (a page kept for its states: 28,000 nodes of wikipedia-earth have a few hundred styles).
     pub fn intern_styles(&mut self, table: &mut Styles) {

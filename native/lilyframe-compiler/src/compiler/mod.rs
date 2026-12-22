@@ -397,19 +397,7 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
     if let Some(seed) = &compilation.options.cascade_seed {
         compilation.cascade.keep_indexes(seed);
     }
-    // The C# compiler shares equal styles while it compiles a page (LilyNode.SharingStyles), by .NET's equality: a node
-    // whose style differs from an earlier one's only by a zero's sign carries the earlier one's (`margin-left: -0.00px`
-    // after `+00px`).
-    let mut first: HashMap<Vec<u8>, crate::ui::UiStyle> = HashMap::new();
-    for node in &mut page.tree.nodes {
-        let mut key = *node.style;
-        key.zeroes_positive();
-        let shared = *first.entry(key.as_bytes().to_vec()).or_insert(*node.style);
-        if shared.as_bytes() != node.style.as_bytes() {
-            node.style = shared.into();
-        }
-    }
-    drop(first);
+    page.tree.share_equal_styles();
     // The compilation stays with the page when it has states, with only what they read kept.
     if page.root.is_some()
         && compilation.options.states
@@ -654,6 +642,8 @@ pub struct Compilation {
     /// The faces `face_of` found, by family list, then language, weight and slant; for the site's faces and the
     /// installed families as they were counted (both only grow: once either has, the memo starts again).
     pub(crate) face_memo: FaceMemo,
+    /// By a platform face: the characters past ASCII known to stay in it (`engine_runs`).
+    pub(crate) own_characters: std::cell::RefCell<HashMap<String, HashSet<char>>>,
     /// How many nodes the tree's top reaches, when known: kept by `structure::rebuild_reconciling`, forgotten by a
     /// restyle that adds or takes out boxes (`states::rebuild`).
     pub(crate) live_nodes: Option<usize>,
@@ -787,6 +777,7 @@ impl Compilation {
             around: Vec::new(),
             around_mark: 0,
             face_memo: Default::default(),
+            own_characters: Default::default(),
             live_nodes: None,
         }
     }

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges, UsedBox};
 use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT};
 use lilyframe_compiler::node::{NodeId, Tree};
-use lilyframe_compiler::record::{node_section, read_nodes, record};
+use lilyframe_compiler::record::{node_records, record};
 use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
 
 use crate::bundle::Bundle;
@@ -184,7 +184,7 @@ impl LiveStates {
         let mismatch = "prepared page differs from its live compilation";
         let root = viewport_root_in(&mut page, pending.canvas, false).ok_or(mismatch)?;
         let bytes = pending.archive.load(crate::prepared::Part::Page, &[]).ok_or(mismatch)?;
-        if !page.has_states() || prepared_nodes(&bytes).is_none_or(|b| b.nodes != section_nodes(&node_section(&page.tree, root))) {
+        if !page.has_states() || prepared_nodes(&bytes).is_none_or(|b| b.nodes != node_records(&page.tree, root)) {
             return Err(mismatch);
         }
         let (at, refusal) = Placement::of(&page.tree, page.tree.placed(root));
@@ -1375,22 +1375,6 @@ impl TreeChange {
     }
 }
 
-/// A NODE section's nodes as a bundle carries them (`Bundle::nodes`): each one's parent's place and its record.
-fn section_nodes(section: &[u8]) -> Vec<(i32, Vec<u8>)> {
-    read_nodes(section)
-        .into_iter()
-        .map(|(parent, props)| {
-            let mut record = (props.len() as u16).to_le_bytes().to_vec();
-            for (tag, bytes) in props {
-                record.extend_from_slice(&tag.to_le_bytes());
-                record.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
-                record.extend_from_slice(&bytes);
-            }
-            (parent, record)
-        })
-        .collect()
-}
-
 /// The page compiled again for the window as it is now and shown in place of the old one, the element with the focus
 /// keeping it (`node_element`: the old page's elements by node); the new page's DOM for its scripts.
 pub fn recompile_into(
@@ -2211,7 +2195,7 @@ impl LiveSite {
             return Err(why);
         }
         let (at, _) = Placement::of(&page.tree, page.tree.placed(root));
-        let mut bundle = Bundle { nodes: section_nodes(&node_section(&page.tree, root)), page_scrollbar, ..Bundle::default() };
+        let mut bundle = Bundle { nodes: node_records(&page.tree, root), page_scrollbar, ..Bundle::default() };
         // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
         let faces = platform_faces();
         bundle.faces.push((String::new(), faces.get("times new roman").cloned().unwrap_or_default()));
@@ -4046,10 +4030,10 @@ mod tests {
         assert!(lilyframe_compiler::selector::is_empty(live.dom(), live.element(f).unwrap()), "empty now");
     }
 
-    /// The page made again from a tree as a compilation makes it (`node_section`): what a page rebased change after
+    /// The page made again from a tree as a compilation makes it (`node_records`): what a page rebased change after
     /// change must be.
     fn page_of(tree: &Tree, root: NodeId) -> crate::page::Page {
-        crate::page::Page::from_bundle(&Bundle { nodes: section_nodes(&node_section(tree, root)), ..Bundle::default() }).unwrap()
+        crate::page::Page::from_bundle(&Bundle { nodes: node_records(tree, root), ..Bundle::default() }).unwrap()
     }
 
     /// Two states of one DOM compiled twice, one following its changes' places from the nodes whose children changed

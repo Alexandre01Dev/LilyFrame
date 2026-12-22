@@ -734,25 +734,35 @@ pub fn props(record: &[u8]) -> Option<Vec<(u16, &[u8])>> {
 impl Node {
     /// A node from its bundle record (unknown properties are skipped).
     pub fn from_record(record: &[u8]) -> Option<Node> {
+        Node::from_record_in(record, None)
+    }
+
+    /// The same, its style shared with the nodes `styles` gave it to (a page of 27,000 nodes has a few hundred styles).
+    fn from_record_in(record: &[u8], mut styles: Option<&mut crate::style::StyleTable>) -> Option<Node> {
         let mut node = Node { selectable: true, ..Node::default() };
         for (tag, bytes) in props(record)? {
-            node.set_prop(tag, bytes)?;
+            match styles.as_mut() {
+                Some(styles) if tag == prop::STYLE => node.set_style(bytes, |style| styles.of(style))?,
+                _ => node.set_prop(tag, bytes)?,
+            }
         }
         node.text_style.share();
         node.rare.tidy();
         Some(node)
     }
 
+    fn set_style(&mut self, bytes: &[u8], shared: impl FnOnce(Style) -> SharedStyle) -> Option<()> {
+        self.style = shared(Style::from_bytes(bytes)?);
+        // A style of document ABI 45 or later (976 bytes): its compiler marks the stacking contexts the core does not see.
+        self.contexts_marked = bytes.len() >= crate::style::STYLE_SIZE;
+        Some(())
+    }
+
     fn set_prop(&mut self, tag: u16, bytes: &[u8]) -> Option<()> {
         let mut r = Reader::new(bytes);
         let text = || std::str::from_utf8(bytes).ok().map(str::to_owned);
         match tag {
-            prop::STYLE => {
-                self.style = Style::from_bytes(bytes)?.into();
-                // A style of document ABI 45 or later (976 bytes): its compiler marks the stacking contexts the core
-                // does not see.
-                self.contexts_marked = bytes.len() >= crate::style::STYLE_SIZE;
-            }
+            prop::STYLE => self.set_style(bytes, SharedStyle::from)?,
             prop::TEXT => self.text = Some(text()?),
             prop::TEXT_STYLE => self.text_style = text_style(&mut r)?.into(),
             prop::STRUT => self.strut = Some(text_style(&mut r)?.into()),
@@ -1749,8 +1759,10 @@ pub struct Changed {
 impl Page {
     pub fn from_bundle(bundle: &Bundle) -> Result<Page, String> {
         let mut nodes: Vec<Node> = Vec::with_capacity(bundle.nodes.len());
+        // One copy of each distinct style: the nodes share it until one changes its own.
+        let mut styles = crate::style::StyleTable::default();
         for (i, (parent, record)) in bundle.nodes.iter().enumerate() {
-            let mut node = Node::from_record(record).ok_or_else(|| format!("node {i}: a malformed record"))?;
+            let mut node = Node::from_record_in(record, Some(&mut styles)).ok_or_else(|| format!("node {i}: a malformed record"))?;
             node.parent = (*parent >= 0).then_some(*parent as usize);
             if let Some(p) = node.parent {
                 if p >= i {
@@ -1784,14 +1796,11 @@ impl Page {
                 }
             }
         }
-        // One copy of each distinct style (the nodes share it until one changes its own), and child lists no larger
-        // than their children.
-        let mut styles: std::collections::HashMap<Style, SharedStyle> = std::collections::HashMap::new();
+        drop(styles);
+        // (Child lists no larger than their children.)
         for node in &mut nodes {
-            node.style = SharedStyle::interned((*node.style).clone(), &mut styles);
             node.children.shrink_to_fit();
         }
-        drop(styles);
         let mut deltas = Vec::with_capacity(bundle.deltas.len());
         for (d, raw) in bundle.deltas.iter().enumerate() {
             deltas.push(
