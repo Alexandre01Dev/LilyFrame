@@ -199,6 +199,7 @@ impl Default for CompileOptions {
 /// An element's node, what it alone cannot be compiled with, and what of its paint is not drawn.
 #[derive(Clone, Debug)]
 pub struct CompiledElement {
+    pub(crate) element: ElementId,
     pub tag: String,
     pub node: NodeId,
     pub unsupported: Vec<String>,
@@ -542,6 +543,9 @@ pub struct Compilation {
     /// The elements whose marker, or first letter, was looked a place for in their first line when they were last built,
     /// in whatever box of theirs holds it (`Compilation::line_owner`).
     pub(crate) line_starts: std::collections::HashSet<ElementId>,
+    /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
+    /// keeps what it holds until they are.
+    pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
     /// The elements built without a picture of theirs, asked and to come, with its address (their ::before's and ::after's,
     /// a background, a mask: each its own): built again once it has come (`CompiledPage::pictures_come`).
     pub(crate) coming: HashMap<ElementId, Vec<String>>,
@@ -576,6 +580,10 @@ pub struct Compilation {
     pub(crate) uses_viewport: bool,
     /// The element being computed (`compute`): where a container query unit looks for its container.
     pub(crate) current_element: Option<ElementId>,
+    /// Whether what is being computed read an attribute (`attr()`): not another element's then.
+    pub(crate) reads_attributes: bool,
+    /// The last `content` declared to what declarations were just applied to.
+    pub(crate) content_declared: Option<Rc<crate::css_parser::Declaration>>,
     /// The colour schemes the page supports, what `color-scheme: normal` is (CSS Color Adjust 1 §2.2): its
     /// `<meta name=color-scheme>`'s, as `Computed::color_scheme` keeps them.
     pub(crate) page_scheme: u8,
@@ -732,6 +740,7 @@ impl Compilation {
             counters_at: Default::default(),
             counters_end: Default::default(),
             line_starts: Default::default(),
+            lines: Default::default(),
             coming: HashMap::new(),
             last_note: Rc::new(pseudo::CountersNoted::empty()),
             last_counters: Vec::new(),
@@ -745,6 +754,8 @@ impl Compilation {
             reading_late: false,
             viewport_elements: HashSet::new(),
             current_element: None,
+            reads_attributes: false,
+            content_declared: None,
             page_scheme: 0,
             scheme_elements: HashSet::new(),
             var_dependents: HashMap::new(),

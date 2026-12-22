@@ -598,6 +598,11 @@ pub fn string_end(s: &str, start: usize) -> usize {
     while i < b.len() {
         if b[i] == b'\\' {
             i += 1;
+            // (The white space after a code point's digits is the escape's, a line feed too: CSS Syntax 3 §4.3.7.)
+            let digits = b.iter().skip(i).take(6).take_while(|c| c.is_ascii_hexdigit()).count();
+            if digits > 0 {
+                i += digits - 1 + usize::from(b.get(i + digits).is_some_and(u8::is_ascii_whitespace));
+            }
         } else if b[i] == quote || b[i] == b'\n' {
             return i;
         }

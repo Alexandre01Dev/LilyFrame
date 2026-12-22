@@ -3,7 +3,7 @@
 //! their compiled boxes (Times New Roman 16px: ascent 14, the disc 5 by 5 at 16 px before the content edge).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::NodeId;
-use lilyframe_compiler::ui::{UiEdges, UiLength};
+use lilyframe_compiler::ui::{UiDisplay, UiEdges, UiLength, UiPosition, UiTextFlags, UiWhiteSpace};
 use std::rc::Rc;
 
 fn page(body: &str) -> CompiledPage {
@@ -32,10 +32,6 @@ fn marker_text(page: &CompiledPage, id: &str) -> String {
     let children = &page.tree[marker].children;
     assert_eq!(children.len(), 1);
     page.tree[children[0]].text.clone().unwrap()
-}
-
-fn not_drawn_markers(page: &CompiledPage, item: NodeId) -> bool {
-    page.elements.iter().any(|e| e.node == item && e.not_drawn.iter().any(|r| r.starts_with("list-item markers")))
 }
 
 #[test]
@@ -83,7 +79,7 @@ fn numbers_count_the_items_of_each_list_from_its_start() {
 }
 
 #[test]
-fn the_marker_goes_in_the_first_line_even_in_a_block_and_not_over_a_flex_box() {
+fn the_marker_goes_in_the_first_line_even_in_a_block_and_at_the_top_over_a_flex_box() {
     let p = page(
         r#"<ul><li id="p"><p id="para">In a paragraph</p></li><li id="e"></li>
         <li id="f"><div style="display: flex">flex</div></li>
@@ -94,16 +90,117 @@ fn the_marker_goes_in_the_first_line_even_in_a_block_and_not_over_a_flex_box() {
     assert_eq!(p.tree[in_paragraph[0]].parent, Some(node(&p, "para")));
     // An empty item: its marker alone, which makes its line.
     assert_eq!(markers(&p, node(&p, "e")).len(), 1);
-    let f = node(&p, "f");
-    assert!(markers(&p, f).is_empty());
-    assert!(not_drawn_markers(&p, f));
+    // A flex box first: the marker at the item's top, out of the flow.
+    let f = markers(&p, node(&p, "f"));
+    assert_eq!(f.len(), 1);
+    assert_eq!(p.tree[f[0]].parent, Some(node(&p, "f")));
+    assert_eq!(p.tree[f[0]].style.position, UiPosition::Absolute);
     assert!(markers(&p, node(&p, "n")).is_empty());
     // Inside: the first box of the line, taking two thirds of the ascent and 13 px.
     let inside = markers(&p, node(&p, "in"));
     assert_eq!(inside.len(), 1);
     assert_eq!(p.tree[inside[0]].style.margin.left, UiLength::Points(0.0));
     assert_eq!(p.tree[inside[0]].style.margin.right, UiLength::Points((9 + 13 - 5) as f64));
-    assert!(!p.elements.iter().any(|e| e.node != f && e.not_drawn.iter().any(|r| r.starts_with("list-item markers"))));
+    assert!(!p.elements.iter().any(|e| e.not_drawn.iter().any(|r| r.starts_with("list-item markers"))));
+}
+
+/// An outside marker passes over the blocks without a line (Blink's `UnpositionedListMarker`: WPT css-pseudo
+/// `marker-content-010`); an item without any is as high as its marker's line at least.
+#[test]
+fn an_outside_marker_goes_to_the_first_block_that_has_a_line() {
+    let p = page(
+        r#"<ul style="font: 20px/30px serif"><li id="a"><div id="empty"> </div><div id="full">text</div></li>
+        <li id="b"><div></div></li><li id="c" style="height: 5px"><div></div></li>
+        <li id="d" style="box-sizing: border-box; padding: 3px 0 4px"><div></div></li></ul>"#,
+    );
+    let a = markers(&p, node(&p, "a"));
+    assert_eq!(a.len(), 1);
+    assert_eq!(p.tree[a[0]].parent, Some(node(&p, "full")));
+    let least = |id: &str| p.tree[node(&p, id)].style.min_height;
+    assert_eq!((least("a"), least("b")), (UiLength::Auto, UiLength::Points(30.0)));
+    assert_eq!((least("c"), least("d")), (UiLength::Auto, UiLength::Points(37.0)));
+}
+
+/// A text marker outside adds to its line what it has above the baseline only: it has no height of its own there.
+#[test]
+fn a_text_marker_makes_its_line_no_lower() {
+    let p = page(r#"<ol><li id="a">one</li><li id="b"></li></ol>"#);
+    let of = |id: &str| p.tree[markers(&p, node(&p, id))[0]].style.height;
+    assert_eq!((of("a"), of("b")), (UiLength::Zero, UiLength::Auto));
+}
+
+/// Inside, a text marker is an inline box with its item's white space (WPT css-pseudo `marker-word-break`), the space
+/// after it collapsing with the item's.
+#[test]
+fn a_text_marker_inside_is_an_inline_box() {
+    let p = page(r#"<ol style="list-style-position: inside"><li id="a">one</li><li id="b" style="white-space: pre-wrap">two</li></ol>"#);
+    let marker = markers(&p, node(&p, "a"))[0];
+    assert_eq!(p.tree[marker].style.display, UiDisplay::Inline);
+    assert_eq!(p.tree[marker].style.text_flags.0 & UiTextFlags::UnicodeBidiIsolate.0, UiTextFlags::UnicodeBidiIsolate.0);
+    assert_eq!(marker_text(&p, "a"), "1. ");
+    let space = |id: &str| p.tree[p.tree[markers(&p, node(&p, id))[0]].children[0]].style.white_space;
+    assert_eq!((space("a"), space("b")), (UiWhiteSpace::Normal, UiWhiteSpace::PreWrap));
+}
+
+/// `display: list-item` beside an outer or an inner type (CSS Display 3 §2.3): the box is that type's, a list item too;
+/// an inline one's marker is in its lines.
+#[test]
+fn list_item_goes_with_other_display_types() {
+    let p = page(
+        r#"<style>div { list-style: decimal }</style><div id="a" style="display: list-item flow-root">a</div>
+        <div id="b" style="display: inline list-item">b</div><div id="c" style="display: flow-root inline list-item">c</div>
+        <div id="d" style="display: block flow list-item">d</div><div id="e" style="display: list-item flex">e</div>"#,
+    );
+    let display = |id: &str| p.tree[node(&p, id)].style.display;
+    assert_eq!((display("a"), display("b")), (UiDisplay::FlowRoot, UiDisplay::Inline));
+    assert_eq!((display("c"), display("d"), display("e")), (UiDisplay::InlineBlock, UiDisplay::Block, UiDisplay::Block));
+    let texts: Vec<String> = ["a", "b", "c", "d"].iter().map(|id| marker_text(&p, id)).collect();
+    assert_eq!(texts, ["1. ", "2. ", "3. ", "4. "]);
+    let inline = |id: &str| p.tree[markers(&p, node(&p, id))[0]].style.display;
+    assert_eq!((inline("a"), inline("b"), inline("c")), (UiDisplay::InlineBlock, UiDisplay::Inline, UiDisplay::InlineBlock));
+    // (Not a value: the div stays a block without a marker.)
+    assert!(markers(&p, node(&p, "e")).is_empty());
+}
+
+/// A generated box that is a list item has a marker, `::before::marker`'s rules on it (WPT css-pseudo
+/// `attr-chained-pseudo-001`, css-lists `list-item-definition`).
+#[test]
+fn a_generated_list_item_has_its_marker() {
+    let p = page(
+        r#"<style>#a::before { content: "x"; display: list-item; list-style-type: decimal } #a::before::marker { color: red }
+        #b::after { content: "y"; display: list-item; list-style: inside "- " }</style><div id="a">a</div><div id="b">b</div>"#,
+    );
+    let a = markers(&p, node(&p, "a"));
+    assert_eq!(a.len(), 1);
+    let boxed = p.tree[a[0]].parent.unwrap();
+    assert_eq!(p.tree[boxed].name.as_deref(), Some("::before"));
+    assert_eq!(p.tree[p.tree[a[0]].children[0]].text_style.rgba, 0xFF0000FF);
+    assert_eq!(marker_text(&p, "a"), "1. ");
+    assert_eq!(marker_text(&p, "b"), "- ");
+}
+
+#[test]
+fn a_generated_list_item_s_marker_goes_before_its_text() {
+    for position in ["inside", "outside"] {
+        let p = page(&format!(
+            "<style>#a::before {{ display: list-item; list-style: decimal {position}; content: 'x' }}</style><div id=\"a\"></div>"
+        ));
+        let generated = p.tree[node(&p, "a")].children[0];
+        let children = &p.tree[generated].children;
+        assert_eq!(children.len(), 2, "{position}");
+        assert_eq!(p.tree[children[0]].name.as_deref(), Some("::marker"), "{position}");
+        assert_eq!(p.tree[children[1]].text.as_deref(), Some("x"), "{position}");
+    }
+}
+
+#[test]
+fn an_inside_marker_of_a_right_to_left_item_is_a_box_of_its_width() {
+    let p = page("<ol dir=\"rtl\" style=\"list-style-position: inside\"><li id=\"a\"> text</ol>");
+    let children = &p.tree[node(&p, "a")].children;
+    let marker = &p.tree[children[0]];
+    assert_eq!(marker.style.display, UiDisplay::InlineBlock);
+    assert_eq!(marker.style.margin.right, UiLength::Points(0.0));
+    assert_eq!(p.tree[children[1]].text.as_deref(), Some("text"));
 }
 
 /// An outside marker goes in the first line of a block that begins an inline box at the item's start, as in a block
@@ -119,9 +216,11 @@ fn the_marker_goes_in_a_block_that_begins_an_inline_box() {
     let found = markers(&p, node(&p, "a"));
     assert_eq!(found.len(), 1);
     assert_eq!(p.tree[found[0]].parent, Some(node(&p, "d")));
+    // (The picture has no line: it goes in the text's.)
     let b = node(&p, "b");
-    assert!(markers(&p, b).is_empty());
-    assert!(not_drawn_markers(&p, b));
+    let found = markers(&p, b);
+    assert_eq!(found.len(), 1);
+    assert_eq!((p.tree[found[0]].parent, p.tree[b].children[1]), (Some(b), found[0]));
 }
 
 #[test]

@@ -1849,7 +1849,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
             }
             let (element, pname, argument) = read_pseudo(s, i)?;
             if element || matches!(pname.as_str(), "before" | "after" | "first-line" | "first-letter") {
-                pseudo_element = Some(checked_pseudo_element(pname, pseudo_element.is_some())?);
+                pseudo_element = Some(checked_pseudo_element(pname, pseudo_element.as_deref())?);
                 continue;
             }
             if let Some(pe) = pseudo_element.as_mut() {
@@ -1942,10 +1942,11 @@ fn pseudo_element_name(name: &str) -> bool {
     PSEUDO_ELEMENTS.contains(&name) || name.starts_with("-webkit-") || name.starts_with("-internal-")
 }
 
-/// A compound's pseudo-element: one at most, a known one or a vendor's.
-fn checked_pseudo_element(pname: String, already: bool) -> Result<String, ParseError> {
-    if already {
-        return invalid("two pseudo-elements in one compound");
+/// A compound's pseudo-element: one at most, a known one or a vendor's; or the marker of the box `::before` or `::after`
+/// makes (CSS Pseudo-Elements 4 §4.1).
+fn checked_pseudo_element(pname: String, already: Option<&str>) -> Result<String, ParseError> {
+    if let Some(of) = already {
+        return if pname == "marker" && matches!(of, "before" | "after") { Ok(format!("{of}::marker")) } else { invalid("two pseudo-elements in one compound") };
     }
     if !pseudo_element_name(&pname) {
         return invalid(format!("unknown pseudo-element ::{pname}"));

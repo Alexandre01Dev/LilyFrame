@@ -2009,7 +2009,15 @@ pub fn tokens(value: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start: Option<usize> = None;
+    // The end of the string the walk is in.
+    let mut string = 0;
     for (i, ch) in value.char_indices().chain(std::iter::once((value.len(), ' '))) {
+        if i < string {
+            continue;
+        }
+        if depth == 0 && (ch == '"' || ch == '\'') {
+            string = (crate::css_parser::string_end(value, i) + 1).min(value.len());
+        }
         if ch == '(' {
             depth += 1;
         } else if ch == ')' {
@@ -2101,6 +2109,8 @@ mod tests {
         assert_eq!(try_color("rebeccapurple"), Some(Some(0x663399FF)));
         assert_eq!(try_color("nope"), None);
         assert_eq!(tokens("1px solid rgba(0, 0, 0, .5)"), ["1px", "solid", "rgba(0, 0, 0, .5)"]);
+        assert_eq!(tokens("inside \"- (\" 'a \\' b' url( x )"), ["inside", "\"- (\"", "'a \\' b'", "url( x )"]);
+        assert_eq!(tokens("a \"b c"), ["a", "\"b c"]);
         assert_eq!(url_matches("url( \"a b\" ), url(c.png) URL('d')"), ["a b", "c.png", "d"]);
         assert_eq!(url_matches("url(\"data:image/svg+xml,\\00003csvg a='1'>\")"), ["data:image/svg+xml,<svg a='1'>"]);
         let axes = |p: &str| {

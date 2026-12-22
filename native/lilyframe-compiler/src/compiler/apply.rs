@@ -138,6 +138,8 @@ impl Compilation {
                 ("initial", Some(r)) => r.initial.clone(),
                 ("inherit", Some(_)) => parent.custom.get(&d.property).map(str::to_string),
                 ("unset", Some(r)) => if r.inherits { parent.custom.get(&d.property).map(str::to_string) } else { r.initial.clone() },
+                // (Its attr()s are of the element that declares it, not of those that inherit it.)
+                _ if reads_attribute(value) => self.substitute(value, &c.custom, 0),
                 _ => Some(value.to_string()),
             };
             own.insert(d.property.clone(), now);
@@ -224,13 +226,18 @@ impl Compilation {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
         self.registered_values(c, parent, list, is_root_element);
+        self.content_declared = None;
         for d in list.iter().filter(|d| {
             !d.property.starts_with("--")
                 && !matches!(
                     d.property.as_str(),
-                    "color" | "font-family" | "font-size" | "line-height" | "content" | "writing-mode" | "math-style" | "math-shift" | "math-depth" | "zoom"
+                    "color" | "font-family" | "font-size" | "line-height" | "writing-mode" | "math-style" | "math-shift" | "math-depth" | "zoom"
                 )
         }) {
+            if d.property == "content" {
+                self.content_declared = Some(Rc::clone(d));
+                continue;
+            }
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
     }
@@ -603,12 +610,20 @@ impl Compilation {
     /// fallback, a cycle).
     pub(crate) fn substitute(&mut self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        let mut sized = false;
-        let result = substitute_in(value, custom, depth, &mut |name| {
-            let value = environment(name, area, width);
-            sized |= value.is_some() && (name.starts_with("titlebar-area-") || name.starts_with("safe-area-"));
-            value
+        let (mut sized, mut attributes) = (false, false);
+        let (dom, element, xhtml) = (&self.dom, self.current_element, self.options.xhtml);
+        let result = substitute_in(value, custom, depth, &mut |from| match from {
+            Outside::Environment(name) => {
+                let value = environment(name, area, width);
+                sized |= value.is_some() && (name.starts_with("titlebar-area-") || name.starts_with("safe-area-"));
+                value
+            }
+            Outside::Attribute(reference) => {
+                attributes = true;
+                attribute_value(dom, element?, reference, xhtml)
+            }
         });
+        self.reads_attributes |= attributes;
         // The title bar area's width follows the viewport's, and the safe area turns with the screen: the element is
         // restyled with the viewport.
         if sized {
@@ -620,7 +635,11 @@ impl Compilation {
     /// `substitute` for what is not restyled with the viewport (a selection's colours, scrollbars' parts).
     pub(crate) fn substitute_static(&self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        substitute_in(value, custom, depth, &mut |name| environment(name, area, width)).map(separate)
+        substitute_in(value, custom, depth, &mut |from| match from {
+            Outside::Environment(name) => environment(name, area, width),
+            Outside::Attribute(_) => None,
+        })
+        .map(separate)
     }
 
     /// An element's custom properties: its own declarations over what it inherits, the same layer as before when they
@@ -808,11 +827,28 @@ impl Compilation {
                 }
             }
             "display" => {
+                // list-item beside an outer or an inner type (CSS Display 3 §2.3), in any order.
+                let list_item = parts.len() > 1 && parts.contains(&"list-item");
+                let value = if list_item {
+                    let others: Vec<&str> = parts.iter().copied().filter(|p| *p != "list-item").collect();
+                    let outer = others.iter().filter(|p| matches!(**p, "block" | "inline")).count();
+                    let inner = others.iter().filter(|p| matches!(**p, "flow" | "flow-root")).count();
+                    if others.len() + 1 != parts.len() || outer + inner != others.len() || outer > 1 || inner > 1 {
+                        return false;
+                    }
+                    match (others.contains(&"inline"), others.contains(&"flow-root")) {
+                        (true, true) => "inline-block",
+                        (true, false) => "inline",
+                        (false, true) => "flow-root",
+                        (false, false) => "list-item",
+                    }
+                } else {
+                    value
+                };
                 let ok = matches!(
                     value,
                     "block" | "flex" | "none" | "inline" | "inline-block" | "inline-flex" | "list-item" | "flow-root" | "block flex"
-                        | "block flow" | "inline flow" | "inline flex" | "block flow-root" | "flow" | "list-item block"
-                        | "block list-item" | "table" | "inline-table" | "block table" | "inline table" | "table-row-group"
+                        | "block flow" | "inline flow" | "inline flex" | "block flow-root" | "inline flow-root" | "flow" | "table" | "inline-table" | "block table" | "inline table" | "table-row-group"
                         | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption"
                         | "table-column" | "table-column-group" | "grid" | "inline-grid" | "block grid" | "inline grid"
                         | "contents"
@@ -832,12 +868,15 @@ impl Compilation {
                     "inline flow" => "inline",
                     "inline flex" => "inline-flex",
                     "block flow-root" => "flow-root",
-                    "list-item block" | "block list-item" => "list-item",
+                    "inline flow-root" => "inline-block",
                     "math" | "inline math" => "inline-math",
                     "block math" => "block-math",
                     v => v,
                 }
                 .into();
+                if c.list_item != (list_item && value != "list-item") {
+                    c.list_item = !c.list_item;
+                }
                 true
             }
             "position" => {
@@ -1538,28 +1577,30 @@ impl Compilation {
             }
             "contain" => {
                 // Size containment (document ABI 29): size and strict in both axes, inline-size in the inline one; paint
-                // containment (paint, content, strict) clips to the padding box; layout and style change nothing drawn.
+                // containment (paint, content, strict) clips to the padding box; layout changes nothing drawn, style the
+                // scope of the counters and quotations in it.
                 let mut contain = UiContain::None;
                 let mut paint_contained = false;
                 // Layout or paint containment: a stacking context on a box eligible for it (document ABI 45).
-                let mut layout = false;
+                let (mut layout, mut style) = (false, false);
                 for part in &parts {
                     match *part {
                         "none" if parts.len() == 1 => {}
-                        "strict" => (contain, paint_contained, layout) = (UiContain::Size, true, true),
-                        "content" => (paint_contained, layout) = (true, true),
+                        "strict" => (contain, paint_contained, layout, style) = (UiContain::Size, true, true, true),
+                        "content" => (paint_contained, layout, style) = (true, true, true),
                         "paint" => paint_contained = true,
                         "size" => contain |= UiContain::Size,
                         "inline-size" => contain |= UiContain::InlineSize,
                         "layout" => layout = true,
-                        "style" => {}
+                        "style" => style = true,
                         _ => return false,
                     }
                 }
                 c.style.contain = contain;
                 c.paint_contained = paint_contained;
-                use crate::computed::context::CONTAIN_LAYOUT;
-                c.context_reasons = (c.context_reasons & !CONTAIN_LAYOUT) | if layout || paint_contained { CONTAIN_LAYOUT } else { 0 };
+                use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE};
+                let reasons = if layout || paint_contained { CONTAIN_LAYOUT } else { 0 } | if style { CONTAIN_STYLE } else { 0 };
+                c.context_reasons = (c.context_reasons & !(CONTAIN_LAYOUT | CONTAIN_STYLE)) | reasons;
                 true
             }
             "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
@@ -1707,13 +1748,81 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
-/// Whether a value has a `var()` or an `env()` to substitute.
+/// Whether a value has a `var()`, an `env()` or an `attr()` to substitute.
 pub fn has_substitution(value: &str) -> bool {
     if !value.contains('(') {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    lower.contains("var(") || lower.contains("env(")
+    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(")
+}
+
+/// Whether a value has an `attr()` outside its strings.
+fn reads_attribute(value: &str) -> bool {
+    value.contains('(') && function_at(&value.to_ascii_lowercase(), "attr(", 0).is_some()
+}
+
+/// What a substitution takes from outside the custom properties.
+#[derive(Clone, Copy)]
+enum Outside<'a> {
+    /// An `env()` variable's name, in lower case.
+    Environment(&'a str),
+    /// An `attr()`'s first argument: the attribute's name and its type.
+    Attribute(&'a str),
+}
+
+/// The value an `attr()` (CSS Values 5 §7.7) gives of its first argument: a string without a type, or with
+/// `raw-string`; a number with a unit or `number`; a value of a `type()`'s syntax. None without the attribute, or when
+/// it is not of that type: the fallback's.
+fn attribute_value(dom: &crate::html::Dom, element: crate::html::ElementId, reference: &str, xhtml: bool) -> Option<String> {
+    let (name, kind) = reference.split_once(|c: char| c.is_ascii_whitespace()).unwrap_or((reference, ""));
+    let name = name.rsplit('|').next().unwrap_or(name);
+    let e = &dom[element];
+    // Case-sensitive but on an HTML element of an HTML page (Selectors 4 §6.3). The attributes are kept in lower case:
+    // of those a foreign element has in camel case, MathML's one.
+    let written = if !xhtml && !e.is_foreign() {
+        true
+    } else {
+        (name.eq_ignore_ascii_case("definitionurl") && e.is_foreign()) == name.bytes().any(|b| b.is_ascii_uppercase())
+    };
+    let value = e.attr(name).filter(|_| written)?;
+    let kind = kind.trim();
+    let lower = kind.to_ascii_lowercase();
+    if matches!(lower.as_str(), "" | "raw-string" | "string") {
+        return Some(quoted(value));
+    }
+    let value = value.trim();
+    if let Some(syntax) = lower.strip_prefix("type(").and_then(|s| s.strip_suffix(')')) {
+        let syntax = crate::registered::Syntax::parse(syntax)?;
+        // (A relative length is one: each unit read as px, its value then as written.)
+        let absolute = crate::values::replace_unit_numbers(value, &mut |n, _| Some(format!("{n}px")));
+        let computed = syntax.compute(&absolute)?;
+        return Some(if absolute == value { computed } else { value.to_string() });
+    }
+    let number = value.parse::<f64>().ok().filter(|n| n.is_finite() && value.ends_with(|c: char| c.is_ascii_digit()))?;
+    match lower.as_str() {
+        "number" => Some(crate::values::format(number)),
+        unit if unit == "%" || unit.bytes().all(|b| b.is_ascii_lowercase()) => Some(format!("{}{unit}", crate::values::format(number))),
+        _ => None,
+    }
+}
+
+/// A text as a CSS string.
+fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' | '\r' | '\x0C' => out.push_str(&format!("\\{:x} ", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// An `env()` variable (CSS Environment Variables 1): the safe area's insets as the host says them (crate::device, 0px
@@ -1798,9 +1907,13 @@ pub(crate) fn spend(bytes: usize) -> bool {
 }
 
 /// Replaces every `var(--name, fallback)` and `env(name, fallback)` (the variables of a window with no title bar
-/// overlay); None when one cannot be (no value, no fallback, a cycle, longer than `MAX_VARIABLE_BYTES`).
+/// overlay), and each `attr()` by its fallback; None when one cannot be (no value, no fallback, a cycle, longer than `MAX_VARIABLE_BYTES`).
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
-    substitute_in(value, custom, depth, &mut |name| environment(name, None, 0.0)).map(separate)
+    substitute_in(value, custom, depth, &mut |from| match from {
+        Outside::Environment(name) => environment(name, None, 0.0),
+        Outside::Attribute(_) => None,
+    })
+    .map(separate)
 }
 
 /// A substituted value, a space between its tokens that touch: a custom property's are as the page wrote them.
@@ -1821,12 +1934,35 @@ fn push_apart(result: &mut String, text: &str) {
     result.push_str(text);
 }
 
-/// The first `name` (`var(`, `env(`) in `lower` from `from` that is a function's name, not the end of another's
-/// (`--my-env(` has no env()).
+/// The first `name` (`var(`, `env(`, `attr(`) in `lower` from `from` that is a function's name, not the end of another's
+/// (`--my-env(` has no env()) nor in a string.
 fn function_at(lower: &str, name: &str, mut from: usize) -> Option<usize> {
     let b = lower.as_bytes();
+    // (Strings are passed over from where the search starts, outside of them.)
+    let mut read = from;
     while let Some(p) = lower[from..].find(name) {
         let at = from + p;
+        let mut string = None;
+        while read < at {
+            match string {
+                Some(_) if b[read] == b'\\' => read += 1,
+                Some(q) if b[read] == q => string = None,
+                None if matches!(b[read], b'"' | b'\'') => string = Some(b[read]),
+                _ => {}
+            }
+            read += 1;
+        }
+        if let Some(q) = string {
+            while read < b.len() && b[read] != q {
+                read += if b[read] == b'\\' { 2 } else { 1 };
+            }
+            read = (read + 1).min(b.len());
+            while !lower.is_char_boundary(read) {
+                read += 1;
+            }
+            from = read;
+            continue;
+        }
         if at == 0 || !matches!(b[at - 1], b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_') {
             return Some(at);
         }
@@ -1835,8 +1971,8 @@ fn function_at(lower: &str, name: &str, mut from: usize) -> Option<usize> {
     None
 }
 
-/// `substitute`, the environment's variables from `env`; None past `MAX_SUBSTITUTED_BYTES`.
-fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
+/// `substitute`, the environment's variables and the attributes from `env`; None past `MAX_SUBSTITUTED_BYTES`.
+fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMut(Outside) -> Option<String>) -> Option<String> {
     if SUBSTITUTED.with(|s| s.get()) >= MAX_SUBSTITUTED_BYTES {
         return None;
     }
@@ -1865,7 +2001,7 @@ type Declared = (*const CustomProperties, String);
 /// while it is expanded is a cycle (CSS Variables 1 §2.3: `--a: var(--b); --b: var(--a)`): every custom property of the
 /// cycle is invalid, their fallbacks inside the cycle not taken, and a `var()` of one from outside it takes its own
 /// fallback. Cycles were only cut at a depth of 32 before, their fallbacks never taken.
-fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMut(&str) -> Option<String>, x: &mut Expansion) -> Option<String> {
+fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMut(Outside) -> Option<String>, x: &mut Expansion) -> Option<String> {
     if depth > 32 {
         return None;
     }
@@ -1873,23 +2009,17 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMu
     let lower = value.to_ascii_lowercase();
     let mut result = String::new();
     let mut i = 0;
-    // The next var( and env( ahead, each searched again only once passed: searched from each var() to the end of the
-    // value for an env( that is not there, a value of 50 000 var() took 4.7 s instead of 20 ms (quadratic).
-    let (mut next_var, mut next_env) = (function_at(&lower, "var(", 0), function_at(&lower, "env(", 0));
+    // The next var(, env( and attr( ahead, each searched again only once passed: searched from each var() to the end of
+    // the value for an env( that is not there, a value of 50 000 var() took 4.7 s instead of 20 ms (quadratic).
+    const NAMES: [&str; 3] = ["var(", "env(", "attr("];
+    let mut next = NAMES.map(|name| function_at(&lower, name, 0));
     while i < b.len() {
-        if next_var.is_some_and(|v| v < i) {
-            next_var = function_at(&lower, "var(", i);
+        for (name, at) in NAMES.iter().zip(&mut next) {
+            if at.is_some_and(|at| at < i) {
+                *at = function_at(&lower, name, i);
+            }
         }
-        if next_env.is_some_and(|e| e < i) {
-            next_env = function_at(&lower, "env(", i);
-        }
-        let found = match (next_var, next_env) {
-            (Some(v), Some(e)) => Some(if e < v { (e, true) } else { (v, false) }),
-            (Some(v), None) => Some((v, false)),
-            (None, Some(e)) => Some((e, true)),
-            (None, None) => None,
-        };
-        let Some((at, is_env)) = found else {
+        let Some((at, name)) = next.iter().zip(NAMES).filter_map(|(at, name)| at.map(|at| (at, name))).min() else {
             push_apart(&mut result, &value[i..]);
             if spend(value.len() - i) {
                 return None;
@@ -1916,13 +2046,22 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMu
         if end >= b.len() {
             return None;
         }
-        let inside = &value[at + 4..end];
+        let inside = &value[at + name.len()..end];
+        let function = name;
         let comma = inside.find(',');
         let name = comma.map_or(inside, |k| &inside[..k]).trim();
         let fallback = comma.map(|k| inside[k + 1..].trim());
-        let piece: Rc<str> = if is_env {
-            let defined = env(&name.to_ascii_lowercase());
+        let piece: Rc<str> = if function == "env(" {
+            let defined = env(Outside::Environment(&name.to_ascii_lowercase()));
             Rc::from(expand(defined.as_deref().or(fallback)?, custom, depth + 1, env, x)?)
+        } else if function == "attr(" {
+            // (Without the attribute, a type and a fallback: an empty string.)
+            match (env(Outside::Attribute(name)), fallback) {
+                (Some(value), _) => Rc::from(value),
+                (None, Some(fallback)) => Rc::from(expand(fallback, custom, depth + 1, env, x)?),
+                (None, None) if !name.contains(|c: char| c.is_ascii_whitespace()) => Rc::from("\"\""),
+                (None, None) => return None,
+            }
         } else if let Some((own, layer)) = custom.find(name) {
             let declared: Declared = (std::ptr::from_ref(layer), name.to_string());
             if x.stack.contains(&declared) {
@@ -1981,7 +2120,12 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
     let from = *source.style;
     let s = &mut c.style;
     match property {
-        "display" => c.display = source.display.clone(),
+        "display" => {
+            c.display = source.display.clone();
+            if c.list_item != source.list_item {
+                c.list_item = source.list_item;
+            }
+        }
         "position" => c.position = source.position.clone(),
         "box-sizing" => s.box_sizing = from.box_sizing,
         "margin-trim" => s.margin_trim = from.margin_trim,
@@ -2146,10 +2290,11 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         // Containment and perspective with their stacking contexts (document ABI 45; contain's wide keywords changed
         // nothing before).
         "contain" => {
-            use crate::computed::context::CONTAIN_LAYOUT;
+            use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE};
+            const BITS: u16 = CONTAIN_LAYOUT | CONTAIN_STYLE;
             s.contain = from.contain;
             c.paint_contained = source.paint_contained;
-            c.context_reasons = (c.context_reasons & !CONTAIN_LAYOUT) | (source.context_reasons & CONTAIN_LAYOUT);
+            c.context_reasons = (c.context_reasons & !BITS) | (source.context_reasons & BITS);
         }
         "perspective" | "content-visibility" => {
             use crate::computed::context::{CONTENT_VISIBILITY, PERSPECTIVE};

@@ -112,16 +112,41 @@ fn page_children(p: &CompiledPage, name: &str) -> Vec<NodeId> {
 }
 
 /// Punctuation past the BMP goes with the first letter as any other does (Chromium 152, WPT CSS2
-/// `first-letter-punctuation-334`: an Aegean word separator, U+10100, before a T).
+/// `first-letter-punctuation-334`: an Aegean word separator, U+10100, before a T and after it).
 #[test]
 fn punctuation_past_the_bmp_goes_with_the_first_letter() {
     let p = page(
         "<!DOCTYPE html><html><head><style>p::first-letter { font-size: 36px; }</style></head><body>\
          <p id=\"aegean\">\u{10100}T\u{10100}est</p><p id=\"kharoshthi\">\u{10A50}\u{10A58}Test</p></body></html>",
     );
-    for (name, letter) in [("aegean", "\u{10100}T"), ("kharoshthi", "\u{10A50}\u{10A58}T")] {
+    for (name, letter) in [("aegean", "\u{10100}T\u{10100}"), ("kharoshthi", "\u{10A50}\u{10A58}T")] {
         let first = page_children(&p, name).into_iter().find(|&c| p.tree[c].name.as_deref() == Some("::first-letter"));
         let first = first.unwrap_or_else(|| panic!("#{name} has a first letter"));
         assert_eq!(p.tree[p.tree[first].children[0]].text.as_deref(), Some(letter), "#{name}");
     }
+}
+
+/// What the first letter takes, as Blink's `FirstLetterPseudoElement::FirstLetterLength`: any character with its marks,
+/// punctuation but the dashes and the connectors, the spaces before it that do not collapse.
+#[test]
+fn the_first_letter_is_the_first_character_with_its_punctuation() {
+    let letter = |css: &str, body: &str| -> Option<String> {
+        let p = page(&format!("<!DOCTYPE html><html><head><style>#a::first-letter {{ color: red }} #a {{ {css} }}</style></head><body>{body}</body></html>"));
+        let first = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("::first-letter"))?;
+        p.tree[first.children[0]].text.clone()
+    };
+    let of = |css: &str, text: &str| letter(css, &format!("<div id=\"a\">{text}</div>"));
+    assert_eq!(of("", "e\u{301}te\u{301}").as_deref(), Some("e\u{301}"));
+    assert_eq!(of("", "1st").as_deref(), Some("1"));
+    assert_eq!(of("", "-a").as_deref(), Some("-"));
+    assert_eq!(of("", "(a)b").as_deref(), Some("(a)"));
+    assert_eq!(of("", "\u{1F1EB}\u{1F1F7}!x").as_deref(), Some("\u{1F1EB}\u{1F1F7}!"));
+    assert_eq!(of("", "\u{1F469}\u{200D}\u{1F680}x").as_deref(), Some("\u{1F469}\u{200D}\u{1F680}"));
+    assert_eq!(of("white-space: pre", "  ab").as_deref(), Some("  a"));
+    assert_eq!(of("", "\u{A0}ab").as_deref(), Some("\u{A0}a"));
+    // In the first box with a text in it, whatever is before it; only a block container's.
+    assert_eq!(letter("", "<div id=\"a\"><p></p><span> </span><p>text</p></div>").as_deref(), Some("t"));
+    assert_eq!(letter("", "<div id=\"a\"><b style=\"display: contents\">text</b></div>").as_deref(), Some("t"));
+    assert_eq!(of("display: flex", "text"), None);
+    assert_eq!(of("display: contents", "text"), None);
 }

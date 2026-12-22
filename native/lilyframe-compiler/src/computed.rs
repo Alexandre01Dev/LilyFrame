@@ -194,6 +194,8 @@ pub mod context {
     pub const CONTAIN_LAYOUT: u16 = 1 << 7;
     /// content-visibility other than visible (layout and paint containment): on a box eligible for it.
     pub const CONTENT_VISIBILITY: u16 = 1 << 8;
+    /// contain: style (content, strict): no stacking context, a scope of counters and quotations (`contains_style`).
+    pub const CONTAIN_STYLE: u16 = 1 << 9;
 }
 
 /// The computed values few elements have, apart (`Computed::rare`): 1.1 KB that each of a page's thousands of styles held
@@ -203,6 +205,11 @@ pub struct RareComputed {
     pub counter_reset: Option<String>,
     pub counter_increment: Option<String>,
     pub counter_set: Option<String>,
+    /// `display` with `list-item` beside an outer or an inner type of its own (`inline list-item`, `flow-root
+    /// list-item`): the box is `display`'s, a list item too (`Computed::is_list_item`).
+    pub list_item: bool,
+    /// The address of the one image its `content` is: an element shows it in place of what it holds.
+    pub content_image: Option<String>,
     pub radii: UiCorners,
     pub radii_percent: UiCorners,
     /// The corners' vertical radii (document ABI 45), px and percentages of the border box's height, as written: equal to
@@ -483,6 +490,8 @@ impl RareComputed {
             counter_reset: None,
             counter_increment: None,
             counter_set: None,
+            list_item: false,
+            content_image: None,
             radii: NO_CORNERS,
             radii_percent: NO_CORNERS,
             radii_y: NO_CORNERS,
@@ -603,6 +612,16 @@ impl Computed {
                 }
             }
         }
+    }
+
+    /// Whether its box is a list item's (`list-item` alone, or beside an outer or inner display type).
+    pub fn is_list_item(&self) -> bool {
+        self.display == "list-item" || self.list_item
+    }
+
+    /// Whether its marker is inside its lines: an inline box has no outside (CSS Lists 3 §3.1).
+    pub fn marker_inside(&self) -> bool {
+        self.list_inside || self.list_item && self.display == "inline"
     }
 
     /// The initial values of an element of that zoom: its lengths in it (medium font and border widths).
