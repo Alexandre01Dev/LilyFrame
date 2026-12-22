@@ -452,6 +452,8 @@ pub struct Rare {
     /// Its columns (MULTICOL, document ABI 44): a multi-column container's count, width, fill and rule, or a child's
     /// breaks, sent with `LF_UI_EXTRA_MULTICOL`; None for a box without (or a record out of the core's domain).
     pub multicol: Option<Box<crate::core::Multicol>>,
+    /// The shape the lines beside a float keep to (SHAPE_OUTSIDE, document ABI 52), as the core reads it.
+    pub shape: Option<Box<str>>,
     /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
     /// is put together (the edit area's fields, in order).
     pub date_input: Option<Box<lilyframe_compiler::dates::DateInput>>,
@@ -512,6 +514,7 @@ impl Rare {
         background_boxes: Vec::new(),
         math: None,
         multicol: None,
+        shape: None,
         date_input: None,
         shadows: None,
     };
@@ -988,11 +991,12 @@ impl Node {
                 self.visibility = [drawn, computed];
             }
             prop::TRANSFORM_SOURCE => {
+                use lilyframe_compiler::compiler::motion_path::MOST_NUMBERS;
                 let n = r.i32()?;
-                if !(1..=4096).contains(&n) {
+                if !(1..=MOST_NUMBERS).contains(&n) {
                     return None;
                 }
-                let mut numbers = Vec::with_capacity(n as usize);
+                let mut numbers = Vec::with_capacity(n.min(4096) as usize);
                 for _ in 0..n {
                     numbers.push(r.f64()?);
                 }
@@ -1002,7 +1006,7 @@ impl Node {
             prop::ANIMATION_TRANSFORMS => {
                 // Read whole first (a record that does not is refused); given to the keyframes of the animations read
                 // before it when they are as many.
-                use lilyframe_compiler::compiler::transform::TransformSource;
+                use lilyframe_compiler::compiler::{motion_path::MOST_NUMBERS, transform::TransformSource};
                 let count = r.i32()?;
                 if !(0..=64).contains(&count) {
                     return None;
@@ -1016,10 +1020,10 @@ impl Node {
                     let mut sources = Vec::with_capacity(frames as usize);
                     for _ in 0..frames {
                         let n = r.i32()?;
-                        if !(0..=4096).contains(&n) {
+                        if !(0..=MOST_NUMBERS).contains(&n) {
                             return None;
                         }
-                        let mut numbers = Vec::with_capacity(n as usize);
+                        let mut numbers = Vec::with_capacity(n.min(4096) as usize);
                         for _ in 0..n {
                             numbers.push(r.f64()?);
                         }
@@ -1180,6 +1184,7 @@ impl Node {
                 }
                 self.math = Some(Box::new(crate::core::Math { kind, flags, params }));
             }
+            prop::SHAPE_OUTSIDE => self.shape = Some(r.str()?.into()),
             prop::MULTICOL => {
                 let m = crate::core::Multicol {
                     column_count: r.u32()?,
@@ -1445,6 +1450,7 @@ impl Node {
             prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
             prop::MATH => self.math = from.math.clone(),
             prop::MULTICOL => self.multicol = from.multicol.clone(),
+            prop::SHAPE_OUTSIDE => self.shape = from.shape.clone(),
             _ => {}
         }
     }
@@ -1522,6 +1528,7 @@ impl Node {
         check(prop::BOX_SHADOW, self.shadows == other.shadows);
         check(prop::MATH, self.math == other.math);
         check(prop::MULTICOL, self.multicol == other.multicol);
+        check(prop::SHAPE_OUTSIDE, self.shape == other.shape);
         out
     }
 
@@ -1610,6 +1617,14 @@ impl Node {
             }
         }
         [r[0] * f, r[1] * f, r[2] * f, r[3] * f]
+    }
+
+    /// Whether it is on an offset path of its containing block's box, which no animation of its own moves it along.
+    pub fn on_containing_path(&self) -> bool {
+        self.transform_source.as_ref().and_then(|t| t.offset.as_ref()).is_some_and(|o| o.contained.is_some())
+            && !self.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|a| {
+                a.iter().any(|a| a.fields & lilyframe_compiler::motion::field::TRANSFORM != 0)
+            })
     }
 
     /// Its corners' horizontal and vertical radii in a border box of this size, as CSS has them (Backgrounds 3 §5.3: a
@@ -2328,7 +2343,7 @@ impl Page {
             let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
             let strut = differing.contains(&prop::STRUT);
             // Its grid, or its columns (sent with the display patch, document ABI 44).
-            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT) || differing.contains(&prop::MULTICOL);
+            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT) || differing.contains(&prop::MULTICOL) || differing.contains(&prop::SHAPE_OUTSIDE);
             // A replaced element's natural size (a picture come, or another one a script gave it) is what the core
             // measures it by, and in no field of its style. (Before, `img.src = …` drew the new picture in the old one's
             // box, and one a script added stayed 0 wide once it had come.)

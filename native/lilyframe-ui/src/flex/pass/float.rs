@@ -45,7 +45,12 @@ pub(super) struct Exclusion {
     /// even where its content does not fit beside the float (Edge 158, WPT CSS2 `float-nowrap-7`: a nowrap line
     /// overflows the float at its top instead of going below it).
     pub pinned: f64,
+    /// Its `shape-outside` in `Workspace::shapes`, [`NO_SHAPE`] for none: what the lines beside it keep to.
+    pub shape: u32,
 }
+
+/// [`Exclusion::shape`] of a float without one.
+pub(super) const NO_SHAPE: u32 = u32::MAX;
 
 /// The block formatting context of the box being laid out: where its floats start in `Workspace::exclusions`, and
 /// where the box's border box is in it.
@@ -71,9 +76,11 @@ pub(super) struct Above {
 }
 
 /// The floats a band of a context's height overlaps: the room they leave of `left..right`, and the highest of their
-/// bottoms (where the room changes), `None` when no float overlaps the band.
+/// bottoms (where the room changes), `None` when no float overlaps the band. With `shapes`, the room of a line, which
+/// comes up to a float's shape: it may change at every height beside one.
 fn opening(
     exclusions: &[Exclusion],
+    shapes: Option<&super::shape::Shapes>,
     top: f64,
     height: f64,
     left: f64,
@@ -91,18 +98,33 @@ fn opening(
         }
         // A float outside the band's span takes nothing of it, and lowers nothing (CSS 2.1 §9.5.1 rules 3 and 7: a
         // float wider than its containing block stays where no float narrows its room).
-        if exclusion.right_side {
-            if exclusion.left >= right {
-                continue;
-            }
-            to = to.min(exclusion.left);
-        } else {
-            if exclusion.right <= left {
-                continue;
-            }
-            from = from.max(exclusion.right);
+        if if exclusion.right_side { exclusion.left >= right } else { exclusion.right <= left } {
+            continue;
         }
-        next = Some(next.map_or(exclusion.bottom, |next: f64| next.min(exclusion.bottom)));
+        let (mut starts, mut ends, mut below) = (exclusion.left, exclusion.right, exclusion.bottom);
+        if let Some(shapes) = shapes
+            && exclusion.shape != NO_SHAPE
+        {
+            // The line is tried a pixel lower beside a shape, as Blink does (152, `inline_layout_algorithm.cc`), and at
+            // no more than two thousand places of one: a float may be a million pixels high.
+            let step = ((exclusion.bottom - exclusion.top) / 2048.0).max(1.0);
+            below = below.min(top + step);
+            next = Some(next.map_or(below, |next: f64| next.min(below)));
+            let Some((first, last)) =
+                shapes.reach(exclusion.shape, top - exclusion.top, top + height - exclusion.top)
+            else {
+                continue;
+            };
+            // What of it is in the float's margin box (CSS Shapes 1 §3: it gives the lines more room, never less).
+            let inside = |x: f64| (exclusion.left + x).max(exclusion.left).min(exclusion.right);
+            (starts, ends) = (inside(first), inside(last));
+        }
+        if exclusion.right_side {
+            to = to.min(starts);
+        } else {
+            from = from.max(ends);
+        }
+        next = Some(next.map_or(below, |next: f64| next.min(below)));
     }
     (from, to, next)
 }
@@ -198,6 +220,7 @@ impl crate::inline::Shape for ReplayShape<'_> {
 /// context.
 pub(super) struct FloatShape<'a> {
     pub exclusions: &'a [Exclusion],
+    pub shapes: &'a super::shape::Shapes,
     pub left: f64,
     pub top: f64,
     pub width: f64,
@@ -208,6 +231,7 @@ impl crate::inline::Shape for FloatShape<'_> {
         let at = self.top + top;
         let (from, to, next) = opening(
             self.exclusions,
+            Some(self.shapes),
             at,
             height,
             self.left,
@@ -286,7 +310,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         left: f64,
         right: f64,
     ) -> (f64, f64, Option<f64>) {
-        opening(self.exclusions(), top, height, left, right)
+        opening(self.exclusions(), None, top, height, left, right)
+    }
+
+    /// Forget the floats from the `count`th of `Workspace::exclusions` on, and their shapes.
+    pub(super) fn drop_floats(&mut self, count: usize) {
+        if let Some(first) = self
+            .ws
+            .exclusions
+            .get(count..)
+            .and_then(|gone| gone.iter().map(|exclusion| exclusion.shape).find(|&shape| shape != NO_SHAPE))
+        {
+            self.ws.shapes.truncate(first as usize);
+        }
+        self.ws.exclusions.truncate(count);
     }
 
     /// The bottom of the current context's floats `clear` names, `None` without any.
@@ -352,9 +389,47 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 bottom: top + height,
                 right_side,
                 pinned: f64::NAN,
+                shape: NO_SHAPE,
             },
         )?;
         Ok((x, top))
+    }
+
+    /// Give the float just placed its `shape-outside`.
+    fn shape_float(
+        &mut self,
+        node: u32,
+        style: &Style,
+        (width, height): (f64, f64),
+        margins: Edges,
+        basis: f64,
+    ) -> Result<(), PassError> {
+        let source: &S = self.source;
+        let Some(text) = source
+            .grid_text(self.source_of(node))
+            .and_then(|parts| parts.split('\0').nth(crate::retained::grid_part::SHAPE))
+            .filter(|text| !text.is_empty())
+        else {
+            return Ok(());
+        };
+        let frame = self.frame;
+        let (width, height) = if frame.is_vertical() { (height, width) } else { (width, height) };
+        let boxes = super::shape::Boxes {
+            width,
+            height,
+            margin: frame::physical_edges(margins, frame),
+            border: frame::physical_edges(style.border, frame),
+            padding: frame::physical_edges(style.padding.resolve(Some(basis)), frame),
+        };
+        let shape = self
+            .ws
+            .shapes
+            .place(text, &boxes, basis, frame)
+            .map_err(|()| allocation_failed())?;
+        if let (Some(shape), Some(placed)) = (shape, self.ws.exclusions.last_mut()) {
+            placed.shape = shape;
+        }
+        Ok(())
     }
 
     /// Lay out a float child of a block container whose content box starts at `content_left` (in the container) and
@@ -434,6 +509,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             placed.pinned = line;
         }
+        self.shape_float(child, &style, (laid.width, laid.height), margins, inner_width)?;
         self.place(
             record,
             x - space.x + margins.left,

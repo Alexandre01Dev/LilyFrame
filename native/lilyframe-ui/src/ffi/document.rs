@@ -169,7 +169,12 @@ pub use pointer::{
 /// fonts' x-height).
 /// Version 51: `min()`, `max()` and `clamp()` of a percentage and lengths (`LF_UI_LENGTH_MIN`, `_MAX` and `_CLAMP`,
 /// `Length::Bounded`), wherever `calc()` is taken; a grid's track lists take the four functions. No structure changes.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 51;
+/// Version 52: `shape-outside`. `lf_ui_op` ends with a string of the batch's text (`shape_offset` and `shape_length` at
+/// 1168, `lf_ui_op` 1176), set by an INSERT or a PATCH of the display with `LF_UI_EXTRA_SHAPE` (zero otherwise): the shape
+/// the lines beside a float keep to, as `flex::pass::shape` reads it. And `text-box-trim` and `text-box-edge`
+/// (`LF_UI_TEXT_BOX_*`, in `margin_trim`), with text ABI 4 (the fonts' cap height). And, in `contain`, the containing
+/// blocks a style makes for a reason the core does not see, and layout containment's lack of a baseline.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 52;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [
@@ -868,6 +873,9 @@ pub struct RawOperation {
     pub math: RawMath,
     /// A box's columns, with `LF_UI_EXTRA_MULTICOL` (document ABI 44).
     pub multicol: RawMulticol,
+    /// A float's shape in the batch's text, with `LF_UI_EXTRA_SHAPE` (document ABI 52).
+    pub shape_offset: u32,
+    pub shape_length: u32,
 }
 
 /// `lf_ui_scene_command`: one display-list edit; unused fields are zero.
@@ -957,7 +965,8 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 1168);
+    assert!(size_of::<RawOperation>() == 1176);
+    assert!(std::mem::offset_of!(RawOperation, shape_offset) == 1168);
     assert!(std::mem::offset_of!(RawOperation, multicol) == 1128);
     assert!(size_of::<RawMulticol>() == 40);
     assert!(std::mem::offset_of!(RawMulticol, column_width) == 8);
@@ -1932,6 +1941,22 @@ fn record_failure(report: &mut Report, failure: Failure) {
     report.error_node = raw_id(failure.node);
 }
 
+/// Put an operation's shape among its style's strings (`grid_part::SHAPE`): false for one that is malformed. It comes
+/// with the display, as they do.
+fn decode_shape(raw: &RawOperation, style: &mut Style) -> bool {
+    if raw.extras & extras::SHAPE == 0 {
+        return raw.shape_offset == 0 && raw.shape_length == 0;
+    }
+    if raw.fields & fields::DISPLAY == 0 || raw.shape_length == 0 {
+        return false;
+    }
+    style.grid.get_or_insert_default().parts[grid_part::SHAPE] = Label {
+        start: raw.shape_offset,
+        length: raw.shape_length,
+    };
+    true
+}
+
 /// Strict decoding: unknown tags, missing or extra references, nonzero reserved fields and nonzero
 /// unused fields are malformed. Numeric style validity (signs, finiteness, `align-items: auto`) is
 /// checked later, against the final staged tree, as `flex::compute_layout` checks it.
@@ -1947,6 +1972,9 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
             }
             let mut style = decode_style(&raw.style, fields::ALL, semantic_fields::ALL)?;
             (style.math, style.multicol) = decode_extras(raw)?;
+            if !decode_shape(raw, &mut style) {
+                return None;
+            }
             Some(Mutation::Insert {
                 parent: optional_ref(&raw.parent)?,
                 before: optional_ref(&raw.before)?,
@@ -1963,6 +1991,9 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
             }
             let mut style = decode_style(&raw.style, raw.fields, raw.semantics)?;
             (style.math, style.multicol) = decode_extras(raw)?;
+            if !decode_shape(raw, &mut style) {
+                return None;
+            }
             Some(Mutation::Patch {
                 target: required_ref(&raw.target)?,
                 fields: StylePatch {
@@ -1979,6 +2010,8 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 || raw.extras != 0
                 || raw.math != RawMath::default()
                 || raw.multicol != RawMulticol::default()
+                || raw.shape_offset != 0
+                || raw.shape_length != 0
                 || decode_style(&raw.style, 0, 0).is_none()
             {
                 return None;
@@ -1995,6 +2028,8 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 || raw.extras != 0
                 || raw.math != RawMath::default()
                 || raw.multicol != RawMulticol::default()
+                || raw.shape_offset != 0
+                || raw.shape_length != 0
                 || decode_style(&raw.style, 0, 0).is_none()
                 || !none_ref(&raw.parent)
                 || !none_ref(&raw.before)
@@ -2256,7 +2291,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         fields::MARGIN,
         {
             layout.margin = edge_lengths(&raw.margin)?;
-            layout.margin_trim = margin_trim_bits(raw.margin_trim)?;
+            (layout.margin_trim, layout.text_box) = margin_trim_bits(raw.margin_trim)?;
         },
         zero_edges(&raw.margin) && raw.margin_trim == 0
     );
@@ -2429,10 +2464,14 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     Some(style)
 }
 
-/// `margin-trim` bits: any of the four `LF_UI_MARGIN_TRIM_*`, and `LF_UI_MARGIN_FILLS` (document ABI 51, added to it).
-fn margin_trim_bits(raw: u32) -> Option<u8> {
+/// `margin-trim` bits: any of the four `LF_UI_MARGIN_TRIM_*`, and `LF_UI_MARGIN_FILLS` (document ABI 51, added to it);
+/// then `LF_UI_TEXT_BOX_*` (document ABI 52), a byte higher.
+fn margin_trim_bits(raw: u32) -> Option<(u8, u8)> {
     use crate::flex::margin_trim::{ALL, FILLS};
-    (raw & !u32::from(ALL | FILLS) == 0).then_some(raw as u8)
+    use crate::flex::text_box;
+    let [margins, text, _, _] = raw.to_le_bytes();
+    let known = raw >> 16 == 0 && margins & !(ALL | FILLS) == 0 && text & !text_box::ALL == 0;
+    (known && text & (text_box::CAP | text_box::EX) != text_box::CAP | text_box::EX).then_some((margins, text))
 }
 
 fn length(raw: &RawLength) -> Option<Length> {
@@ -2720,6 +2759,8 @@ fn grid(raw: &RawStyle) -> Option<(GridStyle, Option<GridText>)> {
             row_end_name,
             column_start_name,
             column_end_name,
+            // (The operation's: `decode_shape`.)
+            Label::default(),
         ],
     };
     let style = GridStyle {
@@ -3402,7 +3443,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         cursor_image: style.cursor_image,
         user_select: u32::from(style.user_select),
         pointer: style.pointer,
-        margin_trim: u32::from(layout.margin_trim),
+        margin_trim: u32::from(layout.margin_trim) | u32::from(layout.text_box) << 8,
         writing_mode: index(layout.writing_mode, &WRITING_MODES),
         float_side: index(layout.float, &[Float::None, Float::Left, Float::Right])
             | layout
@@ -3481,10 +3522,10 @@ fn paint_flags(raw: u32) -> Option<(bool, bool)> {
         .then_some((raw & PAINT_FLAG_OUTLINE != 0, raw & PAINT_FLAG_STACKING_CONTEXT != 0))
 }
 
-/// `LF_UI_CONTAIN_*` bits: any of the two.
+/// `LF_UI_CONTAIN_*` bits: any of the two, and of the three of document ABI 52.
 fn contain_bits(raw: u32) -> Option<u8> {
     let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS);
-    (raw & !u32::from(crate::flex::contain::SIZE) == 0).then_some(raw as u8)
+    (raw & !u32::from(crate::flex::contain::ALL) == 0).then_some(raw as u8)
 }
 
 /// The style's `contain` word's `LF_UI_CONTAIN_COMPRESSIBLE` (document ABI 49): no CSS value, beside it as intrinsic

@@ -72,6 +72,8 @@ pub struct TrueType<M: Measure> {
     /// What CSS's `ex` is, in font units: the top of the glyph of `x` on macOS and where OS/2 says no sxHeight (as
     /// Chromium has it: `SimpleFontData`, Skia), else that. 0 where the font says neither.
     pub x_height: i16,
+    /// The capitals' height OS/2 says (sCapHeight), in font units, 0 where it says none.
+    pub cap_height: i16,
     advances: Vec<u16>,
     glyphs: CharacterMap,
     vertical: Vertical,
@@ -450,6 +452,7 @@ impl<M: Measure> TrueType<M> {
         vertical.raised = table(b"name").is_some_and(|name| family_among(name, RAISED_FAMILIES));
         // (sxHeight: in version 2 of the table and later. The glyph of x tells better: `measure_x`.)
         let x_height = table(b"OS/2").filter(|t| t.len() >= 88 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 86)).unwrap_or(0) as i16;
+        let cap_height = table(b"OS/2").filter(|t| t.len() >= 90 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 88)).unwrap_or(0) as i16;
         let kerning = Kerning::read(table(b"GPOS").unwrap_or(&[]), table(b"kerx").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
         let gdi = if M::GDI_CLASSIC {
             // Blink asks no embedded bitmaps of two families (`BLOCKED_FAMILIES`): they keep their fractional advances at
@@ -467,7 +470,7 @@ impl<M: Measure> TrueType<M> {
                 ligatures.ascii |= 1 << c;
             }
         }
-        let mut parsed = TrueType { units_per_em, box_width, x_height, advances, glyphs, vertical, kerning, ligatures, gdi, measure: PhantomData };
+        let mut parsed = TrueType { units_per_em, box_width, x_height, cap_height, advances, glyphs, vertical, kerning, ligatures, gdi, measure: PhantomData };
         parsed.measure_x(face, &mut |at, bytes| {
             let at = usize::try_from(at).ok()?;
             bytes.copy_from_slice(font.get(at..at.checked_add(bytes.len())?)?);
@@ -560,6 +563,11 @@ impl<M: Measure> TrueType<M> {
     pub fn glyph_advance(&self, glyph: u32, size: f64) -> f64 {
         let advance = self.advances[(glyph as usize).min(self.advances.len() - 1)];
         advance as f64 * size / self.units_per_em as f64
+    }
+
+    /// The capitals' height at `size` pixels (0 where the font says none).
+    pub fn cap_height(&self, size: f64) -> f64 {
+        f64::from(self.cap_height.max(0)) * size / f64::from(self.units_per_em)
     }
 
     /// The x-height at `size` pixels (0 where the font says none).

@@ -63,6 +63,8 @@ const OWN: &[(&[&str], &str)] = &[
     (&["background-blend-mode"], "normal"),
     (&["view-transition-name"], "none"),
     (&["shape-outside"], "none"),
+    (&["shape-margin"], "0px"),
+    (&["text-box-trim"], "none"),
     (&["vector-effect"], "none"),
     (&["break-before"], "auto"),
     (&["break-after"], "auto"),
@@ -73,6 +75,11 @@ const OWN: &[(&[&str], &str)] = &[
     (&["clip"], "auto"),
     (&["-webkit-box-orient"], "horizontal"),
     (&["object-view-box"], "none"),
+    (&["offset-path"], "none"),
+    (&["offset-distance"], "0px"),
+    (&["offset-position"], "normal"),
+    (&["offset-rotate"], "auto"),
+    (&["offset-anchor"], "auto"),
     (&["overflow-clip-margin"], "0px"),
 ];
 
@@ -98,6 +105,7 @@ const PARTS: &[(&str, &str, usize, &str)] = &[
 /// The same, inherited: the nearest ancestor's that declares one. (`fill` and `stroke` are presentation attributes too.)
 const INHERITED_AS_DECLARED: &[(&[&str], &str)] = &[
     (&["hyphens"], "manual"),
+    (&["text-box-edge"], "auto"),
     (&["font-feature-settings"], "normal"),
     (&["-webkit-font-smoothing"], "auto"),
     (&["text-rendering"], "auto"),

@@ -726,7 +726,7 @@ impl Document {
             let (ascent, descent, gap) = line_source.line_metrics(measured);
             // (A few fonts say a negative gap, macOS's Tamil Sangam MN: the core takes none, and refused the whole page.)
             let metrics =
-                core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(0.0), missing_advance: 0.0, x_height: line_source.x_height(measured) };
+                core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(0.0), missing_advance: 0.0, x_height: line_source.x_height(measured), cap_height: line_source.cap_height(measured) };
             // A stand-in of an emoji sequence takes its cluster's advance, a continuation none (clusters).
             let cluster_file = self.fonts.face_file(glyph_face).unwrap_or_default();
             let glyphs: Vec<core::GlyphAdvance> = characters
@@ -1105,6 +1105,8 @@ impl Document {
                 in_batch.clear();
             }
             let mut style = self.style_of(page, n);
+            // (A float's shape, document ABI 52: in the batch's text, as the grid's strings.)
+            let shape = self.append_text(page.nodes[n].shape.as_deref().unwrap_or_default());
             if n == page.root() {
                 style.set_width(Length::Points(width));
                 style.set_height(Length::Points(height));
@@ -1131,7 +1133,9 @@ impl Document {
                 math: page.nodes[n].math.as_deref().copied().unwrap_or_default(),
                 // Its columns (document ABI 44).
                 multicol: page.nodes[n].multicol.as_deref().copied().unwrap_or_default(),
-            });
+                shape_offset: 0,
+                shape_length: 0,
+            }.shaped(shape));
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
         self.layout_owed = false;
@@ -1412,6 +1416,8 @@ impl Document {
                 extras: 0,
                 math: core::Math::default(),
                 multicol: core::Multicol::default(),
+                shape_offset: 0,
+                shape_length: 0,
             });
         }
         // The ids by place, spliced (the new ones given by the core as they are inserted), and the places by id numbered
@@ -1478,12 +1484,13 @@ impl Document {
                 siblings[at..].iter().find(|&&s| !change.is_new(s)).map_or(core::NodeRef::default(), |&s| core::NodeRef::existing(self.ids[s]))
             };
             let style = self.style_of(page, p);
+            let shape = self.append_text(page.nodes[p].shape.as_deref().unwrap_or_default());
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
             let math = page.nodes[p].math.as_deref().copied().unwrap_or_default();
             let multicol = page.nodes[p].multicol.as_deref().copied();
             let extras = Op::extras_of(&math) | core::Multicol::extras_of(multicol.as_ref());
-            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras, math, multicol: multicol.unwrap_or_default() });
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras, math, multicol: multicol.unwrap_or_default(), shape_offset: 0, shape_length: 0 }.shaped(shape));
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
@@ -1620,6 +1627,8 @@ impl Document {
         let mut ops = Vec::with_capacity(pending.len());
         for (n, p) in pending {
             let style = self.pending_style(page, n, &p);
+            // (And its float's shape, document ABI 52: in the batch's text, as the grid's strings.)
+            let shape = if p.fields & field::DISPLAY != 0 { self.append_text(page.nodes[n].shape.as_deref().unwrap_or_default()) } else { (0, 0) };
             ops.push(Op {
                 kind: core::OP_PATCH,
                 fields: p.fields,
@@ -1632,7 +1641,9 @@ impl Document {
                 extras: if p.fields & field::DISPLAY != 0 { core::EXTRA_MULTICOL } else { 0 },
                 math: core::Math::default(),
                 multicol: if p.fields & field::DISPLAY != 0 { page.nodes[n].multicol.as_deref().copied().unwrap_or_default() } else { core::Multicol::default() },
-            });
+                shape_offset: 0,
+                shape_length: 0,
+            }.shaped(shape));
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).unwrap_or(usize::MAX)).collect();
         self.apply_batch_moving(&ops, &mut [], reorders, moves).map_err(|e| {

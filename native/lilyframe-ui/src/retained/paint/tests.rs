@@ -23,7 +23,7 @@ fn font() -> Arc<Font> {
         glyphs.extend(('א'..='ת').map(|letter| (letter as u32, 8.0)));
         glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
         let metrics = FontMetrics {
-            x_height: 0.0,
+            x_height: 0.0, cap_height: 0.0,
             pixel_size: 16.0,
             ascent: 12.0,
             descent: -4.0,
@@ -4115,11 +4115,11 @@ fn grid_strings_are_held_checked_and_patched() {
     );
     assert_eq!(
         document.grid_of(ids[0]),
-        Some(["1fr 4fr", "", "\"a b\"", "", "", "", "", "", ""])
+        Some(["1fr 4fr", "", "\"a b\"", "", "", "", "", "", "", ""])
     );
     assert_eq!(
         document.grid_of(ids[1]),
-        Some(["", "", "", "", "", "", "", "b", ""])
+        Some(["", "", "", "", "", "", "", "b", "", ""])
     );
     let patched = |text: &mut String, columns: &str| {
         let mut style = Style::default();
@@ -4490,6 +4490,137 @@ fn a_tables_height_goes_to_its_bodies_and_a_groups_to_its_free_rows() {
     let (document, ids) = table_rects(&tables);
     let heights: Vec<f64> = rows.iter().map(|&row| rect_in(&document, &ids, row).3).collect();
     assert_eq!(heights, [25.0, 50.0, 25.0]);
+}
+
+/// The lines beside a float with a `shape-outside` come up to its shape (a triangle: 60 wide at its top, nothing 54
+/// lower), and to its margin box again once it has none; a word too wide for the room goes down until it has it; another
+/// float keeps to the margin box.
+#[test]
+fn lines_come_up_to_the_shape_of_a_float() {
+    use crate::flex::{Float, Position};
+    use crate::retained::{Strut, grid_part};
+    let triangle = "m 0 0 p 0 0 0 0 60 0 0 0 0 0 54 0";
+    let lay_out = |words: &[&str]| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(100.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut float = sized(60.0, 54.0);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Left;
+        let mut second = float;
+        second.layout.width = Length::Points(10.0);
+        float.grid = grid_text(&mut text, &[(grid_part::SHAPE, triangle)]);
+        let mut operations = vec![insert(None, block), insert(Some(0), float), insert(Some(0), second)];
+        for word in words {
+            let mut style = text_leaf(Style::default(), font, &mut text, word);
+            style.layout.display = Display::Block;
+            style.layout.inline = true;
+            style.layout.shrink = 1.0;
+            operations.push(insert(Some(0), style));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let places: Vec<(f64, f64)> = rects[2..].iter().map(|rect| (rect.0, rect.1)).collect();
+        (document, ids, float, places)
+    };
+    // (The second float is beside the first one's margin box, and lines are beside both: where the shape leaves more room
+    // than the second float, the second float is what they keep to.)
+    let (.., places) = lay_out(&["aaa ", "bbb "]);
+    assert_eq!(places, [(60.0, 0.0), (70.0, 1.0), (70.0, 19.0)]);
+
+    let alone = |words: &[&str], shape: bool| {
+        let (mut document, ids, mut float, _) = lay_out(words);
+        // Without the second float, the lines are as far as the shape; without the shape, as far as the float.
+        let mut hidden = float;
+        hidden.grid = None;
+        hidden.layout.display = Display::None;
+        let mut text = String::new();
+        float.grid = if shape { grid_text(&mut text, &[(grid_part::SHAPE, triangle)]) } else { None };
+        apply(
+            &mut document,
+            &[patch(ids[2], fields::DISPLAY, hidden), patch(ids[1], fields::DISPLAY, float)],
+            &text,
+        );
+        rects_of(&document, &ids)[3..].iter().map(|rect| (rect.0, rect.1)).collect::<Vec<_>>()
+    };
+    let words = ["aaaa ", "bbbb ", "cccc ", "dddd"];
+    assert_eq!(alone(&words, true), [(60.0, 1.0), (40.0, 19.0), (20.0, 37.0), (56.0, 37.0)]);
+    assert_eq!(alone(&words, false), [(60.0, 1.0), (60.0, 19.0), (60.0, 37.0), (0.0, 55.0)]);
+    // 88 wide: there is room for it 43.2 lower, looked for a pixel at a time.
+    assert_eq!(alone(&["aaaabbbbccc"], true), [(60.0 * (1.0 - 44.0 / 54.0), 45.0)]);
+}
+
+/// `text-box-trim` and `text-box-edge` (CSS Inline 3 §5): lines of 18, their text from 1 to 17 with its baseline at 13. A
+/// block's first line starts, and its last ends, at the edge its own block says; through its first and last children, but
+/// not past a border; what comes after it follows, and its glyphs are where its lines are.
+#[test]
+fn the_ends_of_a_blocks_lines_are_trimmed() {
+    use crate::flex::text_box::{ALPHABETIC, BOTH, END, EX, START};
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let block = |font: u32, text_box: u8| {
+        let mut block = sized(100.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.layout.text_box = text_box;
+        block.strut = Some(Strut { font, style: SET });
+        block
+    };
+    // A root with two trimmed blocks of these styles around each other, two lines in the inner one's first child and
+    // one in its second, then a block after them.
+    let lay_out = |outer: u8, inner: u8, line: u8, border: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut word = |string: &str| {
+            let mut style = text_leaf(Style::default(), font, &mut text, string);
+            style.layout.display = Display::Block;
+            style.layout.inline = true;
+            style.layout.shrink = 1.0;
+            style
+        };
+        let words = [word("aaaabbbb "), word("ccccdddd"), word("e"), word("f")];
+        let mut bordered = block(font, inner);
+        bordered.layout.border.top = border;
+        let operations = [
+            insert(None, block(font, 0)),
+            insert(Some(0), block(font, outer)),
+            insert(Some(1), bordered),
+            insert(Some(2), block(font, line)),
+            insert(Some(3), words[0]),
+            insert(Some(3), words[1]),
+            insert(Some(2), block(font, line)),
+            insert(Some(6), words[2]),
+            insert(Some(0), block(font, line)),
+            insert(Some(8), words[3]),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let list = document.display_list();
+        let baselines: Vec<f64> = list
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Text { baseline, .. } => Some(baseline),
+                _ => None,
+            })
+            .collect();
+        ([rects[1].3, rects[2].3, rects[3].3, rects[6].3], rects[8].1, baselines)
+    };
+    assert_eq!(lay_out(0, 0, 0, 0.0), ([54.0, 54.0, 36.0, 18.0], 54.0, vec![13.0, 31.0, 49.0, 67.0]));
+    // To the text: a pixel at each end.
+    assert_eq!(lay_out(BOTH, 0, 0, 0.0), ([52.0, 52.0, 35.0, 17.0], 52.0, vec![12.0, 30.0, 48.0, 65.0]));
+    // To the x-height (8, half the font's size) and the baseline, which the blocks of the lines say.
+    let edges = EX | ALPHABETIC;
+    assert_eq!(lay_out(START, 0, edges, 0.0), ([49.0, 49.0, 31.0, 18.0], 49.0, vec![8.0, 26.0, 44.0, 62.0]));
+    assert_eq!(lay_out(START, END, edges, 0.0), ([44.0, 44.0, 31.0, 13.0], 44.0, vec![8.0, 26.0, 44.0, 57.0]));
+    // A border between them keeps the first line whole, not one inside the block that trims.
+    assert_eq!(lay_out(BOTH, 0, edges, 3.0), ([52.0, 52.0, 36.0, 13.0], 52.0, vec![16.0, 34.0, 52.0, 65.0]));
+    assert_eq!(lay_out(0, START, edges, 3.0).0, [52.0, 52.0, 31.0, 18.0]);
 }
 
 /// A grid's strings in the batch's text: `parts` by `grid_part` (empty for none).
@@ -12610,7 +12741,7 @@ fn fonts_are_removed_and_replaced_once_no_node_names_them() {
         let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 5.0)];
         glyphs.extend(('a'..='z').map(|letter| (letter as u32, 10.0)));
         let metrics = FontMetrics {
-            x_height: 0.0,
+            x_height: 0.0, cap_height: 0.0,
             pixel_size: 16.0,
             ascent: 12.0,
             descent: -4.0,
@@ -14723,6 +14854,73 @@ fn a_transformed_box_contains_its_fixed_and_absolute_descendants() {
     }
 }
 
+/// A box says it holds its absolute descendants, or its fixed ones too, for a reason only the compiler knows (a filter,
+/// `will-change`, containment: `contain::HOLDS_*`, document ABI 52): the boxes of
+/// `a_transformed_box_contains_its_fixed_and_absolute_descendants`.
+#[test]
+fn a_box_that_holds_them_contains_its_fixed_and_absolute_descendants() {
+    use crate::flex::{EdgeLengths, Position, contain};
+    let both = contain::HOLDS_ABSOLUTES | contain::HOLDS_FIXED;
+    for (holds, fixed, expected) in [
+        (both, true, (20.0, 30.0)),
+        (both, false, (30.0, 40.0)),
+        (contain::HOLDS_ABSOLUTES, true, (0.0, 0.0)),
+        (contain::HOLDS_ABSOLUTES, false, (30.0, 40.0)),
+        (0, true, (0.0, 0.0)),
+        (0, false, (10.0, 10.0)),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(200.0, 200.0);
+        (root.layout.display, root.layout.position) = (Display::Block, Position::Relative);
+        let mut boxed = sized(100.0, 100.0);
+        (boxed.layout.display, boxed.layout.position) = (Display::Block, Position::Static);
+        (boxed.layout.margin.left, boxed.layout.margin.top) = (Length::Points(20.0), Length::Points(30.0));
+        boxed.layout.padding = EdgeLengths::all(Length::Points(10.0));
+        boxed.layout.contain = holds;
+        // (Below a box that holds nothing.)
+        let mut between = sized(50.0, 50.0);
+        (between.layout.display, between.layout.position) = (Display::Block, Position::Static);
+        let mut child = sized(20.0, 20.0);
+        child.layout.display = Display::Block;
+        child.layout.position = if fixed { Position::Fixed } else { Position::Absolute };
+        let inset = Length::Points(if fixed { 0.0 } else { 10.0 });
+        (child.layout.inset.left, child.layout.inset.top) = (inset, inset);
+        let ids = apply(
+            &mut document,
+            &[insert(None, root), insert(Some(0), boxed), insert(Some(1), between), insert(Some(2), child)],
+            "",
+        );
+        let snapshot = document.snapshot();
+        let rect = snapshot.rects.iter().find(|rect| rect.id == ids[3]).unwrap();
+        assert_eq!((rect.x, rect.y), expected, "holds {holds:#x}, fixed {fixed}");
+    }
+}
+
+/// Layout containment gives a box no baseline (CSS Containment 2 §3.1): beside an empty box 30 high on a flex line
+/// aligned to the baselines, a line of text 18 high, its baseline 13 down, is 17 down; contained, its bottom is on the
+/// line, 12 down.
+#[test]
+fn a_contained_box_has_no_baseline() {
+    use crate::flex::{Position, contain};
+    use crate::retained::Strut;
+    for (bits, y) in [(0, 17.0), (contain::NO_BASELINE, 12.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(200.0, 100.0);
+        (root.layout.display, root.layout.direction, root.layout.align_items) = (Display::Flex, FlexDirection::Row, Align::Baseline);
+        let mut tall = sized(20.0, 30.0);
+        (tall.layout.display, tall.layout.position) = (Display::Block, Position::Static);
+        let mut line = sized(40.0, 0.0);
+        (line.layout.display, line.layout.position, line.layout.height) = (Display::Block, Position::Static, Length::Auto);
+        line.layout.contain = bits;
+        line.strut = Some(Strut { font, style: SET });
+        let mut word = text_leaf(Style::default(), font, &mut text, "ab");
+        (word.layout.display, word.layout.inline) = (Display::Block, true);
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), tall), insert(Some(0), line), insert(Some(2), word)], &text);
+        assert_eq!(rects_of(&document, &ids)[2].1, y, "{bits:#x}");
+    }
+}
+
 /// A right-to-left line is reordered by the bidi algorithm: Latin text in it reads left to right and a period after it
 /// goes to its left, as Edge 158 lays out `<span>abc</span> <span>def</span>.` in an `rtl` block (`abc` left of
 /// `def`, the period left of both); Hebrew words in a left-to-right line read right to left.
@@ -14788,7 +14986,7 @@ fn text_in_a_right_to_left_line_is_painted_in_visual_order() {
     glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
     glyphs.extend([(0x5BC, 0.0), (0x5D0, 10.0), (0x5D1, 11.0), (0x5D2, 12.0)]);
     glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
-    let metrics = FontMetrics { pixel_size: 16.0, ascent: 12.0, descent: -4.0, line_gap: 2.0, missing_advance: 0.0, x_height: 0.0 };
+    let metrics = FontMetrics { pixel_size: 16.0, ascent: 12.0, descent: -4.0, line_gap: 2.0, missing_advance: 0.0, x_height: 0.0, cap_height: 0.0 };
     let hebrew = Arc::new(Font::new(metrics, &glyphs).unwrap());
     for (rtl, string, expected) in [
         // "abc def" (52) right-aligned in 300: from 248, Latin left to right.
@@ -19827,22 +20025,23 @@ fn absolute_children_of_a_right_to_left_grid_start_at_its_right() {
 #[test]
 fn border_spacing_follows_the_tables_writing_mode() {
     use crate::flex::{Position, WritingMode};
-    let part = |display: Display| {
-        let mut style = Style::default();
-        (style.layout.display, style.layout.position) = (display, Position::Static);
-        style
-    };
     for (mode, expected) in [
         (WritingMode::VerticalLr, [(0.0, 0.0, 40.0, 50.0), (0.0, 10.0, 20.0, 10.0), (0.0, 30.0, 20.0, 10.0), (20.0, 10.0, 20.0, 10.0)]),
         (WritingMode::HorizontalTb, [(0.0, 0.0, 70.0, 20.0), (10.0, 0.0, 20.0, 10.0), (40.0, 0.0, 20.0, 10.0), (10.0, 10.0, 20.0, 10.0)]),
     ] {
+        // (Inherited: every part of the table has it.)
+        let part = |display: Display| {
+            let mut style = Style::default();
+            (style.layout.display, style.layout.position, style.layout.writing_mode) = (display, Position::Static, mode);
+            style
+        };
         let mut root = sized(1000.0, 600.0);
         root.layout.display = Display::Block;
         let mut table = part(Display::Table);
-        table.layout.writing_mode = mode;
         (table.layout.table.spacing_x, table.layout.table.spacing_y) = (10.0, 0.0);
         let mut cell = sized(20.0, 10.0);
         (cell.layout.display, cell.layout.position, cell.layout.box_sizing) = (Display::TableCell, Position::Static, BoxSizing::ContentBox);
+        cell.layout.writing_mode = mode;
         let (mut page, _) = document();
         let operations = vec![
             insert(None, root),
@@ -19880,7 +20079,7 @@ fn an_orthogonal_cell_is_as_wide_as_its_block_size() {
     (cell.layout.writing_mode, cell.layout.height) = (WritingMode::VerticalLr, Length::Points(100.0));
     let block = |width: f64| {
         let mut block = part(Display::Block, Some((width, 0.0)));
-        block.layout.height = Length::Auto;
+        (block.layout.height, block.layout.writing_mode) = (Length::Auto, WritingMode::VerticalLr);
         block
     };
     let (mut page, _) = document();

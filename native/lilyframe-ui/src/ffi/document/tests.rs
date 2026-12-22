@@ -344,7 +344,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 51);
+    assert_eq!(lf_ui_document_abi_version(), 52);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -1866,13 +1866,16 @@ fn the_compressible_flag_round_trips_through_the_abi() {
         (CONTAIN_COMPRESSIBLE | 1, contain::INLINE_SIZE, true),
         (CONTAIN_COMPRESSIBLE | 3, contain::SIZE, true),
         (2, contain::BLOCK_SIZE, false),
+        // Document ABI 52: the containing blocks a style makes, and layout containment's lack of a baseline.
+        (4, contain::HOLDS_ABSOLUTES, false),
+        (0x1C, contain::ALL & !contain::SIZE, false),
     ] {
         let raw = RawStyle { contain: word, ..base };
         let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!((style.layout.contain, style.layout.compressible), (bits, compressible), "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
-    for word in [4, 0x80, 0x400, CONTAIN_COMPRESSIBLE | 4, 1 << 31, u32::MAX] {
+    for word in [0x20, 0x80, 0x400, CONTAIN_COMPRESSIBLE | 0x20, 1 << 31, u32::MAX] {
         let raw = RawStyle { contain: word, ..base };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{word:#x}");
     }
@@ -2149,7 +2152,8 @@ fn grid_fields_round_trip_through_the_abi() {
             (0, 0),
             (0, 0),
             (29, 4),
-            (33, 4)
+            (33, 4),
+            (0, 0)
         ]
     );
     assert_eq!(raw_style(&style), raw);

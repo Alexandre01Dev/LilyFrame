@@ -96,7 +96,7 @@ _Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, 
 _Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
 _Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
 _Static_assert(sizeof(lf_ui_size) == 16, "size layout");
-_Static_assert(sizeof(lf_ui_op) == 1168 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(sizeof(lf_ui_op) == 1176 && _Alignof(lf_ui_op) == 8, "op size/alignment");
 _Static_assert(offsetof(lf_ui_op, multicol) == 1128 && sizeof(lf_ui_multicol) == 40 && offsetof(lf_ui_multicol, column_height) == 32 && LF_UI_MULTICOL_WRAP_WRAP == 64u && offsetof(lf_ui_multicol, column_width) == 8 && offsetof(lf_ui_multicol, rule_style) == 28 && LF_UI_EXTRA_MULTICOL == 2u && LF_UI_PAINT_COLUMN_RULE == 10u && LF_UI_RULE_OUTSET == 9u && LF_UI_MULTICOL_BREAK_AFTER == 16u, "columns (document ABI 44)");
 _Static_assert(offsetof(lf_ui_op, extras) == 1060 && offsetof(lf_ui_op, math) == 1064 && sizeof(lf_ui_math) == 64, "op math (document ABI 42; 45 moved it)");
 _Static_assert(offsetof(lf_ui_op, semantics) == 1056, "op semantics");
@@ -115,7 +115,7 @@ _Static_assert(offsetof(lf_ui_pointer_event, local_x) == 48 && offsetof(lf_ui_po
 _Static_assert(sizeof(lf_ui_point) == 16 && sizeof(lf_ui_pointer_result) == 24, "point/result layout");
 _Static_assert(offsetof(lf_ui_pointer_result, path_count) == 16, "pointer result path count");
 _Static_assert(offsetof(lf_ui_pointer_result, count) == 8, "pointer result count offset");
-_Static_assert(sizeof(lf_ui_font_metrics) == 48 && offsetof(lf_ui_font_metrics, missing_advance) == 32 && offsetof(lf_ui_font_metrics, x_height) == 40, "font metrics layout (text ABI 3)");
+_Static_assert(sizeof(lf_ui_font_metrics) == 56 && offsetof(lf_ui_font_metrics, missing_advance) == 32 && offsetof(lf_ui_font_metrics, x_height) == 40, "font metrics layout (text ABI 4)");
 _Static_assert(sizeof(lf_ui_glyph_advance) == 16 && offsetof(lf_ui_glyph_advance, advance) == 8, "glyph advance layout");
 _Static_assert(sizeof(lf_ui_kern_pair) == 16 && offsetof(lf_ui_kern_pair, right) == 4 && offsetof(lf_ui_kern_pair, adjustment) == 8 && LF_UI_TEXT_ABI_VERSION == 3u, "kerning pair layout (text ABI 3)");
 _Static_assert(LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS == 0x20000u && LF_UI_TEXT_FLAGS_TEXT_COMBINE_UPRIGHT_ALL == 0x40000u, "text-orientation, text-combine-upright (lot 48)");

@@ -10,7 +10,7 @@
 -webkit-animation-name animation-name|1,|ksvw||||
 -webkit-animation-play-state animation-play-state|1,|||paused running||
 -webkit-animation-timing-function animation-timing-function|1|||ease ease-in ease-in-out ease-out linear step-end step-start||cubic-bezier
--webkit-app-region app-region d object-view-box vector-effect|1|||none||
+-webkit-app-region app-region d vector-effect|1|||none||
 -webkit-appearance appearance|1|||auto button none textfield||
 -webkit-backface-visibility backface-visibility|1|||hidden visible||
 -webkit-background-clip|2,|||border-box content-box padding-box text||
@@ -224,6 +224,7 @@ object-fit|1|||contain cover fill none scale-down||
 offset|8/|CPcpz|d|auto border-box bottom center content-box fill-box left none normal padding-box right stroke-box top view-box|reverse|path ray url
 offset-anchor|4|CPcpz||auto bottom center left right top||
 offset-distance|1|CPcpz||||
+object-view-box|1|||none||inset rect xywh
 offset-path|2|||border-box content-box fill-box none padding-box stroke-box view-box||circle ellipse inset path polygon ray rect shape url xywh
 offset-position|4|CPcpz||auto bottom center left normal right top||
 offset-rotate|2|d||auto reverse||
@@ -312,3 +313,6 @@ white-space-collapse|1|||break-spaces collapse preserve preserve-breaks||
 word-break|1|||auto-phrase break-all break-word keep-all normal||
 z-index|1|Iiz||auto||
 zoom|1|chiuz||normal||
+text-box|3|||normal none text trim-both trim-end trim-start|alphabetic auto cap ex|
+text-box-edge|2|||auto text|alphabetic cap ex|
+text-box-trim|1|||none trim-both trim-end trim-start||

@@ -104,13 +104,14 @@ input, textarea, select, button { margin: 0; font: 13.333px Arial; color: light-
   word-spacing: normal; line-height: normal; text-transform: none; text-indent: 0; text-shadow: none; text-rendering: auto;
   display: inline-block; text-align: start; appearance: auto; }
 input { padding: 1px 2px; background-color: light-dark(#ffffff, #3b3b3b); border: 2px solid light-dark(#767676, #858585); }
-textarea { padding: 2px; background-color: light-dark(#ffffff, #3b3b3b); border: 1px solid light-dark(#767676, #858585); font-family: Consolas, monospace; }
+textarea { padding: 2px; background-color: light-dark(#ffffff, #3b3b3b); border: 1px solid light-dark(#767676, #858585); font-family: monospace; }
 button { padding: 1px 6px; border: 2px outset light-dark(#000000, #ffffff); background-color: light-dark(#f0f0f0, #6b6b6b); text-align: center; box-sizing: border-box; }
 input[type="submit" i], input[type="button" i], input[type="reset" i] { padding: 1px 6px; background-color: light-dark(#f0f0f0, #6b6b6b);
   border: 2px outset light-dark(#000000, #ffffff); text-align: center; box-sizing: border-box; }
 select, button, input[type="submit" i], input[type="button" i], input[type="reset" i] { cursor: default; }
 a:any-link:focus-visible { outline-offset: 1px; }
 input[type="hidden" i] { display: none; }
+input[type="search" i] { box-sizing: border-box; }
 input[type="image" i] { padding: initial; border: initial; background-color: transparent; cursor: pointer; }
 input[type="file" i] { overflow: hidden; padding: initial; border: initial; background-color: transparent; white-space: pre; cursor: default; }
 input[type="file" i]::file-selector-button {

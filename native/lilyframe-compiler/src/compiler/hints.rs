@@ -87,7 +87,8 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
     }
     let mut out = Vec::new();
     let size = |out: &mut Vec<Declaration>, attr: &str, property: &str| {
-        if let Some(s) = dimension(attribute(element, attr).as_deref()) {
+        // (A table's parts take no zero: HTML's nonzero dimension values.)
+        if let Some(s) = dimension(attribute(element, attr).as_deref()).filter(|s| e.tag == "iframe" || !matches!(s.as_str(), "0px" | "0%")) {
             add(out, property, s);
         }
     };
@@ -228,7 +229,8 @@ fn text_hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
         }
         "hr" => {
             if let Some(width) = dimension(attribute("width").as_deref()) {
-                add(&mut out, "width", width);
+                // (Blink's HTMLHRElement: a rule of no width is a pixel wide.)
+                add(&mut out, "width", if width == "0px" { "1px".into() } else { width });
             }
             match align.as_deref() {
                 Some("left") => {
@@ -290,29 +292,30 @@ pub fn pixels(value: Option<&str>) -> Option<i32> {
     value[..digits].parse::<i32>().ok()
 }
 
-/// A dimension attribute (width, height): pixels, or a percentage; None when it is neither (or zero).
-/// An svg's width or height attribute as the CSS length it maps to: a positive number with one of CSS's absolute or
-/// font-relative units or a percentage, kept as written (`1em` is the element's font size); a bare number is pixels.
-/// None for anything else (a negative or zero size, another unit, text after the unit): no hint, as for a bad value.
+/// An svg's width or height attribute as the CSS length it maps to: a number, zero included, with one of CSS's absolute
+/// or font-relative units or a percentage, kept as written (`1em` is the element's font size); a bare number is pixels.
+/// None for anything else (a negative size, another unit, text after the unit): no hint, as for a bad value.
 pub fn svg_dimension(value: Option<&str>) -> Option<String> {
     let trimmed = value?.trim();
     let end = trimmed.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
     if end == 0 {
         return None;
     }
-    let n = parse_double(&trimmed[..end]).filter(|&n| n > 0.0 && n.is_finite())?;
+    let n = parse_double(&trimmed[..end]).filter(|&n| n >= 0.0 && n.is_finite())?;
     let unit = trimmed[end..].to_ascii_lowercase();
     let known = matches!(unit.as_str(), "" | "px" | "em" | "rem" | "ex" | "ch" | "pt" | "pc" | "in" | "cm" | "mm" | "q" | "vw" | "vh" | "vmin" | "vmax" | "%");
     known.then(|| format!("{}{}", format_double(n), if unit.is_empty() { "px" } else { unit.as_str() }))
 }
 
+/// A dimension attribute (width, height): pixels, or a percentage; None when it is neither (HTML's rules for parsing
+/// dimension values).
 pub fn dimension(value: Option<&str>) -> Option<String> {
     let trimmed = value?.trim();
     let end = trimmed.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
     if end == 0 {
         return None;
     }
-    let n = parse_double(&trimmed[..end]).filter(|&n| n > 0.0)?;
+    let n = parse_double(&trimmed[..end]).filter(|&n| n >= 0.0)?;
     let number = format_double(n);
     Some(if trimmed.as_bytes().get(end) == Some(&b'%') { format!("{number}%") } else { format!("{number}px") })
 }
@@ -346,7 +349,8 @@ mod tests {
         assert_eq!(svg_dimension(Some("24")).as_deref(), Some("24px"));
         assert_eq!(svg_dimension(Some("2.5REM")).as_deref(), Some("2.5rem"));
         assert_eq!(svg_dimension(Some("50%")).as_deref(), Some("50%"));
-        for refused in ["1em;color:red", "1furlong", "1px1px", "1 em", "em", "0", "-3", "1e400", "", "1px}body{display:none"] {
+        assert_eq!(svg_dimension(Some("0")).as_deref(), Some("0px"));
+        for refused in ["1em;color:red", "1furlong", "1px1px", "1 em", "em", "-3", "1e400", "", "1px}body{display:none"] {
             assert_eq!(svg_dimension(Some(refused)), None, "{refused:?}");
         }
         assert_eq!(svg_dimension(None), None);

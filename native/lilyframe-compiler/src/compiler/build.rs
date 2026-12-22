@@ -37,6 +37,19 @@ pub(super) fn viewport_overflow(from: UiOverflow) -> UiOverflow {
 }
 
 impl Compilation {
+    /// Whether what the viewport and the canvas take from the body when the html element says nothing (its writing mode,
+    /// direction, overflow and background) is taken: not while either is contained (CSS Contain 2 §2).
+    pub(super) fn body_propagates(&self, html: ElementId, body: ElementId) -> bool {
+        use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE, CONTENT_VISIBILITY};
+        ![html, body].iter().any(|element| {
+            self.computed.get(element).is_some_and(|c| {
+                c.context_reasons & (CONTAIN_LAYOUT | CONTAIN_STYLE | CONTENT_VISIBILITY) != 0
+                    || c.container_type != 0
+                    || c.style.contain.has(UiContain::Size)
+            })
+        })
+    }
+
     /// The viewport's overflow is the html element's, or the body's when the html element's is visible; the element it
     /// comes from keeps visible (`viewport_overflow`).
     pub(super) fn viewport(&mut self, elements: &[CompiledElement], scrollbar: Option<CompiledScrollbar>) -> CompiledViewport {
@@ -45,6 +58,9 @@ impl Compilation {
         for n in std::iter::once(html).chain(body) {
             self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba, self.tree[n].background.clone()));
         }
+        let body = body.filter(|&b| {
+            elements.iter().find(|e| e.node == b).is_none_or(|e| self.body_propagates(elements[0].element, e.element))
+        });
         let from = match body {
             Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
             _ => html,
@@ -292,6 +308,13 @@ impl Compilation {
             self.recomputed(element, &c);
         }
         let tag = self.dom[element].tag.clone();
+        // An embed that names nothing to show makes no box (Blink's HTMLEmbedElement::LayoutObjectIsNeeded), nor a replaced
+        // element or a control that is `display: contents` (CSS Display 3, appendix B).
+        if tag == "embed" && c.display != "none" && !self.dom[element].has_attr("src") && !self.dom[element].has_attr("type")
+            || c.display == "contents" && super::finish::unboxed_contents(&tag)
+        {
+            c.display = "none".into();
+        }
         let none = c.display == "none";
         // In the top layer: over everything of the page, whatever its z-index (`Tree::placed`).
         let top_layer = if hidden { 0 } else { top_layer_of(&self.dom, element) };
@@ -324,7 +347,13 @@ impl Compilation {
         } else {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
         };
-        if style.width.unit == UiLength::Auto.unit && style.aspect_ratio == 0.0 && is_button(&self.dom, element) && shrinks_in_flow(&c, parent, &style) {
+        // (Stretched by its own justify-self alone.)
+        if style.width.unit == UiLength::Auto.unit
+            && style.aspect_ratio == 0.0
+            && matches!(tag.as_str(), "button" | "input" | "select" | "textarea")
+            && style.justify_self.0 & 0xFF != UiJustify::Stretch.0
+            && shrinks_in_flow(&c, parent, &style)
+        {
             style.width = UiLength::FitContent;
         }
         if self.fills_viewport(element, is_root, &c, &style) {
@@ -348,7 +377,8 @@ impl Compilation {
         table_spans(&self.dom[element], &tag, &mut style);
         // A broken image Blink does not show as a replaced box: its alternative text in its place (fallback_image).
         let shown = !none && shown_by_content(&self.dom, &self.options, element, &c).is_some();
-        let fallback = if tag == "img" && !none && !shown { self.fallback_image(element, &mut style) } else { None };
+        let is_image = tag == "img" || tag == "input" && input_type(&self.dom, element).as_deref() == Some("image");
+        let fallback = if is_image && !none && !shown { self.fallback_image(element, &mut style) } else { None };
         // A replaced element on a line is one atomic box. So are a fieldset and a button, whose box is always a block
         // container: Blink's HTMLFieldSetElement::CreateLayoutObject always makes a LayoutFieldset, and
         // HTMLButtonElement::CreateLayoutObject a LayoutBlockFlow unless the button is a flex or grid container, so
@@ -420,7 +450,7 @@ impl Compilation {
             && !is_file_input(&self.dom, element)
             && date_input_type(&self.dom, element).is_none()
             && (shown || replaced_tags.contains(&tag.as_str()))
-            && (tag != "object" || self.dom[element].has_attr("data"))
+            && (tag != "object" || is_replaced(&self.dom, element))
         {
             let reasons = if hidden { &mut throwaway_own } else { &mut own };
             picture = self.replaced_picture(element, &tag, &c, &mut style, reasons, &mut paint);
@@ -492,7 +522,7 @@ impl Compilation {
             node.fixed = c.is_fixed;
             node.z_index = c.z_index;
             node.motion = node_motion(&c, animations, animated_opacity);
-            node.transform_source = transform_source_of(&c, node.style.transform);
+            node.transform_source = transform_source_of(&c, &node.style);
             node.group_opacity = if none { None } else { group_opacity };
             // A filter that draws (even brightness(1) or opacity() alone): a filtered layer, an empty filter at least, so its
             // text is drawn in grayscale as Edge draws it.
@@ -518,6 +548,7 @@ impl Compilation {
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);
             node.multicol = if inside { None } else { super::finish::multicol_of(&c).map(Box::new) };
+            node.shape = if inside { None } else { super::finish::shape_of(&c) };
             // (In the element's zoom, as Blink's LayoutReplaced scales its intrinsic size.)
             let zoom = c.zoom as f64;
             node.natural = if inside { None } else { self.natural.map(|(w, h)| Box::new((w * zoom, h * zoom))) };
@@ -636,7 +667,7 @@ impl Compilation {
         }
         // What an iframe holds in the HTML is never rendered (its page replaces it), nor an object's fallback when it shows
         // its data, nor what an element shown by its `content` holds.
-        if shown || tag == "iframe" || (tag == "object" && self.dom[element].has_attr("data")) {
+        if shown || tag == "iframe" || (tag == "object" && is_replaced(&self.dom, element)) {
             return Err(Opened::Done(node));
         }
         // Nor a canvas's, a video's or an audio's fallback content, nor a meter's or a progress bar's text: the element shows
@@ -665,18 +696,13 @@ impl Compilation {
             text.white_space = "pre".into();
             text.selectable = false;
             let (width, height) = self.list_rows(element, node, &text, elements);
-            let row = if height > 0.0 { height } else { self.list_line_height(&text) + 1.0 };
+            // (Size containment: as if it had no option.)
+            let contained = self.tree[node].style.contain;
+            let row = if height > 0.0 && !contained.has(UiContain::BlockSize) { height } else { self.list_line_height(&text) + 1.0 };
+            let rows = list_box_rows(&self.dom, element) as f64;
             let style = &mut self.tree[node].style;
-            let border_box = style.box_sizing == UiBoxSizing::BorderBox;
-            if style.width.unit == UiLengthUnit::Auto {
-                let edges = points(style.padding.left) + points(style.padding.right) + style.border.left + style.border.right;
-                let gutter = if lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
-                style.width = UiLength::Points(width + gutter + if border_box { edges } else { 0.0 });
-            }
-            if style.height.unit == UiLengthUnit::Auto {
-                let edges = points(style.padding.top) + points(style.padding.bottom) + style.border.top + style.border.bottom;
-                style.height = UiLength::Points(list_box_rows(&self.dom, element) as f64 * row + if border_box { edges } else { 0.0 });
-            }
+            let gutter = if lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
+            intrinsic_size(style, if contained.has(UiContain::InlineSize) { 0.0 } else { width } + gutter, Some(rows * row));
             return Err(Opened::Done(node));
         }
         // A drop-down list: its chosen option's text on one line; its options are elements without a box.
@@ -789,6 +815,18 @@ impl Compilation {
         let rules = super::compute::expand(declarations, &mut sink, &mut self.warnings);
         self.apply_declarations(&mut label, c, &rules, &mut sink, &mut not_drawn, false);
         let mut style = self.finish(&mut label, c, false, "::file-selector-button", &mut sink, self.options.best_effort);
+        // Its own width (Blink's FileUploadControlIntrinsicInlineSize): 34 `0`s, or its button and its label when wider.
+        let width_of = |c: &Computed, text: &str| self.options.text_width.as_ref().and_then(|tw| tw(&self.face_of(c), c.font_size, text));
+        if let (Some(zero), Some(text), Some(caption)) = (width_of(c, "0"), width_of(c, nothing), width_of(&label, pick)) {
+            let across = points(style.padding.left) + points(style.padding.right) + style.border.left + style.border.right;
+            let button = match style.width.unit {
+                _ if style.display == UiDisplay::None => 0.0,
+                UiLengthUnit::Points if style.box_sizing == UiBoxSizing::BorderBox => points(style.width).max(across),
+                UiLengthUnit::Points => points(style.width) + across,
+                _ => caption + across,
+            } + if style.display == UiDisplay::None { 0.0 } else { 4.0 * c.zoom as f64 };
+            intrinsic_size(&mut self.tree[node].style, (34.0 * zero).max(button + text).ceil(), None);
+        }
         let backdrop = self.backdrop(&label, &mut not_drawn);
         self.finish_paint(&mut style, &label, &mut not_drawn, backdrop.is_some());
         if style.display != UiDisplay::None {
@@ -967,10 +1005,9 @@ impl Compilation {
         super::finish::inline_box_only(s);
         s.justify_content = UiJustifyContent::Center;
         s.align_items = UiAlign::Center;
-        if !label.is_empty() {
-            let leaf = self.text_leaf(&label, &text);
-            self.tree.add(node, &[leaf]);
-        }
+        // (One without a label is as high as a line of its text all the same.)
+        let leaf = self.text_leaf(if label.is_empty() { "\u{200B}" } else { &label }, &text);
+        self.tree.add(node, &[leaf]);
     }
 
     /// Blink's alternative text tree (HTMLImageFallbackHelper::CreateAltTextShadowTree): the broken image icon, 16 by 16,
@@ -978,10 +1015,10 @@ impl Compilation {
     /// "Some alt" in Arial 16 px). The icon starts at the top of the line, independently of the font descent.
     fn alt_text_boxes(&mut self, alt: &str, c: &Computed, children: &mut Vec<NodeId>) {
         let mut icon = Node::new(UiStyle {
-            display: UiDisplay::InlineBlock,
+            display: UiDisplay::Block,
+            float: if c.direction == "rtl" { UiFloat::Right } else { UiFloat::Left },
             width: UiLength::Points(16.0),
             height: UiLength::Points(16.0),
-            vertical_align: UiVerticalAlign::Top,
             rgba: if c.visible { FILL_MARKER } else { 0 },
             ..UiStyle::initial()
         });
@@ -1073,7 +1110,7 @@ impl Compilation {
         if s.writing_mode != UiWritingMode::HorizontalTb || s.display == UiDisplay::Contents {
             return false;
         }
-        let Some(at) = children.iter().position(|&id| {
+        let at = children.iter().position(|&id| {
             // A restyle can keep this element through an anonymous stand-in.
             let original = self.pass.as_ref().and_then(|pass| pass.stand_ins.get(&id));
             let child = &self.tree[original.copied().unwrap_or(id)];
@@ -1081,10 +1118,19 @@ impl Compilation {
                 && !matches!(child.style.display, UiDisplay::None | UiDisplay::Contents)
                 && !matches!(child.style.position, UiPosition::Absolute | UiPosition::Fixed)
                 && !child.style.floats()
-        }) else { return false };
-        let legend = children.remove(at);
+        });
+        // Without a legend, its anonymous content box shows where its content does not lay out as the fieldset's own would:
+        // a flex or a grid container, one of a given height.
+        let container = matches!(s.display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid);
+        if at.is_none() && !container && s.height.unit == UiLengthUnit::Auto {
+            return false;
+        }
         let inline = matches!(s.display, UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid);
-        let mut row = Node::new(UiStyle {
+        // Size-contained, it keeps its padding whatever it holds: the legend drawn over it, and the content after the legend.
+        let contained = s.contain.has(UiContain::BlockSize) && s.padding.top.unit == UiLengthUnit::Points;
+        let kept = if contained { points(s.padding.top) } else { 0.0 };
+        let legend = at.map(|at| children.remove(at));
+        let row = legend.map(|legend| Node::new(UiStyle {
             display: UiDisplay::Flex,
             text_direction: s.text_direction,
             direction: UiFlexDirection::Row,
@@ -1097,13 +1143,16 @@ impl Compilation {
             min_height: UiLength::Points(s.border.top),
             shrink: 0.0,
             ..anonymous_style()
+        }))
+        .map(|mut row| {
+            row.name = Some(shared_name("#fieldset-legend"));
+            row.style.margin.top = UiLength::Points(-s.border.top - kept);
+            // A rendered legend is never broken between columns (Edge 158, WPT css-break `fieldset-006`: a legend 100 high,
+            // 50 down in columns 100 high, is whole in the second column, not cut as an empty block): kept whole as the
+            // core keeps a box with `break-inside: avoid`.
+            row.multicol = Some(Box::new(UiMulticol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..UiMulticol::default() }));
+            row
         });
-        row.name = Some(shared_name("#fieldset-legend"));
-        row.style.margin.top = UiLength::Points(-s.border.top);
-        // A rendered legend is never broken between columns (Edge 158, WPT css-break `fieldset-006`: a legend 100 high,
-        // 50 down in columns 100 high, is whole in the second column, not cut as an empty block): kept whole as the
-        // core keeps a box with `break-inside: avoid`.
-        row.multicol = Some(Box::new(UiMulticol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..UiMulticol::default() }));
         let mut body = Node::new(UiStyle {
             display: match s.display {
                 UiDisplay::Flex | UiDisplay::InlineFlex => UiDisplay::Flex,
@@ -1123,29 +1172,37 @@ impl Compilation {
             grid_auto_flow: s.grid_auto_flow,
             row_gap: s.row_gap,
             column_gap: s.column_gap,
-            grow: 1.0,
+            // As high as the fieldset's own height leaves it, not its minimum.
+            grow: if s.height.unit == UiLengthUnit::Auto && !matches!(s.min_height.unit, UiLengthUnit::Auto) && s.min_height != UiLength::Zero { 0.0 } else { 1.0 },
             min_height: UiLength::Zero,
             ..anonymous_style()
         });
         body.name = Some(shared_name("#fieldset-content"));
-        body.style.padding.top = s.padding.top;
+        if row.is_some() {
+            body.style.padding.top = s.padding.top;
+        }
         body.strut = self.tree[node].strut.clone();
         body.grid = self.tree[node].grid.take();
         body.multicol = self.tree[node].multicol.take();
         let s = &mut self.tree[node].style;
         s.display = if inline { UiDisplay::InlineFlex } else { UiDisplay::Flex };
         s.direction = UiFlexDirection::Column;
-        s.padding.top = UiLength::Zero;
+        if row.is_some() && !contained {
+            s.padding.top = UiLength::Zero;
+        }
         s.align_items = UiAlign::Stretch;
         s.justify_content = UiJustifyContent::FlexStart;
         s.wrap = UiFlexWrap::NoWrap;
         s.row_gap = UiLength::Zero;
         s.column_gap = UiLength::Zero;
-        let row = self.tree.add_node(row);
+        if let (Some(row), Some(legend)) = (row, legend) {
+            let row = self.tree.add_node(row);
+            self.tree.add(row, &[legend]);
+            self.tree.add(node, &[row]);
+        }
         let body = self.tree.add_node(body);
-        self.tree.add(row, &[legend]);
         self.tree.add(body, children);
-        self.tree.add(node, &[row, body]);
+        self.tree.add(node, &[body]);
         true
     }
 
@@ -1391,8 +1448,8 @@ impl Compilation {
             "img" => self.natural_size(element).is_some(),
             "embed" if is_image_embed(&self.dom, element) => self.natural_size(element).is_some(),
             "input" if input_type(&self.dom, element).as_deref() == Some("image") => self.natural_size(element).is_some(),
-            // An object showing an image: as an img (its data's natural size).
-            "object" => self.object_size(element).is_some(),
+            // An object showing an image: as an img (its data's natural size); one of no data shows nothing.
+            "object" => !self.dom[element].has_attr("data") || self.object_size(element).is_some(),
             "canvas" => true,
             "input" => is_toggle(&self.dom, element).is_some() || matches!(input_type(&self.dom, element).as_deref(), Some("range" | "color")),
             // Sized by the browser's sheet.
@@ -1486,37 +1543,41 @@ impl Compilation {
     fn size_field(&self, e: &crate::html::Element, s: &mut UiStyle, c: &Computed, area: bool) {
         let number = |name: &str, fallback: i32| e.attr(name).and_then(parse_int).filter(|&n| n > 0).unwrap_or(fallback);
         let font_size = c.font_size;
-        let across = |st: &UiStyle| points(st.padding.left) + points(st.padding.right) + st.border.left + st.border.right;
-        let down = |st: &UiStyle| points(st.padding.top) + points(st.padding.bottom) + st.border.top + st.border.bottom;
+        // A number field of a known range is as wide as its longest number, its two buttons beside it.
+        let digits = if area { None } else { number_field_digits(e) };
+        let size = digits.filter(|&n| n > 0).unwrap_or_else(|| number("size", 20));
         let windows = if area { None } else { self.windows_field_char_widths(c) };
+        // Its scrollbar's room, but where it cannot have one (Blink's TextAreaIntrinsicInlineSize).
+        let bars = lot48::overflow_axes(s.overflow).1;
+        let bar = |width: f64| if matches!(bars, UiOverflow::Hidden | UiOverflow::Clip) || c.scrollbar_keyword == "none" { 0.0 } else { width };
         let content = match self.mac_field_char_widths(c) {
             _ if windows.is_some() => {
                 let (average, widest) = windows.unwrap_or_default();
-                (average * (number("size", 20) - 1) as f64 + widest).ceil()
+                (average * (size - 1) as f64 + widest).ceil()
             }
             // Blink's: `cols` average characters and its scrollbar's room for a text area, `size` average characters and
             // room for one wide character for a field, the whole rounded up (measured in Brave on macOS).
-            Some((average, _)) if area => (average * number("cols", 20) as f64).ceil() + MAC_TEXT_AREA_SCROLLBAR,
-            Some((average, widest)) if widest > 0.0 => (average * number("size", 20) as f64 + widest - average).ceil(),
-            Some((average, _)) => (average * number("size", 20) as f64).ceil(),
+            Some((average, _)) if area => (average * number("cols", 20) as f64).ceil() + bar(MAC_TEXT_AREA_SCROLLBAR),
+            Some((average, widest)) if widest > average => (average * size as f64 + widest - average).ceil(),
+            Some((average, _)) => (average * size as f64).ceil(),
             // Elsewhere (and a face that cannot be measured), the fixed proportions of a 13.333 px Arial field.
-            None if area => (number("cols", 20) as f64 * font_size * 0.55).ceil() + self.options.scrollbar_width,
-            None => (round(font_size * 0.525) * number("size", 20) as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525),
+            None if area => (number("cols", 20) as f64 * font_size * 0.55).ceil() + bar(self.options.scrollbar_width),
+            None => (round(font_size * 0.525) * size as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525),
+        } + if digits.is_some() { (SPIN_BUTTON_WIDTH * c.zoom as f64).ceil() } else { 0.0 };
+        let line = match c.line_height_kind {
+            LineHeightKind::Number => c.line_height * font_size,
+            LineHeightKind::Length => c.line_height,
+            // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen).
+            LineHeightKind::Normal if cfg!(target_os = "macos") => self.list_line_height(c),
+            LineHeightKind::Normal => round(font_size * 1.125),
         };
-        if s.width.unit == UiLengthUnit::Auto {
-            s.width = UiLength::Points(content + if s.box_sizing == UiBoxSizing::BorderBox { across(s) } else { 0.0 });
-        }
-        intrinsic_inline_size(s, content);
-        if area && s.height.unit == UiLengthUnit::Auto {
-            let line = match c.line_height_kind {
-                LineHeightKind::Number => c.line_height * font_size,
-                LineHeightKind::Length => c.line_height,
-                // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen).
-                LineHeightKind::Normal if cfg!(target_os = "macos") => self.list_line_height(c),
-                LineHeightKind::Normal => round(font_size * 1.125),
-            };
-            s.height = UiLength::Points(number("rows", 2) as f64 * line + if s.box_sizing == UiBoxSizing::BorderBox { down(s) } else { 0.0 });
-        }
+        // (A field is as high as its text, but where it is size-contained.)
+        let height = if area {
+            Some(number("rows", 2) as f64 * line)
+        } else {
+            s.contain.has(UiContain::BlockSize).then_some(line)
+        };
+        intrinsic_size(s, content, height);
     }
 
     /// An editable field (`<input>` of a text kind, `<textarea>`) as Chromium builds one (see the C# `FieldOf`).
@@ -1724,12 +1785,8 @@ impl Compilation {
         if e.tag == "audio" {
             // Audio controls have independent intrinsic dimensions. A decoder's
             // video frame size, width/height attributes and posters don't apply.
-            if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(300.0);
-            }
-            if s.height.unit == UiLengthUnit::Auto {
-                s.height = UiLength::Points(54.0);
-            }
+            self.natural = Some((300.0, 54.0));
+            s.aspect_ratio = 0.0;
             if !controls_list.iter().any(|token| token == "nofullscreen") {
                 controls_list.push("nofullscreen".into());
             }
@@ -1751,23 +1808,12 @@ impl Compilation {
             Some(p) if !p.is_empty() => resolve.as_ref().and_then(|r| r(p)),
             _ => None,
         };
-        let mut auto_width = s.width.unit == UiLengthUnit::Auto;
-        let mut auto_height = s.height.unit == UiLengthUnit::Auto;
-        if auto_width && let Some(width) = self.pixels(e.attr("width")) {
-            s.width = UiLength::Points(width as f64);
-            auto_width = false;
-        }
-        if auto_height && let Some(height) = self.pixels(e.attr("height")) {
-            s.height = UiLength::Points(height as f64);
-            auto_height = false;
-        }
-        if auto_width && auto_height {
-            (s.width, s.height) = (UiLength::Points(300.0), UiLength::Points(150.0));
-        } else if auto_width || auto_height {
-            s.aspect_ratio = 2.0;
-        }
+        let (auto_width, auto_height) = (s.width.unit == UiLengthUnit::Auto, s.height.unit == UiLengthUnit::Auto);
+        // Its natural size: its pictures' (the host gives it once it knows it), its poster's until then, else the default
+        // object size, which is no ratio; both attributes are one (`aspect-ratio: auto width / height`, HTML §15.4.3).
+        let poster_size = poster.as_ref().and_then(|_| self.options.image_size.as_ref()?(poster_source.as_deref()?)).filter(|&(w, h)| w > 0.0 && h > 0.0);
         let fit = super::compute::object_fit(c);
-        Media {
+        let media = Media {
             address,
             controls: e.has_attr("controls"),
             autoplay: e.has_attr("autoplay"),
@@ -1780,7 +1826,18 @@ impl Compilation {
             controls_list,
             no_picture_in_picture: e.has_attr("disablepictureinpicture"),
             on_play,
+        };
+        match poster_size {
+            Some((w, h)) => {
+                let [_, _, w, h] = super::compute::shown_part(c, w, h);
+                self.natural(s, w, h);
+            }
+            None => {
+                self.natural = Some(super::compute::DEFAULT_OBJECT_SIZE);
+                self.hinted_ratio(s, element, c);
+            }
         }
+        media
     }
 }
 
@@ -1822,28 +1879,85 @@ pub fn align_of(text_align: &str, direction: &str) -> UiTextAlign {
 /// its min-content width is nothing with a percentage width (`LayoutTextControl::ComputeIntrinsicLogicalWidths`,
 /// `LayoutMenuList`). Its text is not what sizes it: an `<input style="width: 100%">` with a long placeholder in a
 /// `flex: 1` item of a 100 px row leaves the item 100 wide in Chromium 158 (VS Code's Problems filter). Sent as
-/// inline-size containment with that width as its `contain-intrinsic-width` (unless the page contains that axis
-/// itself), and `LF_UI_CONTAIN_COMPRESSIBLE` (document ABI 49) for the percentage. Horizontal controls only.
-pub(crate) fn intrinsic_inline_size(s: &mut UiStyle, content: f64) {
+/// size containment with that size as its `contain-intrinsic-size` (unless the page contains that axis itself and gives
+/// it one), and `LF_UI_CONTAIN_COMPRESSIBLE` (document ABI 49) for the percentage; its width and height stay `auto`, for
+/// what stretches it (a flexbox, a grid, two insets) and for a percentage that resolves against nothing. `height` where
+/// its content does not make it. A vertical control has them as its width and height.
+pub(crate) fn intrinsic_size(s: &mut UiStyle, width: f64, height: Option<f64>) {
+    let (width, height) = (width.max(0.0), height.map(|h| h.max(0.0)));
     if s.writing_mode != UiWritingMode::HorizontalTb {
+        let border_box = s.box_sizing == UiBoxSizing::BorderBox;
+        let edges = |on: f64| if border_box { on } else { 0.0 };
+        if matches!(s.width.unit, UiLengthUnit::Auto | UiLengthUnit::FitContent) {
+            s.width = UiLength::Points(width + edges(points(s.padding.left) + points(s.padding.right) + s.border.left + s.border.right));
+        }
+        if let Some(height) = height.filter(|_| s.height.unit == UiLengthUnit::Auto) {
+            s.height = UiLength::Points(height + edges(points(s.padding.top) + points(s.padding.bottom) + s.border.top + s.border.bottom));
+        }
         return;
     }
-    if !s.contain.has(UiContain::InlineSize) {
-        s.contain |= UiContain::InlineSize;
-        s.contain_intrinsic_width = UiLength::Points(content.max(0.0));
+    if !s.contain.has(UiContain::InlineSize) || s.contain_intrinsic_width.unit == UiLengthUnit::Auto {
+        s.contain_intrinsic_width = UiLength::Points(width);
+    }
+    s.contain |= UiContain::InlineSize;
+    if let Some(height) = height {
+        if !s.contain.has(UiContain::BlockSize) || s.contain_intrinsic_height.unit == UiLengthUnit::Auto {
+            s.contain_intrinsic_height = UiLength::Points(height);
+        }
+        s.contain |= UiContain::BlockSize;
     }
     s.contain |= UiContain::Compressible;
 }
 
-/// An element whose content is not laid out as boxes: an atomic leaf on a line.
-/// An element whose content is not laid out as boxes; an object only when it shows its data (its fallback otherwise).
+/// The width of a number field's two buttons (Blink's inner spin button).
+const SPIN_BUTTON_WIDTH: f64 = 15.0;
+
+/// How many characters a number field of a known range shows at most, its bounds' and its step's (Blink's
+/// NumberInputType::SizeShouldIncludeDecoration): None without both bounds, with `step="any"`, or for another element.
+fn number_field_digits(e: &crate::html::Element) -> Option<i32> {
+    if !e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("number")) {
+        return None;
+    }
+    let step = e.attr("step").unwrap_or("");
+    if step.eq_ignore_ascii_case("any") {
+        return None;
+    }
+    let (min, max) = (number_digits(e.attr("min")?)?, number_digits(e.attr("max")?)?);
+    let step = number_digits(step).unwrap_or((1, 0));
+    let (before, after) = (min.0.max(max.0).max(step.0), min.1.max(max.1).max(step.1));
+    Some(before + after + (after > 0) as i32)
+}
+
+/// The characters of a number before and after its point (Blink's CalculateRenderSize): None when it is not one.
+fn number_digits(text: &str) -> Option<(i32, i32)> {
+    text.bytes().next().filter(|b| matches!(b, b'-' | b'.' | b'0'..=b'9'))?;
+    text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let (sign, mantissa) = mantissa.strip_prefix('-').map_or((0, mantissa), |m| (1, m));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    let digits = digits.trim_start_matches('0').len().clamp(1, 1023) as i32;
+    // (Its exponent bounded, as Blink's Decimal.)
+    let exponent = (exponent.parse::<i64>().ok()?.clamp(-1023, 1023) - fraction.len().min(1023) as i64) as i32;
+    Some(if exponent >= 0 {
+        (sign + digits, 0)
+    } else if exponent + digits > 0 {
+        (sign + exponent + digits, -exponent)
+    } else {
+        (sign + 1, -exponent)
+    })
+}
+
+/// An element whose content is not laid out as boxes: an atomic leaf on a line; an object only when it shows its data, or
+/// has no fallback content to show instead (Blink's HTMLObjectElement::HasFallbackContent).
 pub fn is_replaced(dom: &crate::html::Dom, element: ElementId) -> bool {
     let tag = dom[element].tag.as_str();
     if tag == "input" {
         return input_type(dom, element).as_deref() == Some("image");
     }
     if tag == "object" {
-        return dom[element].has_attr("data");
+        let fallback = |&e: &ElementId| dom[e].tag != "param" && !dom[e].text.as_deref().is_some_and(|t| t.trim_ascii().is_empty());
+        return dom[element].has_attr("data") || !dom[element].children.iter().any(fallback);
     }
     matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "progress" | "meter" | "select")
 }
@@ -1875,7 +1989,17 @@ pub(super) fn contains_style(c: &Computed) -> bool {
 /// Only image embeds share the image loader. Documents and plug-ins are separate content.
 pub(super) fn is_image_embed(dom: &crate::html::Dom, element: ElementId) -> bool {
     let e = &dom[element];
-    e.tag == "embed" && e.attr("type").is_some_and(|t| t.trim().get(..6).is_some_and(|m| m.eq_ignore_ascii_case("image/")))
+    if e.tag != "embed" {
+        return false;
+    }
+    // (Without a type, its address's: Blink's HTMLPlugInElement::IsImageType.)
+    match e.attr("type").map(str::trim).filter(|t| !t.is_empty()) {
+        Some(ty) => ty.get(..6).is_some_and(|m| m.eq_ignore_ascii_case("image/")) && !ty.eq_ignore_ascii_case("image/svg+xml"),
+        None => {
+            let path = e.attr("src").unwrap_or("").split(['?', '#']).next().unwrap_or("").trim().to_ascii_lowercase();
+            [".png", ".gif", ".jpg", ".jpeg", ".webp", ".avif", ".bmp", ".ico"].iter().any(|x| path.ends_with(x))
+        }
+    }
 }
 
 /// An input's type, lower case ("" for none); None for another element.
@@ -1940,14 +2064,14 @@ pub fn gauge_of(dom: &crate::html::Dom, element: ElementId) -> Option<crate::nod
 
 impl Compilation {
     /// A list item's line box uses its own font, independent of the select's line-height.
-    fn list_line_height(&self, c: &Computed) -> f64 {
+    pub(super) fn list_line_height(&self, c: &Computed) -> f64 {
         let face = self.face_of(c);
         self.options.font_metrics.as_ref().and_then(|m| m(&face, c.font_size)).map_or((c.font_size * 1.15).round_ties_even(), |m| m.1)
     }
 
     /// The natural size of the image an object shows (its data's file); None for none or another kind of data.
     pub(crate) fn object_size(&self, element: ElementId) -> Option<(f64, f64)> {
-        let data = self.dom[element].attr("data")?;
+        let data = self.dom[element].attr(if self.dom[element].tag == "embed" { "src" } else { "data" })?;
         self.options.image_size.as_ref().and_then(|f| f(data)).filter(|&(w, h)| w > 0.0 && h > 0.0)
     }
 
@@ -2104,7 +2228,10 @@ fn field_kind(e: &crate::html::Element) -> Option<FieldKind> {
             "url" => Some(FieldKind::Url),
             "tel" => Some(FieldKind::Tel),
             "number" => Some(FieldKind::Number),
-            _ => None,
+            "hidden" | "date" | "month" | "week" | "time" | "datetime-local" | "range" | "color" | "checkbox" | "radio" | "file" | "submit"
+            | "image" | "reset" | "button" => None,
+            // (A type HTML does not know: a text field.)
+            _ => Some(FieldKind::Text),
         },
         _ => None,
     }
@@ -2260,22 +2387,13 @@ fn node_motion(c: &Computed, animations: Option<Vec<crate::motion::Animation>>, 
     (transitions.is_some() || animations.is_some()).then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }))
 }
 
-/// Its transformation's functions, for a transition of it, when it draws one (`transform`, as `finish` folds them).
-fn transform_source_of(c: &Computed, transform: UiTransform) -> Option<Box<super::transform::TransformSource>> {
+/// Its transformation's functions, for a transition of it, when it draws one (`s.transform`, as `finish` folds them).
+fn transform_source_of(c: &Computed, s: &UiStyle) -> Option<Box<super::transform::TransformSource>> {
     c.motion
         .as_deref()
-        .filter(|_| !transform.is_none())
-        .and_then(|m| {
-            super::transform::TransformSource::of(
-                m.transform.as_deref(),
-                m.translate.as_deref(),
-                m.rotate.as_deref(),
-                m.scale.as_deref(),
-                m.transform_origin.as_deref(),
-                &super::transform::compiled_length,
-            )
-        })
-        .filter(|s| s.matrix().map(|t| t.to_ui()) == Some(transform))
+        .filter(|_| !s.transform.is_none())
+        .and_then(|m| super::transform::TransformSource::of_motion(m, super::finish::transform_inset(m, s)))
+        .filter(|t| t.matrix().map(|t| t.to_ui()) == Some(s.transform))
         .map(Box::new)
 }
 
@@ -2675,8 +2793,9 @@ fn file_input_labels(multiple: bool) -> (&'static str, &'static str) {
     }
 }
 
-/// Whether a button that is a block, a flex or a grid container in its parent's flow is as wide as its content (HTML,
-/// rendering, the button layout: an auto width is `fit-content`): `<button class="flex items-center">` in a plain div.
+/// Whether a button or another control that is a block, a flex or a grid container in its parent's flow is as wide as its
+/// content (HTML, rendering, the button layout: an auto width is `fit-content`): `<button class="flex items-center">` in a
+/// plain div.
 /// An item of a flexbox or a grid, and one between its two insets, takes the size they give it.
 fn shrinks_in_flow(c: &Computed, parent: &Computed, style: &UiStyle) -> bool {
     matches!(style.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Flex | UiDisplay::Grid)
@@ -3047,16 +3166,8 @@ impl Compilation {
         let mut s = self.finish(&mut k, parent, is_root, tag, &mut ignored, true);
         self.finish_paint(&mut s, &k, &mut ignored, false);
         // Its transformation's functions, which the animation interpolates (as `finish` reads them).
-        let transform_source = k.motion.as_deref().and_then(|m| {
-            super::transform::TransformSource::of(
-                m.transform.as_deref(),
-                m.translate.as_deref(),
-                m.rotate.as_deref(),
-                m.scale.as_deref(),
-                m.transform_origin.as_deref(),
-                &super::transform::compiled_length,
-            )
-        });
+        let transform_source =
+            k.motion.as_deref().and_then(|m| super::transform::TransformSource::of_motion(m, super::finish::transform_inset(m, &s)));
         Keyframe {
             offset,
             rgba: s.rgba,

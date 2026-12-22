@@ -15,8 +15,8 @@ const RECORDS: usize = 128;
 const FONTS: usize = 32;
 const TABLE_BYTES: usize = 1 << 20;
 const CHECKSUM: usize = 64;
-// Five measures and the two counts.
-const HEAD: usize = 48;
+// Six measures and the two counts.
+const HEAD: usize = 56;
 
 pub(super) type Pair = (u32, u32, f64);
 
@@ -158,7 +158,7 @@ impl Request {
 
 fn encode(key: &[u8], metrics: &FontMetrics, glyphs: &[GlyphAdvance], units: &[Pair]) -> Vec<u8> {
     let mut data = Vec::with_capacity(HEAD + 12 * (glyphs.len() + units.len()) + CHECKSUM + key.len());
-    for v in [metrics.pixel_size, metrics.ascent, metrics.descent, metrics.line_gap, metrics.x_height] {
+    for v in [metrics.pixel_size, metrics.ascent, metrics.descent, metrics.line_gap, metrics.x_height, metrics.cap_height] {
         data.extend_from_slice(&v.to_le_bytes());
     }
     data.extend_from_slice(&(glyphs.len() as u32).to_le_bytes());
@@ -196,6 +196,7 @@ fn decode(data: &[u8], key: &[u8], size: f64, characters: &BTreeSet<u32>) -> Opt
     let descent = r.f64()?;
     let line_gap = r.f64()?;
     let x_height = r.f64()?;
+    let cap_height = r.f64()?;
     let n = r.u32()? as usize;
     let k = r.u32()? as usize;
     let bound = 16384.0 * size;
@@ -204,6 +205,7 @@ fn decode(data: &[u8], key: &[u8], size: f64, characters: &BTreeSet<u32>) -> Opt
         || !(-bound..=0.0).contains(&descent)
         || !(0.0..=bound).contains(&line_gap)
         || !(0.0..=bound).contains(&x_height)
+        || !(0.0..=bound).contains(&cap_height)
         || n > characters.len()
         || n > CHARS
         || k > PAIRS
@@ -211,7 +213,7 @@ fn decode(data: &[u8], key: &[u8], size: f64, characters: &BTreeSet<u32>) -> Opt
     {
         return None;
     }
-    let metrics = FontMetrics { pixel_size, ascent, descent, line_gap, missing_advance: 0.0, x_height };
+    let metrics = FontMetrics { pixel_size, ascent, descent, line_gap, missing_advance: 0.0, x_height, cap_height };
     let mut glyphs: Vec<GlyphAdvance> = Vec::with_capacity(n);
     for _ in 0..n {
         let codepoint = r.u32()?;
@@ -257,6 +259,7 @@ mod tests {
                 line_gap: 1.0,
                 missing_advance: 0.0,
                 x_height: 9.36,
+                cap_height: 12.8,
             },
             glyphs: vec![
                 GlyphAdvance { codepoint: 65, reserved: 0, advance: 7.0 / 3.0 },

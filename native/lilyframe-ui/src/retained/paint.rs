@@ -47,7 +47,7 @@
 use super::{Corners, NodeId, Radii, Rect, Slot, Style, UiDocument};
 #[cfg(test)]
 use crate::flex::Overflow;
-use crate::flex::{Display, Edges, Position};
+use crate::flex::{Display, Edges, Position, contain};
 use crate::inline::{self, Breaker, Em, Item, Run, Sink};
 use crate::layout::{MAX_COORDINATE, MAX_DEPTH};
 use crate::text::{self, LineSink, TextAlign};
@@ -918,18 +918,24 @@ impl UiDocument {
     }
 
     /// Whether `slot` is the containing block of the absolute boxes in it: a positioned box, one with a transformation
-    /// (CSS Transforms 1 §2), or the root. A `display: contents` node has no box to be one.
+    /// (CSS Transforms 1 §2) or whose style says so (`contain::HOLDS_ABSOLUTES`), or the root. A `display: contents`
+    /// node has no box to be one.
     pub(crate) fn contains_absolute(&self, slot: u32) -> bool {
         let style = &self.styles[slot as usize];
         Some(slot) == self.root
             || (style.layout.display != Display::Contents
-                && (style.layout.position != Position::Static || super::transformed(style)))
+                && (style.layout.position != Position::Static
+                    || style.layout.contain & contain::HOLDS_ABSOLUTES != 0
+                    || super::transformed(style)))
     }
 
     /// Whether `slot` is the containing block of the fixed boxes in it: a box with a transformation (CSS Transforms 1
-    /// §2), or the root.
+    /// §2) or whose style says so, or the root.
     pub(crate) fn contains_fixed(&self, slot: u32) -> bool {
-        Some(slot) == self.root || super::transformed(&self.styles[slot as usize])
+        let style = &self.styles[slot as usize];
+        Some(slot) == self.root
+            || (style.layout.display != Display::Contents && style.layout.contain & contain::HOLDS_FIXED != 0)
+            || super::transformed(style)
     }
 
     /// The transformed box a fixed `slot` is placed in, which scrolls and clips it as an absolute one; None: the root,
@@ -956,7 +962,7 @@ impl UiDocument {
     /// the fixed boxes in it, and clips them.
     pub(crate) fn lets_out(&self, slot: u32) -> bool {
         Some(slot) != self.root
-            && ((self.styles[slot as usize].transform.is_none()
+            && ((!self.contains_fixed(slot)
                 && self.slots[slot as usize].node.is_some_and(|node| node.fixed_inside))
                 || self.lets_absolute_out(slot))
     }

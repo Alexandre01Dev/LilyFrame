@@ -18,7 +18,7 @@
 use super::style::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, Justify, JustifyAlign, JustifyContent, Length, Overflow, Position, Style, WritingMode,
-    contain, margin_trim,
+    contain, margin_trim, text_box,
 };
 use super::{
     Constraints, ContentMeasurer, FlexError, MAX_FLEX_DEPTH, MeasureAxis, MeasureMode,
@@ -32,6 +32,7 @@ mod grid;
 mod inline_run;
 mod math;
 pub(crate) mod multicol;
+mod shape;
 mod table;
 
 use float::FloatSpace;
@@ -281,6 +282,11 @@ pub(crate) struct Collapse {
 pub(crate) struct PassError {
     pub error: FlexError,
     pub node: Option<u32>,
+}
+
+/// A length in Blink's units, 64ths of a pixel.
+fn in_units(length: f64) -> f64 {
+    (length * 64.0).round() / 64.0
 }
 
 fn allocation_failed() -> PassError {
@@ -685,6 +691,8 @@ pub(crate) struct Workspace {
     /// The floats of the block formatting contexts being laid out (`float.rs`), nested ones above, and a run's
     /// floats (by child index) with their placed records until its lines are laid out.
     exclusions: Vec<float::Exclusion>,
+    /// The shapes of those of them that have one (`shape-outside`).
+    shapes: shape::Shapes,
     float_children: Vec<(u32, u32)>,
     /// A run's floats (by child index) and where the content before them ends: the line's top and bottom and how
     /// wide that content is there, from the run's top (`None` before any); a run's lines' tops, heights and where
@@ -1237,6 +1245,7 @@ impl Workspace {
             content: (0.0, 0.0),
             floats: FloatSpace::default(),
             shared: None,
+            trims: (NONE, 0),
             frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
             viewport: (available.width, available.height),
@@ -1275,6 +1284,7 @@ impl Workspace {
         self.statics.clear();
         self.unfrozen.clear();
         self.exclusions.clear();
+        self.shapes.clear();
         self.float_children.clear();
         self.float_anchors.clear();
         self.run_statics.clear();
@@ -1598,6 +1608,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// about to lay its floats out in (`float.rs`).
     floats: FloatSpace,
     shared: Option<(u32, FloatSpace, Option<float::Above>)>,
+    /// The child about to be laid out whose first or last line its container's `text-box-trim` trims, and which
+    /// ([`text_box::BOTH`]'s bits).
+    trims: (u32, u8),
     /// The frame (writing mode and direction) of the box being laid out: styles are read in its terms (`frame.rs`).
     frame: frame::Frame,
     /// No node has a writing mode of its own: styles are read as they are.
@@ -2221,6 +2234,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     fn contains_absolutes(&self, node: u32, style: &Style) -> bool {
         // A frame root keeps its absolute boxes in its own frame.
         style.position != Position::Static
+            || style.contain & contain::HOLDS_ABSOLUTES != 0
             || node == self.root
             || (!self.uniform && self.source.writing_root(self.source_of(node)))
             || self.source.contains_positioned(self.source_of(node))
@@ -2231,7 +2245,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// box at that box's padding box, WPT css-overflow `line-clamp/line-clamp-with-fixed-pos-005`).
     #[inline(never)]
     fn contains_fixed(&self, node: u32) -> bool {
-        node == self.root || self.source.contains_positioned(self.source_of(node))
+        node == self.root
+            || self.style(node).contain & contain::HOLDS_FIXED != 0
+            || self.source.contains_positioned(self.source_of(node))
     }
 
     /// How far a measured leaf's content reaches across, from its border box's left, when it is wider than its content
@@ -2544,8 +2560,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // So does a box whose content height its keyword height limit is measuring: laid out without those limits.
         // So does a box whose `stretch` sizes fill a room of its own (`Pass::room`), and the body that fills the room
         // its html element gives it (`Pass::filled`).
+        // So does a box whose lines its container trims (`Pass::trims`).
         let around = around
             || based
+            || self.trims.0 == node
             || self.subgridded(node)
             || self.clamp.is_some_and(|left| left > 0)
             || self.measuring == node
@@ -3136,6 +3154,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             record
         };
+        // Layout containment: it has no baseline, its container takes one from its edges.
+        if style.contain & contain::NO_BASELINE != 0 {
+            let laid = &mut self.ws.records[record as usize];
+            (laid.baseline, laid.last) = (f64::NAN, NONE);
+        }
         // A width the content gave, outside a keyword limit: laid out again at the limit.
         if !sized && let Some(limits) = limits {
             let laid = self.ws.records[record as usize].width;
@@ -7043,6 +7066,32 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }))
     }
 
+    /// How far below the top of its first line the text of `node` starts, by its `text-box-edge` (Chromium 152
+    /// `inline_layout_algorithm.cc`, `ApplyTextBoxTrim`).
+    fn trimmed_start(&self, node: u32, lines: &crate::inline::Lines) -> f64 {
+        let (Some(baseline), Some(strut)) = (lines.first_baseline, self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(node))))) else {
+            return 0.0;
+        };
+        let over = match self.style(node).text_box & (text_box::CAP | text_box::EX) {
+            0 => strut.area.0,
+            text_box::CAP => in_units(strut.cap_height),
+            _ => in_units(strut.x_height),
+        };
+        baseline - over
+    }
+
+    /// How far above the bottom of its lines it ends: nothing past a clearing break, whose clearance stays.
+    fn trimmed_end(&self, node: u32, lines: &crate::inline::Lines) -> f64 {
+        let (Some(baseline), Some(strut)) = (lines.last_baseline, self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(node))))) else {
+            return 0.0;
+        };
+        if lines.height > lines.last_bottom {
+            return 0.0;
+        }
+        let under = if self.style(node).text_box & text_box::ALPHABETIC != 0 { 0.0 } else { strut.area.1 };
+        lines.height - baseline - under
+    }
+
     // ───────────────────────────── block and absolute (Positioning.cs) ─────────────────────────────
 
     fn block(
@@ -7182,6 +7231,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let sets_at_entry = self.ws.line_sets.len();
         let runs_at_entry = self.ws.pending_runs.len();
         self.floats = space;
+        // The lines trimmed (CSS Inline 3 §5.1): by this box's own `text-box-trim`, or by a container's with no border nor
+        // padding of this box between them. Not in columns, which would each have theirs.
+        let (trim_first, trim_last) = {
+            let given = if self.trims.0 == node { std::mem::replace(&mut self.trims, (NONE, 0)).1 } else { 0 };
+            let bare_start = padding.top == 0.0 && style.border.top == 0.0;
+            let bare_end = padding.bottom == 0.0 && style.border.bottom == 0.0;
+            let trims = |bit: u8, bare: bool| {
+                columns.is_none() && (style.text_box & bit != 0 || (bare && given & bit != 0))
+            };
+            (trims(text_box::START, bare_start), trims(text_box::END, bare_end))
+        };
+        // The children its first and last lines are in: the first and last ones in its flow, lines or none in them.
+        let flows = |index: &usize| {
+            let child = self.ws.children[child_base + *index];
+            self.in_flow(child) && !self.floating(child)
+        };
+        let first_in_flow = if trim_first { (0..child_count).find(flows) } else { None };
+        let last_in_flow = if trim_last { (0..child_count).rev().find(flows) } else { None };
         let content_left = style.border.left + padding.left;
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
         // with its first child's when no border or padding separates them, and its bottom margin with its last
@@ -7293,6 +7360,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         (content_left, run_top),
                         true,
                     )?;
+                }
+                // Its first line trimmed: the run starts higher, its floats with it.
+                if collapsing_first && lines.count > 0 && first_in_flow.is_some_and(|first| (index..end).contains(&first)) {
+                    let trim = self.trimmed_start(node, &lines);
+                    if trim != 0.0 {
+                        self.ws.float_anchors.truncate(anchors);
+                        self.ws.run_statics.truncate(statics_mark);
+                        run_top -= trim;
+                        lines = self.lay_out_run(
+                            node,
+                            depth,
+                            (child_base, index, end),
+                            result_base,
+                            (Some(inner_width), inner_height),
+                            (content_left, run_top),
+                            true,
+                        )?;
+                    }
                 }
                 let nested = self.ws.nested_floats.len();
                 if self.ws.float_anchors.len() > anchors {
@@ -7427,8 +7512,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     collapsing_first = false;
                     all_through = false;
                     after_clearance = false;
+                    let trimmed = match last_in_flow {
+                        Some(last) if last < end && bottom.is_none() => self.trimmed_end(node, &lines),
+                        _ => 0.0,
+                    };
                     let (margin, after) = bottom.unwrap_or((0.0, MarginSet::ZERO));
-                    committed = run_top + lines.height - margin;
+                    committed = run_top + lines.height - margin - trimmed;
                     active = after;
                     static_y = committed + active.resolve();
                     // A run between blocks, inside columns: its anonymous block's extent, from its first line box's
@@ -7645,6 +7734,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     line
                 };
+                // Its first or last line is this box's too.
+                let trims = if first_in_flow == Some(index) && collapsing_first { text_box::START } else { 0 }
+                    | if last_in_flow == Some(index) { text_box::END } else { 0 };
+                if trims != 0 && child_style.display.is_block() {
+                    self.trims = (child, trims);
+                }
                 let record = self.compute(
                     child,
                     depth + 1,
@@ -7658,6 +7753,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     false,
                 );
                 self.shared = None;
+                self.trims = (NONE, 0);
                 let record = record?;
                 let laid_out = self.ws.records[record as usize];
                 let free = room - laid_out.width - child_margin.horizontal();
@@ -7776,7 +7872,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     && (floats_before > space.base || self.ws.exclusions.len() > floats_before)
                     && (child_top - attempt).abs() > 1e-9
                 {
-                    self.ws.exclusions.truncate(floats_before);
+                    self.drop_floats(floats_before);
                     attempt = child_top;
                     continue;
                 }
@@ -8204,7 +8300,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         if own_context {
-            self.ws.exclusions.truncate(space.base);
+            self.drop_floats(space.base);
         }
         self.floats = outer_space;
         Ok(record)

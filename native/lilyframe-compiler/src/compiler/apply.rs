@@ -3,7 +3,7 @@
 
 use super::facts::{kept_as_written, Facts, Says, Traits, Turn};
 use super::{lower_invariant, Compilation, INHERITED, INVALID_PREFIX};
-use crate::computed::{Computed, CustomProperties, CustomValue, CustomValues, Taint, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
+use crate::computed::{Computed, CustomProperties, CustomValue, CustomValues, Taint, LineHeightKind, LOGICAL_CONTENT, RATIO_GIVEN, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
 use crate::css_parser::Declaration;
 use crate::node::GridLine;
 use crate::number::parse_double;
@@ -394,6 +394,10 @@ impl Compilation {
         }
         if traits.paint {
             self.apply_paint(c, parent, &property, &value, &cased, not_drawn);
+            return;
+        }
+        if property.starts_with("offset") {
+            self.apply_offset(c, parent, &property, &value, &cased);
             return;
         }
         if property == "display" && (value == "-webkit-flex" || value == "-webkit-inline-flex") {
@@ -1120,7 +1124,10 @@ impl Compilation {
             "min-height" => set!(c.style.min_height, size(value, true)),
             "max-width" => set!(c.style.max_width, if value == "none" { Some(UiLength::Auto) } else { size(value, false) }),
             "max-height" => set!(c.style.max_height, if value == "none" { Some(UiLength::Auto) } else { size(value, false) }),
-            "aspect-ratio" => set!(c.style.aspect_ratio, ratio(value)),
+            "aspect-ratio" => {
+                c.set_logical(RATIO_GIVEN, true);
+                set!(c.style.aspect_ratio, ratio(value))
+            }
             "gap" | "grid-gap" => {
                 let parts = length_parts(value);
                 if parts.is_empty() || parts.len() > 2 {
@@ -1603,6 +1610,11 @@ impl Compilation {
                 c.with_motion(|m| m.transform_origin = Some(value.to_string()));
                 true
             }
+            "transform-box" => {
+                let content = matches!(value, "content-box" | "fill-box");
+                c.with_motion(|m| m.transform_box_content = content);
+                matches!(value, "border-box" | "content-box" | "fill-box" | "stroke-box" | "view-box")
+            }
             // Nothing a flat box shows changes with it: its children are flattened as without it. Other than none, it makes a
             // stacking context (document ABI 45).
             "perspective" => {
@@ -1674,9 +1686,11 @@ impl Compilation {
                 }
                 c.style.contain = contain;
                 c.paint_contained = paint_contained;
-                use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE};
-                let reasons = if layout || paint_contained { CONTAIN_LAYOUT } else { 0 } | if style { CONTAIN_STYLE } else { 0 };
-                c.context_reasons = (c.context_reasons & !(CONTAIN_LAYOUT | CONTAIN_STYLE)) | reasons;
+                use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE, NO_BASELINE};
+                let reasons = if layout || paint_contained { CONTAIN_LAYOUT } else { 0 }
+                    | if layout { NO_BASELINE } else { 0 }
+                    | if style { CONTAIN_STYLE } else { 0 };
+                c.context_reasons = (c.context_reasons & !(CONTAIN_LAYOUT | CONTAIN_STYLE | NO_BASELINE)) | reasons;
                 true
             }
             "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
@@ -1752,7 +1766,7 @@ impl Compilation {
                 }
                 true
             }
-            "zoom" | "box-decoration-break" | "shape-outside" => {
+            "zoom" | "box-decoration-break" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }
             _ => false,
@@ -2396,7 +2410,10 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "min-height" => s.min_height = from.min_height,
         "max-width" => s.max_width = from.max_width,
         "max-height" => s.max_height = from.max_height,
-        "aspect-ratio" => s.aspect_ratio = from.aspect_ratio,
+        "aspect-ratio" => {
+            s.aspect_ratio = from.aspect_ratio;
+            c.set_logical(RATIO_GIVEN, true);
+        }
         "gap" => {
             (s.row_gap, s.column_gap) = (from.row_gap, from.column_gap);
             c.column_gap_normal = source.column_gap_normal;
@@ -2506,6 +2523,10 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
                 _ => m.transform_origin = v,
             });
         }
+        "transform-box" => {
+            let content = source.motion.as_ref().is_some_and(|m| m.transform_box_content);
+            c.with_motion(|m| m.transform_box_content = content);
+        }
         "animation" | "animation-name" | "animation-duration" | "animation-timing-function" | "animation-delay" | "animation-iteration-count"
         | "animation-direction" | "animation-fill-mode" | "animation-play-state" => {
             let v = source.motion.as_ref().and_then(|m| m.animations.clone());
@@ -2514,8 +2535,8 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         // Containment and perspective with their stacking contexts (document ABI 45; contain's wide keywords changed
         // nothing before).
         "contain" => {
-            use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE};
-            const BITS: u16 = CONTAIN_LAYOUT | CONTAIN_STYLE;
+            use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE, NO_BASELINE};
+            const BITS: u16 = CONTAIN_LAYOUT | CONTAIN_STYLE | NO_BASELINE;
             s.contain = from.contain;
             c.paint_contained = source.paint_contained;
             c.context_reasons = (c.context_reasons & !BITS) | (source.context_reasons & BITS);

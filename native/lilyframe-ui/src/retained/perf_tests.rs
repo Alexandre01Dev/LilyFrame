@@ -33,7 +33,7 @@ fn font() -> Arc<Font> {
     let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
     glyphs.extend(('a'..='z').map(|letter| (letter as u32, 7.0 + (letter as u32 % 3) as f64)));
     let metrics = FontMetrics {
-        x_height: 0.0,
+        x_height: 0.0, cap_height: 0.0,
         pixel_size: 16.0,
         ascent: 12.0,
         descent: -4.0,

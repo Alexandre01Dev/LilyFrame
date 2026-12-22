@@ -15,6 +15,7 @@ mod facts;
 mod finish;
 mod grid;
 mod hints;
+pub mod motion_path;
 pub(crate) mod mathml;
 pub use mathml::MathBudget;
 pub(crate) mod paint;
@@ -593,6 +594,8 @@ pub struct Compilation {
     pub(crate) var_dependents: HashMap<ElementId, Rc<Vec<crate::css_parser::Declaration>>>,
     /// The natural size of the replaced element being built (`Node::natural`), None for any other.
     pub(crate) natural: Option<(f64, f64)>,
+    /// The last image address asked for its file's natural size, and the answer (`size_of_file`).
+    pub(crate) file_size: Option<(String, Option<(f64, f64)>)>,
     /// The node each element became when the page was built (not by a restyling pass).
     pub(crate) built: NumberOf<NodeId>,
     /// The custom properties' layers made (`custom_layer`), by their declarations and the layer they are over.
@@ -767,6 +770,7 @@ impl Compilation {
             elements_by_id: None,
             uses_viewport: false,
             natural: None,
+            file_size: None,
             built: Default::default(),
             custom_layers: HashMap::new(),
             matched: None,
@@ -881,7 +885,7 @@ impl Compilation {
             let of = |e: Option<ElementId>| e.and_then(|e| self.computed.get(&e)).and_then(|v| v.scrollbar.clone());
             let scrollbar = of(Some(root)).or_else(|| of(body));
             // The principal writing mode (CSS Writing Modes 3 §8): the root's used writing mode is the body's.
-            if body.is_some() {
+            if body.is_some_and(|body| self.body_propagates(root, body)) {
                 let body_node = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(node)).map(|e| e.node);
                 if let Some(body_node) = body_node {
                     // And its direction (the principal writing mode is both).
@@ -998,6 +1002,10 @@ pub(crate) fn sheet_inputs(
         SheetInput { css, origin, source: source.to_string(), media, sheets: 0 }
     };
     let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
+    // Chromium's sheet for Windows.
+    if cfg!(windows) {
+        inputs.push(input("textarea { font-family: Consolas, monospace; }", Origin::UserAgent, "the browser's defaults on Windows", None));
+    }
     // A browser running scripts renders no noscript (Chromium's sheet for scripting).
     if options.scripting {
         inputs.push(input("noscript { display: none !important; }", Origin::UserAgent, "the browser's defaults with scripts", None));

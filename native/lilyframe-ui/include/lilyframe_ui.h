@@ -477,7 +477,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 51u
+#define LF_UI_DOCUMENT_ABI_VERSION 52u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -620,6 +620,14 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Mode 3.5, 3.6). With an auto height, its border box is at least its containing block's height (the html element's: the
  * room it fills itself when its own height is auto) less its margins as they collapse. */
 #define LF_UI_MARGIN_FILLS (1u << 4)
+/* The same word's CSS text-box-trim and text-box-edge (document ABI 52). TRIM_*: the block's first line starts, its last
+ * one ends, at the edge the block that has the line says; _CAP and _EX: over its text the font's cap height (lf_ui_font_metrics)
+ * or x-height, not its ascent; _ALPHABETIC: under it the baseline, not its descent. */
+#define LF_UI_TEXT_BOX_TRIM_START (1u << 8)
+#define LF_UI_TEXT_BOX_TRIM_END (1u << 9)
+#define LF_UI_TEXT_BOX_CAP (1u << 10)
+#define LF_UI_TEXT_BOX_EX (1u << 11)
+#define LF_UI_TEXT_BOX_ALPHABETIC (1u << 12)
 
 /* lf_ui_style.focus. */
 #define LF_UI_FOCUS_NONE 0u                 /* takes no focus; tab_index 0 */
@@ -786,6 +794,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTAIN_INLINE_SIZE (1u << 0)
 #define LF_UI_CONTAIN_BLOCK_SIZE (1u << 1)
 #define LF_UI_CONTAIN_SIZE 3u
+/* Document ABI 52: a static box that is the containing block of the absolute boxes in it, of the fixed ones too, for a
+ * reason the core does not see (a filter, will-change: transform, layout containment...); one with no baseline (contain:
+ * layout). */
+#define LF_UI_CONTAIN_HOLDS_ABSOLUTES (1u << 2)
+#define LF_UI_CONTAIN_HOLDS_FIXED (1u << 3)
+#define LF_UI_CONTAIN_NO_BASELINE (1u << 4)
 /* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
 #define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)
 /* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage
@@ -1146,6 +1160,9 @@ typedef struct lf_ui_style {
  * table): axis height. ROW, BAR: none. A BAR child (a fraction's bar, a radical's overbar) and a SURD
  * child (a radical's sign) are sized and placed by their parent. */
 #define LF_UI_EXTRA_MATH 1u
+/* ABI 52: a float's shape-outside, its shape_offset and shape_length: only with LF_UI_FIELD_DISPLAY, a display set
+ * without it having none. */
+#define LF_UI_EXTRA_SHAPE 4u
 #define LF_UI_EXTRA_MULTICOL 2u      /* ABI 44: the operation's lf_ui_multicol */
 #define LF_UI_MATH_ROW 1u
 #define LF_UI_MATH_TOKEN 2u
@@ -1226,7 +1243,9 @@ typedef struct lf_ui_op {
     uint32_t extras;        /* offset 1060: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
     lf_ui_math math;        /* offset 1064: with LF_UI_EXTRA_MATH, else zero */
     lf_ui_multicol multicol; /* offset 1128: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
-} lf_ui_op;                 /* size 1168 (document ABI 50: lf_ui_multicol 40 bytes) */
+    uint32_t shape_offset;  /* offset 1168: with LF_UI_EXTRA_SHAPE, in the batch's text, else zero (document ABI 52) */
+    uint32_t shape_length;  /* offset 1172 */
+} lf_ui_op;                 /* size 1176 (document ABI 52: a shape; 1168 before) */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -1686,7 +1705,7 @@ void lf_ui_document_destroy(lf_ui_document *document);
  */
 /* Text ABI 3 (document ABI 50): lf_ui_font_metrics grows to 48 bytes, x_height at 40 (the lowercase x's height above the
  * baseline at pixel_size, >= 0; 0 when the host does not know it). Text ABI 2 is refused (document ABI 50). */
-#define LF_UI_TEXT_ABI_VERSION 3u
+#define LF_UI_TEXT_ABI_VERSION 4u
 #define LF_UI_MAX_KERN_PAIRS (1u << 22)
 #define LF_UI_INVALID_FONT 32u          /* a metric, glyph or kerning pair out of range, unsorted glyphs or pairs, nonzero reserved */
 #define LF_UI_INVALID_TEXT 33u          /* the text is not well-formed UTF-8 */
@@ -1704,6 +1723,7 @@ typedef struct lf_ui_font_metrics {
     double line_gap;        /* offset 24: >= 0 */
     double missing_advance; /* offset 32: >= 0, for a character with no glyph (0: FrogEngine skips it) */
     double x_height;        /* offset 40: >= 0, the lowercase x's height (text ABI 3; 0: unknown) */
+    double cap_height;      /* offset 48: >= 0, the capitals' height (text ABI 4, 56 bytes; 0: unknown) */
 } lf_ui_font_metrics;       /* size 48 */
 
 typedef struct lf_ui_glyph_advance {

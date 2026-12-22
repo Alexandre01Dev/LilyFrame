@@ -10,7 +10,7 @@
 //! - `alone`, `beside`: the kinds (`kind`) of a value's only part, and those it takes among others only;
 //! - `words`, `words beside`: its keywords, the same way; `functions`: those at its top level.
 //!
-//! The properties Chromium has and this engine draws nothing of (scroll-driven animations, `text-box`, `corner-shape`,
+//! The properties Chromium has and this engine draws nothing of (scroll-driven animations, `corner-shape`,
 //! gap decorations...) are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
 
 use crate::validity;
@@ -302,7 +302,8 @@ mod tests {
             ("background", "red linear-gradient(left, red, blue)"),
             ("font", "99%"),
             ("animation-timeline", "scroll()"),
-            ("text-box", "trim-both cap alphabetic"),
+            ("text-box", "trim-both cap"),
+            ("text-box-edge", "ideographic"),
             ("interpolate-size", "allow-keywords"),
             ("hanging-punctuation", "first"),
             ("margin-trim", "inline"),

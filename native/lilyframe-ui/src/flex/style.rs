@@ -985,6 +985,8 @@ pub struct Style {
     /// trims its first in-flow child's block-start margin and its last one's block-end margin, with every margin that
     /// collapses with them. With [`margin_trim::FILLS`], a quirk beside them.
     pub margin_trim: u8,
+    /// CSS `text-box-trim` and `text-box-edge` (CSS Inline 3 §5): [`text_box`] bits.
+    pub text_box: u8,
     /// CSS `writing-mode`.
     pub writing_mode: WritingMode,
     /// CSS `direction`.
@@ -1029,6 +1031,29 @@ pub mod contain {
     pub const INLINE_SIZE: u8 = 1 << 0;
     pub const BLOCK_SIZE: u8 = 1 << 1;
     pub const SIZE: u8 = INLINE_SIZE | BLOCK_SIZE;
+    /// The box is the containing block of the absolute boxes in it though it is static: a filter, a perspective,
+    /// `will-change: transform`, layout or paint containment... (what a transformation does too).
+    pub const HOLDS_ABSOLUTES: u8 = 1 << 2;
+    /// And of the fixed ones.
+    pub const HOLDS_FIXED: u8 = 1 << 3;
+    /// Layout containment: it has no baseline (CSS Contain 2 §3.3).
+    pub const NO_BASELINE: u8 = 1 << 4;
+    pub const ALL: u8 = (1 << 5) - 1;
+}
+
+/// [`Style::text_box`] bits.
+pub mod text_box {
+    /// The block's first line, or its first child's when nothing is between them, starts at the edge its block says.
+    pub const START: u8 = 1 << 0;
+    /// And its last one ends at the other edge.
+    pub const END: u8 = 1 << 1;
+    pub const BOTH: u8 = START | END;
+    /// The edges of the lines of the block that has them, inherited by the compiler: over the text its font's ascent,
+    /// its cap height, or its x-height; under it its font's descent, or the baseline.
+    pub const CAP: u8 = 1 << 2;
+    pub const EX: u8 = 1 << 3;
+    pub const ALPHABETIC: u8 = 1 << 4;
+    pub const ALL: u8 = (1 << 5) - 1;
 }
 
 /// [`Style::margin_trim`] bits.
@@ -1158,6 +1183,7 @@ impl Style {
         grid: GridStyle::DEFAULT,
         order: 0,
         margin_trim: 0,
+        text_box: 0,
         writing_mode: WritingMode::HorizontalTb,
         text_direction: Direction::Ltr,
         contain: 0,

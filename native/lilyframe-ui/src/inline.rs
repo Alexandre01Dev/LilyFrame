@@ -1033,6 +1033,8 @@ pub(crate) struct Lines {
     pub first_baseline: Option<f64>,
     /// The last line's baseline, from the run's top; `None` without a line.
     pub last_baseline: Option<f64>,
+    /// The last line's bottom, from the run's top: above `height` when a clearing break ends the run.
+    pub last_bottom: f64,
     pub count: usize,
     /// The widest line's content.
     pub widest: f64,
@@ -3302,6 +3304,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 lines.last_baseline = Some(last);
             }
             lines.height = top + height;
+            lines.last_bottom = lines.height;
             // A clearing break that ends the run: its clearance is in the run's height (Edge 158).
             if line.clear != Clear::None && next.is_none() {
                 lines.height = lines.height.max(next_top);

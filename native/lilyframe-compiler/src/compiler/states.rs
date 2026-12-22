@@ -955,6 +955,11 @@ impl Compilation {
                 self.tree[old].multicol = self.tree[fresh].multicol.clone();
                 fields |= FIELD_DISPLAY;
             }
+            // The shape of a float, sent with the display too (document ABI 52).
+            if self.tree[old].shape != self.tree[fresh].shape {
+                self.tree[old].shape = self.tree[fresh].shape.clone();
+                fields |= FIELD_DISPLAY;
+            }
             // A replaced element's natural size (a srcset candidate chosen again at another width, at its density; the C#
             // host's 84973f1a).
             if self.tree[old].natural != self.tree[fresh].natural {
@@ -1234,6 +1239,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && (a.border_spacing_x, a.border_spacing_y) == (b.border_spacing_x, b.border_spacing_y)
         && a.caption_bottom == b.caption_bottom
         && (a.orphans, a.widows) == (b.orphans, b.widows)
+        && (a.text_box ^ b.text_box) & crate::computed::text_box::EDGE == 0
         && decoration(a) == decoration(b)
         && a.scrollbar_thumb == b.scrollbar_thumb
         && a.scrollbar_track == b.scrollbar_track

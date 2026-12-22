@@ -163,6 +163,9 @@ pub mod prop {
     /// byte each, the top one first), when one of them is not from and in its border box, or not added to the ones under
     /// it. Skipped by older readers.
     pub const MASK_LAYERS: u16 = 66;
+    /// A float's `shape-outside` (a string, `clip_path::ShapeOutside::text`), which the core reads (document ABI 52).
+    /// Skipped by older readers.
+    pub const SHAPE_OUTSIDE: u16 = 67;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -558,6 +561,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
                 b.f64(m.column_height);
             }
         });
+    }
+    if let Some(shape) = n.shape.as_deref() {
+        add(prop::SHAPE_OUTSIDE, &|b| b.str(Some(shape)));
     }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())

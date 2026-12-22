@@ -5,7 +5,7 @@ use crate::casing::InvariantCase;
 
 /// The platform's interface language (two letters) and its short date and short time patterns, as .NET's current cultures
 /// read them on Windows (the user's settings: `HKCU\Control Panel\International` sShortDate and sShortTime, through
-/// `GetLocaleInfoEx`), and its invariant culture's elsewhere ("MM/dd/yyyy", "HH:mm").
+/// `GetLocaleInfoEx`), and Chromium's en-US ones elsewhere.
 pub fn platform_formats() -> &'static (String, String, String) {
     static FORMATS: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
     FORMATS.get_or_init(|| {
@@ -44,7 +44,7 @@ pub fn platform_formats() -> &'static (String, String, String) {
             )
         }
         #[cfg(not(windows))]
-        ("en".into(), "MM/dd/yyyy".into(), "HH:mm".into())
+        ("en".into(), "MM/dd/yyyy".into(), "hh:mm tt".into())
     })
 }
 

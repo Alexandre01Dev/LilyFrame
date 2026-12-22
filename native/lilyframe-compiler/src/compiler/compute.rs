@@ -121,34 +121,24 @@ impl Compilation {
                 s.padding.bottom = add(s.padding.bottom, z);
             }
             let face = self.face_of(c);
-            let widest = option_texts(&self.dom, element)
-                .iter()
-                .map(|t| self.options.text_width.as_ref().and_then(|tw| tw(&face, c.font_size, t)).unwrap_or(0.0))
-                .fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.max(w))))
-                .unwrap_or(0.0);
-            let across = if s.box_sizing == UiBoxSizing::BorderBox {
-                // (Percentages are of nothing here, as for any box's content size.)
-                let [left, right] = [s.padding.left, s.padding.right].map(|p| p.resolve(0.0).unwrap_or(0.0).max(0.0));
-                left + right + s.border.left + s.border.right
-            } else {
+            // (Size containment: as if it had no option.)
+            let widest = if s.contain.has(UiContain::InlineSize) {
                 0.0
+            } else {
+                option_texts(&self.dom, element)
+                    .iter()
+                    .map(|t| self.options.text_width.as_ref().and_then(|tw| tw(&face, c.font_size, t)).unwrap_or(0.0))
+                    .fold(0.0, f64::max)
             };
-            let total = (widest + across).ceil();
-            if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(total);
-            }
-            super::build::intrinsic_inline_size(s, total - across);
+            // The native control is one line of its font high, whatever its caption.
+            let line = (c.appearance != "none").then(|| crate::site::caption_height(&face, c.font_size).unwrap_or_else(|| self.list_line_height(c)));
+            super::build::intrinsic_size(s, widest.ceil(), line);
             return None;
         }
         let input = super::build::input_type(&self.dom, element);
         if input.as_deref() == Some("range") {
             // Chromium's slider: 129 by 16 where CSS gives no size (Edge 158), its 2 px margins from the sheet.
-            if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(129.0 * c.zoom as f64);
-            }
-            if s.height.unit == UiLengthUnit::Auto {
-                s.height = UiLength::Points(16.0 * c.zoom as f64);
-            }
+            super::build::intrinsic_size(s, 129.0 * c.zoom as f64, Some(16.0 * c.zoom as f64));
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
@@ -173,12 +163,10 @@ impl Compilation {
             return None;
         }
         if is_toggle(&self.dom, element).is_some() {
-            if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(13.0 * c.zoom as f64);
-            }
-            if s.height.unit == UiLengthUnit::Auto {
-                s.height = UiLength::Points(13.0 * c.zoom as f64);
-            }
+            // (Blink's LayoutTheme::AdjustCheckboxStyle: no padding nor border.)
+            let plain = UiStyle::initial();
+            (s.padding, s.border) = (plain.padding, plain.border);
+            super::build::intrinsic_size(s, 13.0 * c.zoom as f64, Some(13.0 * c.zoom as f64));
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
@@ -188,7 +176,9 @@ impl Compilation {
             let e = &self.dom[element];
             let width = self.pixels(e.attr("width").map(str::trim)).unwrap_or(300);
             let height = self.pixels(e.attr("height").map(str::trim)).unwrap_or(150);
-            self.natural(s, width as f64, height as f64);
+            let [_, _, width, height] = shown_part(c, width as f64, height as f64);
+            self.natural(s, width, height);
+            self.hinted_ratio(s, element, c);
             // (A fill for the host to draw its pixels in, where the page paints it.)
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
@@ -230,24 +220,7 @@ impl Compilation {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
                 _ => view_box_ratio(self.dom[element].attr("viewbox")),
             };
-            if ratio > 0.0 && width.is_none() && height.is_none() && s.width.unit == UiLength::Auto.unit && s.height.unit == UiLength::Auto.unit {
-                // A ratio and no size at all (a view box alone): Chromium stretches it across its containing block (CSS 2
-                // §10.3.2's suggestion), its height by the ratio, and its min- and max-content contributions are nothing
-                // (0 by 0 in an inline-block, a float or a table cell; flex items share the line). The C# host's d3979b61.
-                if s.aspect_ratio == 0.0 {
-                    s.aspect_ratio = -ratio;
-                }
-                s.width = UiLength::Stretch;
-                self.natural = Some((0.0, 0.0));
-            } else if ratio > 0.0 {
-                if s.aspect_ratio == 0.0 {
-                    s.aspect_ratio = -ratio;
-                }
-                let across = width.unwrap_or_else(|| height.map_or(300.0, |h| h * ratio));
-                self.natural = Some((across, height.unwrap_or(across / ratio)));
-            } else {
-                self.natural = Some((width.unwrap_or(300.0), height.unwrap_or(150.0)));
-            }
+            self.svg_natural(s, width, height, ratio);
             return drawn;
         }
         if let Some(shown) = super::build::shown_by_content(&self.dom, &self.options, element, c) {
@@ -263,11 +236,21 @@ impl Compilation {
             image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
             return Some(image);
         }
-        if tag == "object" {
-            let (w, h) = self.object_size(element)?;
-            self.natural(s, w, h);
-            let data = self.dom[element].attr("data").unwrap_or("").to_string();
-            let shown = self.options.resolve_image.as_ref().and_then(|r| r(&data))?;
+        if tag == "object" || tag == "embed" && !super::build::is_image_embed(&self.dom, element) {
+            let data = self.dom[element].attr(if tag == "object" { "data" } else { "src" }).unwrap_or("").to_string();
+            let shown = self.options.resolve_image.as_ref().filter(|_| !data.trim().is_empty()).and_then(|r| r(&data));
+            // An SVG is a document of its own, whose sides and ratio count one by one; an image is as an img's; another
+            // document, a plugin or nothing has the default object size and no ratio.
+            if let Some(sides) = shown.as_deref().filter(|_| self.options.site.is_some()).and_then(crate::site::svg_sides) {
+                self.svg_natural(s, sides.width, sides.height, sides.ratio.unwrap_or(0.0));
+            } else if let Some((w, h)) = self.object_size(element) {
+                let [_, _, w, h] = shown_part(c, w, h);
+                self.natural(s, w, h);
+            } else {
+                self.natural = Some(DEFAULT_OBJECT_SIZE);
+                return None;
+            }
+            let shown = shown?;
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
@@ -280,9 +263,19 @@ impl Compilation {
         if tag != "img" && input.as_deref() != Some("image") && !super::build::is_image_embed(&self.dom, element) {
             return None;
         }
-        if let Some((w, h)) = self.natural_size(element) {
-            self.natural(s, w, h);
+        let natural = self.natural_size(element);
+        let mut part = None;
+        match natural {
+            Some(Natural { width, height, ratio: true }) => {
+                let shown = shown_part(c, width, height);
+                part = (shown != [0.0, 0.0, width, height]).then_some((shown, width, height));
+                self.natural(s, shown[2], shown[3]);
+            }
+            Some(Natural { width, height, .. }) => self.natural = Some((width, height)),
+            None => {}
         }
+        self.hinted_ratio(s, element, c);
+        self.file_size = None;
         let source = self.image_source(element).filter(|s| !s.is_empty());
         if let Some(address) = source.and_then(|src| self.options.resolve_image.as_ref().and_then(|r| r(&src))) {
             if s.rgba & 0xFF == 0 {
@@ -290,6 +283,12 @@ impl Compilation {
             }
             let mut image = Image::new(&address);
             (image.size, image.position) = object_fit(c);
+            // Stretched, the part `object-view-box` shows fills the box: the whole picture that much larger, around it.
+            if let Some(([x, y, w, h], width, height)) = part.filter(|_| image.size == "100% 100%") {
+                let place = |at: f64, part: f64, whole: f64| if whole == part { 0.0 } else { at / (whole - part) * 100.0 };
+                image.size = format!("{}% {}%", crate::values::format(width / w * 100.0), crate::values::format(height / h * 100.0));
+                image.position = format!("{}% {}%", crate::values::format(place(x, w, width)), crate::values::format(place(y, h, height)));
+            }
             image.repeat = "no-repeat".into();
             image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
             return Some(image);
@@ -298,7 +297,7 @@ impl Compilation {
         // without its content yet.
         if crate::site::picture_coming() {
             if self.natural.is_none() {
-                self.natural(s, 0.0, 0.0);
+                self.natural = Some((0.0, 0.0));
             }
             return None;
         }
@@ -311,7 +310,7 @@ impl Compilation {
 
     /// The first element of the page with an id. (Every id is gathered at the first question after a change, and few pages
     /// have svgs that ask: a page's comments, each with its icons, had every id of the page gathered at each load.)
-    fn element_by_id(&mut self, id: &str) -> Option<ElementId> {
+    pub(super) fn element_by_id(&mut self, id: &str) -> Option<ElementId> {
         if self.elements_by_id.is_none() {
             let mut by_id: std::collections::HashMap<String, ElementId> = std::collections::HashMap::new();
             let mut walk = vec![DOCUMENT];
@@ -686,11 +685,13 @@ impl Compilation {
 
     /// What a broken image Blink does not treat as replaced shows instead (core/html/html_image_fallback_helper.cc
     /// @158.0.8127.100, Edge 158 measured): None for an image shown as a replaced box (its file, or broken but sized);
-    /// Some(None) for one that represents nothing (an empty inline box); Some(Some(text)) for the broken image icon and
-    /// that text (alt, else title; empty: the icon alone). An inline one loses its width and height (AdjustHostStyle).
+    /// Some(None) for one that represents nothing (an empty box); Some(Some(text)) for the broken image icon and that
+    /// text (alt, else title; empty: the icon alone). It is a block container (HTMLImageElement::CreateLayoutObject:
+    /// atomic on a line, a formatting context around its floating icon); one that was inline loses its width and height
+    /// (AdjustHostStyle).
     ///
-    /// Broken: no address chosen (no src, an empty one), or one this host does not reach (outside the site, or the
-    /// network when it reads none). Never a lazy one: Edge leaves a `loading="lazy"` image below the first screen waiting,
+    /// Broken: no address chosen (no src, an empty one), one this host does not reach (outside the site, or the
+    /// network when it reads none), or a file of the site that is not there or is no image. Never a lazy one: Edge leaves a `loading="lazy"` image below the first screen waiting,
     /// sized by its attributes (big-wikipedia-ja-earth's `src=""` images). Treated as replaced (TreatImageAsReplaced):
     /// a width and a height, or a ratio (aspect-ratio, or both attributes) and one of them, with no alt (or an empty one),
     /// or any size in quirks mode, where one stands for both (AdjustHostStyle).
@@ -701,7 +702,18 @@ impl Compilation {
         let reached = match self.image_source(element).filter(|s| !s.trim().is_empty()) {
             None => false,
             // (One to come is not broken.)
-            Some(source) => self.options.resolve_image.as_ref().is_none_or(|resolve| resolve(&source).is_some() || crate::site::picture_coming()),
+            Some(source) => match self.options.resolve_image.clone() {
+                None => true,
+                Some(resolve) => match resolve(&source) {
+                    Some(address) => {
+                        self.file_size = None;
+                        self.options.site.is_none()
+                            || self.size_of_file(&source).is_some()
+                            || crate::site::unsized_image(&address) != crate::site::Unsized::Broken
+                    }
+                    None => crate::site::picture_coming(),
+                },
+            },
         };
         if reached {
             return None;
@@ -728,28 +740,48 @@ impl Compilation {
             return None;
         }
         // ImageRepresentsNothing: alt (else title) empty, or none without a src.
-        let alt = e.attr("alt").or_else(|| e.attr("title"));
+        // (An image button's text goes on: HTMLInputElement::AltText.)
+        let alt = e.attr("alt").or_else(|| e.attr("title")).or_else(|| (e.tag == "input").then(|| e.attr("value").unwrap_or("Submit")));
         let src_set = e.attr("src").is_some_and(|s| !s.is_empty());
         let alt_empty = alt.is_some_and(str::is_empty);
         let nothing = src_set && alt_empty || !src_set && (alt.is_none() || alt_empty);
         let shown = (!nothing).then(|| alt.unwrap_or("").to_string());
         if style.display == UiDisplay::Inline {
             (style.width, style.height, style.aspect_ratio) = (UiLength::Auto, UiLength::Auto, 0.0);
-            // One that represents nothing still makes its line (Edge: 18 px in Arial 16 px): an empty atomic box.
-            if shown.is_none() {
-                style.display = UiDisplay::InlineBlock;
-            }
+            style.display = UiDisplay::InlineBlock;
+            super::finish::inline_box_only(style);
+        } else if style.display == UiDisplay::Block && shown.is_some() {
+            style.display = UiDisplay::FlowRoot;
         }
         Some(shown)
     }
 
+    /// The natural size the options give for an image's address, the last one kept while its element is built (each
+    /// answer reads the file's head).
+    fn size_of_file(&mut self, source: &str) -> Option<(f64, f64)> {
+        if let Some((of, size)) = &self.file_size
+            && of == source
+        {
+            return *size;
+        }
+        let size = self.options.image_size.as_ref().and_then(|f| f(source));
+        self.file_size = Some((source.to_string(), size));
+        size
+    }
+
     /// An image's natural size: its file's (its address, `image_source`), else its width and height attributes'.
-    pub(crate) fn natural_size(&mut self, element: ElementId) -> Option<(f64, f64)> {
+    pub(crate) fn natural_size(&mut self, element: ElementId) -> Option<Natural> {
         // A srcset candidate's file at its density: a 1900w file shown for 1000 CSS px is 1000 wide (HTML §4.8.4.3.6).
         if let Some((src, density)) = self.image_choice(element) {
-            if let Some((w, h)) = self.options.image_size.as_ref().and_then(|f| f(&src)) {
-                if w > 0.0 && h > 0.0 {
-                    return Some((w / density, h / density));
+            match self.size_of_file(&src) {
+                Some((w, h)) => {
+                    // (An SVG's side may be 0, and is then its natural one.)
+                    return Some(Natural { width: w / density, height: h / density, ratio: w > 0.0 && h > 0.0 });
+                }
+                None => {
+                    if let Some((width, height)) = self.unsized_svg(&src) {
+                        return Some(Natural { width, height, ratio: false });
+                    }
                 }
             }
         }
@@ -757,7 +789,7 @@ impl Compilation {
         let e = &self.dom[sized_by];
         let (Some(w), Some(h)) = (e.attr("width"), e.attr("height")) else { return None };
         match (parse_double(w), parse_double(h)) {
-            (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some((aw, ah)),
+            (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some(Natural { width: aw, height: ah, ratio: true }),
             _ => None,
         }
     }
@@ -2192,23 +2224,95 @@ impl Compilation {
         (alone.is_empty() || alone.starts_with('/')).then(|| super::paint::url(&value[..end], &mut HashSet::new()))?
     }
 
+    /// The size of an SVG image that says one of its sides or none (`image_size` has none for it): the default object size's
+    /// for what it does not say (CSS Images 3 §5.3). None for another kind of file.
+    fn unsized_svg(&self, source: &str) -> Option<(f64, f64)> {
+        let address = self.options.site.as_ref().and(self.options.resolve_image.as_ref()).and_then(|r| r(source))?;
+        let sides = crate::site::svg_sides(&address)?;
+        Some((sides.width.unwrap_or(DEFAULT_OBJECT_SIZE.0), sides.height.unwrap_or(DEFAULT_OBJECT_SIZE.1)))
+    }
+
     /// The size `content` shows the picture at `source` at: its file's at its density, in the zoom of `c`; none where it
     /// does not load.
     pub(super) fn content_image_size(&self, source: &str, c: &Computed) -> (f64, f64) {
         let size = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0);
         let scale = c.zoom as f64 / self.densities.get(source).copied().unwrap_or(1.0);
+        let size = size.or_else(|| self.unsized_svg(source));
         size.map_or((0.0, 0.0), |(w, h)| (w * scale, h * scale))
     }
 
     /// A replaced box of natural size `width` by `height` (the C# `Natural`): the core measures it by that size where
     /// the page leaves a side auto, and its natural ratio is its ratio unless the page gives one (below zero: of its
     /// content box, whatever its box-sizing); with a zero side, no ratio.
-    fn natural(&mut self, s: &mut UiStyle, width: f64, height: f64) {
+    pub(super) fn natural(&mut self, s: &mut UiStyle, width: f64, height: f64) {
         self.natural = Some((width, height));
-        if width > 0.0 && height > 0.0 && s.aspect_ratio <= 0.0 {
+        // (Size containment leaves it no natural ratio, CSS Containment 3 §3.1.)
+        if width > 0.0 && height > 0.0 && s.aspect_ratio <= 0.0 && !s.contain.has(UiContain::Size) {
             s.aspect_ratio = -(width / height);
         }
     }
+
+    /// The ratio an image's, a canvas's or a video's width and height attributes give it where it has no natural one: without
+    /// its file yet, or size-contained (`aspect-ratio: auto width / height`, HTML §15.4.3).
+    pub(super) fn hinted_ratio(&self, s: &mut UiStyle, element: ElementId, c: &Computed) {
+        let side = |name| self.pixels(self.dom[element].attr(name).map(str::trim).filter(|v| !v.ends_with('%')));
+        if s.aspect_ratio == 0.0
+            && !c.has(crate::computed::RATIO_GIVEN)
+            && let (Some(w), Some(h)) = (side("width"), side("height"))
+            && w > 0
+            && h > 0
+        {
+            s.aspect_ratio = -(w as f64 / h as f64);
+        }
+    }
+
+    /// An svg's natural size, its element's or its document's: the sides and the ratio (0 for none) it gives, each on its
+    /// own.
+    fn svg_natural(&mut self, s: &mut UiStyle, width: Option<f64>, height: Option<f64>, ratio: f64) {
+        let ratio = if s.contain.has(UiContain::Size) { 0.0 } else { ratio };
+        if ratio > 0.0 && width.is_none() && height.is_none() && s.width.unit == UiLength::Auto.unit && s.height.unit == UiLength::Auto.unit {
+            // A ratio and no size at all (a view box alone): Chromium stretches it across its containing block (CSS 2
+            // §10.3.2's suggestion), its height by the ratio, and its min- and max-content contributions are nothing
+            // (0 by 0 in an inline-block, a float or a table cell; flex items share the line). The C# host's d3979b61.
+            if s.aspect_ratio <= 0.0 {
+                s.aspect_ratio = -ratio;
+            }
+            s.width = UiLength::Stretch;
+            self.natural = Some((0.0, 0.0));
+        } else if ratio > 0.0 {
+            if s.aspect_ratio <= 0.0 {
+                s.aspect_ratio = -ratio;
+            }
+            let across = width.unwrap_or_else(|| height.map_or(DEFAULT_OBJECT_SIZE.0, |h| h * ratio));
+            self.natural = Some((across, height.unwrap_or(across / ratio)));
+        } else {
+            self.natural = Some((width.unwrap_or(DEFAULT_OBJECT_SIZE.0), height.unwrap_or(DEFAULT_OBJECT_SIZE.1)));
+        }
+    }
+}
+
+/// The default object size (CSS Images 3 §5.1): what a replaced element without a natural side takes for it.
+pub(super) const DEFAULT_OBJECT_SIZE: (f64, f64) = (300.0, 150.0);
+
+/// An image's natural size, and whether its two sides are its ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Natural {
+    pub width: f64,
+    pub height: f64,
+    pub ratio: bool,
+}
+
+/// The part of a picture of that size its `object-view-box` shows, [x, y, width, height] (CSS Images 4 §4.3): all of it
+/// where there is none, or an empty one.
+pub(super) fn shown_part(c: &Computed, width: f64, height: f64) -> [f64; 4] {
+    if let Some(v) = c.object_view_box.as_deref() {
+        let (top, right, bottom, left) = (v.values[0].of(height), v.values[1].of(width), v.values[2].of(height), v.values[3].of(width));
+        let (w, h) = (width - left - right, height - top - bottom);
+        if w > 0.0 && h > 0.0 {
+            return [left, top, w, h];
+        }
+    }
+    [0.0, 0.0, width, height]
 }
 
 /// A view box's width over its height; 0 when there is none or it is degenerate.

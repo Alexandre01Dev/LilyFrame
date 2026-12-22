@@ -7,6 +7,7 @@
 //! The whole value folds into these ten numbers: `transform-origin`, then `translate`, `rotate`, `scale` and the
 //! `transform` list (Transforms 2 §6). 3D functions are flattened as a box without `perspective` is drawn: z is dropped.
 
+use super::motion_path::Offset;
 use crate::number::parse_double;
 use crate::ui::UiTransform;
 
@@ -81,7 +82,7 @@ fn linear(a: f64, b: f64, c: f64, d: f64) -> CssTransform {
 }
 
 /// A translation of points and fractions of the border box (0.5 for 50%).
-fn translate(x: Length, y: Length) -> CssTransform {
+pub(super) fn translate(x: Length, y: Length) -> CssTransform {
     CssTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.points, f: y.points, ew: x.fraction, fw: 0.0, eh: 0.0, fh: y.fraction }
 }
 
@@ -549,11 +550,49 @@ pub struct TransformSource {
     pub translate: Option<Primitive>,
     pub rotate: Option<Primitive>,
     pub scale: Option<Primitive>,
+    /// Its place along its offset path, between the three and the list.
+    pub offset: Option<Box<Offset>>,
     pub list: Option<Vec<Primitive>>,
     pub origin: (Length, Length),
 }
 
 impl TransformSource {
+    /// An element's, from its computed values; None when one is not valid. `inset`: from its border box in to the box
+    /// its origin and its percentages are of (`transform-box`), left, top, right, bottom.
+    pub fn of_motion(m: &crate::computed::ComputedMotion, inset: [f64; 4]) -> Option<TransformSource> {
+        let mut source = TransformSource::of(
+            m.transform.as_deref(),
+            m.translate.as_deref(),
+            m.rotate.as_deref(),
+            m.scale.as_deref(),
+            m.transform_origin.as_deref(),
+            &compiled_length,
+        )?;
+        source.offset = m.offset.as_deref().and_then(|o| o.offset()).map(Box::new);
+        if inset != [0.0; 4] {
+            source.set_in(inset);
+        }
+        Some(source)
+    }
+
+    /// Its percentages and its origin taken from the box `inset` in the border box.
+    fn set_in(&mut self, [left, top, right, bottom]: [f64; 4]) {
+        let less = |l: &mut Length, by: f64| l.points -= l.fraction * by;
+        let functions = self.list.iter_mut().flatten().chain(self.translate.as_mut());
+        for f in functions {
+            if let Primitive::Translate(x, y) = f {
+                less(x, left + right);
+                less(y, top + bottom);
+            }
+        }
+        for (x, y) in std::iter::once(&mut self.origin).chain(self.offset.as_mut().and_then(|o| o.anchor.as_mut())) {
+            less(x, left + right);
+            less(y, top + bottom);
+            x.points += left;
+            y.points += top;
+        }
+    }
+
     /// From the computed `transform`, `translate`, `rotate`, `scale` and `transform-origin` (None where one is none or
     /// initial). None when a value is not valid.
     pub fn of(
@@ -564,7 +603,7 @@ impl TransformSource {
         origin: Option<&str>,
         length: &dyn Fn(&str) -> Option<Length>,
     ) -> Option<TransformSource> {
-        let mut source = TransformSource { translate: None, rotate: None, scale: None, list: None, origin: transform_origin(origin, length)? };
+        let mut source = TransformSource { translate: None, rotate: None, scale: None, offset: None, list: None, origin: transform_origin(origin, length)? };
         if let Some(t) = translate_value.filter(|&t| t != "none") {
             let parts = split(t);
             if parts.is_empty() || parts.len() > 3 {
@@ -625,11 +664,11 @@ impl TransformSource {
 
     /// Whether every part is none.
     pub fn is_none(&self) -> bool {
-        self.translate.is_none() && self.rotate.is_none() && self.scale.is_none() && self.list.is_none()
+        self.translate.is_none() && self.rotate.is_none() && self.scale.is_none() && self.offset.is_none() && self.list.is_none()
     }
 
-    /// What it draws (CSS Transforms 2 §6: translate, rotate, scale, then the list, about the origin); None when every
-    /// part is none.
+    /// What it draws (CSS Transforms 2 §6: translate, rotate, scale, offset, then the list, about the origin); None when
+    /// every part is none.
     pub fn matrix(&self) -> Option<CssTransform> {
         if self.is_none() {
             return None;
@@ -637,6 +676,9 @@ impl TransformSource {
         let mut m = IDENTITY;
         for part in [&self.translate, &self.rotate, &self.scale].into_iter().flatten() {
             m = m.then(&part.matrix());
+        }
+        if let Some(offset) = &self.offset {
+            m = m.then(&offset.matrix(self.origin));
         }
         if let Some(list) = &self.list {
             m = m.then(&fold(list));
@@ -669,6 +711,10 @@ impl TransformSource {
             translate: one(&self.translate, &to.translate),
             rotate: one(&self.rotate, &to.rotate),
             scale: one(&self.scale, &to.scale),
+            offset: match (&self.offset, &to.offset) {
+                (Some(a), Some(b)) => Some(Box::new(a.blend(b, p))),
+                (a, b) => if p < 0.5 { a.clone() } else { b.clone() },
+            },
             list,
             origin: (l(self.origin.0, to.origin.0), l(self.origin.1, to.origin.1)),
         }
@@ -677,6 +723,7 @@ impl TransformSource {
     /// As numbers, for a record: translate, rotate and scale (each a function, or 0 for none), the list's length (-1 for
     /// none) then its functions, the origin's four numbers (x's points and fraction, then y's). A function is its kind
     /// (1 translate, 2 scale, 3 rotate, 4 skewX, 5 skewY, 6 skew, 7 matrix, 8 matrix3d, 9 perspective) then its numbers.
+    /// Then its offset's (`Offset::encode`), when it has one.
     pub fn encode(&self) -> Vec<f64> {
         let mut out = Vec::with_capacity(16);
         let function = |out: &mut Vec<f64>, f: &Primitive| match *f {
@@ -706,6 +753,9 @@ impl TransformSource {
             None => out.push(-1.0),
         }
         out.extend([self.origin.0.points, self.origin.0.fraction, self.origin.1.points, self.origin.1.fraction]);
+        if let Some(offset) = &self.offset {
+            offset.encode(&mut out);
+        }
         out
     }
 
@@ -729,7 +779,8 @@ impl TransformSource {
         };
         let o = r.take(4)?;
         let origin = (Length { points: o[0], fraction: o[1] }, Length { points: o[2], fraction: o[3] });
-        (r.at == values.len()).then_some(TransformSource { translate, rotate, scale, list, origin })
+        let offset = if r.at == values.len() { None } else { Some(Box::new(Offset::decode(&mut |n| r.take(n))?)) };
+        (r.at == values.len()).then_some(TransformSource { translate, rotate, scale, offset, list, origin })
     }
 }
 
@@ -741,7 +792,7 @@ struct Numbers<'a> {
 
 impl<'a> Numbers<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [f64]> {
-        let s = self.values.get(self.at..self.at + n)?;
+        let s = self.values.get(self.at..self.at.checked_add(n)?)?;
         self.at += n;
         Some(s)
     }

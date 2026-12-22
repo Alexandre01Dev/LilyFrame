@@ -360,6 +360,16 @@ impl Style {
         self.transform() != [0.0; 10]
     }
 
+    /// The ratio of its box, or below zero of its content box (its natural one); 0 for none.
+    pub fn aspect_ratio(&self) -> f64 {
+        self.f64_at(64)
+    }
+
+    /// Whether its size is contained along an axis (`LF_UI_CONTAIN_SIZE`).
+    pub fn size_contained(&self) -> bool {
+        self.u32_at(784) & 3 != 0
+    }
+
     /// Whether the absolute boxes in it have it as their containing block: it is positioned or transformed (CSS Transforms
     /// 1 §2; not an inline box, which is not), and has a box.
     pub fn contains_absolute(&self) -> bool {

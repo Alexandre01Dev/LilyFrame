@@ -20,7 +20,7 @@ fn font() -> &'static Font {
 }
 
 const METRICS: FontMetrics = FontMetrics {
-    x_height: 0.0,
+    x_height: 0.0, cap_height: 0.0,
     pixel_size: 16.0,
     ascent: 12.0,
     descent: -4.0,

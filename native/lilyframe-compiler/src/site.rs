@@ -1391,7 +1391,68 @@ fn image_size_of(data: &[u8]) -> Option<(f64, f64)> {
     let head = head.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_string();
     let lower = head.lower_invariant();
     let svg = lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"));
-    if svg { svg_size(&String::from_utf8_lossy(data)) } else { raster_size(data) }
+    if svg || is_svg(data) {
+        return svg_size(&String::from_utf8_lossy(data));
+    }
+    raster_size(data)
+}
+
+/// Whether an image's bytes (its beginning) are an SVG's: markup whose first element is an svg.
+fn is_svg(data: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&data[..data.len().min(32 * 1024)]);
+    let mut rest = text.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
+    loop {
+        // A comment, the XML declaration, a processing instruction, a document type (its internal subset with it).
+        let end = if rest.starts_with("<!--") {
+            rest.find("-->").map(|e| e + 3)
+        } else if rest.starts_with("<?") {
+            rest.find("?>").map(|e| e + 2)
+        } else if rest.starts_with("<!") {
+            let close = rest.find('>');
+            match rest.find('[') {
+                Some(open) if close.is_some_and(|c| open < c) => rest.find("]>").map(|e| e + 2),
+                _ => close.map(|c| c + 1),
+            }
+        } else {
+            let name = rest.strip_prefix('<').unwrap_or("").split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("");
+            return name.eq_ignore_ascii_case("svg") || name.ends_with(":svg");
+        };
+        let Some(end) = end else { return false };
+        rest = rest[end..].trim_start();
+    }
+}
+
+/// What an image is whose natural size is not known (`image_size`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsized {
+    /// Not there, empty, or not an image: a browser shows it broken.
+    Broken,
+    /// An SVG that gives no size (CSS Images 3 §5.1): it takes the default object size.
+    Svg,
+    /// An image whose header is not read here, or one that is not a file of this machine.
+    Unread,
+}
+
+/// What the image at an address is when `image_size` does not tell its size.
+pub fn unsized_image(address: &str) -> Unsized {
+    let data = address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:");
+    // (A drive's letter is no scheme.)
+    if !data && address.find(':').is_some_and(|c| c > 1) && has_scheme(address) {
+        return Unsized::Unread;
+    }
+    let Some((head, _)) = read_image_head(address, 32 * 1024) else { return Unsized::Broken };
+    if is_svg(&head) {
+        return Unsized::Svg;
+    }
+    let known = head.starts_with(b"\x89PNG")
+        || head.starts_with(b"GIF8")
+        || head.starts_with(&[0xFF, 0xD8])
+        || head.starts_with(b"RIFF")
+        || head.starts_with(b"BM")
+        || head.starts_with(&[0, 0, 1, 0])
+        || head.starts_with(&[0, 0, 2, 0])
+        || crate::avif::named(&head);
+    if known { Unsized::Unread } else { Unsized::Broken }
 }
 
 fn be32(d: &[u8], at: usize) -> u32 {
@@ -1449,6 +1510,24 @@ fn raster_size(d: &[u8]) -> Option<(f64, f64)> {
             )),
             _ => None,
         };
+    }
+    if d.len() >= 26 && &d[0..2] == b"BM" {
+        // (Windows' header: a negative height is an image from its top down. OS/2's: two 16-bit numbers.)
+        return Some(if le32(d, 14) == 12 {
+            (le16(d, 18) as f64, le16(d, 20) as f64)
+        } else {
+            (le32(d, 18) as i32 as f64, (le32(d, 22) as i32).unsigned_abs() as f64)
+        })
+        .filter(|&(w, h)| w > 0.0 && h > 0.0);
+    }
+    if d.len() >= 22 && (d.starts_with(&[0, 0, 1, 0]) || d.starts_with(&[0, 0, 2, 0])) {
+        // An icon: its largest picture (0 is 256).
+        let count = le16(d, 4) as usize;
+        let side = |v: u8| if v == 0 { 256.0 } else { f64::from(v) };
+        return (0..count)
+            .map_while(|i| d.get(6 + 16 * i..8 + 16 * i))
+            .map(|e| (side(e[0]), side(e[1])))
+            .max_by(|a, b| (a.0 * a.1).total_cmp(&(b.0 * b.1)));
     }
     if crate::avif::named(d) {
         return crate::avif::size(d).filter(|&(w, h)| w > 0 && h > 0).map(|(w, h)| (f64::from(w), f64::from(h)));
@@ -1509,19 +1588,60 @@ fn view_box_ratio(view_box: &str) -> Option<f64> {
     (v.len() == 4 && v[2] > 0.0 && v[3] > 0.0).then(|| v[2] / v[3])
 }
 
-fn svg_size(svg: &str) -> Option<(f64, f64)> {
+/// The natural sides and the natural ratio an SVG gives, each where it does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgSides {
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub ratio: Option<f64>,
+}
+
+/// The natural sides of the SVG at an address (an object's or an embed's document); None for another kind of file.
+pub fn svg_sides(address: &str) -> Option<SvgSides> {
+    let (head, length) = read_image_head(address, 32 * 1024)?;
+    if !is_svg(&head) {
+        return None;
+    }
+    let data = if length > head.len() as u64 && svg_root_attributes(&String::from_utf8_lossy(&head)).is_none() { read_image(address)? } else { head };
+    sides_of(&String::from_utf8_lossy(&data))
+}
+
+/// What an SVG's root says of its size: its width and height when they are lengths (a percentage is none), and its view
+/// box's ratio unless its preserveAspectRatio is none (Blink's SVGSVGElement, `IntrinsicSizingInfo`).
+fn sides_of(svg: &str) -> Option<SvgSides> {
     // <svg\b([^>]*)>, ignoring case.
     let attributes = svg_root_attributes(svg)?;
     let length = |name: &str| -> Option<f64> {
         let v = svg_attribute(attributes, name)?.trim();
-        let v = v.strip_suffix("px").map(str::trim_end).unwrap_or(v);
-        if v.is_empty() || !v.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        let end = v.bytes().take_while(|&c| c.is_ascii_digit() || c == b'.').count();
+        if end == 0 {
             return None;
         }
-        crate::number::parse_double(v)
+        // (Its fonts are its own document's: em and rem are the initial 16 px.)
+        let unit = match v[end..].trim().to_ascii_lowercase().as_str() {
+            "" | "px" => 1.0,
+            "pt" => 96.0 / 72.0,
+            "pc" | "em" | "rem" => 16.0,
+            "in" => 96.0,
+            "cm" => 96.0 / 2.54,
+            "mm" => 96.0 / 25.4,
+            "q" => 96.0 / 101.6,
+            _ => return None,
+        };
+        crate::number::parse_double(&v[..end]).map(|n| n * unit)
     };
+    let scaled = svg_attribute(attributes, "preserveAspectRatio").is_none_or(|p| !p.trim().starts_with("none"));
     let (width, height) = (length("width"), length("height"));
-    let ratio = svg_attribute(attributes, "viewBox").and_then(view_box_ratio);
+    let ratio = match (width, height) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+        _ => svg_attribute(attributes, "viewBox").filter(|_| scaled).and_then(view_box_ratio),
+    };
+    Some(SvgSides { width, height, ratio })
+}
+
+/// An SVG image's natural size; None for one that gives neither both its sides nor a ratio (`Unsized::Svg`).
+fn svg_size(svg: &str) -> Option<(f64, f64)> {
+    let SvgSides { width, height, ratio } = sides_of(svg)?;
     if let (Some(w), Some(h)) = (width, height) {
         return Some((w, h));
     }

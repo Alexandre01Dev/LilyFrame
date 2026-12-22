@@ -233,6 +233,10 @@ pub struct ComputedMotion {
     pub rotate: Option<String>,
     pub scale: Option<String>,
     pub transform_origin: Option<String>,
+    /// transform-box: content-box or fill-box, its content box.
+    pub transform_box_content: bool,
+    /// The offset-* properties, once one of them is declared.
+    pub offset: Option<Box<crate::compiler::motion_path::ComputedOffset>>,
     pub animations: Option<crate::motion::AnimationLists>,
     pub transition_properties: Option<Vec<String>>,
     pub transition_durations: Option<Vec<String>>,
@@ -265,6 +269,15 @@ pub mod context {
     pub const CONTENT_VISIBILITY: u16 = 1 << 8;
     /// contain: style (content, strict): no stacking context, a scope of counters and quotations (`contains_style`).
     pub const CONTAIN_STYLE: u16 = 1 << 9;
+    /// contain: layout (content, strict) itself: beside the rest of CONTAIN_LAYOUT, no baseline.
+    pub const NO_BASELINE: u16 = 1 << 10;
+    /// will-change naming a transformation or a filter, contain, or position: the containing block each makes.
+    pub const WILL_CHANGE_TRANSFORM: u16 = 1 << 11;
+    pub const WILL_CHANGE_FILTER: u16 = 1 << 12;
+    pub const WILL_CHANGE_CONTAIN: u16 = 1 << 13;
+    pub const WILL_CHANGE_POSITION: u16 = 1 << 14;
+    pub const WILL_CHANGE_ALL: u16 =
+        WILL_CHANGE | WILL_CHANGE_Z_INDEX | WILL_CHANGE_TRANSFORM | WILL_CHANGE_FILTER | WILL_CHANGE_CONTAIN | WILL_CHANGE_POSITION;
 }
 
 /// The computed values few elements have, apart (`Computed::rare`): 1.1 KB that each of a page's thousands of styles held
@@ -347,6 +360,11 @@ pub struct RareComputed {
     pub column_rule_color: Option<u32>,
     /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
     pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
+    /// `object-view-box` (not inherited): its rectangle as an inset; None for none.
+    pub object_view_box: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
+    /// `shape-outside` (None: none) and `shape-margin`.
+    pub shape_outside: Option<std::rc::Rc<crate::clip_path::ShapeOutside>>,
+    pub shape_margin: crate::clip_path::ClipLength,
     /// A border-shape of one shape (not inherited): its background, border and content drawn through it (CSS Borders 4 §7).
     pub border_shape: Option<std::rc::Rc<crate::clip_path::BorderShape>>,
     /// corner-shape (not inherited): each corner's superellipse parameter K, top-left first, clockwise (CSS Borders 4
@@ -493,6 +511,8 @@ pub struct Computed {
     /// and after it (document ABI 45).
     pub orphans: u16,
     pub widows: u16,
+    /// text-box-trim (its two bits) and text-box-edge (the others, inherited): `LF_UI_TEXT_BOX_*`, a byte lower.
+    pub text_box: u8,
     /// `visibility: collapse` (inherited, with `visible` false): a table track takes no room (document ABI 48,
     /// `LF_UI_TABLE_TRACK_COLLAPSED`); on any other box it is `hidden`.
     pub collapsed: bool,
@@ -543,6 +563,8 @@ pub const LOGICAL_JUSTIFY: i32 = 1;
 pub const LOGICAL_ITEMS: i32 = 2;
 pub const LOGICAL_SELF: i32 = 4;
 pub const LOGICAL_CONTENT: i32 = 8;
+/// The page gives `aspect-ratio`, `auto` even: not its attributes' (`hinted_ratio`).
+pub const RATIO_GIVEN: i32 = 16;
 
 /// `Computed::safe` bits: which alignment has CSS `safe`.
 pub const SAFE_ITEMS: u8 = 1;
@@ -600,6 +622,9 @@ impl RareComputed {
             column_rule_style: 0,
             column_rule_color: None,
             clip_path: None,
+            shape_outside: None,
+            shape_margin: crate::clip_path::ClipLength::new(0.0, 0.0),
+            object_view_box: None,
             border_shape: None,
             corner_shape: [1.0; 4],
             container_type: 0,
@@ -853,6 +878,7 @@ impl Computed {
             selection_text: None,
             is_fixed: false,
             orphans: 0,
+            text_box: 0,
             widows: 0,
             collapsed: false,
             background_size: "auto".into(),
@@ -963,6 +989,7 @@ impl Computed {
         c.border_spacing_y = parent.border_spacing_y;
         c.caption_bottom = parent.caption_bottom;
         (c.orphans, c.widows) = (parent.orphans, parent.widows);
+        c.text_box = parent.text_box & !text_box::TRIM;
         c
     }
 }
@@ -1056,4 +1083,15 @@ mod custom_tests {
         let fewer: RegisteredNames = [registered("--c", true, "0")].into();
         assert!(away.away(&fewer).is_empty(), "asked again for other properties");
     }
+}
+
+/// [`Computed::text_box`]'s bits.
+pub mod text_box {
+    pub const TRIM: u8 = 3;
+    pub const TRIM_START: u8 = 1;
+    pub const TRIM_END: u8 = 2;
+    pub const EDGE: u8 = 28;
+    pub const CAP: u8 = 4;
+    pub const EX: u8 = 8;
+    pub const ALPHABETIC: u8 = 16;
 }

@@ -70,7 +70,7 @@ fn a_broken_image_with_one_size_represents_nothing_and_loses_it() {
 }
 
 #[test]
-fn a_broken_image_with_an_alt_shows_the_icon_and_the_text_inline() {
+fn a_broken_image_with_an_alt_is_a_box_of_the_icon_and_the_text() {
     // Edge: 79.1 by 18, the icon's 16 px and "Some alt", whatever its width and height.
     for body in [
         r#"<img id="i" src="" alt="Some alt" width="250" height="115">"#,
@@ -80,7 +80,7 @@ fn a_broken_image_with_an_alt_shows_the_icon_and_the_text_inline() {
     ] {
         let p = page(body, true);
         let (display, natural, width, height, kids) = image(&p, "i");
-        assert_eq!((display, natural, kids.as_str()), (UiDisplay::Inline, None, r##"#broken-image-icon "Some alt""##), "{body}");
+        assert_eq!((display, natural, kids.as_str()), (UiDisplay::InlineBlock, None, r##"#broken-image-icon "Some alt""##), "{body}");
         assert_eq!((width.unit, height.unit), (UiLengthUnit::Auto, UiLengthUnit::Auto), "{body}");
     }
     // A src and no alt: the icon alone.
@@ -89,7 +89,7 @@ fn a_broken_image_with_an_alt_shows_the_icon_and_the_text_inline() {
     // Not inline: its own size kept (Wikipedia's wordmark, display: block, 120 by 20 in Edge).
     let p = page(r#"<img id="i" src="" alt="Wikipedia" style="display: block; width: 7.5em; height: 1.25em">"#, true);
     let (display, natural, width, height, kids) = image(&p, "i");
-    assert_eq!((display, natural, kids.as_str()), (UiDisplay::Block, None, r##"#broken-image-icon "Wikipedia""##));
+    assert_eq!((display, natural, kids.as_str()), (UiDisplay::FlowRoot, None, r##"#broken-image-icon "Wikipedia""##));
     assert_eq!((width, height), (UiLength::Points(120.0), UiLength::Points(20.0)));
 }
 

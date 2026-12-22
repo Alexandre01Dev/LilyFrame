@@ -967,6 +967,8 @@ pub struct Rare {
     /// Its columns (document ABI 44): a multi-column container's count, width, fill and rule, or a child's breaks; None
     /// for a box with none of them (the C# `Multicol`). Sent with `LF_UI_EXTRA_MULTICOL`.
     pub multicol: Option<Box<crate::ui::UiMulticol>>,
+    /// The shape the lines beside a float keep to (`clip_path::ShapeOutside::text`).
+    pub shape: Option<Box<str>>,
     pub grid: Option<Box<Grid>>,
     pub grid_placement: Option<Box<GridPlacement>>,
     pub media: Option<Box<Media>>,
@@ -1096,6 +1098,7 @@ impl Rare {
         tab_index: None,
         outline: None,
         multicol: None,
+        shape: None,
         grid: None,
         grid_placement: None,
         media: None,

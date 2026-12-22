@@ -13,6 +13,7 @@ pub(crate) fn font() -> Arc<Font> {
     let glyphs: Vec<(u32, f64)> = (32u32..127).map(|c| (c, 8.0)).collect();
     let metrics = FontMetrics {
         x_height: 0.0,
+        cap_height: 0.0,
         pixel_size: 16.0,
         ascent: 12.0,
         descent: -4.0,

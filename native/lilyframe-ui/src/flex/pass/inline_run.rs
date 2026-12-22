@@ -1092,6 +1092,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let shape = floats.map(|(left, top)| super::float::RecordingShape {
             inner: super::float::FloatShape {
                 exclusions: &ws.exclusions[base..],
+                shapes: &ws.shapes,
                 left,
                 top,
                 width,
@@ -1771,20 +1772,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         })
     }
 
-    /// The positioned inline box (an entry) that is the containing block of the absolute box at entry `index`, if one
-    /// is between it and the container (CSS 2.1 §10.1); never for a fixed box.
+    /// The inline box (an entry) that is the containing block of the absolute box at entry `index`, if one is between
+    /// it and the container: a positioned one (CSS 2.1 §10.1; not for a fixed box), or one with a filter.
     fn inline_containing_block(&self, index: usize) -> Option<usize> {
         let entry = self.ws.inline_entries[index];
-        if self.own_style(entry.node).position == crate::flex::Position::Fixed {
-            return None;
-        }
+        let fixed = self.own_style(entry.node).position == crate::flex::Position::Fixed;
+        let holds = if fixed { crate::flex::contain::HOLDS_FIXED } else { crate::flex::contain::HOLDS_ABSOLUTES };
         // Up the inline boxes it is in: each step is an earlier entry, so the walk ends.
         let mut at = entry.parent as usize;
         let mut below = index;
         while at < below
             && let Some(&outer) = self.ws.inline_entries.get(at)
         {
-            if self.own_style(outer.node).position != crate::flex::Position::Static {
+            let style = self.own_style(outer.node);
+            if style.contain & holds != 0 || (!fixed && style.position != crate::flex::Position::Static) {
                 return Some(at);
             }
             below = at;

@@ -14,7 +14,7 @@ fn font() -> &'static Font {
         glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
         glyphs.extend("、が字平水漢線".chars().map(|c| (c as u32, 16.0)));
         let metrics = FontMetrics {
-            x_height: 0.0,
+            x_height: 0.0, cap_height: 0.0,
             pixel_size: 16.0,
             ascent: 12.0,
             descent: -4.0,
@@ -320,6 +320,7 @@ fn runs_share_lines_and_collapse_spaces_across_them() {
             height: 18.0,
             first_baseline: Some(13.0),
             last_baseline: Some(13.0),
+            last_bottom: 18.0,
             count: 1,
             widest: 84.0
         }
@@ -1721,7 +1722,7 @@ fn a_soft_hyphen_leaves_room_for_its_hyphen() {
     let font = FONT.get_or_init(|| {
         let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0), ('-' as u32, 8.0)];
         glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
-        let metrics = FontMetrics { x_height: 0.0, pixel_size: 16.0, ascent: 12.0, descent: -4.0, line_gap: 2.0, missing_advance: 0.0 };
+        let metrics = FontMetrics { x_height: 0.0, cap_height: 0.0, pixel_size: 16.0, ascent: 12.0, descent: -4.0, line_gap: 2.0, missing_advance: 0.0 };
         Font::new(metrics, &glyphs).unwrap()
     });
     let width = |text: &str, width: f64| {

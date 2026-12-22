@@ -1121,7 +1121,16 @@ fn balanced_height_flows(
         if (used <= count && !violating) || count <= forced_breaks + 1 {
             break;
         }
-        let Some(shortage) = shortage else { break };
+        let Some(shortage) = shortage else {
+            // What may be cut anywhere is never short of room, but the borders and padding `clone` boxes repeat around
+            // each break were not in the height shared out: the least one that holds them (Chromium 152: 120 px of
+            // blocks in a box padded by 10 at both ends, in two columns of 80).
+            if items.iter().any(|item| item.clone_head + item.clone_tail > 0.0) {
+                let whole = items.iter().map(|item| item.bottom() + item.margin_after.max(0.0) + item.clone_tail).fold(height, f64::max);
+                height = least_fitting((items, flows), count, height, constrain(whole), placement)?;
+            }
+            break;
+        };
         let taller = constrain(height + shortage);
         if taller <= height {
             break;

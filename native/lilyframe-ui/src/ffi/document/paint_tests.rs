@@ -14,6 +14,7 @@ use crate::test_alloc::allocations;
 
 const METRICS: RawFontMetrics = RawFontMetrics {
     x_height: 0.0,
+    cap_height: 0.0,
     pixel_size: 16.0,
     ascent: 12.0,
     descent: -4.0,

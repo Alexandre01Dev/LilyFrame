@@ -17,7 +17,7 @@ pub use style::{
     Float, JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
 };
 pub use style::{
-    Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, contain, margin_trim,
+    Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, contain, margin_trim, text_box,
 };
 pub use style::{MATH_PARAMS, MathKind, MathStyle, math_flags};
 pub use style::{BaselineEdge, InitialLetter, InlineBaseline};
@@ -162,6 +162,8 @@ pub struct Strut {
     pub size: f64,
     /// Its x-height (`text::x_height`): `middle` refers to it.
     pub x_height: f64,
+    /// Its capitals' height (`text::cap_height`): `text-box-edge: cap` refers to it.
+    pub cap_height: f64,
     /// The container's `text-indent` (its first line's).
     pub indent: crate::text::TextIndent,
     /// An inline box's `unicode-bidi` (document ABI 41).

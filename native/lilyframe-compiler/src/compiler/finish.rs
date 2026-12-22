@@ -5,6 +5,15 @@ use crate::computed::{ALIGN_SELF_SIDE, JUSTIFY_SELF_SIDE, Computed, LOGICAL_CONT
 use crate::ui::*;
 use std::collections::HashSet;
 
+/// The elements `display: contents` leaves without a box: the replaced ones and the form controls (CSS Display 3, B).
+pub(super) fn unboxed_contents(tag: &str) -> bool {
+    matches!(
+        tag,
+        "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "object" | "embed" | "input" | "select" | "textarea" | "progress" | "meter"
+            | "br" | "wbr"
+    )
+}
+
 impl Compilation {
     pub(crate) fn finish(&mut self, c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
         finish(c, parent, is_root, tag, sink, best_effort)
@@ -77,11 +86,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     if display == "contents" {
         if tag == "html" {
             display = "block";
-        } else if matches!(
-            tag,
-            "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "object" | "embed" | "input" | "select" | "textarea" | "progress"
-                | "meter" | "br" | "wbr"
-        ) {
+        } else if unboxed_contents(tag) {
             display = "none";
         }
     }
@@ -104,7 +109,14 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // A box with an `appearance` other than none is never an inline box or a table's part, whatever the element: an
     // inline-block, a block for a list item or a table (Blink's LayoutTheme::AdjustStyle, before it looks at the element;
     // Chromium 152, WPT css-ui `appearance-auto-001`: an `<a>` with `appearance: auto` is an inline-block 18 px high).
+    // (Nor is a fieldset, always a block container: Blink's HTMLFieldSetElement::CreateLayoutObject.)
     let themed = match display {
+        "table" | "table-row-group" | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption"
+        | "table-column" | "table-column-group"
+            if tag == "fieldset" =>
+        {
+            Some("block")
+        }
         _ if !themed_look(&c.appearance) => None,
         "inline" | "inline-table" | "table-row-group" | "table-header-group" | "table-footer-group" | "table-row" | "table-cell"
         | "table-caption" | "table-column" | "table-column-group" => Some("inline-block"),
@@ -311,19 +323,12 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         | hidden(&c.border_style_right, border_hidden::RIGHT)
         | hidden(&c.border_style_bottom, border_hidden::BOTTOM)
         | hidden(&c.border_style_left, border_hidden::LEFT);
-    // transform, translate, rotate, scale and transform-origin, folded into one 2D map (document ABI 37): the core draws the
+    // transform, translate, rotate, scale, offset and transform-origin, folded into one 2D map (document ABI 37): the core draws the
     // box and everything inside it through it (moves and scales in its rectangles, rotations, skews and flips as a matrix
     // the view draws through).
     if let Some(m) = c.motion.as_deref()
-        && (m.transform.is_some() || m.translate.is_some() || m.rotate.is_some() || m.scale.is_some())
-        && let Some(transform) = super::transform::of(
-            m.transform.as_deref(),
-            m.translate.as_deref(),
-            m.rotate.as_deref(),
-            m.scale.as_deref(),
-            m.transform_origin.as_deref(),
-            &super::transform::compiled_length,
-        )
+        && (m.transform.is_some() || m.translate.is_some() || m.rotate.is_some() || m.scale.is_some() || m.offset.is_some())
+        && let Some(transform) = super::transform::TransformSource::of_motion(m, transform_inset(m, &s)).and_then(|t| t.matrix())
     {
         s.transform = transform.to_ui();
     }
@@ -349,7 +354,18 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     }
     // orphans and widows (document ABI 45), inherited: the core reads them on a block container.
     (s.orphans, s.widows) = (c.orphans, c.widows);
+    // text-box-trim, and the edges of its lines (document ABI 52). (A fieldset's lines are in its anonymous content box,
+    // which has none: Chromium 152.)
+    if tag != "fieldset" {
+        s.margin_trim.0 |= u32::from(c.text_box) << 8;
+    }
     c.style = s.into();
+    // Layout or paint containment, content-visibility and a size query's container: a formatting context of its own.
+    use crate::computed::context::{CONTAIN_LAYOUT, CONTENT_VISIBILITY};
+    if s.display == UiDisplay::Block && (c.context_reasons & (CONTAIN_LAYOUT | CONTENT_VISIBILITY) != 0 || c.container_type != 0) {
+        s.display = UiDisplay::FlowRoot;
+    }
+    s.contain |= held_by(c, &s, tag == "html");
     s
 }
 
@@ -438,6 +454,54 @@ pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::Anc
     }
 }
 
+/// Whether layout and paint containment apply to a box (Blink's `IsEligibleForPaintOrLayoutContainment`).
+fn containable(s: &UiStyle) -> bool {
+    !matches!(
+        s.display,
+        UiDisplay::Inline
+            | UiDisplay::TableRow
+            | UiDisplay::TableRowGroup
+            | UiDisplay::TableHeaderGroup
+            | UiDisplay::TableFooterGroup
+            | UiDisplay::TableColumn
+            | UiDisplay::TableColumnGroup
+    )
+}
+
+/// The absolute and fixed boxes a box is the containing block of for a reason the core does not see (document ABI 52,
+/// `LF_UI_CONTAIN_HOLDS_*`), as Chromium 152 has them: a filter or a backdrop-filter, or `will-change` naming one, on any
+/// box but the root element's; a perspective, `transform-style: preserve-3d`, or `will-change` naming a transformation,
+/// where a transformation applies; layout and paint containment, and content-visibility, where they apply;
+/// `will-change: position`, of the absolute ones alone, as `offset-path` before it moves the box. And, for layout
+/// containment, no baseline.
+fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
+    use crate::computed::context::*;
+    if matches!(s.display, UiDisplay::None | UiDisplay::Contents) {
+        return UiContain::None;
+    }
+    let reasons = c.context_reasons;
+    let both = UiContain(UiContain::HoldsAbsolutes.0 | UiContain::HoldsFixed.0);
+    let mut held = UiContain::None;
+    if !root && (c.filter.is_some() || c.backdrop_filter.is_some() || reasons & WILL_CHANGE_FILTER != 0) {
+        held |= both;
+    }
+    if reasons & (PERSPECTIVE | PRESERVE_3D | WILL_CHANGE_TRANSFORM) != 0
+        && !matches!(s.display, UiDisplay::Inline | UiDisplay::TableColumn | UiDisplay::TableColumnGroup)
+    {
+        held |= both;
+    }
+    if reasons & (CONTAIN_LAYOUT | CONTENT_VISIBILITY | WILL_CHANGE_CONTAIN) != 0 && containable(s) {
+        held |= both;
+        if reasons & (NO_BASELINE | CONTENT_VISIBILITY) != 0 {
+            held |= UiContain::NoBaseline;
+        }
+    }
+    if reasons & WILL_CHANGE_POSITION != 0 {
+        held |= UiContain::HoldsAbsolutes;
+    }
+    held
+}
+
 /// Whether a box is a stacking context for a reason the core does not see (document ABI 45,
 /// `LF_UI_PAINT_FLAG_STACKING_CONTEXT`): an opacity below 1 (`below_one`: its own, a filter's opacity() or an animation
 /// of it), a filter, a backdrop-filter, a mix-blend-mode, a mask, and `context_reasons`, as Blink 158's
@@ -453,16 +517,7 @@ pub fn stacking_context(c: &Computed, s: &UiStyle, below_one: bool) -> bool {
     let reasons = c.context_reasons;
     let z_index_applies = c.position != "static"
         || matches!(c.parent_display.as_deref().unwrap_or("block"), "flex" | "inline-flex" | "grid" | "inline-grid");
-    let contained = !matches!(
-        s.display,
-        UiDisplay::Inline
-            | UiDisplay::TableRow
-            | UiDisplay::TableRowGroup
-            | UiDisplay::TableHeaderGroup
-            | UiDisplay::TableFooterGroup
-            | UiDisplay::TableColumn
-            | UiDisplay::TableColumnGroup
-    );
+    let contained = containable(s);
     below_one
         || c.filter.is_some()
         || c.backdrop_filter.is_some()
@@ -506,6 +561,21 @@ pub fn baseline_flags_of(dom: &crate::html::Dom, element: crate::html::ElementId
     }
 }
 
+/// The shape the lines beside a float keep to, as the core reads it (None: its margin box).
+pub fn shape_of(c: &Computed) -> Option<Box<str>> {
+    let shape = c.shape_outside.as_deref()?;
+    if c.style.float == crate::ui::UiFloat::None || c.position == "absolute" || c.position == "fixed" {
+        return None;
+    }
+    let corner = |radii: &crate::ui::UiCorners| [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left];
+    let axis = |px, percent| {
+        let (px, percent) = (corner(px), corner(percent));
+        std::array::from_fn(|i| crate::clip_path::ClipLength::new(px[i], percent[i]))
+    };
+    let corners = [axis(&c.radii, &c.radii_percent), axis(&c.radii_y, &c.radii_y_percent)];
+    shape.text(c.shape_margin, corners).map(Into::into)
+}
+
 /// A box's columns (document ABI 44), None when it has none: a container's count, width, height (document ABI 50: a
 /// box with a column height alone is a container, as in Chromium 152), `column-fill: auto`, `column-wrap` and rule (a
 /// rule of style none or hidden has no width nor colour; its colour faded as the box's border), and any box's breaks
@@ -526,6 +596,21 @@ pub fn multicol_of(c: &Computed) -> Option<UiMulticol> {
         }
     }
     (m != UiMulticol::default()).then_some(m)
+}
+
+/// From a box's border box in to the box its transformation's origin and percentages are of (`transform-box`), left, top,
+/// right, bottom.
+pub(super) fn transform_inset(m: &crate::computed::ComputedMotion, s: &UiStyle) -> [f64; 4] {
+    if !m.transform_box_content {
+        return [0.0; 4];
+    }
+    let of = |border: f64, padding: UiLength| border + super::build::points(padding);
+    [
+        of(s.border.left, s.padding.left),
+        of(s.border.top, s.padding.top),
+        of(s.border.right, s.padding.right),
+        of(s.border.bottom, s.padding.bottom),
+    ]
 }
 
 /// Whether an `appearance` value is a theme's look: any keyword Blink takes but none (one it does not know is dropped by

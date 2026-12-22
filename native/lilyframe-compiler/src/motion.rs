@@ -693,7 +693,8 @@ pub fn fields_of(property: &str) -> u32 {
         "border-color" | "border" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" | "border-top"
         | "border-right" | "border-bottom" | "border-left" => field::BORDER_RGBA,
         "color" => field::TEXT_RGBA,
-        "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" => field::TRANSFORM,
+        "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" | "offset" | "offset-path" | "offset-distance" | "offset-position"
+        | "offset-rotate" | "offset-anchor" => field::TRANSFORM,
         "opacity" => field::OPACITY,
         "font-size" | "letter-spacing" | "line-height" => field::TEXT,
         "visibility" => field::VISIBILITY,

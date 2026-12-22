@@ -21,11 +21,14 @@ fn node<'a>(p: &'a CompiledPage, id: &str) -> &'a Node {
 const BOX: &str = "width: 40px; height: 40px; margin: 0; padding: 0; border: none; background: green; display: inline";
 
 #[test]
-fn an_inline_fieldset_is_an_inline_block() {
+fn an_inline_fieldset_is_an_atomic_inline() {
     let p = page(&format!("<div><i></i><fieldset id=\"f\" style=\"{BOX}\"></fieldset><i></i></div>"));
+    // Its content box as high as its own height leaves it: an inline column flex box, as a button is.
     let f = node(&p, "f");
-    assert_eq!(f.style.display, UiDisplay::InlineBlock);
+    assert_eq!(f.style.display, UiDisplay::InlineFlex);
     assert_eq!((f.style.width, f.style.height), (UiLength::Points(40.0), UiLength::Points(40.0)));
+    let p = page("<div><i></i><fieldset id=\"f\" style=\"display: inline\"></fieldset></div>");
+    assert_eq!(node(&p, "f").style.display, UiDisplay::InlineBlock);
 }
 
 #[test]

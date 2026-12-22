@@ -284,6 +284,7 @@ impl Fingerprint {
             table,
             grid,
             margin_trim,
+            text_box,
             writing_mode,
             text_direction,
             contain,
@@ -345,7 +346,8 @@ impl Fingerprint {
                 | u64::from(*compressible) << 2
                 | u64::from(*anonymous) << 3
                 | u64::from(*margin_trim) << 8
-                | u64::from(*contain) << 16,
+                | u64::from(*contain) << 16
+                | u64::from(*text_box) << 56,
         );
         self.variant(vertical_align);
         match *vertical_align {

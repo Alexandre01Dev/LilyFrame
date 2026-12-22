@@ -709,6 +709,8 @@ pub struct View {
     subtrees_version: u64,
     /// The nodes whose places are by anchors (`resolve_anchors`), as found at that `subtrees_version`.
     anchored: Option<(u64, Vec<usize>)>,
+    /// Those on an offset path of their containing blocks (`resolve_motion_paths`), found with them.
+    on_paths: Vec<usize>,
     /// position: sticky against the window's scroll: the sticky boxes not inside another scroll container (found again
     /// when boxes may have moved), each node under one of them, and how far each is drawn from where the core put it.
     sticky_for: (u64, u64),
@@ -1328,6 +1330,7 @@ impl View {
             height_for: None,
             subtrees_version: 0,
             anchored: None,
+            on_paths: Vec::new(),
             sticky_for: (u64::MAX, u64::MAX),
             sticky_boxes: Vec::new(),
             sticky_of: HashMap::new(),
@@ -3250,10 +3253,14 @@ impl View {
     /// block. The anchor a name points to is the last element in tree order by that name, outside the anchored
     /// one. Returns whether a style changed (the page is laid out again).
     /// Lays the page out as a frame does, without drawing it: then again with the insets and sizes its anchored
-    /// elements read from their anchors (`resolve_anchors`). What a page's boxes are once it is shown.
+    /// elements read from their anchors (`resolve_anchors`), its boxes at their places along their offset paths
+    /// (`resolve_motion_paths`). What a page's boxes are once it is shown.
     pub fn lay_out_as_shown(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
         self.doc.layout(&self.page, viewport_w, viewport_h)?;
         if self.resolve_anchors(viewport_w, viewport_h) {
+            self.doc.layout(&self.page, viewport_w, viewport_h)?;
+        }
+        if self.resolve_motion_paths(viewport_w, viewport_h) {
             self.doc.layout(&self.page, viewport_w, viewport_h)?;
         }
         Ok(())
@@ -3268,6 +3275,7 @@ impl View {
                 .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.rules.is_empty()))
                 .collect();
             self.anchored = Some((self.subtrees_version, found));
+            self.on_paths = (0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].on_containing_path()).collect();
         }
         let anchored = match &self.anchored {
             Some((_, found)) if !found.is_empty() => found.clone(),
@@ -3396,6 +3404,69 @@ impl View {
             }
             self.doc.restyle(&self.page, n, fields, 0);
             changed = true;
+        }
+        changed
+    }
+
+    /// Puts each box on an offset path of its containing block's (CSS Motion Path 1: a ray, a basic shape, a coordinate
+    /// box) where that is, now that both are laid out: its transformation, which moves no other box. After
+    /// `resolve_anchors`, which finds them. Returns whether one changed (the page is laid out again).
+    fn resolve_motion_paths(&mut self, viewport_w: f64, viewport_h: f64) -> bool {
+        use crate::style::{field, DISPLAY_CONTENTS, DISPLAY_INLINE, POSITION_ABSOLUTE, POSITION_FIXED, POSITION_STATIC};
+        use lilyframe_compiler::compiler::motion_path::Containing;
+        let mut changed = false;
+        for n in std::mem::take(&mut self.on_paths) {
+            self.on_paths.push(n);
+            let Some((own, _)) = self.doc.read_box(n) else { continue };
+            // Its containing block: around an absolute box the nearest that is positioned or transformed, else the
+            // nearest that is not inline.
+            let position = self.page.nodes[n].style.position();
+            let mut at = if position == POSITION_FIXED { None } else { self.page.nodes[n].parent };
+            while let Some(p) = at {
+                let style = &self.page.nodes[p].style;
+                let holds = match position {
+                    POSITION_ABSOLUTE => style.position() != POSITION_STATIC || style.transformed(),
+                    _ => !matches!(style.display(), DISPLAY_INLINE | DISPLAY_CONTENTS),
+                };
+                if holds {
+                    break;
+                }
+                at = self.page.nodes[p].parent;
+            }
+            let block = at.and_then(|p| self.doc.read_box(p).map(|(b, _)| (p, b)));
+            let block = match block {
+                Some((p, b)) => {
+                    let (rx, ry) = self.page.nodes[p].radii_xy(b.width, b.height);
+                    Containing {
+                        width: b.width,
+                        height: b.height,
+                        border: b.border,
+                        padding: b.padding,
+                        radii: std::array::from_fn(|i| if i % 2 == 0 { rx[i / 2] } else { ry[i / 2] }),
+                        at: (own.x - b.x + b.scroll_x, own.y - b.y + b.scroll_y),
+                        size: (own.width, own.height),
+                    }
+                }
+                None => Containing {
+                    width: viewport_w,
+                    height: viewport_h,
+                    at: (own.x - self.scroll_x as f64, own.y - self.scroll_y as f64),
+                    size: (own.width, own.height),
+                    ..Default::default()
+                },
+            };
+            let node = &mut self.page.nodes[n];
+            let Some(source) = node.transform_source.as_deref_mut() else { continue };
+            if let Some(offset) = &mut source.offset {
+                offset.place(&block);
+            }
+            let Some(matrix) = source.matrix().map(|m| m.to_ui()) else { continue };
+            let there = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f, matrix.ew, matrix.fw, matrix.eh, matrix.fh];
+            if node.style.transform().iter().zip(&there).any(|(a, b)| (a - b).abs() > 1e-6) {
+                node.style.set_transform(&there);
+                self.doc.restyle(&self.page, n, field::POSITION, 0);
+                changed = true;
+            }
         }
         changed
     }
@@ -3637,6 +3708,9 @@ impl View {
         }
         // Anchor positioning: the insets and sizes read from anchors, now laid out; the page laid out again with them.
         if self.resolve_anchors(bounds.w as f64, bounds.h as f64) {
+            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        }
+        if self.resolve_motion_paths(bounds.w as f64, bounds.h as f64) {
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         }
         // A page shown no more (a restyle or its scripts' changes gave an element past the core's depth what flattening
@@ -4950,7 +5024,7 @@ impl View {
                     continue;
                 }
                 let media = media.clone();
-                let fields = crate::video::size_by_metadata(&mut self.page.nodes[n].style, &media, size);
+                let fields = crate::video::size_by_metadata(&mut self.page.nodes[n], &media, size);
                 if fields != 0 {
                     self.doc.restyle(&self.page, n, fields, 0);
                 }
@@ -7937,6 +8011,41 @@ mod anchor_tests {
         // Below its anchor it would pass the bottom (290 + 30 > 300): flipped, its bottom at the anchor's top.
         let (ub, _) = view.doc.read_box(u).unwrap();
         assert_eq!((ub.x, ub.y + ub.height), (250.0, 280.0));
+    }
+
+    /// A box on an offset path of its containing block's: put where that is once both are laid out, moved with it, and
+    /// itself no other box's place.
+    #[test]
+    fn a_box_on_a_path_of_its_containing_block_is_put_there_once_it_is_laid_out() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 }\
+            #o { position: relative; left: 100px; top: 50px; width: 200px; height: 100px; border: 10px solid; padding: 5px }\
+            #r { width: 40px; height: 20px; offset-path: ray(90deg closest-side); offset-distance: 100% }\
+            #c { position: absolute; left: 60px; top: 60px; width: 10px; height: 10px; offset: left top content-box 200px 0deg / 0 0 }\
+            </style></head><body><div id=o><div id=r></div><div id=c></div></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-motion-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let drawn = |view: &mut super::View, id: &str| {
+            let n = named(view, id);
+            let (b, _) = view.doc.read_box(n).unwrap();
+            (b.drawn_x.round(), b.drawn_y.round(), b.x)
+        };
+        // From the middle of a border box of 230 × 130 at 100, 50, right by its closest side, 65.
+        assert_eq!(drawn(view, "r"), (260.0, 105.0, 115.0));
+        // At the content box's top right corner.
+        assert_eq!(drawn(view, "c"), (315.0, 65.0, 170.0));
+        assert!(!view.resolve_motion_paths(400.0, 300.0), "placed once");
+        // The containing block wider: they move with it.
+        let o = named(view, "o");
+        view.page.nodes[o].style.set_width(crate::style::Length::Points(300.0));
+        view.doc.restyle(&view.page, o, crate::style::field::WIDTH, 0);
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!(drawn(view, "r").0, 310.0);
     }
 
     /// A page laid out as shown (`lay_out_as_shown`, what the WPT runner reads): its anchored box against its anchor

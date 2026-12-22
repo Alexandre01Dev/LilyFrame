@@ -13,10 +13,10 @@ use std::collections::HashSet;
 
 /// Paint properties: carried to the core's style for the host to draw, or reported as not drawn.
 pub const PAINT: &[&str] = &[
-    "object-fit", "object-position", "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
+    "object-fit", "object-position", "object-view-box", "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "shape-outside", "shape-margin", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-position-x", "background-position-y", "background-repeat", "background-origin", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "accent-color", "cursor",
@@ -32,7 +32,7 @@ pub const PAINT: &[&str] = &[
     // Document ABI 45: what makes a stacking context the core does not see (`context_reasons`), orphans and widows.
     "isolation", "transform-style", "view-transition-name", "will-change", "orphans", "widows",
     // Document ABI 48: integers and keywords the core keeps, applied here as orphans are.
-    "flex-line-count", "initial-letter",
+    "flex-line-count", "initial-letter", "text-box", "text-box-trim", "text-box-edge",
     "-webkit-border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat",
 ];
 
@@ -268,6 +268,24 @@ impl Compilation {
                     self.invalid(property, value);
                 }
             }
+            // The part of the picture its box shows (CSS Images 4 §4.3; not inherited): a rectangle as clip-path's.
+            "object-view-box" => {
+                let view = if inherit {
+                    parent.object_view_box.clone()
+                } else if wide || value == "none" {
+                    None
+                } else {
+                    let at = c.clone();
+                    let resolved = crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at));
+                    match crate::clip_path::ClipPath::parse(&resolved, Some(cased)) {
+                        Some(shape) if ["inset(", "xywh(", "rect("].iter().any(|f| value.starts_with(f)) => Some(std::rc::Rc::new(shape)),
+                        _ => return self.invalid(property, value),
+                    }
+                };
+                if c.object_view_box != view {
+                    c.object_view_box = view;
+                }
+            }
             "outline-offset" => {
                 if wide {
                     c.outline_offset = 0.0;
@@ -292,7 +310,7 @@ impl Compilation {
                     "isolation" => context::ISOLATION,
                     "transform-style" => context::PRESERVE_3D,
                     "view-transition-name" => context::VIEW_TRANSITION,
-                    _ => context::WILL_CHANGE | context::WILL_CHANGE_Z_INDEX,
+                    _ => context::WILL_CHANGE_ALL,
                 };
                 let set = if wide {
                     if inherit { parent.context_reasons & bits } else { 0 }
@@ -310,6 +328,27 @@ impl Compilation {
                     not_drawn.insert("transform-style: preserve-3d".into());
                 }
                 c.context_reasons = (c.context_reasons & !bits) | set;
+            }
+            "text-box" | "text-box-trim" | "text-box-edge" => {
+                // CSS Inline 3 §5: the lines' ends a block trims, the edges it trims them to (inherited). `text-box`
+                // sets both, `trim-both` where it says edges only.
+                use crate::computed::text_box::{EDGE, TRIM};
+                let (trims, edges) = (property != "text-box-edge", property != "text-box-trim");
+                let (trim, edge) = match value {
+                    "inherit" => (parent.text_box & TRIM, parent.text_box & EDGE),
+                    "unset" | "revert" | "revert-layer" => (0, parent.text_box & EDGE),
+                    "initial" => (0, 0),
+                    _ => match text_box_of(value, trims, edges) {
+                        Some(bits) => (bits & TRIM, bits & EDGE),
+                        None => return self.invalid(property, value),
+                    },
+                };
+                if trims {
+                    c.text_box = c.text_box & !TRIM | trim;
+                }
+                if edges {
+                    c.text_box = c.text_box & !EDGE | edge;
+                }
             }
             "orphans" | "widows" => {
                 // Inherited, integers from 1 (CSS Fragmentation 3 §3.3), clamped to the core's 65 535; 0 is the initial 2
@@ -1017,6 +1056,43 @@ impl Compilation {
                     }
                 }
             }
+            "shape-outside" => {
+                // CSS Shapes 1 §3: the lines beside a float keep to it, a basic shape in one of its boxes or that box, its
+                // lengths' units in pixels here and its percentages of the box's when it is laid out.
+                if inherit {
+                    c.shape_outside = parent.shape_outside.clone();
+                    return;
+                }
+                if wide || value == "none" {
+                    c.shape_outside = None;
+                    return;
+                }
+                let at = c.clone();
+                let resolved = crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at));
+                match crate::clip_path::ShapeOutside::parse(&resolved, cased) {
+                    Some(shape) => c.shape_outside = Some(std::rc::Rc::new(shape)),
+                    // An image, which the lines do not go around yet: they keep to the margin box.
+                    None if value.starts_with("url(") || value.contains("gradient(") || value.contains("image(") => {
+                        c.shape_outside = None;
+                        not_drawn.insert(property.to_string());
+                    }
+                    None => self.invalid(property, value),
+                }
+            }
+            "shape-margin" => {
+                if inherit {
+                    c.shape_margin = parent.shape_margin;
+                } else if wide {
+                    c.shape_margin = crate::clip_path::ClipLength::default();
+                } else {
+                    let at = c.clone();
+                    let resolved = crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at));
+                    match crate::clip_path::length(&resolved) {
+                        Some(margin) if margin.percent != 0.0 || margin.px >= 0.0 => c.shape_margin = margin,
+                        _ => self.invalid(property, value),
+                    }
+                }
+            }
             "corner-shape" | "corner-top-left-shape" | "corner-top-right-shape" | "corner-bottom-right-shape"
             | "corner-bottom-left-shape" | "corner-start-start-shape" | "corner-start-end-shape" | "corner-end-start-shape"
             | "corner-end-end-shape" => {
@@ -1698,6 +1774,15 @@ fn stacking_reason(property: &str, value: &str) -> Option<u16> {
                 } else if name == "z-index" {
                     set |= context::WILL_CHANGE_Z_INDEX;
                 }
+                set |= match name.strip_prefix("-webkit-").unwrap_or(name) {
+                    "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "offset-path" => {
+                        context::WILL_CHANGE_TRANSFORM
+                    }
+                    "filter" | "backdrop-filter" => context::WILL_CHANGE_FILTER,
+                    "contain" => context::WILL_CHANGE_CONTAIN,
+                    "position" => context::WILL_CHANGE_POSITION,
+                    _ => 0,
+                };
             }
             Some(set)
         }
@@ -1735,6 +1820,53 @@ fn positive_integer(value: &str) -> Option<u16> {
     let trimmed = digits.trim_start_matches('0');
     let n: u32 = if trimmed.len() > 5 { 65_535 } else { trimmed.parse::<u32>().unwrap_or(0).min(65_535) };
     (n >= 1).then_some(n as u16)
+}
+
+/// The bits of a `text-box-trim` (`trims`), a `text-box-edge` (`edges`) or a `text-box` (both), as Chromium 152 takes them:
+/// an edge is `auto`, `text`, or one over the text (`text`, `cap`, `ex`) then one under it (`text`, `alphabetic`).
+fn text_box_of(value: &str, trims: bool, edges: bool) -> Option<u8> {
+    use crate::computed::text_box::{ALPHABETIC, CAP, EX, TRIM, TRIM_END, TRIM_START};
+    let mut words: Vec<&str> = value.split_whitespace().collect();
+    if trims && edges && words == ["normal"] {
+        return Some(0);
+    }
+    let trim_of = |word: &str| match word {
+        "none" => Some(0),
+        "trim-start" => Some(TRIM_START),
+        "trim-end" => Some(TRIM_END),
+        "trim-both" => Some(TRIM),
+        _ => None,
+    };
+    // The trim is before the edges or after them.
+    let mut trim = None;
+    if trims {
+        if let Some(bits) = trim_of(words.first()?) {
+            (trim, words) = (Some(bits), words.split_off(1));
+        } else if let Some(bits) = trim_of(words.last()?) {
+            trim = Some(bits);
+            words.pop();
+        }
+    }
+    let edge = match words[..] {
+        [] if trim.is_some() => 0,
+        _ if !edges => return None,
+        ["auto" | "text"] => 0,
+        [over, under] => {
+            let over = match over {
+                "text" => 0,
+                "cap" => CAP,
+                "ex" => EX,
+                _ => return None,
+            };
+            match under {
+                "text" => over,
+                "alphabetic" => over | ALPHABETIC,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(trim.unwrap_or(if trims { TRIM } else { 0 }) | edge)
 }
 
 /// `initial-letter` other than normal (Blink 158: css_parsing_utils.cc ConsumeInitialLetter, style_initial_letter.cc):

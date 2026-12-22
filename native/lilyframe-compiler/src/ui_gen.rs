@@ -278,6 +278,9 @@ impl UiContain {
     pub const InlineSize: Self = Self(1);
     pub const BlockSize: Self = Self(2);
     pub const Size: Self = Self(3);
+    pub const HoldsAbsolutes: Self = Self(4);
+    pub const HoldsFixed: Self = Self(8);
+    pub const NoBaseline: Self = Self(16);
     pub const Compressible: Self = Self(256);
     pub const Anonymous: Self = Self(512);
 }

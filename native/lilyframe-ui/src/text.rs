@@ -95,6 +95,8 @@ pub struct FontMetrics {
     /// The height of its lowercase x above the baseline (text ABI 3), 0 when the host does not know it: what
     /// `vertical-align: middle` centres on (then half the font's size).
     pub x_height: f64,
+    /// The capitals' height; 0 when unknown.
+    pub cap_height: f64,
 }
 
 /// What is wrong with a font description.
@@ -176,6 +178,7 @@ impl Font {
             || !finite_nonnegative(metrics.line_gap)
             || !finite_nonnegative(metrics.missing_advance)
             || !finite_nonnegative(metrics.x_height)
+            || !finite_nonnegative(metrics.cap_height)
         {
             return Err(FontError::InvalidMetrics);
         }
@@ -1069,6 +1072,13 @@ pub(crate) fn content_area(font: &Font, style: &TextStyle) -> (f64, f64) {
     let metrics = font.metrics;
     let scale = style.font_size / metrics.pixel_size;
     (metrics.ascent * scale, -metrics.descent * scale)
+}
+
+/// Its capitals' height with `style`: its ascent where the font does not say one (CSS Values 4 §6.1.1).
+pub(crate) fn cap_height(font: &Font, style: &TextStyle) -> f64 {
+    let metrics = font.metrics;
+    let height = if metrics.cap_height > 0.0 { metrics.cap_height } else { metrics.ascent };
+    height * style.font_size / metrics.pixel_size
 }
 
 /// The font's x-height with `style`: half the size where the font does not say one (CSS Values 4 §6.1.1).

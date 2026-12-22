@@ -16,7 +16,7 @@ use crate::text::{self, Font, FontError, FontMetrics, LineHeight, TextError, Tex
 /// Version of the text structures and exports, checked by `lf_ui_text_font_create`.
 /// Version 2: kerning. `lf_ui_text_font_create_kerned` takes a font's kerning pairs (`lf_ui_kern_pair`) with its
 /// glyphs; version 1 is refused.
-pub(crate) const TEXT_ABI_VERSION: u32 = 3;
+pub(crate) const TEXT_ABI_VERSION: u32 = 4;
 
 const INVALID_COUNT: u32 = 2;
 const ALLOCATION_FAILED: u32 = 9;
@@ -44,6 +44,8 @@ pub struct RawFontMetrics {
     pub missing_advance: f64,
     /// Text ABI 3: the lowercase x's height, `>= 0`, 0 when unknown.
     pub x_height: f64,
+    /// Text ABI 4: the capitals' height, `>= 0`, 0 when unknown.
+    pub cap_height: f64,
 }
 
 /// `lf_ui_glyph_advance`.
@@ -74,7 +76,7 @@ pub struct RawTextStyle {
 }
 
 const _: () = {
-    assert!(size_of::<RawFontMetrics>() == 48);
+    assert!(size_of::<RawFontMetrics>() == 56);
     assert!(size_of::<RawGlyphAdvance>() == 16);
     assert!(size_of::<RawKernPair>() == 16);
     assert!(size_of::<RawTextStyle>() == 24);
@@ -213,6 +215,7 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
                 line_gap: metrics.line_gap,
                 missing_advance: metrics.missing_advance,
                 x_height: metrics.x_height,
+                cap_height: metrics.cap_height,
             },
             &advances,
             &kerning,
@@ -378,39 +381,41 @@ mod tests;
 mod x_height_tests {
     use super::*;
 
-    /// Text ABI 3 reads a 48-byte metrics record with the font's x-height; text ABI 1, 2 and 4 are refused; a negative or NaN x-height is an
-    /// invalid font.
+    /// Text ABI 4 reads a 56-byte metrics record with the font's x-height and its capitals'; the ABIs before it and
+    /// after are refused before any record is read; a negative or NaN height is an invalid font.
     #[test]
-    fn fonts_take_an_x_height_from_text_abi_3_and_text_abi_2_is_refused() {
+    fn fonts_take_their_heights_from_text_abi_4_and_the_others_are_refused() {
         let create = |abi: u32, metrics: *const RawFontMetrics| {
             let mut font = std::ptr::null_mut();
-            // SAFETY: live records of the size each version reads, no glyphs.
+            // SAFETY: live records of the size the version reads, no glyphs.
             let status = unsafe { lf_ui_text_font_create(abi, metrics, std::ptr::null(), 0, &mut font) };
-            let x_height = (status == OK).then(|| {
+            let heights = (status == OK).then(|| {
                 // SAFETY: a font just created.
-                let height = unsafe { &*font }.font.x_height();
+                let font_ref = unsafe { &*font };
+                let heights = (font_ref.font.x_height(), font_ref.font.metrics().cap_height);
                 // SAFETY: created here, destroyed once.
                 unsafe { lf_ui_text_font_destroy(font) };
-                height
+                heights
             });
-            (status, x_height)
+            (status, heights)
         };
-        let three = RawFontMetrics {
+        let four = RawFontMetrics {
             pixel_size: 16.0,
             ascent: 12.0,
             descent: -4.0,
             line_gap: 0.0,
             missing_advance: 0.0,
             x_height: 8.5,
+            cap_height: 11.25,
         };
-        assert_eq!(create(3, &three), (OK, Some(Some(8.5))));
-        assert_eq!(create(3, &RawFontMetrics { x_height: 0.0, ..three }), (OK, Some(None)));
+        assert_eq!(create(4, &four), (OK, Some((Some(8.5), 11.25))));
+        assert_eq!(create(4, &RawFontMetrics { x_height: 0.0, cap_height: 0.0, ..four }), (OK, Some((None, 0.0))));
         for bad in [-1.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(create(3, &RawFontMetrics { x_height: bad, ..three }).0, INVALID_FONT, "{bad}");
+            assert_eq!(create(4, &RawFontMetrics { x_height: bad, ..four }).0, INVALID_FONT, "{bad}");
+            assert_eq!(create(4, &RawFontMetrics { cap_height: bad, ..four }).0, INVALID_FONT, "{bad}");
         }
-        // Text ABI 2 (40-byte metrics) and 1 are refused since document ABI 50, before any record is read.
-        assert_eq!(create(2, &three).0, ABI_MISMATCH);
-        assert_eq!(create(1, &three).0, ABI_MISMATCH);
-        assert_eq!(create(4, &three).0, ABI_MISMATCH);
+        for abi in [1, 2, 3, 5] {
+            assert_eq!(create(abi, &four).0, ABI_MISMATCH, "{abi}");
+        }
     }
 }

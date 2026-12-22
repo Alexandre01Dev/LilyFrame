@@ -143,6 +143,10 @@ fn says(property: &str, value: &str, traits: Traits) -> Says {
     if traits.ignored && !traits.paint {
         return Says::Nothing;
     }
+    // (`Compilation::apply_offset` reads these.)
+    if property.starts_with("offset") {
+        return Says::Unsure;
+    }
     let lower = lower_invariant(value);
     // (light-dark(), image-set(), currentcolor in a function, the system colours of a dark element.)
     let functions = value.contains('(');

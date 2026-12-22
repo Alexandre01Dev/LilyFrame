@@ -296,7 +296,9 @@ pub mod grid_part {
     pub const ROW_END: usize = 6;
     pub const COLUMN_START: usize = 7;
     pub const COLUMN_END: usize = 8;
-    pub const COUNT: usize = 9;
+    /// Not a grid's: a float's `shape-outside` (document ABI 52), kept as they are (`flex::pass::shape`).
+    pub const SHAPE: usize = 9;
+    pub const COUNT: usize = 10;
 }
 
 /// A block container's font for its line boxes: `font` (a document font, or 0 for none: only the alignment) set
@@ -651,6 +653,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
             0.0
         },
         x_height: font.map_or(0.0, |font| text::x_height(font, &strut.style)),
+        cap_height: font.map_or(0.0, |font| text::cap_height(font, &strut.style)),
         indent: strut.style.indent,
         bidi: strut.style.bidi,
     })
@@ -726,7 +729,10 @@ pub mod extras {
     pub const MATH: u32 = 1 << 0;
     /// Its columns, or its place among its parent's (document ABI 44, [`super::Style::multicol`]).
     pub const MULTICOL: u32 = 1 << 1;
-    pub const ALL: u32 = MATH | MULTICOL;
+    /// A float's `shape-outside` (document ABI 52, [`super::grid_part::SHAPE`]): it comes with the display, as the grid's
+    /// strings do, and a display set without it has none.
+    pub const SHAPE: u32 = 1 << 2;
+    pub const ALL: u32 = MATH | MULTICOL | SHAPE;
 }
 
 impl StylePatch {
@@ -846,6 +852,7 @@ impl StylePatch {
         if has(fields::MARGIN) {
             to.margin = from.margin;
             to.margin_trim = from.margin_trim;
+            to.text_box = from.text_box;
         }
         if has(fields::INSET) {
             to.inset = from.inset;
@@ -2597,6 +2604,8 @@ impl UiDocument {
                 grid_part::AUTO_COLUMNS | grid_part::AUTO_ROWS => {
                     grid::auto_tracks(source, &mut grid::Check).is_ok()
                 }
+                // (One the layout cannot read is no shape.)
+                grid_part::SHAPE => true,
                 _ => source.is_empty() || grid::is_name(source),
             };
             if !valid || source.contains('\0') {
