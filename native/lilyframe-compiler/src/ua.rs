@@ -82,7 +82,8 @@ h5 { margin-block-start: 1.67em; margin-block-end: 1.67em; font-size: 0.83em; fo
 h6 { margin-block-start: 2.33em; margin-block-end: 2.33em; font-size: 0.67em; font-weight: bold; }
 hr { margin: 0.5em auto; border-width: 1px; border-style: inset; overflow: hidden; }
 iframe { border: 2px inset; }
-fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove; }
+fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove;
+  min-inline-size: min-content; }
 legend { padding-inline: 2px; }
 legend[align=center i] { justify-self: center; }
 legend[align=right i] { justify-self: end; }

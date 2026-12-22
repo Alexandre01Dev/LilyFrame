@@ -306,6 +306,16 @@ fn fieldset_without_a_rendered_legend_keeps_its_layout_in_its_content_box() {
     assert_eq!(p.tree[node(&p, "n").parent.unwrap()].name.as_deref(), Some("one"));
 }
 
+/// The HTML Standard §15.3.13; Bootstrap's reset, among others, takes it back.
+#[test]
+fn fieldset_is_no_narrower_than_its_content() {
+    let p = page("#sideways { writing-mode: vertical-rl } #reset { min-width: 0 }", "<fieldset id=one></fieldset><fieldset id=sideways></fieldset><fieldset id=reset></fieldset>");
+    let narrowest = |id: &str| (node(&p, id).style.min_width == UiLength::MinContent, node(&p, id).style.min_height == UiLength::MinContent);
+    assert_eq!(narrowest("one"), (true, false));
+    assert_eq!(narrowest("sideways"), (false, true));
+    assert_eq!(narrowest("reset"), (false, false));
+}
+
 #[test]
 fn disabled_fieldset_exempts_its_first_legend_and_disables_nested_fields() {
     let p = page(
