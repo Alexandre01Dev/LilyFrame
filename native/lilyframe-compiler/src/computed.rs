@@ -364,6 +364,9 @@ pub struct Computed {
     pub letter_spacing: f64,
     pub text_align: Atom,
     pub direction: Atom,
+    /// The direction of the table this box would be a row, row group, column or column group of: the nearest box's
+    /// above that is none of them (the table's, or an anonymous table's parent's). Not a CSS property.
+    pub table_direction: Atom,
     pub writing_mode: Atom,
     pub white_space: Atom,
     pub text_other: Rc<BTreeMap<String, String>>,
@@ -723,6 +726,7 @@ impl Computed {
             letter_spacing: 0.0,
             text_align: "start".into(),
             direction: "ltr".into(),
+            table_direction: "ltr".into(),
             writing_mode: "horizontal-tb".into(),
             white_space: "normal".into(),
             text_other: Rc::new(BTreeMap::new()),
@@ -824,6 +828,7 @@ impl Computed {
         c.letter_spacing = parent.letter_spacing;
         c.text_align = parent.text_align.clone();
         c.direction = parent.direction.clone();
+        c.table_direction = parent.table_direction.clone();
         c.writing_mode = parent.writing_mode.clone();
         c.color_scheme = parent.color_scheme;
         c.white_space = parent.white_space.clone();
