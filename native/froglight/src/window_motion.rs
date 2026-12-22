@@ -287,6 +287,7 @@ pub mod mac {
         fn CGDisplayCopyDisplayMode(display: u32) -> *const c_void;
         fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
         fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
+        fn CGDisplayModeGetRefreshRate(mode: *const c_void) -> f64;
         fn CGDisplayModeRelease(mode: *const c_void);
         fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
         static kCGWindowIsOnscreen: *const c_void;
@@ -338,6 +339,9 @@ pub mod mac {
 
     /// The NSWindow behind a GLFW window (None without GLFW's export).
     pub fn ns_window(glfw: *mut c_void) -> Option<Id> {
+        if glfw.is_null() {
+            return None;
+        }
         type GetCocoa = unsafe extern "C" fn(*mut c_void) -> Id;
         let get = crate::engine::symbol(b"glfwGetCocoaWindow\0")?;
         // SAFETY: GLFW's signature (glfw3native.h); a live GLFW window.
@@ -559,6 +563,74 @@ pub mod mac {
             if width == 0 { 1.0 } else { pixels as f64 / width as f64 }
         }
     }
+
+    /// The frames a second the primary screen shows, as its mode says (0 for some screens: None).
+    pub fn primary_refresh_rate() -> Option<f32> {
+        // SAFETY: as `primary_scale`.
+        let hz = unsafe {
+            let mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+            if mode.is_null() {
+                return None;
+            }
+            let hz = CGDisplayModeGetRefreshRate(mode);
+            CGDisplayModeRelease(mode);
+            hz
+        };
+        (hz >= 1.0).then_some(hz as f32)
+    }
+
+    /// The primary screen's rectangle and its work area's (without the menu bar and the Dock), x, y, width and height in
+    /// points from its top left corner, as GLFW's `glfwGetMonitorPos`, `glfwGetVideoMode` and `glfwGetMonitorWorkarea` say
+    /// them.
+    pub fn primary_screen() -> Option<([i32; 4], [i32; 4])> {
+        // SAFETY: a plain CoreGraphics call.
+        let whole = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+        if whole.width < 1.0 || whole.height < 1.0 {
+            return None;
+        }
+        let pool = msg![Id; objc_getClass(c"NSAutoreleasePool".as_ptr()), "new"];
+        let screens = msg![Id; objc_getClass(c"NSScreen".as_ptr()), "screens"];
+        let first = if !screens.is_null() && msg![usize; screens, "count"] > 0 { msg![Id; screens, "objectAtIndex:", 0 => usize] } else { std::ptr::null_mut() };
+        let free = if first.is_null() {
+            whole
+        } else {
+            // SAFETY: a method answering a rectangle, whose origin is the screen's bottom left corner.
+            let free = unsafe { rect_msg(first, b"visibleFrame\0", None) };
+            NSRect { x: free.x, y: whole.height - free.y - free.height, ..free }
+        };
+        msg![(); pool, "drain"];
+        let of = |r: &NSRect| [r.x as i32, r.y as i32, r.width as i32, r.height as i32];
+        Some((of(&whole), of(&free)))
+    }
+
+    /// The pasteboard's text (`NSPasteboardTypeString`); None when it has none.
+    pub fn pasteboard_text() -> Option<String> {
+        let pool = msg![Id; objc_getClass(c"NSAutoreleasePool".as_ptr()), "new"];
+        let board = msg![Id; objc_getClass(c"NSPasteboard".as_ptr()), "generalPasteboard"];
+        let kind = msg![Id; objc_getClass(c"NSString".as_ptr()), "stringWithUTF8String:", TEXT.as_ptr() => *const c_char];
+        let text = if board.is_null() { std::ptr::null_mut() } else { msg![Id; board, "stringForType:", kind => Id] };
+        let bytes = if text.is_null() { std::ptr::null() } else { msg![*const c_char; text, "UTF8String"] };
+        // SAFETY: the string's own bytes, ended by 0, until the pool goes.
+        let said = (!bytes.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(bytes) }.to_string_lossy().into_owned());
+        msg![(); pool, "drain"];
+        said
+    }
+
+    /// Puts `text`, and nothing else, on the pasteboard.
+    pub fn set_pasteboard_text(text: &std::ffi::CStr) {
+        let pool = msg![Id; objc_getClass(c"NSAutoreleasePool".as_ptr()), "new"];
+        let board = msg![Id; objc_getClass(c"NSPasteboard".as_ptr()), "generalPasteboard"];
+        let kind = msg![Id; objc_getClass(c"NSString".as_ptr()), "stringWithUTF8String:", TEXT.as_ptr() => *const c_char];
+        let string = msg![Id; objc_getClass(c"NSString".as_ptr()), "stringWithUTF8String:", text.as_ptr() => *const c_char];
+        if !board.is_null() && !string.is_null() {
+            msg![isize; board, "clearContents"];
+            msg![bool; board, "setString:forType:", string => Id, kind => Id];
+        }
+        msg![(); pool, "drain"];
+    }
+
+    /// NSPasteboardTypeString.
+    const TEXT: &std::ffi::CStr = c"public.utf8-plain-text";
 
     /// The frames a second the screen a window is on shows (120 on a ProMotion display; `NSScreen.maximumFramesPerSecond`,
     /// macOS 12); None for a window on no screen.

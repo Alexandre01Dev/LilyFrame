@@ -61,6 +61,8 @@ mod memory_budget;
 mod moving_rest;
 mod order;
 #[cfg(target_os = "macos")]
+mod no_window;
+#[cfg(target_os = "macos")]
 mod page_wait;
 mod webview;
 mod renderer;
@@ -2602,7 +2604,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     trace("start");
     let path = early_engine.unwrap_or_else(engine::find)
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
-    let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut e = Engine::load(&path)?;
+    // (A page host's: no window at all, `no_window`. FROGLIGHT_PAGE_WINDOW=1: the hidden one it had.)
+    #[cfg(target_os = "macos")]
+    if args.view_out.is_some()
+        && args.electron.is_some()
+        && args.capture.is_none()
+        && args.renderer.is_none_or(|r| r == 0)
+        && std::env::var_os("FROG_RENDERER").is_none_or(|r| r == "opengl" || r == "gl")
+        && std::env::var_os("FROGLIGHT_PAGE_WINDOW").is_none_or(|v| v != "1")
+    {
+        let without = no_window::take_over(&mut e, args.memory_profile);
+        trace(if without { "engine started without a window" } else { "no engine without a window" });
+    }
+    let e: &'static Engine = Box::leak(Box::new(e));
     // The black box (the engine's): a panic writes a report; the report names this build and the page.
     {
         use lilyframe_host::blackbox as bb;
@@ -6436,6 +6452,12 @@ const FRAME_STEP: Duration = Duration::from_micros(16_667);
 fn screen_step(_e: &Engine, _window: i32) -> Duration {
     #[cfg(target_os = "macos")]
     if let Some(hz) = window_motion::mac::ns_window(unsafe { (_e.window_get_glfw_handle)(_window) }.cast()).and_then(window_motion::mac::refresh_rate) {
+        return Duration::from_secs_f32(1.0 / hz);
+    }
+    #[cfg(target_os = "macos")]
+    if no_window::here()
+        && let Some(hz) = window_motion::mac::primary_refresh_rate()
+    {
         return Duration::from_secs_f32(1.0 / hz);
     }
     FRAME_STEP

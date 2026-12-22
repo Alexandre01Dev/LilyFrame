@@ -76,7 +76,8 @@ static PAGE: OnceLock<Wait> = OnceLock::new();
 
 /// The page host's loop, this thread's, waits so from now on.
 pub fn start() {
-    if let Some(wait) = Wait::new() {
+    if PAGE.get().is_none()
+        && let Some(wait) = Wait::new() {
         let _ = PAGE.set(wait);
     }
 }
@@ -87,6 +88,13 @@ pub fn wait(time: Duration) -> bool {
         p.wait(time);
         true
     })
+}
+
+/// The run loop's turn without a wait: what the system's frameworks have for this thread (a film's frames, a dispatch to
+/// the main queue). What the engine's event pump does, for a process with no event to pump (`no_window`).
+pub fn turn() {
+    // SAFETY: as `wait`.
+    crate::view_surface::objc::autoreleased(|| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 0) });
 }
 
 /// Wakes that wait, from any thread: false when there is none.
