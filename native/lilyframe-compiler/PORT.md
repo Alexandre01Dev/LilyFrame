@@ -262,7 +262,8 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   `LF_UI_BASELINE_IGNORES_OVERFLOW | LF_UI_BASELINE_EDGE_CONTENT` (5; `html_button_element.cc:78`); a checkbox or a
   radio with its native appearance: `IGNORES_OVERFLOW | EDGE_BORDER` (3; `layout_theme.cc`); `<input type=file>`, the
   text inputs (text, search, url, tel, email, password, number) and the date and time inputs, a select's inner box:
-  `IGNORES_OVERFLOW` (1); `<input type=range>`: `EDGE_BORDER` (2); every other box 0.
+  `IGNORES_OVERFLOW` (1); `<input type=range>`: `EDGE_BORDER` (2); every other box 0. From document ABI 52 the author's
+  `baseline-source` is or-ed in: `LF_UI_BASELINE_SOURCE_FIRST` (8) or `_LAST` (16, also a button's of the user agent).
 - `radii_y` (944, an `lf_ui_corners`: top-left, top-right, bottom-right, bottom-left, doubles), under
   `LF_UI_FIELD_RADII` with `radii`: each corner's vertical radius, `radii` keeping the horizontal ones. From
   `border-radius` with a slash (`10px / 20px`, `50% / 25%`) and the longhands' two values

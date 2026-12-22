@@ -702,7 +702,8 @@ public enum UiFontKerning : uint
 /// <summary>
 /// Where an inline-level box finds its baseline in its line (<c>LF_UI_BASELINE_*</c>, document ABI 45): Blink's
 /// <c>ShouldIgnoreOverflowPropertyForInlineBlockBaseline</c> and <c>InlineBlockBaselineEdge</c>.
-/// <see cref="IgnoresOverflow"/> or-ed with one edge; zero for every box but the form controls.
+/// <see cref="IgnoresOverflow"/> or-ed with one edge, zero for every box but the form controls, and with the line of
+/// <c>baseline-source</c>.
 /// </summary>
 [Flags]
 public enum UiBaselineFlags : uint
@@ -717,6 +718,10 @@ public enum UiBaselineFlags : uint
     EdgeBorder = 2,
     /// <summary>With no line box: the content edge (a button).</summary>
     EdgeContent = 4,
+    /// <summary>Document ABI 52: <c>baseline-source: first</c>.</summary>
+    SourceFirst = 8,
+    /// <summary><c>baseline-source: last</c> (a button's).</summary>
+    SourceLast = 16,
 }
 
 /// <summary>
@@ -993,6 +998,11 @@ public enum UiLengthUnit : uint
     Max = 9,
     /// <summary><c>clamp()</c> of a percentage between two lengths (<see cref="UiLength.Clamp"/>).</summary>
     Clamp = 10,
+    /// <summary>
+    /// Document ABI 52: <c>calc-size()</c> of a size keyword (<c>LF_UI_LENGTH_SIZE</c>; sizes and their limits only),
+    /// or-ed with the keyword's number (bits 8 to 11) and its bound's (bits 12 to 15).
+    /// </summary>
+    Size = 11,
 }
 
 /// <summary>A CSS length (<c>lf_ui_length</c>, 16 bytes). The default value is <see cref="Auto"/>.</summary>

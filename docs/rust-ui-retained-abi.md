@@ -1425,3 +1425,17 @@ the track depend on the container's size as a percentage does.
 The compiler reports what the three units do not hold: `clamp()` with both bounds around a sum of px and a percentage,
 and a comparison of two percentages which the container's size decides (`min(90%, 100% - 20px)`). No structure changes.
 Document ABIs 1 to 50 are refused.
+
+## Document ABI 52: calc-size() and baseline-source
+
+`LF_UI_LENGTH_SIZE` (11), for `width`, `height` and their limits only, is a `calc-size()` of a size keyword. The unit's
+bits 8 to 11 name the keyword (0 `auto`, 1 `min-content`, 2 `max-content`, 3 `fit-content`, 4 `stretch`), its bits 12 to
+15 a bound (0 none, 1 `min()`, 2 `max()`); an unknown one of either, or a bit past them, is malformed. `value`'s 64 bits
+are two IEEE singles, `times` in the low half and `px` in the high one, `reserved` is a third, `p`. Of the size the
+keyword gives the box (its content box's, or its border box's under `box-sizing: border-box`), it makes
+`size * times + px + p%`, `min(size * times + px, p)` or `max(size * times + px, p)`, never below 0; a percentage of an
+indefinite reference is 0. The compiler sends a `calc-size()` of a length as the `calc()` it is, and reports the
+calculations this does not hold.
+
+`baseline_flags` takes `LF_UI_BASELINE_SOURCE_FIRST` (8) or `LF_UI_BASELINE_SOURCE_LAST` (16): the line of an
+inline-level box its baseline is read from, whatever its overflow; neither, its display's own.
