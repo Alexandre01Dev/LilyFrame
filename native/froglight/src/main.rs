@@ -3829,6 +3829,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // Since the start: the frames presented, and the frames laid out that came out as the picture on screen (not drawn
     // again), said at --exit-after.
     let (mut presented_frames, mut unchanged_frames) = (0u64, 0u64);
+    let mut texts_whole = false;
     let (mut screen_asked, mut on_screen) = (None::<Instant>, None);
     let trace_changes = std::env::var_os("FROGLIGHT_TRACE_CHANGES").is_some();
     let mut presented_list: Option<DrawList> = None;
@@ -5911,10 +5912,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 .collect();
             vo.regions(regions);
             out_sent = vo.end();
-            // (Its first frame, before any of its scripts ran: what its next visit is shown at once.)
+            // (Its first frame, before any of its scripts ran: what its next visit is shown at once. Not one whose texts wait
+            // for their font, not seen or in another: the next visit has its fonts from this one, and keeps its own.)
             if let Some(picture) = first_picture.take()
                 && out_sent
                 && presented_frames == 0
+                && lilyframe_host::late_fonts().is_none()
             {
                 picture.keep(vo, z);
             }
@@ -6273,6 +6276,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, Some(ms_since(present_started, Instant::now())));
         if presented_frames == 1 {
             trace("first frame presented");
+        }
+        // (The page's texts are all in their own fonts from this frame on: what a reader waits for, after the first picture.)
+        if !texts_whole && lilyframe_host::late_fonts().is_none() {
+            texts_whole = true;
+            trace("texts shown in their fonts");
         }
         shown = out_sent.then_some(picture);
         if let Some(w) = electron_window.as_mut() {
