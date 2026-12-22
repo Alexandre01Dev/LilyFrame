@@ -201,6 +201,9 @@ struct Entry {
     subject: SubjectIn,
     /// What the selector requires of the subject's ancestors (`selector::ancestor_keys`): the ancestor filter's keys.
     ancestor_keys: Box<[u64]>,
+    /// Whether the selector has a `:has()` anywhere: told as it is made, its parts at hand (`has_may_see` read them all
+    /// again at the first change of a page, 25 ms of GitHub's).
+    has: bool,
     declarations: Rc<Vec<Rc<Declaration>>>,
     origin: Origin,
     layer: Rc<[i32]>,
@@ -2002,6 +2005,7 @@ impl Cascade {
             self.orders.push(at);
             self.entries.push(Rc::new(Entry {
                 ancestor_keys: selector::ancestor_keys(&selector),
+                has: selector::uses_has(&selector),
                 sheets: if origin == Origin::UserAgent { EVERY_TREE } else { self.adding },
                 subject: selector.subject_in(),
                 selector,
@@ -2808,7 +2812,7 @@ impl Cascade {
         let of = (self.entries.len(), self.starting.len());
         if self.has_names.as_ref().is_none_or(|n| (n.0, n.1) != of) {
             let mut found = Vec::new();
-            for selector in self.entries.iter().map(|e| &e.selector).chain(self.starting.iter().map(|s| &s.0)) {
+            for selector in self.entries.iter().filter(|e| e.has).map(|e| &e.selector).chain(self.starting.iter().map(|s| &s.0)) {
                 for compound in selector.compounds.iter() {
                     has_features(compound, &mut found);
                 }

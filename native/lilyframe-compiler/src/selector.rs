@@ -1321,7 +1321,7 @@ fn match_relative(dom: &Dom, complex: &Complex, element: ElementId, unknown: &mu
 }
 
 /// Whether `selector` has a `:has()` anywhere (none may be in another).
-fn uses_has(selector: &Complex) -> bool {
+pub fn uses_has(selector: &Complex) -> bool {
     selector.compounds.iter().any(|compound| {
         compound.parts.iter().any(|part| match part {
             Simple::Pseudo(p) => p.name == "has" || p.selectors.as_ref().is_some_and(|l| l.selectors.iter().any(uses_has)),

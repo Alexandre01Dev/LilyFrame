@@ -698,14 +698,14 @@ impl<M: Measure> TrueType<M> {
         mapped.dedup();
         let scale = size / self.units_per_em as f64;
         let mut pairs = Vec::new();
+        let seconds: Vec<u32> = mapped.iter().map(|m| m.1).collect();
+        let mut classes = Vec::new();
+        let mut units = vec![0; seconds.len()];
         for &(left, first) in &mapped {
-            for &(right, second) in &mapped {
-                match self.kerning.pair(first, second) {
-                    Some(0) => {}
-                    Some(units) => pairs.push((left, right, units as f64 * scale)),
-                    None => return Vec::new(),
-                }
+            if self.kerning.row(first, &seconds, &mut classes, &mut units).is_none() {
+                return Vec::new();
             }
+            pairs.extend(mapped.iter().zip(&units).filter(|(_, units)| **units != 0).map(|(&(right, _), &units)| (left, right, units as f64 * scale)));
         }
         pairs
     }
@@ -1041,35 +1041,87 @@ impl Kerning {
         Some(total)
     }
 
+    /// `pair` of `first` with each of `seconds`, into `units`: what depends on `first` alone is looked up once a subtable,
+    /// and the classes of `seconds` once a class table (`classes`, kept from a row to the next): a face's hundred
+    /// characters made ten thousand whole lookups, 25 ms of GitHub's first frame.
+    fn row(&self, first: u32, seconds: &[u32], classes: &mut Vec<(usize, Vec<Option<usize>>)>, units: &mut [i32]) -> Option<()> {
+        if self.legacy.is_some() {
+            for (&second, out) in seconds.iter().zip(units) {
+                *out = self.pair(first, second)?;
+            }
+            return Some(());
+        }
+        units.fill(0);
+        let mut found = vec![false; seconds.len()];
+        for subtables in &self.lookups {
+            found.fill(false);
+            for &subtable in subtables {
+                if found.iter().any(|f| !f) {
+                    self.row_of(subtable, first as usize, seconds, classes, units, &mut found)?;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// `pair_pos` of `first` with each of `seconds` not `found` yet in this lookup, added to `units`.
+    fn row_of(
+        &self,
+        subtable: usize,
+        first: usize,
+        seconds: &[u32],
+        classes: &mut Vec<(usize, Vec<Option<usize>>)>,
+        units: &mut [i32],
+        found: &mut [bool],
+    ) -> Option<()> {
+        let format = self.u16(subtable)?;
+        let Some(coverage) = self.coverage_index(subtable + self.u16(subtable + 2)?, first)? else { return Some(()) };
+        if format == 1 {
+            for (i, &second) in seconds.iter().enumerate() {
+                if !found[i] && let Some(value) = self.pair_pos_covered(subtable, coverage, second as usize)? {
+                    units[i] += value;
+                    found[i] = true;
+                }
+            }
+            return Some(());
+        }
+        let (format1, format2) = (self.u16(subtable + 4)?, self.u16(subtable + 6)?);
+        let size = 2 * ((format1 & 0xFF).count_ones() + (format2 & 0xFF).count_ones()) as usize;
+        let class1 = self.class_of(subtable + self.u16(subtable + 8)?, first)?;
+        let table = subtable + self.u16(subtable + 10)?;
+        let of = match classes.iter().position(|c| c.0 == table) {
+            Some(at) => at,
+            None => {
+                classes.push((table, seconds.iter().map(|&s| self.class_of(table, s as usize)).collect()));
+                classes.len() - 1
+            }
+        };
+        let (count1, count2) = (self.u16(subtable + 12)?, self.u16(subtable + 14)?);
+        for (i, class2) in classes[of].1.iter().enumerate() {
+            if found[i] {
+                continue;
+            }
+            let class2 = (*class2)?;
+            // (As in `pair_pos`: a right glyph of no class goes on to the next subtable.)
+            if class1 >= count1 || class2 >= count2 || class2 == 0 {
+                continue;
+            }
+            units[i] += self.x_advance(subtable + 16 + (class1 * count2 + class2) * size, format1)?;
+            found[i] = true;
+        }
+        Some(())
+    }
+
     fn pair_pos(&self, subtable: usize, first: usize, second: usize) -> Option<Option<i32>> {
         let format = self.u16(subtable)?;
         let coverage = self.coverage_index(subtable + self.u16(subtable + 2)?, first)?;
         let Some(coverage) = coverage else { return Some(None) };
+        if format == 1 {
+            return self.pair_pos_covered(subtable, coverage, second);
+        }
         let (format1, format2) = (self.u16(subtable + 4)?, self.u16(subtable + 6)?);
         let size1 = 2 * (format1 & 0xFF).count_ones() as usize;
         let size2 = 2 * (format2 & 0xFF).count_ones() as usize;
-        if format == 1 {
-            if coverage >= self.u16(subtable + 8)? {
-                return Some(None);
-            }
-            let set = subtable + self.u16(subtable + 10 + 2 * coverage)?;
-            let record = 2 + size1 + size2;
-            let (mut low, mut high) = (0i64, self.u16(set)? as i64 - 1);
-            while low <= high {
-                let middle = ((low + high) / 2) as usize;
-                let at = set + 2 + middle * record;
-                let glyph = self.u16(at)?;
-                if glyph == second {
-                    return Some(Some(self.x_advance(at + 2, format1)?));
-                }
-                if glyph < second {
-                    low = middle as i64 + 1;
-                } else {
-                    high = middle as i64 - 1;
-                }
-            }
-            return Some(None);
-        }
         let class1 = self.class_of(subtable + self.u16(subtable + 8)?, first)?;
         let class2 = self.class_of(subtable + self.u16(subtable + 10)?, second)?;
         let (count1, count2) = (self.u16(subtable + 12)?, self.u16(subtable + 14)?);
@@ -1080,6 +1132,33 @@ impl Kerning {
         }
         let at = subtable + 16 + (class1 * count2 + class2) * (size1 + size2);
         Some(Some(self.x_advance(at, format1)?))
+    }
+
+    /// `pair_pos` in a subtable of format 1 (pairs of glyphs), `first` at `coverage` of it.
+    fn pair_pos_covered(&self, subtable: usize, coverage: usize, second: usize) -> Option<Option<i32>> {
+        let (format1, format2) = (self.u16(subtable + 4)?, self.u16(subtable + 6)?);
+        let size1 = 2 * (format1 & 0xFF).count_ones() as usize;
+        let size2 = 2 * (format2 & 0xFF).count_ones() as usize;
+        if coverage >= self.u16(subtable + 8)? {
+            return Some(None);
+        }
+        let set = subtable + self.u16(subtable + 10 + 2 * coverage)?;
+        let record = 2 + size1 + size2;
+        let (mut low, mut high) = (0i64, self.u16(set)? as i64 - 1);
+        while low <= high {
+            let middle = ((low + high) / 2) as usize;
+            let at = set + 2 + middle * record;
+            let glyph = self.u16(at)?;
+            if glyph == second {
+                return Some(Some(self.x_advance(at + 2, format1)?));
+            }
+            if glyph < second {
+                low = middle as i64 + 1;
+            } else {
+                high = middle as i64 - 1;
+            }
+        }
+        Some(None)
     }
 
     fn x_advance(&self, record: usize, value_format: usize) -> Option<i32> {
@@ -1847,6 +1926,39 @@ mod tests {
         assert!(TrueType::parse_face(&collection, 2).is_none());
         assert!(TrueType::parse(&collection).is_some());
         assert!(TrueType::parse(&single).is_some_and(|font| font.units_per_em == 2048));
+    }
+
+    /// The pairs of many characters, read a row at a time, are those of each pair asked alone: every face of the system's
+    /// folders with a table of pairs (GPOS of both formats, kern, kerx).
+    #[test]
+    fn a_row_of_pairs_is_each_pair_alone() {
+        let folders = ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "C:/Windows/Fonts", "/usr/share/fonts/truetype/dejavu"];
+        let files = folders.iter().filter_map(|f| std::fs::read_dir(f).ok()).flatten().flatten().map(|e| e.path());
+        let letters: Vec<u32> = " .,-'\"/AVTWYLPFOaceotvwyrfi1740éàÇ—’“".chars().map(u32::from).collect();
+        let mut compared = 0;
+        for file in files.filter(|f| f.extension().is_some_and(|e| e == "ttf" || e == "ttc" || e == "otf")) {
+            if std::fs::metadata(&file).is_ok_and(|m| m.len() > 4 << 20) {
+                continue;
+            }
+            let Some(font) = std::fs::read(&file).ok().and_then(|bytes| TrueType::parse(&bytes)).filter(|f| f.kerning.any()) else { continue };
+            let mapped: Vec<(u32, u32)> = letters.iter().filter_map(|&c| font.glyph(c).map(|g| (c, g))).collect();
+            let mut each = Vec::new();
+            let mut whole = true;
+            for &(left, first) in &mapped {
+                for &(right, second) in &mapped {
+                    match font.kerning.pair(first, second) {
+                        Some(0) => {}
+                        Some(units) => each.push((left, right, f64::from(units))),
+                        None => whole = false,
+                    }
+                }
+            }
+            each.sort_by_key(|p| (p.0, p.1));
+            let rows = font.kerning_pairs(&letters, f64::from(font.units_per_em));
+            assert_eq!(rows, if whole { each } else { Vec::new() }, "{}", file.display());
+            compared += usize::from(!rows.is_empty());
+        }
+        eprintln!("{compared} faces compared");
     }
 
     /// `load` reads of a file the tables it measures by, not its outlines, and what it reads is the same font as the
