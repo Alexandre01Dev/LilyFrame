@@ -364,7 +364,8 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         snap(if c.styled_bottom { c.border_bottom } else { 0.0 }),
     );
     // Paint containment clips what overflows its padding box, as overflow: clip (here hidden, which the core clips).
-    if c.paint_contained && c.overflow_x == "visible" && c.overflow_y == "visible" {
+    let paint_contained = c.paint_contained || c.context_reasons & crate::computed::context::CONTENT_VISIBILITY != 0 && containable(&s);
+    if paint_contained && c.overflow_x == "visible" && c.overflow_y == "visible" {
         (c.overflow_x, c.overflow_y) = ("clip".into(), "clip".into());
     }
     // overflow-x and overflow-y, the computed pair (document ABI 48: overflow-y in the word's bits 8 to 11), as Blink 158's
@@ -519,6 +520,13 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         s.display = UiDisplay::FlowRoot;
     }
     s.contain |= held_by(c, &s, tag == "html");
+    if c.skips_contents() {
+        if containable(&s) {
+            s.contain |= UiContain::Size;
+        } else {
+            c.context_reasons &= !crate::computed::context::CONTENT_HIDDEN;
+        }
+    }
     s
 }
 

@@ -1112,7 +1112,7 @@ impl Compilation {
         });
         icon.name = Some(shared_name("#broken-image-icon"));
         icon.no_pointer = c.out_of_reach();
-        icon.visibility = [crate::node::visibility_code(c.visible, c.collapsed); 2];
+        icon.visibility = [crate::node::visibility_code(c.shows_contents(), c.collapsed); 2];
         children.push(self.tree.add_node(icon));
         if !alt.is_empty() {
             let shown = text_of(alt, &c.white_space, true);
@@ -1426,10 +1426,10 @@ impl Compilation {
         let text = text_transformed(text, c, || self.last_said(said));
         // Its glyphs' fill: -webkit-text-fill-color over its colour. (None while its font is to come, unless the page says so:
         // `font-display`.)
-        let mut color = fade(c.text_fill_color.unwrap_or(c.color), if c.visible && !unseen { c.group_opacity() } else { 0.0 });
+        let mut color = fade(c.text_fill_color.unwrap_or(c.color), if c.shows_contents() && !unseen { c.group_opacity() } else { 0.0 });
         // Transparent text over a background clipped to it: the core paints no transparent text, and its glyphs are the
         // background's mask. An alpha of 1 (of 255) has the core place them; the view paints them only as the mask.
-        if color & 0xFF == 0 && c.visible && (c.in_text_clip || c.background_clip.as_deref() == Some("text")) {
+        if color & 0xFF == 0 && c.shows_contents() && (c.in_text_clip || c.background_clip.as_deref() == Some("text")) {
             color |= 1;
         }
         let leaf = UiStyle {
@@ -1482,9 +1482,9 @@ impl Compilation {
             };
             let mut n = Node::text(part, TextStyle { face: part_face, letter_spacing, ..ts.clone() }, Some(leaf));
             n.name = Some(shared_name("#text"));
-            n.selectable = c.selectable && !c.inert;
-            n.no_pointer = c.out_of_reach();
-            n.visibility = [crate::node::visibility_code(c.visible, c.collapsed); 2];
+            n.selectable = c.selectable && !c.inert && !c.skipped && !c.skips_contents();
+            n.no_pointer = c.out_of_reach() || c.skips_contents();
+            n.visibility = [crate::node::visibility_code(c.shows_contents(), c.collapsed); 2];
             n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
             n.selection_rgba = c.selection_background.unwrap_or(0);
             n.selection_text_rgba = c.selection_text.unwrap_or(0);
@@ -1574,7 +1574,7 @@ impl Compilation {
         match tag {
             "select" => {
                 node.multiple = e.has_attr("multiple");
-                node.list_text_rgba = fade(c.color, if c.visible { c.group_opacity() } else { 0.0 });
+                node.list_text_rgba = fade(c.color, if c.shows_contents() { c.group_opacity() } else { 0.0 });
                 node.options = (!inside).then(|| option_texts(&self.dom, element));
                 node.selected_index = selected_option(&self.dom, element);
             }
@@ -1771,8 +1771,8 @@ impl Compilation {
         field.read_only = read_only;
         field.disabled = disabled;
         field.max_length = max_length;
-        field.value_rgba = fade(c.color, if c.visible { c.group_opacity() } else { 0.0 });
-        field.placeholder_rgba = fade(placeholder_color, if c.visible { c.group_opacity() } else { 0.0 });
+        field.value_rgba = fade(c.color, if c.shows_contents() { c.group_opacity() } else { 0.0 });
+        field.placeholder_rgba = fade(placeholder_color, if c.shows_contents() { c.group_opacity() } else { 0.0 });
         field.caret_rgba = c.caret_color.unwrap_or(c.color);
         field.focus = Some(focus);
         field.native_look = native;
@@ -2483,7 +2483,7 @@ fn decoration_of(c: &Computed) -> (u32, u8) {
     if !any_lines {
         return (0, 0);
     }
-    let lines = fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.visible { c.group_opacity() } else { 0.0 });
+    let lines = fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.shows_contents() { c.group_opacity() } else { 0.0 });
     let line_style = if own_lines { c.decoration_style.as_deref() } else { c.decoration_inherited_style.as_deref() };
     let decoration_style = match line_style {
         Some("double") => 1,

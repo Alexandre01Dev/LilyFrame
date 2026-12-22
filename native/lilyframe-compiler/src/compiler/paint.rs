@@ -692,6 +692,7 @@ impl Compilation {
                     "visible" | "initial" => (true, false),
                     _ => (parent.visible, parent.collapsed),
                 };
+                c.visible &= !c.skipped;
             }
             "flex-line-count" => {
                 // Not inherited, an integer from 1 (Blink 158: FlexLineCount::ParseSingleValue, a positive integer; a

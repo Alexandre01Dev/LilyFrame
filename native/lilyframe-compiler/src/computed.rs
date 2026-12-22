@@ -278,6 +278,9 @@ pub mod context {
     pub const WILL_CHANGE_FILTER: u16 = 1 << 12;
     pub const WILL_CHANGE_CONTAIN: u16 = 1 << 13;
     pub const WILL_CHANGE_POSITION: u16 = 1 << 14;
+    /// content-visibility: hidden, beside CONTENT_VISIBILITY: on a box eligible for it (`finish` takes it off any other),
+    /// its contents are skipped: laid out, neither painted nor reached, and it is sized as if it had none.
+    pub const CONTENT_HIDDEN: u16 = 1 << 15;
     pub const WILL_CHANGE_ALL: u16 =
         WILL_CHANGE | WILL_CHANGE_Z_INDEX | WILL_CHANGE_TRANSFORM | WILL_CHANGE_FILTER | WILL_CHANGE_CONTAIN | WILL_CHANGE_POSITION;
 }
@@ -533,6 +536,8 @@ pub struct Computed {
     pub pointer_none: bool,
     /// Under the `inert` attribute (inherited, but by a modal dialog): out of the pointer's, the selection's and Tab's reach.
     pub inert: bool,
+    /// Under a box whose contents are skipped (`content-visibility: hidden`; inherited): never visible.
+    pub skipped: bool,
     /// In a box cut to nothing (`cut_away`; inherited): the pointer finds nothing of it either.
     pub in_cut_away: bool,
     pub list_markers: bool,
@@ -827,6 +832,16 @@ impl Computed {
         self.pointer_none || self.inert || !self.visible || self.cut_away()
     }
 
+    /// Whether what it holds, its own text and its picture too, is skipped (`content-visibility: hidden`).
+    pub fn skips_contents(&self) -> bool {
+        self.context_reasons & context::CONTENT_HIDDEN != 0
+    }
+
+    /// Whether what it holds itself is seen: its text, its picture.
+    pub fn shows_contents(&self) -> bool {
+        self.visible && !self.skips_contents()
+    }
+
     /// clip: rect() of no area on an absolutely positioned box (CSS 2 §11.1.2; Bootstrap's visually hidden text).
     pub fn clipped_away(&self) -> bool {
         self.clip_empty && (self.position == "absolute" || self.position == "fixed")
@@ -919,6 +934,7 @@ impl Computed {
             visible: true,
             pointer_none: false,
             inert: false,
+            skipped: false,
             in_cut_away: false,
             list_markers: true,
             list_style_type: "disc".into(),
@@ -1009,6 +1025,8 @@ impl Computed {
         c.collapsed = parent.collapsed;
         c.pointer_none = parent.pointer_none;
         c.inert = parent.inert;
+        c.skipped = parent.skipped || parent.skips_contents();
+        c.visible &= !c.skipped;
         c.in_cut_away = parent.cut_away();
         c.list_markers = parent.list_markers;
         c.list_style_type = parent.list_style_type.clone();

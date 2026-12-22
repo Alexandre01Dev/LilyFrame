@@ -371,7 +371,7 @@ impl Compilation {
         put!("position", c.position.to_string());
         put!("float", if out_of_flow { "none" } else { match s.float { UiFloat::Left => "left", UiFloat::Right => "right", _ => "none" } }.into());
         put!("clear", match s.clear { UiClear::Left => "left", UiClear::Right => "right", UiClear::Both => "both", _ => "none" }.into());
-        put!("visibility", if c.visible { "visible" } else if c.collapsed { "collapse" } else { "hidden" }.into());
+        put!("visibility", if c.visible || c.skipped { "visible" } else if c.collapsed { "collapse" } else { "hidden" }.into());
         put!("opacity", css_number(c.opacity));
         put!("z-index", c.z_index.map_or("auto".into(), |z| z.to_string()));
         let (overflow_x, overflow_y) = match self.browsers_overflow(element, pseudo) {

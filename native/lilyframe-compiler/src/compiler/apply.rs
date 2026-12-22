@@ -1728,14 +1728,18 @@ impl Compilation {
                 valid
             }
             // content-visibility: auto applies layout and paint containment, a stacking context on a box eligible for it
-            // (document ABI 45; Blink's EffectiveContainment); hidden is reported.
+            // (document ABI 45; Blink's EffectiveContainment); hidden size containment too, and nothing it holds is shown.
+            // (What an `auto` one holds is always laid out and drawn, as where it is near the viewport.)
             "content-visibility" => {
-                let valid = matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice");
-                if valid {
-                    use crate::computed::context::CONTENT_VISIBILITY;
-                    c.context_reasons = (c.context_reasons & !CONTENT_VISIBILITY) | if value == "auto" { CONTENT_VISIBILITY } else { 0 };
-                }
-                valid
+                use crate::computed::context::{CONTENT_HIDDEN, CONTENT_VISIBILITY};
+                let reasons = match value {
+                    "visible" => 0,
+                    "auto" => CONTENT_VISIBILITY,
+                    "hidden" => CONTENT_VISIBILITY | CONTENT_HIDDEN,
+                    _ => return false,
+                };
+                c.context_reasons = (c.context_reasons & !(CONTENT_VISIBILITY | CONTENT_HIDDEN)) | reasons;
+                true
             }
             "animation" => {
                 // Run by the host's animation runner from the element's keyframes (see animations_of).
@@ -2764,8 +2768,8 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             c.context_reasons = (c.context_reasons & !BITS) | (source.context_reasons & BITS);
         }
         "perspective" | "content-visibility" => {
-            use crate::computed::context::{CONTENT_VISIBILITY, PERSPECTIVE};
-            let bit = if property == "perspective" { PERSPECTIVE } else { CONTENT_VISIBILITY };
+            use crate::computed::context::{CONTENT_HIDDEN, CONTENT_VISIBILITY, PERSPECTIVE};
+            let bit = if property == "perspective" { PERSPECTIVE } else { CONTENT_VISIBILITY | CONTENT_HIDDEN };
             c.context_reasons = (c.context_reasons & !bit) | (source.context_reasons & bit);
         }
         "zoom" => {}

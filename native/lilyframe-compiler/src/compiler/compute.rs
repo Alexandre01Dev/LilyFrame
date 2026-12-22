@@ -241,7 +241,7 @@ impl Compilation {
             }
             (image.size, image.position) = object_fit(c);
             image.repeat = "no-repeat".into();
-            image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            image.alpha = if c.shows_contents() { c.group_opacity() } else { 0.0 };
             return Some(image);
         }
         if tag == "object" || tag == "embed" && !super::build::is_image_embed(&self.dom, element) {
@@ -265,7 +265,7 @@ impl Compilation {
             let mut image = Image::new(&shown);
             image.size = "100% 100%".into();
             image.repeat = "no-repeat".into();
-            image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            image.alpha = if c.shows_contents() { c.group_opacity() } else { 0.0 };
             return Some(image);
         }
         if tag != "img" && input.as_deref() != Some("image") && !super::build::is_image_embed(&self.dom, element) {
@@ -299,7 +299,7 @@ impl Compilation {
                 image.position = format!("{}% {}%", crate::values::format(place(x, w, width)), crate::values::format(place(y, h, height)));
             }
             image.repeat = "no-repeat".into();
-            image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            image.alpha = if c.shows_contents() { c.group_opacity() } else { 0.0 };
             return Some(image);
         }
         // Its file to come: nothing drawn for now, and no size but the one its attributes give it, as Blink's image
@@ -659,7 +659,7 @@ impl Compilation {
         let mut image = Image::new(&address);
         image.size = "100% 100%".into();
         image.repeat = "no-repeat".into();
-        image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+        image.alpha = if c.shows_contents() { c.group_opacity() } else { 0.0 };
         Some(image)
     }
 

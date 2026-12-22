@@ -1245,6 +1245,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.custom == b.custom
         && a.color == b.color
         && a.visible == b.visible
+        && (a.skipped, a.skips_contents()) == (b.skipped, b.skips_contents())
         && a.pointer_none == b.pointer_none
         && a.inert == b.inert
         && a.in_cut_away == b.in_cut_away
