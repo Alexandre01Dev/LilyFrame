@@ -591,6 +591,10 @@ fn filter_steps(r: &mut Reader) -> Option<lilyframe_compiler::filter::NodeFilter
                 let (dx, dy, sigma) = (r.f32()?, r.f32()?, r.f32()?);
                 FilterOp::drop_shadow(dx, dy, sigma, r.u32()?)
             }
+            5 => {
+                let (dx, dy) = (r.f32()?, r.f32()?);
+                FilterOp { rgba: r.u32()?, ..FilterOp::depth(dx, dy, 1.0, 1.0) }
+            }
             _ => return None,
         });
     }

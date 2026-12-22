@@ -313,8 +313,21 @@ impl AppChrome {
 
     /// macOS: whether a press at this point of the page (CSS pixels) is on its title bar, the window's to drag: the last
     /// of the page's regions there (a later one over an earlier, Chromium's draggable regions) is a drag one, once the
-    /// page's title bar is the window's (the system's buttons in it, or none wanted).
-    pub fn drags_at(&self, x: f32, y: f32) -> bool {
+    /// page's title bar is the window's (the system's buttons in it, or none wanted). The regions are the page's as it is
+    /// laid out now: those of `sync` are the layout before the last frame's, and a page at rest has its next frame on its
+    /// heartbeat only (half a second, 5 s once trimmed), so that a press on a tab just added moved the window.
+    pub fn drags_at(&mut self, view: &View, x: f32, y: f32) -> bool {
+        if !self.placed {
+            return false;
+        }
+        if let Some(app) = view.app_window.as_ref() {
+            self.regions = app.title_regions(view);
+        }
+        self.drags(x, y)
+    }
+
+    /// Whether the last of the regions known at this point is a drag one.
+    fn drags(&self, x: f32, y: f32) -> bool {
         self.placed
             && self
                 .regions
@@ -386,12 +399,12 @@ mod tests {
             regions: vec![region(0.0, 0.0, 800.0, 35.0, 1), region(300.0, 5.0, 200.0, 25.0, 0)],
             ..AppChrome::default()
         };
-        assert!(!chrome.drags_at(100.0, 10.0), "not before the system's buttons are in the bar");
+        assert!(!chrome.drags(100.0, 10.0), "not before the system's buttons are in the bar");
         (chrome.buttons_bar, chrome.placed) = (Some(35.0), true);
-        assert!(chrome.drags_at(100.0, 10.0));
-        assert!(!chrome.drags_at(400.0, 10.0), "the search box over the bar is the page's");
-        assert!(!chrome.drags_at(100.0, 40.0), "below the bar");
-        assert!(chrome.drags_at(799.0, 34.0) && !chrome.drags_at(800.0, 34.0));
+        assert!(chrome.drags(100.0, 10.0));
+        assert!(!chrome.drags(400.0, 10.0), "the search box over the bar is the page's");
+        assert!(!chrome.drags(100.0, 40.0), "below the bar");
+        assert!(chrome.drags(799.0, 34.0) && !chrome.drags(800.0, 34.0));
     }
 
     /// macOS: the buttons' bar: an Electron window's own (in points, whatever the page's zoom), none when it hides them,
@@ -407,7 +420,7 @@ mod tests {
         assert_eq!(AppChrome::buttons_wanted(None, 0.0, 28.0, 1.0), Some(28.0));
         // A window with no buttons drags by its page's title bar as well, once it is the window's.
         let chrome = AppChrome { regions: vec![lilyframe_host::app_window::TitleRegion { rect: lilyframe_host::draw::Rect { x: 0.0, y: 0.0, w: 800.0, h: 35.0 }, kind: 1 }], placed: true, ..AppChrome::default() };
-        assert!(chrome.buttons_bar.is_none() && chrome.drags_at(10.0, 10.0));
+        assert!(chrome.buttons_bar.is_none() && chrome.drags(10.0, 10.0));
     }
 
     /// Given up, the window takes its frame back and the page is told its overlay is gone (the audit's mutant F2: the

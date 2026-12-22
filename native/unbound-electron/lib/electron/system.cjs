@@ -1044,7 +1044,8 @@ class ShareMenu extends EventEmitter {
  * WebContentsView in it at the view's place in the window, as the tree paints (windows.cjs `_layoutViews`); a change
  * to the tree lays it out again. Plain views (View, ImageView) draw nothing of their own (docs/electron-compat.md).
  */
-const viewsChanged = (...views) => require('./windows.cjs').viewsChanged(...views);
+let motion = 0; // the seconds the change under way is reached in (View.animate)
+const viewsChanged = (...views) => require('./windows.cjs').viewsChanged(motion, ...views);
 class View extends EventEmitter {
   #children = [];
   constructor() {
@@ -1100,7 +1101,44 @@ class View extends EventEmitter {
   getVisible() {
     return this._visible;
   }
-  setBorderRadius() {}
+  /** Its corners rounded, its page's with them, by `radius` points (Electron's: the same at the four). */
+  setBorderRadius(radius) {
+    const next = Number.isFinite(+radius) ? Math.max(0, +radius) : 0;
+    if (next === (this._radius || 0)) return;
+    this._radius = next;
+    viewsChanged(this);
+  }
+  /**
+   * Its page turned, moved in depth or scaled about its centre: the 16 numbers of a CSS matrix3d (its perspective with
+   * them; null: flat), and how opaque it is. Every frame of the page is shown so by the system's compositor: a page
+   * playing goes on playing. A page turned takes no pointer: a press there is the window's page's. (Ours: Electron has none.)
+   */
+  setTransform(matrix, { opacity = 1 } = {}) {
+    if (matrix != null && !(matrix.length === 16 && Array.from(matrix).every(Number.isFinite))) throw new TypeError('setTransform expects the 16 numbers of a matrix3d, or null');
+    this._transform = matrix == null ? null : Array.from(matrix);
+    this._opacity = Number.isFinite(+opacity) ? Math.min(1, Math.max(0, +opacity)) : 1;
+    viewsChanged(this);
+  }
+  /**
+   * This plain View shows what `view`'s page shows, as it changes, `light` times as bright (0 to 1; null: no more): a
+   * reflection, or its side when it is turned (stacked behind it, each a little further). (Ours.)
+   */
+  setMirror(view, { light = 1 } = {}) {
+    if (view != null && !(view instanceof View && view !== this)) throw new TypeError('setMirror expects a View, or null');
+    const next = view == null ? null : { view, light: Number.isFinite(+light) ? Math.min(1, Math.max(0, +light)) : 1 };
+    if ((next && next.view) === (this._mirror && this._mirror.view) && (!next || next.light === this._mirror.light)) return;
+    this._mirror = next;
+    viewsChanged(this);
+  }
+  /** What `change` does to views' places, corners, turns and opacity is reached in `seconds`, drawn by the system at the screen's own rate. (Ours.) */
+  static animate(seconds, change) {
+    motion = Math.min(10, Math.max(0, +seconds || 0));
+    try {
+      return change();
+    } finally {
+      motion = 0;
+    }
+  }
 }
 /**
  * A view showing a page: its WebContents is always there, the one it was given (`webContents`) or a new one from its

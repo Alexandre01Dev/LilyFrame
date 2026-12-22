@@ -1701,6 +1701,8 @@ fn pass_count(filter: &NodeFilter) -> usize {
             FilterOpKind::DropShadow => if op.sigma > 0.0 { 3 } else { 2 },
             // A text shadow two (one without a blur: the picture is not laid over text shadows).
             FilterOpKind::TextShadow => if op.sigma > 0.0 { 2 } else { 1 },
+            // A side: two each time it is doubled, one more when it is clear, then the picture over it.
+            FilterOpKind::Depth => 2 * op.doublings() + 1 + usize::from(op.rgba & 0xFF != 0xFF),
         })
         .sum()
 }
@@ -1776,6 +1778,35 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
                 write_blur_pass(v, x, y, w, h, w1, h1, true, sigma, None, 1.0);
                 pass(cursor, other, third, true);
                 current = third;
+            }
+            FilterOpKind::Depth => {
+                // The picture in the shade beside itself, that twice as far beside itself, and so on: 2ⁿ of them in 2n
+                // passes, from the picture's place to the offset. Then the picture, as it is, over them.
+                let m = &layer.effect_matrix;
+                let far = ((op.dx * m[0] + op.dy * m[2]) * layer.pixel_scale, (op.dx * m[1] + op.dy * m[3]) * layer.pixel_scale);
+                let times = op.doublings();
+                let all = ((1u32 << times) - 1) as f32;
+                let (mut from, mut into) = (current, other);
+                for n in 0..times {
+                    let part = (1u32 << n) as f32 / all;
+                    let (dx, dy) = ((far.0 * part).round_ties_even() as i32, (far.1 * part).round_ties_even() as i32);
+                    let (_, _, wf, hf) = target_at(layer, from);
+                    let light = if n == 0 { op.rgba | 0xFF } else { 0xFFFF_FFFF };
+                    write_lit_picture(v, x + dx, y + dy, w, h, wf, hf, light);
+                    pass(cursor, from, into, true);
+                    write_lit_picture(v, x, y, w, h, wf, hf, light);
+                    pass(cursor, from, into, false);
+                    (from, into) = (into, if into == other { third } else { other });
+                }
+                if op.rgba & 0xFF != 0xFF {
+                    let (_, _, wf, hf) = target_at(layer, from);
+                    write_picture(v, x, y, w, h, wf, hf, (op.rgba & 0xFF) as f32 / 255.0);
+                    pass(cursor, from, into, true);
+                    from = into;
+                }
+                write_picture(v, x, y, w, h, w0, h0, 1.0);
+                pass(cursor, current, from, false);
+                current = from;
             }
             FilterOpKind::DropShadow => {
                 // The silhouette blurred across, then down, tinted and moved by the offset (through the layer's matrix, on
@@ -1908,6 +1939,17 @@ fn write_layer_quad(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, t
 #[allow(clippy::too_many_arguments)]
 fn write_picture(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32, alpha: f32) {
     write_picture_from(v, x, y, w, h, x, y, tw, th, alpha);
+}
+
+/// The same darkened: each of its colours times those of `light` (0xRRGGBBAA, opaque).
+#[allow(clippy::too_many_arguments)]
+fn write_lit_picture(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32, light: u32) {
+    let first = v.len();
+    write_picture(v, x, y, w, h, tw, th, 1.0);
+    let (lo, hi) = packed(light);
+    for corner in 0..4 {
+        (v[first + 8 + corner * 2], v[first + 9 + corner * 2]) = (lo, hi);
+    }
 }
 
 /// The same from a target whose top left is at `sx`, `sy` on the surface (a backdrop's copy of what is under it).

@@ -68,6 +68,11 @@ pub fn declaration(property: &str, value: &str) -> bool {
     if value.contains("var(") || validity::WIDE_KEYWORDS.contains(&value) {
         return true;
     }
+    // (This engine's own functions, which Chromium's table has not: as the filter's reader takes them, any length for one.)
+    if property == "filter" && value.contains("-unbound-") {
+        let length = &mut |token: &str| matches!(kind(token), b'p' | b'P' | b'z').then_some(1.0);
+        return crate::filter::Filter::parse_with(value, length, &mut |token| colour(token).then_some(None)).is_some();
+    }
     // What the layout judges itself is as it judges it, but for colours (`colour`).
     let judged = crate::values::logical_to_physical(property);
     if validity::judges(judged) && property != "contain" && !validity::is_valid(judged, value) {
@@ -254,6 +259,8 @@ mod tests {
     #[test]
     fn what_chromium_keeps_and_this_engine_draws_is_supported() {
         for (property, value) in [
+            ("filter", "-unbound-depth(1px 1px)"),
+            ("filter", "blur(1px) -unbound-depth(-0.3em 0 0.5 1) drop-shadow(0 1px 2px red)"),
             ("border-radius", "50%"),
             ("border-radius", "10px 20%/5px"),
             ("backdrop-filter", "blur(1px)"),
@@ -291,6 +298,9 @@ mod tests {
     #[test]
     fn what_chromium_drops_or_this_engine_draws_nothing_of_is_not() {
         for (property, value) in [
+            ("filter", "-unbound-depth(1px)"),
+            ("filter", "-unbound-other(1px 1px)"),
+            ("backdrop-filter", "-unbound-depth(1px 1px)"),
             ("border-radius", "solid"),
             ("border-radius", "-1px"),
             ("mask-composite", "xor"),

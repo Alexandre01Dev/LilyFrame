@@ -2001,8 +2001,9 @@ fn url_matches(value: &str) -> Vec<String> {
                     }
                     j += 1;
                     let from = j;
+                    // (A string, to its own quote: a backslash takes the next character with it, an SVG's `width=\"20\"`.)
                     while j < b.len() && b[j] != q {
-                        j += 1;
+                        j += if b[j] == b'\\' { 2 } else { 1 };
                     }
                     if j >= b.len() {
                         return None;
@@ -2246,6 +2247,8 @@ mod tests {
         assert_eq!(tokens("a \"b c"), ["a", "\"b c"]);
         assert_eq!(url_matches("url( \"a b\" ), url(c.png) URL('d')"), ["a b", "c.png", "d"]);
         assert_eq!(url_matches("url(\"data:image/svg+xml,\\00003csvg a='1'>\")"), ["data:image/svg+xml,<svg a='1'>"]);
+        // (An SVG written with its own quotes escaped, as Wikipedia writes its icons: drawn as nothing, a mask showed all.)
+        assert_eq!(url_matches(r#"url("data:image/svg+xml;utf8,<svg width=\"20\" a=\"(b)\"/>") url('it\'s')"#), [r#"data:image/svg+xml;utf8,<svg width="20" a="(b)"/>"#, "it's"]);
         let axes = |p: &str| {
             let (x, y) = position_axes(p);
             format!("{x} | {y}")

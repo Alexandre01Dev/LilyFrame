@@ -4352,7 +4352,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     // (Not where the inspector is over it, nor in pick mode; in device mode, where the bar is drawn.)
                     let on_title_bar = cfg!(target_os = "macos") && button == 0 && action == 1 && !inspector.takes(pointer) && {
                         let at = inspector.page_point(pointer);
-                        app_chrome.drags_at(at.0 / view.zoom(), at.1 / view.zoom())
+                        app_chrome.drags_at(&view, at.0 / view.zoom(), at.1 / view.zoom())
                     };
                     if button == 0 && action == 1 && !on_title_bar {
                         title_press = None;

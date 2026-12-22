@@ -172,6 +172,91 @@ const TWO_PAGES = `
   const view = (name) => new WebContentsView({ webPreferences: { preload: path.join(dir, 'preload-' + name + '.js') } });
 `;
 
+test('a view’s corners rounded (setBorderRadius): told with its place, once a change, and no more once square again', async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const win = new BrowserWindow({ width: 800, height: 600, show: false });
+    const a = view('a');
+    win.contentView.addChildView(a);
+    a.setBounds({ x: 8, y: 8, width: 400, height: 500 });
+    await a.webContents.loadFile(path.join(dir, 'a.html'));
+    const layouts = () => log().filter((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.length === 1);
+    await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.length === 1, 'laid out');
+    await settle();
+    const square = 'radius' in layouts().at(-1).cmd.views[0];
+    a.setBorderRadius(12);
+    const round = await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.some((v) => v.radius === 12), 'rounded');
+    await settle();
+    const count = layouts().length;
+    a.setBorderRadius(12);
+    await settle();
+    const again = layouts().length - count;
+    a.setBorderRadius(-3);
+    await settle();
+    const { x, y, width, height, radius } = round.cmd.views[0];
+    return { square, round: { x, y, width, height, radius }, again, last: 'radius' in layouts().at(-1).cmd.views[0], changed: layouts().length > count };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out, { square: false, round: { x: 8, y: 8, width: 400, height: 500, radius: 12 }, again: 0, last: false, changed: true });
+});
+
+test('a view turned in depth, faded, moved in a while (setTransform, View.animate): told to its window once, flat again with null', async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const { View } = require('electron');
+    const win = new BrowserWindow({ width: 800, height: 600, show: false });
+    const a = view('a');
+    win.contentView.addChildView(a);
+    a.setBounds({ x: 0, y: 0, width: 400, height: 500 });
+    await a.webContents.loadFile(path.join(dir, 'a.html'));
+    const layouts = () => log().filter((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.length === 1).map((l) => l.cmd);
+    await until((l) => l.kind === 'command' && l.cmd.op === 'viewLayout' && l.cmd.views.length === 1, 'laid out');
+    await settle();
+    const flat = layouts().at(-1);
+    const turn = [0.8, 0, -0.6, 0.0015, 0, 1, 0, 0, 0.6, 0, 0.8, -0.002, 0, 0, 0, 1];
+    const said = View.animate(0.3, () => (a.setTransform(turn, { opacity: 0.5 }), a.setBounds({ x: 40, y: 0, width: 400, height: 500 }), 'done'));
+    await settle();
+    const turned = layouts().at(-1);
+    a.setTransform(null);
+    await settle();
+    const back = layouts().at(-1);
+    let refused = '';
+    try { a.setTransform([1, 2, 3]); } catch (e) { refused = e.name; }
+    return {
+      flat: ['transform' in flat.views[0], 'opacity' in flat.views[0], 'over' in flat], said,
+      turned: [turned.views[0].transform, turned.views[0].opacity, turned.views[0].x, turned.over],
+      back: ['transform' in back.views[0], 'opacity' in back.views[0], 'over' in back], refused,
+    };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out, {
+    flat: [false, false, false], said: 'done',
+    turned: [[0.8, 0, -0.6, 0.0015, 0, 1, 0, 0, 0.6, 0, 0.8, -0.002, 0, 0, 0, 1], 0.5, 40, 0.3],
+    back: [false, false, false], refused: 'TypeError',
+  });
+});
+
+test('a plain View that shows what a page shows (setMirror): told with the page it is of, no more with null', async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const { View } = require('electron');
+    const win = new BrowserWindow({ width: 800, height: 600, show: false });
+    const a = view('a');
+    const side = new View();
+    win.contentView.addChildView(side);
+    win.contentView.addChildView(a);
+    for (const v of [a, side]) v.setBounds({ x: 0, y: 0, width: 400, height: 500 });
+    await a.webContents.loadFile(path.join(dir, 'a.html'));
+    const last = () => log().filter((l) => l.kind === 'command' && l.cmd.op === 'viewLayout').at(-1).cmd.views;
+    await settle();
+    const none = last().length;
+    side.setMirror(a, { light: 0.6 });
+    await settle();
+    const [first, page] = last();
+    side.setMirror(null);
+    await settle();
+    let refused = '';
+    try { side.setMirror(side); } catch (e) { refused = e.name; }
+    return { none, plain: first.plain, light: first.mirror.light, same: first.mirror.id === page.id, page: 'mirror' in page, after: last().length, refused };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out, { none: 1, plain: true, light: 0.6, same: true, page: false, after: 1, refused: 'TypeError' });
+});
+
 test('two WebContentsViews side by side: each page opened in the window’s FrogLight, laid out, with its own preload and IPC', async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const win = new BrowserWindow({ width: 800, height: 600, show: false });

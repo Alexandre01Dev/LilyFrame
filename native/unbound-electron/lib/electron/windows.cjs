@@ -1440,9 +1440,10 @@ class BrowserWindow extends EventEmitter {
   /**
    * Where each view's page is drawn, bottom to top as the view tree paints (a view's children over it, later
    * siblings over earlier ones): its bounds in the window (each view's bounds are its parent's coordinates), what its
-   * parents leave of it (clip), whether it and its parents are visible, its background. A loaded view's page that this
-   * window does not draw yet is opened here. Sent to the window's FrogLight (`viewLayout`); a page it holds that is not
-   * listed (its view taken out of the window) stays there, hidden, running.
+   * parents leave of it (clip), its corners' radius, turn and opacity where it has them, whether it and its
+   * parents are visible, its background. A loaded view's page that this window does not draw yet is opened here. Sent to
+   * the window's FrogLight (`viewLayout`); a page it holds that is not listed (its view taken out of the window) stays
+   * there, hidden, running.
    */
   _layoutViews() {
     if (this._destroyed) return;
@@ -1457,6 +1458,11 @@ class BrowserWindow extends EventEmitter {
         const y = Math.max(a.y, b.y);
         return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x), height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) };
       };
+      const looks = (view) => ({
+        ...(view._radius > 0 ? { radius: view._radius } : {}),
+        ...(view._transform ? { transform: view._transform } : {}),
+        ...(view._opacity < 1 ? { opacity: view._opacity } : {}),
+      });
       const walk = (view, ox, oy, clip, visible) => {
         for (const child of view.children) {
           const b = child._bounds;
@@ -1468,15 +1474,17 @@ class BrowserWindow extends EventEmitter {
           if (host) {
             if (host._hostWindow !== this && host._site) this._hostView(host, host._site);
             if (host._hostWindow === this) {
-              views.push({ id: host.id, ...box, clip: inner, visible: shown, background: child._background || null });
+              views.push({ id: host.id, ...box, ...looks(child), clip: inner, visible: shown, background: child._background || null });
               if (shown && !wc.getBackgroundThrottling()) awake = true;
               if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
             }
           }
           // (A plain View's colour, as Electron draws it, in the paint order: so is a WebContentsView's before its page
           // is shown.)
-          if ((!wc || (host && host._hostWindow !== this)) && child._background) {
-            views.push({ id: 0, plain: true, ...box, clip: inner, visible: shown, background: child._background });
+          const seen = !wc && child._mirror && child._mirror.view.webContents;
+          const mirror = seen && seen._win && seen._win._hostWindow === this ? { id: seen._win.id, light: child._mirror.light } : null;
+          if ((!wc || (host && host._hostWindow !== this)) && (child._background || mirror)) {
+            views.push({ id: 0, plain: true, ...box, ...looks(child), clip: inner, visible: shown, background: child._background || null, ...(mirror ? { mirror } : {}) });
             if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
           }
           walk(child, box.x, box.y, inner, shown);
@@ -1484,7 +1492,8 @@ class BrowserWindow extends EventEmitter {
       };
       walk(root, 0, 0, { x: 0, y: 0, width, height }, root._visible !== false);
     }
-    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views, awake });
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views, awake, ...(this._layoutOver > 0 ? { over: this._layoutOver } : {}) });
+    this._layoutOver = 0;
     if (traced) traceViews(this, views, traced);
   }
   _frame(kind, body, link) {
@@ -2443,13 +2452,17 @@ function viewPageCommand(host) {
   return { op: 'viewPage', id: host.id, site: host._site.site, page: host._site.page, width: b.width, height: b.height };
 }
 
-/** The view tree of `views` changed (a child added or removed, bounds, visibility, colour): their windows lay it out. */
-function viewsChanged(...views) {
+/**
+ * The view tree of `views` changed (a child added or removed, bounds, visibility, colour): their windows lay it out.
+ * `over`: the seconds the change is reached in (View.animate; 0: at once).
+ */
+function viewsChanged(over, ...views) {
   const seen = new Set();
   for (const v of views) {
     const win = viewWindow(v);
     if (win && !seen.has(win)) {
       seen.add(win);
+      if (over > 0) win._layoutOver = over;
       win._scheduleLayout();
     }
   }

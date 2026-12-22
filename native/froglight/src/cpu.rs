@@ -2636,7 +2636,7 @@ fn filter_backdrop(px: &mut [[f32; 3]], w: usize, h: usize, filter: &NodeFilter,
                     blur_mirrored(px, w, h, sigma);
                 }
             }
-            FilterOpKind::DropShadow | FilterOpKind::TextShadow => {}
+            FilterOpKind::DropShadow | FilterOpKind::TextShadow | FilterOpKind::Depth => {}
         }
     }
 }
