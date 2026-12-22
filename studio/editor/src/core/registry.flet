@@ -1,0 +1,195 @@
+/// The properties a MOSS sheet accepts, with what a control needs to offer them: the kind of value, the keywords, the
+/// whole a part refines, and the group it is shown in. The names, kinds and keywords are those of the compiler's own
+/// registry (Froglet's Tools/FletSelfHost/Moss/MossRegistry.flet, read on 2026-12-22): a property the compiler gains
+/// is added here, and the compiler stays the judge of every value written.
+import core.scan.{splitOn, kebab};
+
+export class Property {
+    /// As a sheet writes it, in kebab case.
+    var name: String = "";
+    var kind: String = "";
+    var keywords: List<String> = [];
+    /// The shorthands this property is a part of.
+    var refines: List<String> = [];
+    var negative: Bool = false;
+    var percent: Bool = true;
+    /// layout, size, space, text, surface or effects.
+    var group: String = "";
+    var inherited: Bool = false;
+
+    init(name: String, kind: String) {
+        this.name = name;
+        this.kind = kind;
+    }
+}
+
+/// name | kind | keywords | refines | n: negative lengths, p: no percentage | group
+fun rows(): List<String> {
+    return [
+        "display|Keyword|flex,block,none,inline-block,inline-flex,grid,inline,inline-grid,contents|||layout",
+        "direction|Keyword|row,column,row-reverse,column-reverse|||layout",
+        "wrap|Keyword|nowrap,wrap,wrap-reverse|||layout",
+        "gap|Gap||||layout",
+        "padding|Edges||||space",
+        "margin|EdgesOrAuto|||n|space",
+        "justify|Keyword|flex-start,flex-end,center,space-between,space-around,space-evenly,start,end|||layout",
+        "align|Keyword|flex-start,flex-end,center,stretch,baseline,start,end|||layout",
+        "align-self|Keyword|auto,flex-start,flex-end,center,stretch,baseline,start,end|||layout",
+        "flex|Flex||||layout",
+        "grow|NonNegativeNumber||flex||layout",
+        "shrink|NonNegativeNumber||flex||layout",
+        "basis|LengthOrAuto|max-content,min-content,fit-content|flex||layout",
+        "width|LengthOrAuto|max-content,min-content,fit-content|||size",
+        "height|LengthOrAuto|max-content,min-content,fit-content|||size",
+        "min-width|LengthOrAuto|max-content,min-content,fit-content|||size",
+        "max-width|LengthOrNone|max-content,min-content,fit-content|||size",
+        "min-height|LengthOrAuto|max-content,min-content,fit-content|||size",
+        "max-height|LengthOrNone|max-content,min-content,fit-content|||size",
+        "background|Background||||surface",
+        "border|Border||||surface",
+        "radius|Corners||||surface",
+        "shadow|ShadowList||||surface",
+        "opacity|UnitInterval||||surface",
+        "overflow|Keyword|visible,hidden,scroll,auto|||layout",
+        "cursor|Keyword|default,pointer,text,move,grab,grabbing,not-allowed,wait,crosshair,ew-resize,ns-resize,help,auto,none,context-menu,progress,cell,vertical-text,alias,copy,no-drop,e-resize,n-resize,ne-resize,nw-resize,s-resize,se-resize,sw-resize,w-resize,nesw-resize,nwse-resize,col-resize,row-resize,all-scroll,zoom-in,zoom-out|||effects",
+        "font|Font||||text",
+        "font-family|FontFamily||font||text",
+        "font-size|Length||font||text",
+        "font-weight|FontWeight||font||text",
+        "line-height|LineHeight||font||text",
+        "letter-spacing|Length|||np|text",
+        "text-align|Keyword|left,right,center,justify,start,end|||text",
+        "color|Color||||text",
+        "ellipsis|Bool||||text",
+        "outline|Outline||||surface",
+        "transition|TransitionList||||effects",
+        "transform|Transform||||effects",
+        "filter|Filter||||effects",
+        "backdrop-filter|Filter||||effects",
+        "mix-blend-mode|Keyword|normal,multiply,screen,overlay,darken,lighten,color-dodge,color-burn,hard-light,soft-light,difference,exclusion|||effects",
+        "animation|Animation||||effects",
+        "grid|GridTemplate||||layout",
+        "position|Keyword|static,relative,absolute,fixed,sticky|||layout",
+        "row-gap|Length||gap||layout",
+        "column-gap|Length||gap||layout",
+        "padding-top|Length||padding||space",
+        "padding-right|Length||padding||space",
+        "padding-bottom|Length||padding||space",
+        "padding-left|Length||padding||space",
+        "margin-top|LengthOrAuto||margin|n|space",
+        "margin-right|LengthOrAuto||margin|n|space",
+        "margin-bottom|LengthOrAuto||margin|n|space",
+        "margin-left|LengthOrAuto||margin|n|space",
+        "border-width|Edges||border|p|surface",
+        "border-style|EdgeKeywords|none,hidden,solid,dashed,dotted,double,groove,ridge,inset,outset|border||surface",
+        "border-color|EdgeColors||border||surface",
+        "border-top|Border||border,border-width,border-style,border-color||surface",
+        "border-right|Border||border,border-width,border-style,border-color||surface",
+        "border-bottom|Border||border,border-width,border-style,border-color||surface",
+        "border-left|Border||border,border-width,border-style,border-color||surface",
+        "border-top-width|Length||border,border-width,border-top|p|surface",
+        "border-right-width|Length||border,border-width,border-right|p|surface",
+        "border-bottom-width|Length||border,border-width,border-bottom|p|surface",
+        "border-left-width|Length||border,border-width,border-left|p|surface",
+        "border-collapse|Keyword|separate,collapse|||surface",
+        "background-clip|Keyword|border-box,padding-box,content-box,text|background||surface",
+        "box-sizing|Keyword|content-box,border-box|||layout",
+        "line-clamp|PositiveInteger|none|||text",
+        "overflow-x|Keyword|visible,hidden,scroll,auto,clip|overflow,ellipsis,line-clamp||layout",
+        "overflow-y|Keyword|visible,hidden,scroll,auto,clip|overflow,ellipsis,line-clamp||layout",
+        "white-space|Keyword|normal,nowrap,pre,pre-wrap,pre-line,break-spaces|ellipsis||text",
+        "text-overflow|Keyword|clip,ellipsis|ellipsis||text",
+        "text-transform|Keyword|none,uppercase,lowercase,capitalize|||text",
+        "font-style|Keyword|normal,italic,oblique|font||text",
+        "font-variant-numeric|KeywordSet|normal|font||text",
+        "word-break|Keyword|normal,break-all,keep-all,break-word|||text",
+        "overflow-wrap|Keyword|normal,break-word,anywhere|||text",
+        "vertical-align|LengthOrKeyword|baseline,sub,super,text-top,text-bottom,middle,top,bottom||n|text",
+        "outline-offset|Length||outline|np|surface",
+        "top|LengthOrAuto|||n|layout",
+        "right|LengthOrAuto|||n|layout",
+        "bottom|LengthOrAuto|||n|layout",
+        "left|LengthOrAuto|||n|layout",
+        "z-index|Integer|auto|||layout",
+        "transform-origin|Position||||effects",
+        "pointer-events|Keyword|auto,none|||effects",
+        "user-select|Keyword|auto,none,text,all,contain|||effects",
+        "app-region|Keyword|drag,no-drag|||effects",
+        "color-scheme|Keyword|normal,light,dark,light dark,dark light,only light,only dark,light only,dark only|||effects",
+        "content|StringOrKeyword|none,normal|||text",
+        "list-style|Keyword|none,disc,circle,square,decimal,inside,outside|||text",
+        "text-decoration|Keyword|none,underline,line-through,overline|||text",
+        "text-decoration-color|Color||text-decoration||text",
+        "text-decoration-thickness|LengthOrKeyword|auto,from-font|text-decoration||text",
+        "font-feature-settings|FeatureSettings||font||text",
+        "text-underline-offset|LengthOrAuto|||n|text",
+        "clip|ClipRect||||effects",
+        "order|Integer||||layout",
+        "text-size-adjust|PercentageOrKeyword|auto,none|||text",
+        "font-smoothing|Keyword|auto,none,antialiased,subpixel-antialiased|||text",
+        "scroll-padding-top|LengthOrAuto||||effects",
+        "fill|Paint|none|||surface",
+        "fill-opacity|UnitInterval||||surface",
+        "stroke|Paint|none|||surface",
+        "stroke-width|Length||||surface",
+        "stroke-opacity|UnitInterval||||surface",
+        "stroke-dasharray|DashArray|none|||surface",
+        "paint-order|Keyword|normal,fill,stroke,markers,fill stroke,fill markers,stroke fill,stroke markers,markers fill,markers stroke|||surface"
+    ];
+}
+
+fun fields(row: String): List<String> {
+    List<String> out = [];
+    var rest = row;
+    while (true) {
+        Int at = rest.indexOf("|");
+        if (at < 0) {
+            out.add(rest);
+            return out;
+        }
+        out.add(rest.substring(0, at));
+        rest = rest.substring(at + 1);
+    }
+    return out;
+}
+
+export fun properties(): List<Property> {
+    List<Property> out = [];
+    List<String> inherited = splitOn("font-family,font-size,font-weight,line-height,letter-spacing,text-align,color,cursor", ",");
+    for (row in rows()) {
+        List<String> f = fields(row);
+        Property p = Property(f[0], f[1]);
+        p.keywords = splitOn(f[2], ",");
+        p.refines = splitOn(f[3], ",");
+        p.negative = f[4].contains("n");
+        p.percent = !f[4].contains("p");
+        p.group = f[5];
+        p.inherited = inherited.contains(p.name);
+        out.add(p);
+    }
+    return out;
+}
+
+export class Registry {
+    var all: List<Property> = [];
+    var byName: Map<String, Property> = {};
+
+    init() {
+        this.all = properties();
+        for (p in this.all) { this.byName[p.name] = p; }
+    }
+
+    /// The property of a name in either case (`padding-top` or `paddingTop`), or null.
+    fun find(name: String): Property? {
+        return this.byName.get(kebab(name));
+    }
+
+    /// The properties that are parts of `name`: writing the whole makes them useless, or the other way round.
+    fun parts(name: String): List<String> {
+        List<String> out = [];
+        for (p in this.all) {
+            if (p.refines.contains(name)) { out.add(p.name); }
+        }
+        return out;
+    }
+}

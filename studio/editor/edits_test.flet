@@ -1,0 +1,33 @@
+// Edits: applied, undone and followed by the offsets that stand after them.
+import core.edits.{edit, applyEdits, inverseEdits, mapOffset, difference, TextEdit};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) { panic("${label}: got '${got}', want '${expected}'"); }
+}
+
+fun testApplyAndUndo() {
+    String text = "one two three";
+    List<TextEdit> edits = [edit(8, 5, "3"), edit(0, 3, "first"), edit(4, 0, "and ")];
+    String after = applyEdits(text, edits);
+    want("applied", after, "first and two 3");
+    want("undone", applyEdits(after, inverseEdits(text, edits)), text);
+}
+
+fun testOffsetsFollow() {
+    List<TextEdit> edits = [edit(0, 3, "first"), edit(4, 0, "and ")];
+    want("before", str(mapOffset(4, edits)), "10");
+    want("after", str(mapOffset(8, edits)), "14");
+    want("gone", str(mapOffset(1, edits)), "-1");
+}
+
+fun testDifference() {
+    for (pair in [["abcdef", "abXdef"], ["abc", "abcabc"], ["aaaa", "aa"], ["", "x"], ["same", "same"]]) {
+        want(pair[0], applyEdits(pair[0], difference(pair[0], pair[1])), pair[1]);
+    }
+}
+
+fun testOverlapIsRefused() {
+    var refused = false;
+    try { applyEdits("abcdef", [edit(0, 3, ""), edit(2, 2, "")]); } catch (e: Error) { refused = e.code == "overlap"; }
+    if (!refused) { panic("overlapping edits must be refused"); }
+}

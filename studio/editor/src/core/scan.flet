@@ -1,0 +1,252 @@
+/// Reading source text one character at a time: what the markup and the sheet parsers share. Offsets are positions in
+/// the text as `substring` counts them.
+
+export fun charAt(text: String, i: Int): String {
+    if (i < 0 || i >= text.length) { return ""; }
+    return text.substring(i, 1);
+}
+
+/// `text[from, to)`, cut to the text's bounds.
+export fun slice(text: String, from: Int, to: Int): String {
+    var a = from;
+    var b = to;
+    if (a < 0) { a = 0; }
+    if (b > text.length) { b = text.length; }
+    if (b <= a) { return ""; }
+    return text.substring(a, b - a);
+}
+
+export fun startsAt(text: String, i: Int, word: String): Bool {
+    return i >= 0 && i + word.length <= text.length && text.substring(i, word.length) == word;
+}
+
+/// The first `needle` at or after `from`, or -1.
+export fun indexFrom(text: String, needle: String, from: Int): Int {
+    if (from >= text.length) { return -1; }
+    Int at = text.substring(from).indexOf(needle);
+    return if (at < 0) -1 else at + from;
+}
+
+export fun isBlank(c: String): Bool {
+    return c == " " || c == "\n" || c == "\t" || c == "\r";
+}
+
+export fun isDigit(c: String): Bool {
+    return c != "" && "0123456789".contains(c);
+}
+
+export fun isLetter(c: String): Bool {
+    return c != "" && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(c);
+}
+
+export fun isUpper(c: String): Bool {
+    return c != "" && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(c);
+}
+
+export fun isWord(c: String): Bool {
+    return c == "_" || isLetter(c) || isDigit(c);
+}
+
+export fun skipBlanks(text: String, from: Int): Int {
+    var i = from;
+    while (i < text.length && isBlank(text.substring(i, 1))) { i += 1; }
+    return i;
+}
+
+/// The end of the word that starts at `from` (letters, digits, `_`).
+export fun wordEnd(text: String, from: Int): Int {
+    var i = from;
+    while (i < text.length && isWord(text.substring(i, 1))) { i += 1; }
+    return i;
+}
+
+/// The offset after the comment that starts at `i`, or `i` when none does.
+export fun skipComment(text: String, i: Int): Int {
+    if (charAt(text, i) != "/") { return i; }
+    String next = charAt(text, i + 1);
+    if (next == "/") {
+        Int end = indexFrom(text, "\n", i);
+        return if (end < 0) text.length else end;
+    }
+    if (next == "*") {
+        Int end = indexFrom(text, "*/", i + 2);
+        return if (end < 0) text.length else end + 2;
+    }
+    return i;
+}
+
+export fun skipBlanksAndComments(text: String, from: Int): Int {
+    var i = from;
+    while (true) {
+        i = skipBlanks(text, i);
+        Int after = skipComment(text, i);
+        if (after == i) { return i; }
+        i = after;
+    }
+    return i;
+}
+
+/// The offset after the string literal that starts at `i` (a `"`): escapes and `${…}` are read, whose code may hold
+/// strings of its own.
+export fun skipString(text: String, i: Int): Int {
+    var at = i + 1;
+    while (at < text.length) {
+        String c = text.substring(at, 1);
+        if (c == "\\") {
+            at += 2;
+            continue;
+        }
+        if (c == "\"") { return at + 1; }
+        if (c == "$" && charAt(text, at + 1) == "{") {
+            at = skipBalanced(text, at + 1);
+            continue;
+        }
+        at += 1;
+    }
+    return text.length;
+}
+
+/// The offset after the bracket that closes the one at `i` (`{`, `(` or `[`): strings and comments are skipped.
+export fun skipBalanced(text: String, i: Int): Int {
+    var depth = 0;
+    var at = i;
+    while (at < text.length) {
+        String c = text.substring(at, 1);
+        if (c == "\"") {
+            at = skipString(text, at);
+            continue;
+        }
+        if (c == "/") {
+            Int after = skipComment(text, at);
+            if (after > at) {
+                at = after;
+                continue;
+            }
+        }
+        if (c == "{" || c == "(" || c == "[") { depth += 1; }
+        if (c == "}" || c == ")" || c == "]") {
+            depth -= 1;
+            if (depth == 0) { return at + 1; }
+        }
+        at += 1;
+    }
+    return text.length;
+}
+
+/// The line of an offset, from 1.
+export fun lineOf(text: String, offset: Int): Int {
+    var line = 1;
+    var from = 0;
+    while (true) {
+        Int at = indexFrom(text, "\n", from);
+        if (at < 0 || at >= offset) { return line; }
+        line += 1;
+        from = at + 1;
+    }
+    return line;
+}
+
+/// The offset of the first character of the line that holds `offset`.
+export fun lineStart(text: String, offset: Int): Int {
+    var i = offset;
+    while (i > 0 && text.substring(i - 1, 1) != "\n") { i -= 1; }
+    return i;
+}
+
+/// The offset of the line break that ends the line of `offset`, or the text's length.
+export fun lineEnd(text: String, offset: Int): Int {
+    Int at = indexFrom(text, "\n", offset);
+    return if (at < 0) text.length else at;
+}
+
+/// The blanks a line starts with.
+export fun indentAt(text: String, offset: Int): String {
+    Int start = lineStart(text, offset);
+    var i = start;
+    while (i < text.length && (text.substring(i, 1) == " " || text.substring(i, 1) == "\t")) { i += 1; }
+    return slice(text, start, i);
+}
+
+/// Whether only blanks stand between the line's start and `offset`.
+export fun startsLine(text: String, offset: Int): Bool {
+    return slice(text, lineStart(text, offset), offset).trim() == "";
+}
+
+/// Whether only blanks stand between `offset` and the line's end.
+export fun endsLine(text: String, offset: Int): Bool {
+    return slice(text, offset, lineEnd(text, offset)).trim() == "";
+}
+
+export fun splitLines(text: String): List<String> {
+    List<String> out = [];
+    var from = 0;
+    while (true) {
+        Int at = indexFrom(text, "\n", from);
+        if (at < 0) {
+            out.add(slice(text, from, text.length));
+            return out;
+        }
+        out.add(slice(text, from, at));
+        from = at + 1;
+    }
+    return out;
+}
+
+/// The parts of `text` between the separators, trimmed, the empty ones left out.
+export fun splitOn(text: String, separator: String): List<String> {
+    List<String> out = [];
+    var from = 0;
+    while (from <= text.length) {
+        Int at = indexFrom(text, separator, from);
+        Int end = if (at < 0) text.length else at;
+        String part = slice(text, from, end).trim();
+        if (part != "") { out.add(part); }
+        if (at < 0) { return out; }
+        from = at + separator.length;
+    }
+    return out;
+}
+
+/// `block` with every line after the first moved from the indentation `from` to the indentation `to`.
+export fun reindent(block: String, from: String, to: String): String {
+    if (from == to || !block.contains("\n")) { return block; }
+    List<String> out = [];
+    for (i, line in splitLines(block).enumerate()) {
+        if (i == 0 || line.trim() == "") {
+            out.add(line);
+        } else if (from != "" && line.startsWith(from)) {
+            out.add(to + line.substring(from.length));
+        } else {
+            out.add(if (from == "") to + line else line);
+        }
+    }
+    return out.join("\n");
+}
+
+/// `padding-top` for `paddingTop`; a name already in kebab case is unchanged.
+export fun kebab(name: String): String {
+    List<String> out = [];
+    for (i in 0..name.length) {
+        String c = name.substring(i, 1);
+        out.add(if (isUpper(c)) "-" + c.toLower() else c);
+    }
+    return out.join("");
+}
+
+/// The whole number a text writes (`-12`, `40px` reads 40), or null.
+export fun leadingInt(text: String): Int? {
+    var i = 0;
+    var sign = 1;
+    if (text.startsWith("-")) {
+        sign = -1;
+        i = 1;
+    }
+    var value = 0;
+    var digits = 0;
+    while (i < text.length && isDigit(text.substring(i, 1)) && digits < 15) {
+        value = value * 10 + "0123456789".indexOf(text.substring(i, 1));
+        digits += 1;
+        i += 1;
+    }
+    return if (digits == 0) null else value * sign;
+}

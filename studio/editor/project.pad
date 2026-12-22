@@ -1,0 +1,10 @@
+// LilyFrame Studio's editor: it opens a real local project (.fletx pages, .moss styles) and edits its sources.
+// `frog test` runs the core's tests; tools/editor.mjs builds the page and serves it.
+project {
+    include std
+    sources = "src"
+    site    = "dist"
+    app {
+        title = "LilyFrame Studio"
+    }
+}

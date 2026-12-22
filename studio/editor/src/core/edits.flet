@@ -1,0 +1,103 @@
+/// Text edits: what every operation of the editor becomes. A change is a list of edits by file; its inverse undoes it
+/// exactly, so undo needs no knowledge of what the operation meant.
+import core.scan.{slice};
+
+/// `length` characters at `start` replaced by `text`, in the coordinates of the file before the change.
+export record TextEdit { start: Int, length: Int, text: String }
+
+/// The edits of one file. `before` null: the file is created with `after`; `after` null: it is removed.
+export class FileChange {
+    var path: String = "";
+    var edits: List<TextEdit> = [];
+    var created: Bool = false;
+    var removed: Bool = false;
+
+    init(path: String) {
+        this.path = path;
+    }
+}
+
+export fun edit(start: Int, length: Int, text: String): TextEdit {
+    return TextEdit(start: start, length: length, text: text);
+}
+
+/// The edits in the order of the text; two that touch the same characters are refused.
+export fun ordered(edits: List<TextEdit>): List<TextEdit> {
+    List<TextEdit> out = edits[:];
+    // Two edits at one place keep the order they were given in.
+    List<Int> at = [];
+    for (i in 0..out.length) { at.add(i); }
+    at.sort((a: Int, b: Int) -> if (edits[a].start != edits[b].start) edits[a].start - edits[b].start else a - b);
+    List<TextEdit> result = [];
+    var end = 0;
+    for (i in at) {
+        TextEdit e = edits[i];
+        if (e.start < end) { throw Error("overlap", "two edits touch the same text"); }
+        end = e.start + e.length;
+        result.add(e);
+    }
+    return result;
+}
+
+export fun applyEdits(text: String, edits: List<TextEdit>): String {
+    List<String> out = [];
+    var from = 0;
+    for (e in ordered(edits)) {
+        if (e.start + e.length > text.length) { throw Error("range", "an edit reaches past the end of the file"); }
+        out.add(slice(text, from, e.start));
+        out.add(e.text);
+        from = e.start + e.length;
+    }
+    out.add(slice(text, from, text.length));
+    return out.join("");
+}
+
+/// The edits that take the changed text back to `text`.
+export fun inverseEdits(text: String, edits: List<TextEdit>): List<TextEdit> {
+    List<TextEdit> out = [];
+    var shift = 0;
+    for (e in ordered(edits)) {
+        out.add(edit(e.start + shift, e.text.length, slice(text, e.start, e.start + e.length)));
+        shift += e.text.length - e.length;
+    }
+    return out;
+}
+
+/// Where an offset of the text before the change is after it; -1 when its character was removed. What is inserted
+/// exactly at the offset goes before it: a node keeps its place when another is inserted in front.
+export fun mapOffset(offset: Int, edits: List<TextEdit>): Int {
+    var shift = 0;
+    for (e in ordered(edits)) {
+        if (e.start > offset) { break; }
+        if (e.length > 0 && offset < e.start + e.length) {
+            return if (offset == e.start && e.text != "") offset + shift else -1;
+        }
+        shift += e.text.length - e.length;
+    }
+    return offset + shift;
+}
+
+/// The smallest single edit that turns `before` into `after`: what the code view writes.
+export fun difference(before: String, after: String): List<TextEdit> {
+    if (before == after) { return List<TextEdit>(); }
+    Int short = if (before.length < after.length) before.length else after.length;
+    // Halving keeps this fast on long files: no character is compared one by one but around the change.
+    var low = 0;
+    var high = short;
+    while (low < high) {
+        Int middle = (low + high + 1) / 2;
+        if (slice(before, 0, middle) == slice(after, 0, middle)) { low = middle; } else { high = middle - 1; }
+    }
+    Int start = low;
+    low = 0;
+    high = short - start;
+    while (low < high) {
+        Int middle = (low + high + 1) / 2;
+        if (slice(before, before.length - middle, before.length) == slice(after, after.length - middle, after.length)) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    return [edit(start, before.length - start - low, slice(after, start, after.length - low))];
+}

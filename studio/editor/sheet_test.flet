@@ -1,0 +1,92 @@
+// The sheet parser and its edits: what the user did not change keeps its bytes.
+import core.sheet.{parseSheet, Sheet, Block, Declaration, setDeclaration, addStyle, setToken, tokenUses, namesToken};
+import core.edits.{applyEdits, TextEdit};
+import core.registry.{Registry, Property};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) { panic("${label}:\n--- got\n${got}\n--- want\n${expected}"); }
+}
+
+fun sheet(): String {
+    return [
+        "// Home.",
+        "tokens {",
+        "    paper: #ffffff",
+        "    ink: #1c1b18      // text",
+        "}",
+        "tokens @dark { paper: #111111; ink: #eeeeee }",
+        "",
+        "style page { background: paper; color: ink }",
+        "",
+        "style list extends page {",
+        "    padding: 56px 40px",
+        "    gap: 8px          // between two rows",
+        "    @mobile { padding: 20px }",
+        "    :hover {",
+        "        color: rgba(0, 0, 0, 0.5)",
+        "    }",
+        "    variant size: small | large default small {",
+        "        small { gap: 4px }",
+        "        large { gap: 12px }",
+        "    }",
+        "}",
+        ""].join("\n");
+}
+
+fun changed(name: String, path: List<String>, property: String, value: String?): String {
+    Sheet s = parseSheet(sheet());
+    return applyEdits(s.text, setDeclaration(s, name, path, property, value));
+}
+
+fun testReads() {
+    Sheet s = parseSheet(sheet());
+    want("styles", s.styles().join(","), "page,list");
+    want("problems", s.problems.join(","), "");
+    want("extends", s.parentOf("list"), "page");
+    want("tokens", str(s.tokens().length), "4");
+    want("variants", s.variants("list").join("/"), "size: small | large default small");
+    Block? mobile = s.at("list", ["@mobile"]);
+    if (mobile == null) { panic("no @mobile"); }
+    want("mobile", (mobile as Block).declarations[0].value, "20px");
+    want("uses", str(tokenUses(s, "ink").length), "1");
+    want("whole word", str(namesToken("1px solid ink.soft", "ink")), "false");
+}
+
+fun testChangesOnlyTheValue() {
+    want("value", changed("list", [], "gap", "14px"), sheet().replace("gap: 8px  ", "gap: 14px  "));
+    want("camel", changed("list", ["@mobile"], "padding", "12px"), sheet().replace("{ padding: 20px }", "{ padding: 12px }"));
+}
+
+fun testAdds() {
+    want("new line", changed("list", [], "background", "paper"),
+        sheet().replace("// between two rows\n", "// between two rows\n    background: paper\n"));
+    want("one line", changed("page", [], "gap", "4px"), sheet().replace("color: ink }\n\n", "color: ink; gap: 4px }\n\n"));
+    want("condition", changed("page", ["@mobile"], "gap", "4px"),
+        sheet().replace("color: ink }\n\n", "color: ink; @mobile { gap: 4px } }\n\n"));
+    want("block", changed("list", ["@wide"], "gap", "30px"),
+        sheet().replace("large { gap: 12px }\n    }\n", "large { gap: 12px }\n    }\n    @wide { gap: 30px }\n"));
+}
+
+fun testRemoves() {
+    want("line", changed("list", [], "padding", null), sheet().replace("    padding: 56px 40px\n", ""));
+    want("inline", changed("page", [], "background", null), sheet().replace("background: paper; ", ""));
+    want("last of a condition", changed("list", ["@mobile"], "padding", null), sheet().replace("    @mobile { padding: 20px }\n", ""));
+}
+
+fun testTokensAndStyles() {
+    Sheet s = parseSheet(sheet());
+    want("token", applyEdits(s.text, setToken(s, "ink", "", "#000000")), sheet().replace("ink: #1c1b18", "ink: #000000"));
+    want("dark", applyEdits(s.text, setToken(s, "crust", "dark", "#442200")), sheet().replace("ink: #eeeeee }", "ink: #eeeeee; crust: #442200 }"));
+    want("style", applyEdits(s.text, addStyle(s, "row", "", ["display: flex", "gap: 4px"])), sheet() + "\nstyle row {\n    display: flex\n    gap: 4px\n}\n");
+    Sheet none = parseSheet("style a { gap: 1px }\n");
+    want("first token", applyEdits(none.text, setToken(none, "ink", "", "#000")), "tokens {\n    ink: #000\n}\n\nstyle a { gap: 1px }\n");
+}
+
+fun testRegistry() {
+    Registry r = Registry();
+    Property? p = r.find("paddingTop");
+    if (p == null) { panic("paddingTop"); }
+    want("refines", (p as Property).refines.join(","), "padding");
+    want("count", str(r.all.length > 100), "true");
+    want("parts", r.parts("border-top").join(","), "border-top-width");
+}

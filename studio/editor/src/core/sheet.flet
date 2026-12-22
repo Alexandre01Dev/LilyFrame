@@ -1,0 +1,467 @@
+/// A MOSS sheet as blocks and declarations with their spans, and the edits that change one declaration: the value alone
+/// is replaced, a new line follows the ones already there, and a block that is missing is written the way the sheet
+/// writes its blocks. Comments and layout are never rewritten.
+import core.scan.{charAt, slice, isBlank, skipBlanks, skipComment, skipString, skipBalanced, splitOn, kebab, lineStart, lineEnd, indentAt, startsLine, endsLine, indexFrom};
+import core.edits.{TextEdit, edit};
+
+export class Declaration {
+    var name: String = "";
+    var value: String = "";
+    var start: Int = 0;
+    var end: Int = 0;
+    var valueStart: Int = 0;
+    /// The block it is in.
+    var block: Int = 0;
+}
+
+export class Block {
+    var id: Int = 0;
+    /// What stands before the brace, with single blanks: `style card extends page`, `:hover`, `@mobile`.
+    var header: String = "";
+    var start: Int = 0;
+    var bodyStart: Int = 0;
+    var bodyEnd: Int = 0;
+    var end: Int = 0;
+    /// The block that holds it, -1 at the top of the sheet.
+    var parent: Int;
+    var blocks: List<Int> = [];
+    var declarations: List<Declaration> = [];
+
+    init(header: String, start: Int, parent: Int) {
+        this.header = header;
+        this.start = start;
+        this.parent = parent;
+    }
+
+    fun declaration(name: String): Declaration? {
+        String wanted = kebab(name);
+        Declaration? found = null;
+        for (d in this.declarations) {
+            if (kebab(d.name) == wanted) { found = d; }
+        }
+        return found;
+    }
+}
+
+export class Token {
+    var name: String = "";
+    var value: String = "";
+    /// `` for the plain value, `dark` or `light` for a theme's.
+    var theme: String = "";
+    var declaration: Declaration;
+
+    init(name: String, value: String, theme: String, declaration: Declaration) {
+        this.name = name;
+        this.value = value;
+        this.theme = theme;
+        this.declaration = declaration;
+    }
+}
+
+export class Sheet {
+    var text: String = "";
+    var blocks: List<Block> = [];
+    var problems: List<String> = [];
+
+    init(text: String) {
+        this.text = text;
+    }
+
+    /// The names of the sheet's styles, in order.
+    fun styles(): List<String> {
+        List<String> out = [];
+        for (b in this.blocks) {
+            if (b.parent < 0 && b.header.startsWith("style ")) { out.add(styleName(b.header)); }
+        }
+        return out;
+    }
+
+    fun style(name: String): Block? {
+        for (b in this.blocks) {
+            if (b.parent < 0 && b.header.startsWith("style ") && styleName(b.header) == name) { return b; }
+        }
+        return null;
+    }
+
+    fun parentOf(name: String): String {
+        Block? found = this.style(name);
+        if (found == null) { return ""; }
+        List<String> words = splitOn((found as Block).header, " ");
+        return if (words.length > 3 && words[2] == "extends") words[3] else "";
+    }
+
+    fun child(block: Block, header: String): Block? {
+        for (id in block.blocks) {
+            if (this.blocks[id].header == header) { return this.blocks[id]; }
+        }
+        return null;
+    }
+
+    /// The block of a style under a path of conditions: [] is the style's own, ["@mobile"], ["variant big", ":hover"].
+    fun at(name: String, path: List<String>): Block? {
+        Block? found = this.style(name);
+        for (header in path) {
+            if (found == null) { return null; }
+            found = this.child(found as Block, header);
+        }
+        return found;
+    }
+
+    fun top(header: String): Block? {
+        for (b in this.blocks) {
+            if (b.parent < 0 && b.header == header) { return b; }
+        }
+        return null;
+    }
+
+    fun tokens(): List<Token> {
+        List<Token> out = [];
+        for (b in this.blocks) {
+            if (b.parent >= 0 || !(b.header == "tokens" || b.header.startsWith("tokens @"))) { continue; }
+            String theme = if (b.header == "tokens") "" else b.header.substring(8).trim();
+            for (d in b.declarations) { out.add(Token(d.name, d.value, theme, d)); }
+        }
+        return out;
+    }
+
+    fun token(name: String, theme: String): Token? {
+        for (t in this.tokens()) {
+            if (t.name == name && t.theme == theme) { return t; }
+        }
+        return null;
+    }
+
+    /// The widths the sheet names, with the smallest window each applies from.
+    fun breakpoints(): List<Token> {
+        List<Token> out = [];
+        Block? block = this.top("breakpoints");
+        if (block != null) {
+            for (d in (block as Block).declarations) { out.add(Token(d.name, d.value, "", d)); }
+        }
+        return out;
+    }
+
+    /// The variants a style offers, inherited ones first: `big` (yes or no) or `size: small | large`.
+    fun variants(name: String): List<String> {
+        List<String> out = [];
+        String above = this.parentOf(name);
+        if (above != "" && above != name) { out = this.variants(above); }
+        Block? found = this.style(name);
+        if (found == null) { return out; }
+        for (id in (found as Block).blocks) {
+            String header = this.blocks[id].header;
+            if (header.startsWith("variant ")) { out.add(header.substring(8).trim()); }
+        }
+        return out;
+    }
+}
+
+fun styleName(header: String): String {
+    List<String> words = splitOn(header, " ");
+    return if (words.length > 1) words[1] else "";
+}
+
+/// Reads the members of a block, or of the sheet itself.
+fun members(sheet: Sheet, from: Int, parent: Int): Int {
+    String text = sheet.text;
+    var i = from;
+    while (i < text.length) {
+        String c = text.substring(i, 1);
+        if (isBlank(c) || c == ";") {
+            i += 1;
+            continue;
+        }
+        Int after = skipComment(text, i);
+        if (after > i) {
+            i = after;
+            continue;
+        }
+        if (c == "}") {
+            if (parent >= 0) { return i; }
+            sheet.problems.add("${i}:brace");
+            i += 1;
+            continue;
+        }
+        // A member runs to its `{`, or to the `;`, the line's end or the brace that ends a declaration.
+        var at = i;
+        var last = i;
+        while (at < text.length) {
+            String m = text.substring(at, 1);
+            if (m == "\"") {
+                at = skipString(text, at);
+                last = at;
+                continue;
+            }
+            if (m == "(" || m == "[") {
+                at = skipBalanced(text, at);
+                last = at;
+                continue;
+            }
+            if (m == "/") {
+                Int past = skipComment(text, at);
+                if (past > at) {
+                    at = past;
+                    continue;
+                }
+            }
+            if (m == "{" || m == "}" || m == ";") { break; }
+            if (m == "\n") {
+                // A comma or an operator at the end of the line goes on.
+                String end = charAt(text, last - 1);
+                if (end != "," && end != "|") { break; }
+            }
+            at += 1;
+            if (!isBlank(m)) { last = at; }
+        }
+        // `a:hover, b {` over a line break: only a brace right after the blanks belongs to this header.
+        String stop = charAt(text, at);
+        if (stop == "{") {
+            Block block = Block(splitOn(slice(text, i, last).replace("\n", " "), " ").join(" "), i, parent);
+            block.id = sheet.blocks.length;
+            sheet.blocks.add(block);
+            if (parent >= 0) { sheet.blocks[parent].blocks.add(block.id); }
+            block.bodyStart = at + 1;
+            block.bodyEnd = members(sheet, at + 1, block.id);
+            block.end = if (block.bodyEnd < text.length) block.bodyEnd + 1 else text.length;
+            if (block.bodyEnd >= text.length) { sheet.problems.add("${i}:not-closed"); }
+            i = block.end;
+            continue;
+        }
+        String member = slice(text, i, last);
+        Int colon = member.indexOf(":");
+        if (colon <= 0 || parent < 0) {
+            sheet.problems.add("${i}:member");
+        } else {
+            Declaration d = Declaration();
+            d.name = member.substring(0, colon).trim();
+            d.start = i;
+            d.end = last;
+            d.valueStart = skipBlanks(text, i + colon + 1);
+            d.value = slice(text, d.valueStart, last);
+            d.block = parent;
+            sheet.blocks[parent].declarations.add(d);
+        }
+        i = if (at > i) at else i + 1;
+    }
+    return text.length;
+}
+
+export fun parseSheet(text: String): Sheet {
+    Sheet sheet = Sheet(text);
+    members(sheet, 0, -1);
+    return sheet;
+}
+
+/// Whether a block is written on one line: `style x { color: red }`.
+fun oneLine(sheet: Sheet, block: Block): Bool {
+    return !slice(sheet.text, block.bodyStart, block.bodyEnd).contains("\n");
+}
+
+/// The blanks one more level of nesting adds: what the block's own members use, else four spaces.
+fun innerIndent(sheet: Sheet, block: Block): String {
+    String outer = indentAt(sheet.text, block.start);
+    if (!oneLine(sheet, block)) {
+        for (d in block.declarations) {
+            if (startsLine(sheet.text, d.start)) { return indentAt(sheet.text, d.start); }
+        }
+        for (id in block.blocks) {
+            if (startsLine(sheet.text, sheet.blocks[id].start)) { return indentAt(sheet.text, sheet.blocks[id].start); }
+        }
+    }
+    return outer + "    ";
+}
+
+/// Whether the declarations of the block end with `;`.
+fun semicolons(sheet: Sheet, block: Block): Bool {
+    for (d in block.declarations) {
+        if (charAt(sheet.text, skipBlanksOnLine(sheet.text, d.end)) == ";") { return true; }
+    }
+    return false;
+}
+
+fun skipBlanksOnLine(text: String, from: Int): Int {
+    var i = from;
+    while (i < text.length && (text.substring(i, 1) == " " || text.substring(i, 1) == "\t")) { i += 1; }
+    return i;
+}
+
+/// The edit that writes `line` (a declaration or a block) in `block`: after its last declaration, or for a block after
+/// all its members.
+export fun insertMember(sheet: Sheet, block: Block, line: String, isBlock: Bool): TextEdit {
+    String text = sheet.text;
+    // Where the last member ends, its `;` included.
+    var after = -1;
+    var hasSemicolon = false;
+    for (d in block.declarations) {
+        Int past = skipBlanksOnLine(text, d.end);
+        if (d.end > after) {
+            hasSemicolon = charAt(text, past) == ";";
+            after = if (hasSemicolon) past + 1 else d.end;
+        }
+    }
+    if (isBlock || after < 0) {
+        for (id in block.blocks) {
+            if (isBlock && sheet.blocks[id].end > after) {
+                after = sheet.blocks[id].end;
+                hasSemicolon = true;
+            }
+        }
+    }
+    Bool ends = semicolons(sheet, block);
+    if (oneLine(sheet, block)) {
+        if (after < 0) {
+            return edit(block.bodyStart, block.bodyEnd - block.bodyStart, " ${line} ");
+        }
+        String glue = if (hasSemicolon || isBlock) " " else "; ";
+        String tail = if (ends && !isBlock) ";" else "";
+        // Before the blocks of the line, a declaration is closed by its `;`.
+        Bool followed = slice(text, after, block.bodyEnd).trim() != "";
+        return edit(after, 0, (if (isBlock && !hasSemicolon) ";" else "") + glue + line + (if (followed && !isBlock) ";" else tail));
+    }
+    String indent = innerIndent(sheet, block);
+    String full = line + (if (ends && !isBlock) ";" else "");
+    if (after < 0) {
+        return edit(block.bodyStart, 0, "\n" + indent + full);
+    }
+    // A comment at the end of the line stays with its line.
+    Int lineStop = lineEnd(text, after);
+    return edit(if (lineStop < block.bodyEnd) lineStop else after, 0, "\n" + indent + full);
+}
+
+/// The span to remove for a member, with its line when it is alone on it, else with its separator.
+export fun removal(text: String, start: Int, end: Int): TextEdit {
+    var stop = skipBlanksOnLine(text, end);
+    if (charAt(text, stop) == ";") { stop += 1; } else { stop = end; }
+    if (startsLine(text, start) && endsLine(text, stop)) {
+        Int from = lineStart(text, start);
+        Int to = lineEnd(text, stop);
+        return edit(from, (if (to < text.length) to + 1 else to) - from, "");
+    }
+    return edit(start, skipBlanksOnLine(text, stop) - start, "");
+}
+
+/// The edits that give `property` its `value` in a style, under a path of conditions ([] for the style itself); a null
+/// value takes the declaration away. The missing blocks of the path are written.
+export fun setDeclaration(sheet: Sheet, style: String, path: List<String>, property: String, value: String?): List<TextEdit> {
+    List<TextEdit> edits = [];
+    Block? found = sheet.style(style);
+    if (found == null) { throw Error("no-style", style); }
+    var block = found as Block;
+    var depth = 0;
+    while (depth < path.length) {
+        Block? inner = sheet.child(block, path[depth]);
+        if (inner == null) { break; }
+        block = inner as Block;
+        depth += 1;
+    }
+    if (depth == path.length) {
+        Declaration? now = block.declaration(property);
+        if (value == null) {
+            if (now == null) { return edits; }
+            // A condition left empty goes with its last declaration.
+            var gone = block;
+            while (gone.parent >= 0 && gone.declarations.length + gone.blocks.length <= 1 && sheet.blocks[gone.parent].header.startsWith("tokens") == false) {
+                if (gone.header.startsWith("variant ")) { break; }
+                Block above = sheet.blocks[gone.parent];
+                if (above.blocks.length + above.declarations.length > 1 || above.parent < 0) {
+                    edits.add(removal(sheet.text, gone.start, gone.end));
+                    return edits;
+                }
+                gone = above;
+            }
+            Declaration d = now as Declaration;
+            edits.add(removal(sheet.text, d.start, d.end));
+            return edits;
+        }
+        String written = value as String;
+        if (now != null) {
+            Declaration d = now as Declaration;
+            if (d.value != written) { edits.add(edit(d.valueStart, d.end - d.valueStart, written)); }
+            return edits;
+        }
+        edits.add(insertMember(sheet, block, "${property}: ${written}", false));
+        return edits;
+    }
+    if (value == null) { return edits; }
+    // The rest of the path is written as one member, on a line of its own unless the style is on one line.
+    var line = "${property}: ${value ?? ""}";
+    var i = path.length - 1;
+    while (i >= depth) {
+        line = "${path[i]} { ${line} }";
+        i -= 1;
+    }
+    edits.add(insertMember(sheet, block, line, true));
+    return edits;
+}
+
+/// The edits that write a new style at the end of the sheet.
+export fun addStyle(sheet: Sheet, name: String, above: String, declarations: List<String>): List<TextEdit> {
+    if (sheet.style(name) != null) { throw Error("style-exists", name); }
+    String head = if (above == "") "style ${name} {" else "style ${name} extends ${above} {";
+    String body = if (declarations.length == 0) " }" else "\n" + declarations.map((d: String) -> "    " + d + "\n").join("") + "}";
+    String gap = if (sheet.text.trim() == "") "" else (if (sheet.text.endsWith("\n")) "\n" else "\n\n");
+    return [edit(sheet.text.length, 0, gap + head + body + "\n")];
+}
+
+/// The edits that give a token its value; a token that does not exist is added to the block of its theme.
+export fun setToken(sheet: Sheet, name: String, theme: String, value: String?): List<TextEdit> {
+    List<TextEdit> edits = [];
+    Token? found = sheet.token(name, theme);
+    if (found != null) {
+        Declaration d = (found as Token).declaration;
+        if (value == null) {
+            edits.add(removal(sheet.text, d.start, d.end));
+        } else if (value != d.value) {
+            edits.add(edit(d.valueStart, d.end - d.valueStart, value as String));
+        }
+        return edits;
+    }
+    if (value == null) { return edits; }
+    String header = if (theme == "") "tokens" else "tokens @" + theme;
+    Block? block = sheet.top(header);
+    String line = "${name}: ${value ?? ""}";
+    if (block != null) {
+        edits.add(insertMember(sheet, block as Block, line, false));
+        return edits;
+    }
+    // After the plain tokens, else at the top of the sheet, below its first comment.
+    Block? plain = sheet.top("tokens");
+    if (plain != null) {
+        edits.add(edit((plain as Block).end, 0, "\n${header} {\n    ${line}\n}"));
+        return edits;
+    }
+    Int first = if (sheet.blocks.length > 0) lineStart(sheet.text, sheet.blocks[0].start) else sheet.text.length;
+    edits.add(edit(first, 0, "${header} {\n    ${line}\n}\n\n"));
+    return edits;
+}
+
+/// Every place of the sheet that names a token: whole words outside strings and comments.
+export fun tokenUses(sheet: Sheet, name: String): List<Declaration> {
+    List<Declaration> out = [];
+    for (b in sheet.blocks) {
+        if (b.header == "breakpoints") { continue; }
+        for (d in b.declarations) {
+            if (namesToken(d.value, name)) { out.add(d); }
+        }
+    }
+    return out;
+}
+
+export fun namesToken(value: String, name: String): Bool {
+    return tokenAt(value, name, 0) >= 0;
+}
+
+/// Where a value names the token as a whole word, at or after `from`, or -1.
+export fun tokenAt(value: String, name: String, from: Int): Int {
+    String parts = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.#";
+    var i = from;
+    while (true) {
+        Int at = indexFrom(value, name, i);
+        if (at < 0) { return -1; }
+        String before = charAt(value, at - 1);
+        String after = charAt(value, at + name.length);
+        if ((before == "" || !parts.contains(before)) && (after == "" || !parts.contains(after))) { return at; }
+        i = at + 1;
+    }
+    return -1;
+}

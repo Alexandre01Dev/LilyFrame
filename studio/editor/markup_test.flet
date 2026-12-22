@@ -1,0 +1,70 @@
+// The markup parser: spans that cover exactly what the source writes, whatever the code around them.
+import core.markup.{parseMarkup, Screen, Mark, Component, Link, styleUse, StyleUse, plainText, markupText};
+import core.scan.{slice, reindent, lineOf, kebab};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) { panic("${label}: got '${got}', want '${expected}'"); }
+}
+
+fun outline(screen: Screen): String {
+    List<String> out = [];
+    for (m in screen.marks) {
+        List<String> kids = m.children.map(c -> str(c));
+        out.add("${m.id}${m.kind.substring(0, 1)}:${m.name}[${kids.join(" ")}]");
+    }
+    return out.join(" ");
+}
+
+fun page(): String {
+    return [
+        "include std.dom;",
+        "include \"home.moss\" as h;",
+        "import parts.{Card, Badge};",
+        "",
+        "/// A page; the text \"<b>\" in a comment is not markup.",
+        "export fun App(): Node {",
+        "    List<Bread> breads = all();",
+        "    if (breads.length < limit) { print(\"<p>no</p>\"); }",
+        "    return <main class={h.page} id=\"top\">",
+        "        <h1 class={h.title(big: true)}>Ground on Tuesday &amp; more</h1>",
+        "        {for (b in breads) key(b.name) <Card bread={b} onOpen={fun(e: Event) { open(b); }}/>}",
+        "        {if (late()) <p>Closed</p> else <p>Open {hours()}</p>}",
+        "        {/* the note */}",
+        "        <img src=\"mill.svg\" alt=\"\"/>",
+        "    </main>;",
+        "}",
+        "fun other(a: Int): Node { return <i>{a}</i>; }",
+        ""].join("\n");
+}
+
+fun testTree() {
+    Screen s = parseMarkup(page());
+    want("tree", outline(s), "0e:main[1 3 5 11 12] 1e:h1[2] 2t:Ground on Tuesday & more[] 3f:b in breads[4] 4c:Card[] 5i:late()[6 8] 6e:p[7] 7t:Closed[] 8e:p[9 10] 9t:Open[] 10v:hours()[] 11c:the note[] 12e:img[] 13e:i[14] 14v:a[]");
+    want("functions", s.components.map((c: Component) -> c.name).join(","), "App,other");
+    want("links", s.links.map((l: Link) -> l.kind + ":" + l.target + ":" + l.alias + ":" + l.names.join("+")).join(" "), "module:std.dom:: sheet:home.moss:h: module:parts::Card+Badge");
+    want("problems", s.problems.join(","), "");
+}
+
+fun testSpans() {
+    Screen s = parseMarkup(page());
+    want("h1", slice(page(), s.marks[1].start, s.marks[1].end), "<h1 class={h.title(big: true)}>Ground on Tuesday &amp; more</h1>");
+    want("card", slice(page(), s.marks[4].start, s.marks[4].end), "<Card bread={b} onOpen={fun(e: Event) { open(b); }}/>");
+    want("loop", slice(page(), s.marks[3].start, s.marks[3].start + 5), "{for ");
+    want("else", str(s.marks[8].otherwise), "true");
+    want("text", slice(page(), s.marks[9].start, s.marks[9].end), "Open");
+    StyleUse? used = styleUse(s.marks[1]);
+    if (used == null) { panic("no style"); }
+    want("style", (used as StyleUse).style + "|" + (used as StyleUse).arguments, "title|big: true");
+}
+
+fun testBroken() {
+    Screen s = parseMarkup("fun App(): Node { return <div><p>one</div>; }");
+    if (s.problems.length == 0) { panic("a missing closing tag must be reported"); }
+}
+
+fun testText() {
+    want("escape", markupText("a < b & {c}"), "a &lt; b &amp; {\"{\"}c{\"}\"}");
+    want("plain", plainText("one\n        two"), "one two");
+    want("kebab", kebab("borderTopWidth"), "border-top-width");
+    want("indent", reindent("<p>\n    a\n</p>", "", "    "), "<p>\n        a\n    </p>");
+}
