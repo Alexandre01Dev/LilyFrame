@@ -3005,8 +3005,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     let picture = args.keep_compiled.as_ref().and_then(kept_pages::Page::picture);
                     first_picture = picture.and_then(|page| kept_picture::Opening::new(page, &html, &options));
                     let zoom = electron_start.as_ref().and_then(|s| s.zoom_factor);
-                    let long = first_screen::long(&html);
-                    let opened = if long || first_picture.as_ref().is_some_and(kept_picture::Opening::kept) {
+                    let top = first_screen::top(&html);
+                    let opened = if top.is_some() || first_picture.as_ref().is_some_and(kept_picture::Opening::kept) {
                         let thread = std::thread::Builder::new()
                             .name("page open".into())
                             .stack_size(16 << 20)
@@ -3014,9 +3014,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                             .map_err(|why| format!("froglight: no thread to open the page on: {why}"))?;
                         if first_picture.as_mut().is_some_and(|p| p.show(out, zoom.unwrap_or(1.0), || thread.is_finished())) {
                             trace("the page's kept picture shown");
-                        } else if long {
-                            let top = || open_page(site, &args.page, size, app, overlay, colors, options, electron_title_bar.as_ref());
-                            if first_screen::show(e, window, renderer, out, zoom, top, || thread.is_finished()) {
+                        } else if let Some(most) = top {
+                            let open = || open_page(site, &args.page, size, app, overlay, colors, options, electron_title_bar.as_ref());
+                            if first_screen::show(e, window, renderer, out, zoom, most, open, || thread.is_finished()) {
                                 trace("the page's top shown");
                             }
                         }
