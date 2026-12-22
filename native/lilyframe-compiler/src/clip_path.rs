@@ -358,6 +358,12 @@ pub struct ClipPath {
 }
 
 impl ClipPath {
+    /// Its lengths times `r` (a path()'s data left as it is).
+    pub fn scaled(&self, r: f64) -> ClipPath {
+        let values = self.values.iter().map(|v| ClipLength::new(v.px * r, v.percent)).collect();
+        ClipPath { values, ..self.clone() }
+    }
+
     fn new(kind: u8, even_odd: bool, values: Vec<ClipLength>) -> ClipPath {
         ClipPath { kind, even_odd, values, path: None }
     }

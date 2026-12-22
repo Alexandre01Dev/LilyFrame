@@ -812,6 +812,15 @@ impl Computed {
         if c.column_height > 0.0 {
             c.column_height *= r;
         }
+        c.shape_margin.px *= r;
+        if let Some(outside) = &c.shape_outside
+            && let Some(shape) = &outside.shape
+        {
+            c.shape_outside = Some(Rc::new(crate::clip_path::ShapeOutside { within: outside.within, shape: Some(shape.scaled(r)) }));
+        }
+        if let Some(clip) = &c.clip_path {
+            c.clip_path = Some(Rc::new(clip.scaled(r)));
+        }
         c
     }
 

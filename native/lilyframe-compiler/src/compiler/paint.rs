@@ -1052,8 +1052,7 @@ impl Compilation {
                 c.clip_path_empty = !wide && empty_clip_path(value);
                 c.clip_path = None;
                 if !wide && value != "none" && !c.clip_path_empty {
-                    let at = c.clone();
-                    let resolved = crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at));
+                    let resolved = self.shape_units(value, c);
                     c.clip_path = crate::clip_path::ClipPath::parse(&resolved, Some(cased)).map(std::rc::Rc::new);
                     if c.clip_path.is_none() {
                         not_drawn.insert(property.to_string());
@@ -1071,8 +1070,7 @@ impl Compilation {
                     c.shape_outside = None;
                     return;
                 }
-                let at = c.clone();
-                let resolved = crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at));
+                let resolved = self.shape_units(value, c);
                 match crate::clip_path::ShapeOutside::parse(&resolved, cased) {
                     Some(shape) => c.shape_outside = Some(std::rc::Rc::new(shape)),
                     // An image, which the lines do not go around yet: they keep to the margin box.
@@ -1089,8 +1087,7 @@ impl Compilation {
                 } else if wide {
                     c.shape_margin = crate::clip_path::ClipLength::default();
                 } else {
-                    let at = c.clone();
-                    let resolved = crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at));
+                    let resolved = self.shape_units(value, c);
                     match crate::clip_path::length(&resolved) {
                         Some(margin) if margin.percent != 0.0 || margin.px >= 0.0 => c.shape_margin = margin,
                         _ => self.invalid(property, value),
@@ -1136,8 +1133,7 @@ impl Compilation {
                 } else if wide || value == "none" {
                     c.border_shape = None;
                 } else {
-                    let at = c.clone();
-                    let resolved = resolve_math(&crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at)));
+                    let resolved = resolve_math(&self.shape_units(value, c));
                     use crate::clip_path::{shape_box, BorderShape, ClipPath};
                     let shapes = crate::clip_path::split_shapes(&resolved);
                     c.border_shape = match shapes.as_slice() {
@@ -1522,6 +1518,13 @@ impl Compilation {
         let rem = self.root_font_size;
         let resolved = self.resolve_units(value, c.font_size, rem, c);
         resolve_math(&resolved)
+    }
+
+    /// A shape's lengths in pixels of the element's zoom, its percentages left for the box they are of (a path()'s data is
+    /// no length, and stays).
+    fn shape_units(&mut self, value: &str, c: &Computed) -> String {
+        let zoomed = (c.zoom != 1.0).then(|| crate::values::scale_px(value, c.zoom as f64));
+        crate::clip_path::resolve_shape_units(zoomed.as_deref().unwrap_or(value), &mut |token| self.units(token, c))
     }
 
     /// Each layer's value of a list (comma-separated), its units resolved.

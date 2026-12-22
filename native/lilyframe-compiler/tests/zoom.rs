@@ -96,3 +96,31 @@ fn a_custom_property_is_zoomed_where_it_is_used() {
     );
     assert_eq!((node(&p, "a").style.width, node(&p, "b").style.width), (px(200.0), px(200.0)));
 }
+
+#[test]
+fn a_static_box_s_insets_are_inherited_in_the_child_s_zoom() {
+    let p = page(".p { bottom: 50px } #a { zoom: 2; position: absolute; bottom: inherit }", "<div id=p class=p><div id=a></div></div>");
+    assert_eq!((node(&p, "p").style.inset.bottom, node(&p, "a").style.inset.bottom), (UiLength::Auto, px(100.0)));
+}
+
+#[test]
+fn a_shape_s_lengths_are_zoomed_once() {
+    let p = page(
+        ".p { font-size: 10px; shape-outside: circle(25px at 5em 10%); shape-margin: 3px; clip-path: inset(1px 2em 3% 4px) }\
+         div div { float: left; zoom: 2; width: 10px; height: 10px } #b { shape-outside: inherit; shape-margin: inherit; clip-path: inherit }\
+         #c { shape-outside: circle(50px at 10em 10%); shape-margin: 6px; clip-path: inset(2px 4em 3% 8px); zoom: 1; width: 20px; height: 20px }",
+        "<div class=p><div id=a class=p></div><div id=b></div><div id=c></div></div>",
+    );
+    let shape = |name: &str| (node(&p, name).shape.clone(), node(&p, name).clip_path.clone());
+    let zoomed = shape("a");
+    assert!(zoomed.0.is_some() && zoomed.1.is_some());
+    assert_eq!(zoomed, shape("b"));
+    assert_eq!(zoomed, shape("c"));
+}
+
+#[test]
+fn a_broken_image_s_icon_is_zoomed() {
+    let p = page("img { zoom: .5 }", "<img src='' alt=none>");
+    let icon = node(&p, "#broken-image-icon");
+    assert_eq!((icon.style.width, icon.style.height), (px(8.0), px(8.0)));
+}

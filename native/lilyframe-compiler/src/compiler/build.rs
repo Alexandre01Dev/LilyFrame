@@ -1098,16 +1098,17 @@ impl Compilation {
         self.tree.add(node, &[leaf]);
     }
 
-    /// Blink's alternative text tree (HTMLImageFallbackHelper::CreateAltTextShadowTree): the broken image icon, 16 by 16,
+    /// Blink's alternative text tree (HTMLImageFallbackHelper::CreateAltTextShadowTree): the broken image icon, 16 by 16
+    /// in its zoom,
     /// then the text. Blink floats the icon to the line's start, yet Edge's box for the image holds it (79.1 wide for
     /// "Some alt" in Arial 16 px). The icon starts at the top of the line, independently of the font descent.
     fn alt_text_boxes(&mut self, alt: &str, c: &Computed, children: &mut Vec<NodeId>) {
         let mut icon = Node::new(UiStyle {
             display: UiDisplay::Block,
             float: if c.direction == "rtl" { UiFloat::Right } else { UiFloat::Left },
-            width: UiLength::Points(16.0),
-            height: UiLength::Points(16.0),
-            rgba: if c.visible { FILL_MARKER } else { 0 },
+            width: UiLength::Points(16.0 * c.zoom as f64),
+            height: UiLength::Points(16.0 * c.zoom as f64),
+            rgba: if c.shows_contents() { FILL_MARKER } else { 0 },
             ..UiStyle::initial()
         });
         icon.name = Some(shared_name("#broken-image-icon"));

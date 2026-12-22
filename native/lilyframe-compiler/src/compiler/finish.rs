@@ -513,7 +513,12 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     if tag != "fieldset" {
         s.margin_trim.0 |= u32::from(c.text_box) << 8;
     }
+    let declared = c.style.inset;
     c.style = s.into();
+    // (A static box's insets move nothing, and are its computed values all the same: `inherit` copies them.)
+    if s.position == UiPosition::Static && declared != s.inset {
+        c.style.inset = declared;
+    }
     // Layout or paint containment, content-visibility and a size query's container: a formatting context of its own.
     use crate::computed::context::{CONTAIN_LAYOUT, CONTENT_VISIBILITY};
     if s.display == UiDisplay::Block && (c.context_reasons & (CONTAIN_LAYOUT | CONTENT_VISIBILITY) != 0 || c.container_type != 0) {
