@@ -100,6 +100,7 @@ sub { vertical-align: sub; font-size: smaller; }
 sup { vertical-align: super; font-size: smaller; }
 pre, listing, xmp, plaintext, code, kbd, samp, tt { font-family: monospace; }
 pre, listing, xmp, plaintext { white-space: pre; }
+nobr { white-space: nowrap; }
 a:any-link { color: light-dark(#0000ee, #9e9eff); text-decoration: underline; cursor: pointer; }
 hr { color: gray; }
 mark { background-color: yellow; color: black; }
@@ -110,8 +111,7 @@ input { padding-block: 1px; padding-inline: 2px; background-color: light-dark(#f
 textarea { padding: 2px; background-color: light-dark(#ffffff, #3b3b3b); border: 1px solid light-dark(#767676, #858585); font-family: monospace; }
 button { padding-block: 1px; padding-inline: 6px; border: 2px outset light-dark(#000000, #ffffff); background-color: light-dark(#f0f0f0, #6b6b6b); text-align: center; box-sizing: border-box; }
 input[type="submit" i], input[type="button" i], input[type="reset" i] { padding-block: 1px; padding-inline: 6px; background-color: light-dark(#f0f0f0, #6b6b6b);
-  border: 2px outset light-dark(#000000, #ffffff); text-align: center; box-sizing: border-box; }
-select, button, input[type="submit" i], input[type="button" i], input[type="reset" i] { cursor: default; }
+  border: 2px outset light-dark(#000000, #ffffff); text-align: center; box-sizing: border-box; white-space: pre; }select, button, input[type="submit" i], input[type="button" i], input[type="reset" i] { cursor: default; }
 a:any-link:focus-visible { outline-offset: 1px; }
 input[type="hidden" i] { display: none; }
 input[type="search" i] { box-sizing: border-box; }

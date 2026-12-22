@@ -99,8 +99,8 @@ const OTHER_PROPERTIES: &[&str] = &[
     "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
     "text-combine-upright", "-webkit-text-combine",
     "-webkit-line-clamp", "clip", "quotes", "tab-size",
-    // Read with display: -webkit-box and -webkit-line-clamp (document ABI 32).
-    "-webkit-box-orient",
+    // The flexible boxes of 2009 (`LegacyBox`).
+    "-webkit-box-orient", "-webkit-box-direction", "-webkit-box-pack", "-webkit-box-align", "-webkit-box-flex", "-webkit-box-ordinal-group",
     // Size containment's sizes (document ABI 29).
     "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height",
     // MathML Core §4: math-depth, math-style, math-shift (MathML boxes, document ABI 42).

@@ -1457,13 +1457,7 @@ impl Compilation {
         if p.opacity * filter_opacity < 1.0 || animates {
             p.opacity = 1.0;
         }
-        if let Some(boxed) = p.webkit_box.as_deref()
-            && p.box_vertical
-            && p.line_clamp > 0
-        {
-            p.display = if boxed == "-webkit-inline-box" { "inline-block".into() } else { "flow-root".into() };
-            p.style.line_clamp = p.line_clamp;
-        }
+        super::finish::legacy_box(&mut p);
         p
     }
 

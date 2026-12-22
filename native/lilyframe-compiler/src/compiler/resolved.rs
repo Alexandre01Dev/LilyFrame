@@ -353,15 +353,12 @@ impl Compilation {
 
         // The box's kind.
         put!("display", {
-            let webkit = c.webkit_box.as_deref().filter(|_| declared!(&["display"]).is_some_and(|(_, v)| v.starts_with("-webkit-")));
-            let clamped = c.box_vertical && c.line_clamp > 0;
-            let display = match webkit {
-                Some("-webkit-inline-box") if clamped => "inline-block",
-                Some(_) if clamped => "flow-root",
-                Some(kind) => kind,
-                None if c.ruby == super::ruby::TEXT => "ruby-text",
-                None if c.ruby != 0 => if c.display == "block" { "block ruby" } else { "ruby" },
-                None => c.display.as_str(),
+            let display = match c.legacy_box.as_deref() {
+                Some(l) if l.display.is_some() && !l.clamps() => if l.display == Some(true) { "-webkit-inline-box" } else { "-webkit-box" },
+                Some(l) if l.display == Some(false) && c.display == "block" => "flow-root",
+                _ if c.ruby == super::ruby::TEXT => "ruby-text",
+                _ if c.ruby != 0 => if c.display == "block" { "block ruby" } else { "ruby" },
+                _ => c.display.as_str(),
             };
             let block = root || out_of_flow || item || s.float != UiFloat::None;
             match if block { blockified(display) } else { display } {
@@ -588,7 +585,7 @@ impl Compilation {
             _ => "baseline".into(),
         });
         put!("-webkit-text-fill-color", color(c.text_fill_color));
-        put!("-webkit-line-clamp", if c.line_clamp > 0 { c.line_clamp.to_string() } else { "none".into() });
+        put!("-webkit-line-clamp", c.legacy_box.as_ref().filter(|l| l.line_clamp > 0).map_or("none".into(), |l| l.line_clamp.to_string()));
         put!("caret-color", color(c.caret_color));
         put!("accent-color", c.accent_color.map_or("auto".into(), color));
         put!("orphans", if c.orphans == 0 { 2 } else { c.orphans }.to_string());

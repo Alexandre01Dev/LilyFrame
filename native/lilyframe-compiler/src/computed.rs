@@ -320,11 +320,8 @@ pub struct RareComputed {
     pub flex_line_count: u16,
     /// `initial-letter` (not inherited): its size in 64ths of a line and its sink, None for `normal` (document ABI 48).
     pub initial_letter: Option<(u16, u8)>,
-    /// display: -webkit-box or -webkit-inline-box, -webkit-box-orient: vertical, -webkit-line-clamp: N (not inherited):
-    /// with all three, Edge 158 lays the box out as a block flow root whose lines stop after the Nth (document ABI 32).
-    pub webkit_box: Option<String>,
-    pub box_vertical: bool,
-    pub line_clamp: u32,
+    /// The flexible boxes of 2009 (not inherited), None where nothing of them is set.
+    pub legacy_box: Option<Box<LegacyBox>>,
     pub background_url: Option<String>,
     /// Every background layer's image (url(), a gradient, none; as written), size, position and repeat, the first on
     /// top (the C# `BackgroundLayers`…).
@@ -419,6 +416,43 @@ pub struct RareComputed {
     pub mask_composite: Option<String>,
     /// border-image's five values (not inherited; None: all initial).
     pub border_image: Option<Rc<BorderImageValues>>,
+}
+
+/// The flexible boxes of CSS's draft of 2009, as Chromium still lays them out (`Computed::legacy_box`): `-webkit-box-*`
+/// and `-webkit-line-clamp`, read by a `display: -webkit-box` and its children alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LegacyBox {
+    /// `display: -webkit-box` (false) or `-webkit-inline-box` (true).
+    pub display: Option<bool>,
+    pub vertical: bool,
+    pub reverse: bool,
+    pub pack: crate::ui::UiJustifyContent,
+    pub align: crate::ui::UiAlign,
+    pub flex: f64,
+    pub group: i32,
+    pub line_clamp: u32,
+}
+
+impl Default for LegacyBox {
+    fn default() -> LegacyBox {
+        LegacyBox {
+            display: None,
+            vertical: false,
+            reverse: false,
+            pack: crate::ui::UiJustifyContent::FlexStart,
+            align: crate::ui::UiAlign::Stretch,
+            flex: 0.0,
+            group: 1,
+            line_clamp: 0,
+        }
+    }
+}
+
+impl LegacyBox {
+    /// Whether it is not a flexible box but a block whose lines stop after the `line_clamp`th (document ABI 32).
+    pub fn clamps(&self) -> bool {
+        self.display.is_some() && self.vertical && self.line_clamp > 0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -605,9 +639,7 @@ impl RareComputed {
             safe: 0,
             flex_line_count: 0,
             initial_letter: None,
-            webkit_box: None,
-            box_vertical: false,
-            line_clamp: 0,
+            legacy_box: None,
             background_url: None,
             background_layers: None,
             background_sizes: None,

@@ -937,30 +937,14 @@ impl Compilation {
         }
         match property {
             "display" if value == "-webkit-box" || value == "-webkit-inline-box" => {
-                // Laid out only clamped (see finish); otherwise the display it had stays (a legacy flexbox is not compiled).
-                c.webkit_box = Some(value.to_string());
+                c.legacy_box.get_or_insert_default().display = Some(value == "-webkit-inline-box");
+                if c.list_item {
+                    c.list_item = false;
+                }
                 true
             }
-            "-webkit-box-orient" => {
-                if !matches!(value, "horizontal" | "vertical" | "inline-axis" | "block-axis") {
-                    return false;
-                }
-                c.box_vertical = matches!(value, "vertical" | "block-axis");
-                true
-            }
-            "-webkit-line-clamp" => {
-                if value == "none" {
-                    c.line_clamp = 0;
-                    return true;
-                }
-                match value.parse::<u32>() {
-                    Ok(clamp) if clamp != 0 && value.bytes().all(|b| b.is_ascii_digit()) => {
-                        c.line_clamp = clamp;
-                        true
-                    }
-                    _ => false,
-                }
-            }
+            "-webkit-box-orient" | "-webkit-box-direction" | "-webkit-box-pack" | "-webkit-box-align" | "-webkit-box-flex"
+            | "-webkit-box-ordinal-group" | "-webkit-line-clamp" => legacy_box(c, property, value),
             "display" => {
                 // list-item beside an outer or an inner type (CSS Display 3 §2.3), in any order.
                 let list_item = parts.len() > 1 && parts.contains(&"list-item");
@@ -1021,6 +1005,9 @@ impl Compilation {
                 .into();
                 if c.list_item != (list_item && value != "list-item") {
                     c.list_item = !c.list_item;
+                }
+                if let Some(legacy) = &mut c.legacy_box {
+                    legacy.display = None;
                 }
                 true
             }
@@ -2468,6 +2455,74 @@ fn side_of(value: &str) -> Option<&'static str> {
     }
 }
 
+/// A property of the flexible boxes of 2009 (`LegacyBox`); false for a value Chromium drops.
+#[inline(never)]
+fn legacy_box(c: &mut Computed, property: &str, value: &str) -> bool {
+    let mut legacy = c.legacy_box.take().unwrap_or_default();
+    let whole = || value.parse::<i32>().ok().filter(|&n| n > 0 && value.bytes().all(|b| b.is_ascii_digit()));
+    let ok = match (property, value) {
+        ("-webkit-box-orient", "horizontal" | "vertical" | "inline-axis" | "block-axis") => {
+            legacy.vertical = matches!(value, "vertical" | "block-axis");
+            true
+        }
+        ("-webkit-box-direction", "normal" | "reverse") => {
+            legacy.reverse = value == "reverse";
+            true
+        }
+        ("-webkit-box-pack" | "-webkit-box-align", "start" | "center" | "end") => {
+            if property == "-webkit-box-pack" {
+                legacy.pack = match value {
+                    "start" => UiJustifyContent::FlexStart,
+                    "center" => UiJustifyContent::Center,
+                    _ => UiJustifyContent::FlexEnd,
+                };
+            } else {
+                legacy.align = match value {
+                    "start" => UiAlign::FlexStart,
+                    "center" => UiAlign::Center,
+                    _ => UiAlign::FlexEnd,
+                };
+            }
+            true
+        }
+        ("-webkit-box-pack", "justify") => {
+            legacy.pack = UiJustifyContent::SpaceBetween;
+            true
+        }
+        ("-webkit-box-align", "stretch" | "baseline") => {
+            legacy.align = if value == "stretch" { UiAlign::Stretch } else { UiAlign::Baseline };
+            true
+        }
+        ("-webkit-box-flex", _) => flex_factor(value).map(|flex| legacy.flex = flex).is_some(),
+        ("-webkit-box-ordinal-group", _) => whole().map(|group| legacy.group = group).is_some(),
+        ("-webkit-line-clamp", "none") => {
+            legacy.line_clamp = 0;
+            true
+        }
+        ("-webkit-line-clamp", _) => whole().map(|lines| legacy.line_clamp = lines as u32).is_some(),
+        _ => false,
+    };
+    c.legacy_box = (*legacy != crate::computed::LegacyBox::default()).then_some(legacy);
+    ok
+}
+
+/// `copy` of a property `legacy_box` reads.
+#[inline(never)]
+fn copy_legacy_box(c: &mut Computed, source: &Computed, property: &str) {
+    let from = source.legacy_box.as_deref().copied().unwrap_or_default();
+    let mut legacy = c.legacy_box.take().unwrap_or_default();
+    match property {
+        "-webkit-box-orient" => legacy.vertical = from.vertical,
+        "-webkit-box-direction" => legacy.reverse = from.reverse,
+        "-webkit-box-pack" => legacy.pack = from.pack,
+        "-webkit-box-align" => legacy.align = from.align,
+        "-webkit-box-flex" => legacy.flex = from.flex,
+        "-webkit-box-ordinal-group" => legacy.group = from.group,
+        _ => legacy.line_clamp = from.line_clamp,
+    }
+    c.legacy_box = (*legacy != crate::computed::LegacyBox::default()).then_some(legacy);
+}
+
 /// A CSS-wide keyword's value copied from `source` (the parent's or the initial values); false when it cannot be.
 pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
     // Start then end, as their longhands map in the element's writing mode.
@@ -2504,6 +2559,10 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             }
             if c.list_item != source.list_item {
                 c.list_item = source.list_item;
+            }
+            let boxed = source.legacy_box.as_ref().and_then(|l| l.display);
+            if boxed.is_some() || c.legacy_box.is_some() {
+                c.legacy_box.get_or_insert_default().display = boxed;
             }
         }
         "position" => c.position = source.position.clone(),
@@ -2548,8 +2607,8 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         }
         "contain-intrinsic-width" => s.contain_intrinsic_width = from.contain_intrinsic_width,
         "contain-intrinsic-height" => s.contain_intrinsic_height = from.contain_intrinsic_height,
-        "-webkit-line-clamp" => c.line_clamp = source.line_clamp,
-        "-webkit-box-orient" => c.box_vertical = source.box_vertical,
+        "-webkit-box-orient" | "-webkit-box-direction" | "-webkit-box-pack" | "-webkit-box-align" | "-webkit-box-flex"
+        | "-webkit-box-ordinal-group" | "-webkit-line-clamp" => copy_legacy_box(c, source, property),
         "order" => s.order = from.order,
         "flex-grow" => s.grow = from.grow,
         "flex-shrink" => s.shrink = from.shrink,

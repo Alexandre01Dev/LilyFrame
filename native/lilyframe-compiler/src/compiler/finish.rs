@@ -120,17 +120,42 @@ impl Compilation {
     }
 }
 
+/// A `display: -webkit-box`, laid out as Chromium does: a flex container of one line, its `-webkit-box-*` in place of the
+/// flex properties; vertical and clamped, a block flow root (an inline-block for `-webkit-inline-box`) whose lines stop
+/// after the Nth (document ABI 32).
+pub(super) fn legacy_box(c: &mut Computed) {
+    let Some(legacy) = c.legacy_box.as_deref().copied() else { return };
+    let Some(inline) = legacy.display else { return };
+    if legacy.clamps() {
+        c.display = if inline { "inline-block".into() } else { "flow-root".into() };
+        c.style.line_clamp = legacy.line_clamp;
+        return;
+    }
+    c.display = if inline { "inline-flex".into() } else { "flex".into() };
+    let s = &mut c.style;
+    s.direction = match (legacy.vertical, legacy.reverse) {
+        (false, false) => UiFlexDirection::Row,
+        (false, true) => UiFlexDirection::RowReverse,
+        (true, false) => UiFlexDirection::Column,
+        (true, true) => UiFlexDirection::ColumnReverse,
+    };
+    s.wrap = UiFlexWrap::NoWrap;
+    s.justify_content = legacy.pack;
+    s.align_items = legacy.align;
+    c.safe &= !(crate::computed::SAFE_JUSTIFY | crate::computed::SAFE_ITEMS);
+    c.set_logical(crate::computed::LOGICAL_JUSTIFY, false);
+    c.set_logical(crate::computed::LOGICAL_ITEMS, false);
+}
+
 /// Display, position, borders, overflow: what decides the core's style.
 pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
-    // -webkit-box, vertical, clamped: a block flow root (an inline-block for -webkit-inline-box) whose lines stop after
-    // the Nth (document ABI 32). Not clamped, it is a legacy flexbox, which is not compiled.
-    if let Some(boxed) = c.webkit_box.clone() {
-        if c.box_vertical && c.line_clamp > 0 {
-            c.display = if boxed == "-webkit-inline-box" { "inline-block".into() } else { "flow-root".into() };
-            c.style.line_clamp = c.line_clamp;
-        } else {
-            sink.insert(format!("display: {boxed} (a legacy flexbox, laid out only with -webkit-box-orient: vertical and -webkit-line-clamp)"));
-        }
+    legacy_box(c);
+    // (Its children's own `-webkit-box-*`, in place of `flex-grow`, `flex-shrink` and `order`: those do nothing there.)
+    if parent.legacy_box.as_ref().is_some_and(|l| l.display.is_some() && !l.clamps()) {
+        let (flex, group) = c.legacy_box.as_ref().map_or((0.0, 1), |l| (l.flex, l.group));
+        c.style.grow = flex;
+        c.style.shrink = flex;
+        c.style.order = group;
     }
     // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test. The
     // bits of document ABI 48 that this function adds are taken off first (it may finish a style twice).

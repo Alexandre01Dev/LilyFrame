@@ -811,8 +811,10 @@ impl Compilation {
         }
         // The inline formatter already treats U+200B as a soft break.
         // Keep it out of DOM text and the user's selection.
+        // (It breaks a line whatever its `white-space` is: Blink's LineBreaker, `HandleControlItem`.)
         if !inside && tag == "wbr" {
             let mut opportunity = c.clone();
+            opportunity.white_space = "normal".into();
             opportunity.selectable = false;
             children.push(self.text_leaf("\u{200B}", &opportunity));
         }
