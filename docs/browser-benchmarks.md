@@ -100,6 +100,27 @@ after the other: an advertisement's slow server held the whole page. From the pa
 From the press to the first picture the network's own time adds to it and varies much: lemonde.fr 826 [703 to 967] then
 722 [427 to 988], 20minutes.fr 652 then 555, apple.com 584 then 445, MDN 339 then 310, Wikipedia 793 then 776.
 
+The same with the browser's window heard before its size is asked of macOS, and with a long page's top made again twice as
+long when it is too short to be shown (builds of `6d112ab1` and `59085d5a`). From the HTML come whole to the first
+picture, median of 3 first visits in new profiles [least to greatest], the two builds in turn:
+
+| Page (ms) | Before | After |
+|---|---|---|
+| lemonde.fr | 617 [518 to 821] | **336** [285 to 360] |
+| 20minutes.fr | 343 [254 to 365] | **286** [260 to 293] |
+| apple.com | 381 [330 to 473] | **336** [259 to 422] |
+| developer.mozilla.org, CSS | 341 [157 to 341] | **205** [201 to 392] |
+| en.wikipedia.org/wiki/Frog (its top) | 215 [169 to 224] | 189 [168 to 230] |
+| fr.wikipedia.org/wiki/France (its top; before, the whole page) | 1511 [1342 to 1728] | **610** [444 to 993] |
+
+A long article shown by its top is whole later than when it is laid out at once: Wikipedia's Frog 969 against 820, France
+2033 against 1804.
+
+Tried and not kept: not waiting for the fonts at all while a page is compiled (it waits for them 40 ms at most, all
+together). From the HTML to the first picture, median of 4 each: lemonde.fr 245 against 300, apple.com 236 against 263,
+react.dev 245 against 265, but MDN 280 against 228 and GitHub 378 against 343, whose elements set in a late font are built
+twice.
+
 Tried and not kept: giving a long page to its process at the first 2,400 tags, before the rest of its HTML has come.
 The page is known 10 to 90 ms sooner, and its first frame is not. From the press to the first frame, median of 3 first
 visits each, the two ways in turn (2026-12-22, build of `509e2754`):
