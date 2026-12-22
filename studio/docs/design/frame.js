@@ -13,18 +13,15 @@ Object.assign(G,{
  code:'<path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4"/>',wire:'<circle cx="3.6" cy="4" r="1.9"/><circle cx="12.4" cy="12" r="1.9"/><path d="M5.5 4H8v8h2.5"/>',server:'<path d="M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.01M5 11h.01"/>',
  test:'<path d="M2.5 4.2l1.3 1.3 2.2-2.6M2.5 11.2l1.3 1.3 2.2-2.6M8.8 4.5h5M8.8 11.5h5"/>',lib:'<path d="M2.5 2.5h4.6v4.6H2.5zM8.9 8.9h4.6v4.6H8.9zM2.5 8.9h4.6v4.6H2.5zM11.2 2l2.6 2.6-2.6 2.6-2.6-2.6z"/>',gear:'<path d="M2 4.5h7M12.5 4.5H14M2 11.5h1.5M7 11.5h7"/><circle cx="10.7" cy="4.5" r="1.7"/><circle cx="5.2" cy="11.5" r="1.7"/>',
  plug:'<path d="M5.5 2v3M10.5 2v3M3.5 5h9v2.6a4.5 4.5 0 0 1-9 0zM8 12.1V14.4"/>',clock:'<circle cx="8" cy="8" r="5.8"/><path d="M8 4.6V8l2.4 1.5"/>',arrow:'<path d="M3 8h9.5M9.3 4.8L12.6 8l-3.3 3.2"/>',spec:'<path d="M3.5 2h9v12h-9zM6 5.2h4M6 8h4M6 10.8h2.4"/>'});
-// The mark: LilyFrame's own water lily (examples/AppIdentity), drawn flat so it stays sharp at 20 pixels. Its colours are
-// the plant's; nothing else in the interface uses them.
-const lily=(s=30)=>{const petal=(c,a,l,w)=>`<path class="${c}" d="M0 0C${-w} ${-l*.36} ${-w*.78} ${-l*.76} 0 ${-l}C${w*.78} ${-l*.76} ${w} ${-l*.36} 0 0Z" transform="translate(16 21.6) rotate(${a})"/>`;
-return `<svg class="lily" width="${s}" height="${s}" viewBox="0 0 32 32" role="img" aria-label="LilyFrame Studio"><path class="leaf" d="M16 22.4L30.4 24.6C29 28 23.2 30.2 16 30.2C7.6 30.2 1.2 27.2 1.2 23.4C1.2 19.6 7.6 16.8 16 16.8C23.4 16.8 29.6 18.9 30.7 22Z"/>
-${petal("p1",-66,14.5,5)}${petal("p1",66,14.5,5)}${petal("p2",-35,17.5,5.4)}${petal("p2",35,17.5,5.4)}${petal("p3",0,20,5.6)}<ellipse class="heart" cx="16" cy="20.6" rx="2.9" ry="2.2"/></svg>`};
+// The mark: the lily pad and its flower, in the plant's own green and pink; nothing else in the interface uses them.
+const lily=(s=26)=>`<svg class="lily" width="${s}" height="${s}" viewBox="0 0 20 20" role="img" aria-label="LilyFrame Studio"><path class="leaf" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle class="flower" cx="14.4" cy="5.6" r="2.9"/></svg>`;
 // The assistant's mark: a drop, the shape of its pins on the canvas.
 const drop=(s=16)=>`<svg class="i drop" width="${s}" height="${s}" viewBox="0 0 16 16"><path d="M8 1.2C10.6 4.4 13 7 13 10A5 5 0 0 1 3 10C3 7 5.4 4.4 8 1.2Z" fill="currentColor"/></svg>`;
 const NV=[["page","Page","box"],["theme","Thème","theme"],["lib","Bibliothèque","lib"],0,["code","Code","code"],["wire","Câblage","wire"],["server","Serveur","server"],0,["spec","Spec","spec"],["test","Tests","test"],["run","Exécuter","play"]];
-Object.assign(G,{space:'<path d="M2.5 2.5h11M2.5 13.5h11M8 5v6M6.4 6.4L8 4.8l1.6 1.6M6.4 9.6L8 11.2l1.6-1.6"/>',anim:'<path d="M2 12c3.5 0 3.5-8 7-8h5M11.5 1.8L14 4l-2.5 2.2"/>'});
+Object.assign(G,{desk:'<path d="M2 3h12v8H2zM6 13.6h4M8 11v2.6"/>',tab:'<path d="M3.5 1.8h9v12.4h-9zM7.2 12h1.6"/>',phone:'<path d="M4.8 1.5h6.4v13H4.8zM7.4 12.4h1.2"/>',free:'<path d="M2.5 5.5v-3h3M13.5 10.5v3h-3M2.5 2.5l11 11"/>',space:'<path d="M2.5 2.5h11M2.5 13.5h11M8 5v6M6.4 6.4L8 4.8l1.6 1.6M6.4 9.6L8 11.2l1.6-1.6"/>',anim:'<path d="M2 12c3.5 0 3.5-8 7-8h5M11.5 1.8L14 4l-2.5 2.2"/>'});
 function shell(at,body){document.body.className=new URLSearchParams(location.search).get("t")==="dark"?"dark":"";
 document.head.insertAdjacentHTML("beforeend","<style>"+siteCSS+"</style>");
-document.body.innerHTML=`<header class="bar"><div class="logo">${lily(32)}</div><div class="proj">Alder Mill ${ic("down",13,1.6)}</div><span class="saved">Enregistré</span><div class="sp"></div>
+document.body.innerHTML=`<header class="bar"><div class="logo">${lily(27)}</div><div class="proj">Alder Mill ${ic("down",13,1.6)}</div><span class="saved">Enregistré</span><div class="sp"></div>
 <button class="ib" title="Annuler">${ic("undo",17)}</button><button class="ib" title="Rétablir">${ic("redo",17)}</button><button class="ib" title="Historique">${ic("clock",17)}</button><button class="pre">Aperçu</button><button class="pub">Publier</button></header>
 <nav class="nav">${NV.map((n,k)=>n?`<button class="${n[0]===at?"on":""} ${k?"":"first"}">${ic(n[2],21,1.2)}${n[1]}</button>`:'<div class="gap"></div>').join("")}<button style="margin-top:auto">${ic("plug",21,1.2)}Extensions</button><button>${ic("gear",21,1.2)}Réglages</button></nav>
 <main class="sheet ${at==="page"?"first":""}">${body}</main>`;}
