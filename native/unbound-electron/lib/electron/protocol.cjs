@@ -569,7 +569,11 @@ class Session extends EventEmitter {
   setSSLConfig() {}
   enableNetworkEmulation() {}
   disableNetworkEmulation() {}
-  preconnect() {}
+  /** Electron's: a connection opened ahead to `options.url`'s origin (one, whatever `numSockets` asks). */
+  preconnect(options) {
+    if (!options || typeof options.url !== 'string') throw new TypeError('Must pass a valid URL to preconnect');
+    if (!this.protocol._handlers.has('https')) require('./network.cjs').preconnect(options.url);
+  }
   downloadURL() {}
   createInterruptedDownload() {}
   getStoragePath() {
@@ -873,7 +877,19 @@ async function respondOnce(url, init = {}, redirects = 0) {
       // (`stream`: the main process's own request, its body given as it comes (network.send).)
       // (A page loaded again without its cache (reloadIgnoringCache) loads all it names so.)
       const cache = init.cache || (wc && wc._ignoreCache && wc.isLoading() ? 'bypass' : null);
-      const asked = { method: upper, headers: requestHeaders, body, cache, signal: init.signal || null, stream: !!init.stream };
+      // (A page's answer, heard as it comes (early.cjs): not where a listener may still change or refuse it. The cookies it
+      // sets go with what it names, as Chromium's network service keeps them at the headers.)
+      const heard =
+        init.heard && !web._listeners.has('headersReceived')
+          ? {
+              head(at, status, headers, setCookies) {
+                if (withCookies) for (const line of setCookies) ses.cookies.setFromHeader(at, line);
+                init.heard.head(at, status, headers);
+              },
+              body: (chunk) => init.heard.body(chunk),
+            }
+          : null;
+      const asked = { method: upper, headers: requestHeaders, body, cache, signal: init.signal || null, stream: !!init.stream, heard };
       answer = await ses._http.send(siteOf(url, wc, resourceType, initiator), url, asked, network.send);
     } catch (e) {
       return failNetwork(network.netError(e));
@@ -995,6 +1011,7 @@ async function loadPage(url, context = {}, options = {}) {
       cache: options.cache || null,
       signal: options.signal || null,
       userActivation: !!options.userActivation,
+      heard: options.heard || null,
       // (A window's page, or an iframe's document: `subFrame`, its frame in the context.)
       context: { ...context, resourceType: options.resourceType || 'mainFrame', onRedirect: options.onRedirect },
     });

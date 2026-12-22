@@ -19,6 +19,7 @@ const { spawnWindow, extraArgs } = require('../froglight.cjs');
 const { buildPreload } = require('../preload.cjs');
 const { NodePreload, nodePreloads } = require('../node-preload.cjs');
 const { mayKeep } = require('./compile-cache.cjs');
+const { Early } = require('./early.cjs');
 const { DomStorage } = require('./dom-storage.cjs');
 const { IpcMain, ipcMain } = require('./ipc.cjs');
 const ports = require('./ports.cjs');
@@ -988,10 +989,13 @@ class BrowserWindow extends EventEmitter {
     const httpReferrer = typeof options.httpReferrer === 'string' ? options.httpReferrer : options.httpReferrer && options.httpReferrer.url;
     // (A navigation that posts validates the cache too (navigation_request.cc, CalculateCacheLoadFlags).)
     const cache = how.cache || (posted ? 'validate' : null);
+    // (What the page names is asked for as it comes, its window to take each answer: early.cjs.)
+    this._early = new Early((address, _kind, page) => resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page }));
     const loaded = await lazy.protocol.loadPage(
       url,
       { webContents: wc, ...(how.initiator ? { initiator: how.initiator } : {}) },
       {
+        heard: this._early,
         method: posted ? 'POST' : 'GET',
         body: posted,
         headers,
@@ -1080,7 +1084,7 @@ class BrowserWindow extends EventEmitter {
     if (warm) clearTimeout(warm.timer);
     const kept = warm && warm.ahead.alive() && sameStart(warm.ahead);
     if (warm && !kept) warm.ahead.end();
-    const ahead = kept ? warm.ahead : this._hostAhead();
+    const ahead = kept ? warm.ahead : this._hostAhead(true);
     this._warm = ahead && { ahead, timer: setTimeout(() => this._cool(), Math.min(Math.max(Number(ms) || 0, 0), 600000)).unref() };
   }
   _cool() {
@@ -1090,7 +1094,8 @@ class BrowserWindow extends EventEmitter {
     clearTimeout(warm.timer);
     warm.ahead.end();
   }
-  _hostAhead() {
+  /** `idle`: started with no page awaited, it has the time to lay a small page out first (froglight's --warm). */
+  _hostAhead(idle = false) {
     const into = this.webContents._view && viewWindow(this.webContents._view);
     if (!this._pageHost || !serving || !remoteViews() || this._noRemoteHost || (into && into._noRemote) || process.env.UNBOUND_ELECTRON_AHEAD === '0') return null;
     const { width, height } = this._openingSize();
@@ -1109,7 +1114,7 @@ class BrowserWindow extends EventEmitter {
           id: this.id,
           width,
           height,
-          args: ['--view-out', viewOut, ...own],
+          args: ['--view-out', viewOut, ...(idle ? ['--warm'] : []), ...own],
           extra: false,
           jsFlags,
           web: true,
@@ -1525,7 +1530,9 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
-        resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, ...by }).then(
+        ((!frame && this._early && this._early.take(String(msg.url), initiator)) ||
+          resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, ...by })
+        ).then(
           (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );

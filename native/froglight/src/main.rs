@@ -589,6 +589,8 @@ struct Args {
     electron: Option<String>,
     electron_window: u64,
     prepare_window: bool,
+    /// `--warm`, with `--prepare-window`: no page is awaited yet, there is time to lay one out (`lay_out_warm`).
+    warm: bool,
     /// `--view-out <socket>` (macOS): this window is a WebContentsView's page host, its page shown by the window its view
     /// is in, which connects to that socket (view_out.rs); its own window is never shown.
     view_out: Option<String>,
@@ -1328,6 +1330,7 @@ fn parse() -> Result<Args, String> {
         electron: None,
         electron_window: 0,
         prepare_window: false,
+        warm: false,
         view_out: None,
         frames_out: None,
         frames_rate: None,
@@ -1458,6 +1461,7 @@ fn parse() -> Result<Args, String> {
             }
             "--electron-window" => a.electron_window = value(&mut i)?.parse().map_err(|_| "--electron-window <id>")?,
             "--prepare-window" => a.prepare_window = true,
+            "--warm" => a.warm = true,
             "--keep-compiled" => a.keep_compiled = Some(kept_pages::Page::parse(&value(&mut i)?)?),
             // The user's own user agent for this run's pages, as Chromium's --user-agent switch (content_switches.cc,
             // kUserAgent): the bridge reads LILYFRAME_USER_AGENT as each page starts, and a page's requests say it too.
@@ -2334,7 +2338,11 @@ fn trace(stage: &str) {
         let (process, thread) = sys::cpu_ms();
         // (The clock of the day too, in milliseconds: against the main process's, which asked for the page.)
         let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        eprintln!("start: {stage} at {:.1} ms (cpu: process {process:.1} ms, main thread {thread:.1} ms; clock {clock})", sys::since_process_start_ms());
+        let (instructions, cycles, fast, faults) = sys::work();
+        eprintln!(
+            "start: {stage} at {:.1} ms (cpu: process {process:.1} ms, main thread {thread:.1} ms; {instructions:.0} M instructions, {cycles:.0} M cycles, {fast:.0} % on fast cores, {faults:.1} k pages; clock {clock})",
+            sys::since_process_start_ms()
+        );
     }
     // FROG_MEMORY_MAP=1: what each stage committed, said by owner at the end (memmap.rs).
     if memmap::on() {
@@ -2414,6 +2422,36 @@ fn prepare_page(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// A small page of the kit's own (`warm.html`, beside the blank page a host waits on) compiled and thrown away before
+/// the page is known: the code, the tables and the system's fonts any page needs are then in memory, and the page's own
+/// compilation takes a third of the time it takes in a process that has never done one (react.dev: 87 ms, then 29).
+/// Nothing of it is kept but that; it has no script and no face of its own, and names no other file.
+#[cfg(target_os = "macos")]
+fn compile_warm(args: &Args) -> Option<impl FnOnce() + Send + 'static> {
+    let site = args.site.clone().filter(|s| std::path::Path::new(s).join(WARM).is_file())?;
+    let (width, height) = args.size.unwrap_or((1280, 800));
+    Some(move || drop(lilyframe_host::open_site(&site, WARM, f64::from(width), f64::from(height), None)))
+}
+
+#[cfg(target_os = "macos")]
+const WARM: &str = "warm.html";
+
+/// The same page laid out and drawn in a list nobody shows, on the page's own thread with the engine's fonts: only in a
+/// host started ahead of any navigation (`--warm`), which has the time.
+#[cfg(target_os = "macos")]
+fn lay_out_warm(e: &'static Engine, window: i32, args: &Args, scale: f32) {
+    let Some(site) = args.site.as_deref().filter(|s| std::path::Path::new(s).join(WARM).is_file()) else { return };
+    let (width, height) = args.size.unwrap_or((1280, 800));
+    lilyframe_host::set_screen_scale(f64::from(scale));
+    let Ok(mut opened) = lilyframe_host::open_site(site, WARM, f64::from(width), f64::from(height), None) else { return };
+    let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
+    let mut list = DrawList::new();
+    host.images.begin_frame();
+    let _ = opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, width as f32, height as f32), scale);
+    let images = std::mem::replace(&mut host.images, ImageStore::new(Default::default()));
+    lilyframe_host::view::Host::drop_images(&mut host, images);
+}
+
 /// The side of a page host's window (never seen, its size's pixels kept five times by the system): a small one, the page
 /// laid out as in a window of the size asked for until its view says its own.
 const UNSEEN: i32 = 32;
@@ -2438,6 +2476,9 @@ impl Ready {
             lilyframe_host::prepare_platform_fonts();
             lilyframe_host::prepare_ui_font();
         });
+        // (Beside the window, the renderer and the scripts' world, which take longer than it.)
+        #[cfg(target_os = "macos")]
+        let compiling = compile_warm(args).and_then(|work| std::thread::Builder::new().name("warm up".into()).stack_size(8 << 20).spawn(work).ok());
         set_up_text(e);
         sys::keep_window_while_busy();
         // SAFETY: the engine is started, on this thread, which is the loop's.
@@ -2468,6 +2509,15 @@ impl Ready {
         trace("first events polled ahead");
         #[cfg(target_os = "macos")]
         let scale = window_motion::mac::primary_scale();
+        #[cfg(target_os = "macos")]
+        if args.warm {
+            // (The compilation's own warm-up first: two of them at once would do the same work twice.)
+            if let Some(compiling) = compiling {
+                let _ = compiling.join();
+            }
+            lay_out_warm(e, window, args, scale as f32);
+            trace("warmed up");
+        }
         Ok(Ready {
             window,
             renderer,
@@ -2859,6 +2909,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     } else {
         None
     };
+    let polled_ahead = ready.is_some();
     let (ready_window, mut ready_renderer, mut ready_world) = match ready {
         Some(r) => (Some(r.window), Some(r.renderer), r.world),
         None => (None, None, None),
@@ -3767,6 +3818,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             && std::env::var_os("FROGLIGHT_POLL_ON_OPEN").is_none()
         {
             trace("event dispatch deferred until first content");
+        } else if polled_ahead && view.frames == 0 {
+            // (A page host's: AppKit's own start is done with (`Ready::make`), its window is never seen, and nobody has
+            // touched the page yet. Asking for events now waits for the window server, up to 70 ms before the first frame.)
         } else if target.is_none() {
             // A window resized while the events are polled is drawn from the resize callback (see `on_resize`).
             let mut redraw = || {

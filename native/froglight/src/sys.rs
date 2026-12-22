@@ -129,6 +129,28 @@ pub fn cpu_ms() -> (f64, f64) {
     (0.0, 0.0)
 }
 
+/// What the process has run since its start, for a trace: millions of instructions and of cycles, the share of these on
+/// the fast cores (%), and thousands of pages it touched first (macOS; zeros elsewhere). A stage that takes more time for
+/// the same instructions runs on a slow core, on a core still speeding up, or waits for memory.
+pub fn work() -> (f64, f64, f64, f64) {
+    #[cfg(target_os = "macos")]
+    {
+        // <libproc.h> and <sys/resource.h>: rusage_info_v6, a uuid then 64-bit numbers.
+        unsafe extern "C" {
+            fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+            fn getrusage(who: i32, usage: *mut i64) -> i32;
+        }
+        let (mut info, mut usage) = ([0u64; 64], [0i64; 32]);
+        // SAFETY: both structures are smaller than what they are given.
+        if unsafe { proc_pid_rusage(std::process::id() as i32, 6, info.as_mut_ptr()) } == 0 && unsafe { getrusage(0, usage.as_mut_ptr()) } == 0 {
+            let at = |i: usize| info[2 + i] as f64;
+            // (ru_minflt: after the two times and four sizes.)
+            return (at(29) / 1e6, at(30) / 1e6, 100.0 * at(39) / at(30).max(1.0), usage[8] as f64 / 1e3);
+        }
+    }
+    (0.0, 0.0, 0.0, 0.0)
+}
+
 /// The CPU cycles this thread has run, in millions (Windows; 0 elsewhere): precise where the thread's CPU time counts in
 /// steps of 15.6 ms, and not inflated by the time the thread waited for a CPU on a busy machine.
 pub fn thread_megacycles() -> f64 {
