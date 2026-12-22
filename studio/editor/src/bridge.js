@@ -99,7 +99,7 @@
         };
         const key = (e) => {
             e.stopPropagation();
-            if (e.key === "Escape") { end(false); }
+            if (e.key === "Escape") { end(true); }
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); end(true); }
         };
         const blur = () => end(true);
