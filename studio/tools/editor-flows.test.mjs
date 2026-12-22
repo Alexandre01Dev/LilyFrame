@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, createHmac, pbkdf2Sync } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -221,6 +221,9 @@ test("a real project: tried in the editor, answered in the preview, published", 
         const bad = await ask("POST", "flow/run", { name: "order", input: "", texts: { "src/flows/order.flet": "export fun order(input: String): String { return 3; }\n" } });
         assert.equal(bad.run, "");
         assert.equal(bad.problems[0].path, "src/flows/order.flet");
+        const wrong = { "src/flows/order.flet": "export fun order(input: String): String { return 3; }\n" };
+        assert.equal((await ask("POST", "flow/check", { name: "order", texts: wrong })).problems[0].path, "src/flows/order.flet");
+        assert.deepEqual((await ask("POST", "flow/check", { name: "order", texts: {} })).problems, []);
 
         // The page of the preview, and only it, runs the flow.
         const { id } = await ask("POST", "build", { slot: "preview", texts: {}, removed: [] });
@@ -235,6 +238,8 @@ test("a real project: tried in the editor, answered in the preview, published", 
         const made = await ask("POST", "publish", {});
         assert.deepEqual(made.problems.filter((p) => p.level === "error"), []);
         assert.ok(made.server.files.includes("dist-server/serve.mjs"), JSON.stringify(made.server));
+        // What was just published is no source: the editor must not take it for a change made by someone else.
+        assert.deepEqual((await ask("GET", "project")).files.filter((f) => f.path.startsWith("dist")), []);
         const server = spawn(process.execPath, [join(folder, "dist-server/serve.mjs")], { env: { PATH: process.env.PATH, PORT: "0", SHOP_KEY: "s3cret-key" }, stdio: ["ignore", "pipe", "inherit"] });
         try {
             const at = await new Promise((done) => { let b = ""; server.stdout.on("data", (d) => { b += d; const m = /http:\/\/127\.0\.0\.1:\d+/.exec(b); if (m) { done(m[0]); } }); });
@@ -246,5 +251,14 @@ test("a real project: tried in the editor, answered in the preview, published", 
             assert.equal((await fetch(`${at}/../dist-server/flows.json`)).status, 404);
             assert.equal((await fetch(`${at}/%2e%2e/dist-server/flows.json`)).status, 404);
         } finally { server.kill(); }
+
+        // One flow that does not compile: the site is published, no half of a server is, and the reason is told.
+        rmSync(join(folder, "dist-server"), { recursive: true });
+        put("src/flows/order.flet", "export fun order(input: String): String { return 3; }\n");
+        const half = await ask("POST", "publish", {});
+        assert.ok(half.folder.endsWith("dist"));
+        assert.equal(half.server.folder, "");
+        assert.equal(half.problems.find((p) => p.level === "error").path, "src/flows/order.flet");
+        assert.ok(!existsSync(join(folder, "dist-server")));
     } finally { await s.close(); }
 });

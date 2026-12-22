@@ -62,6 +62,8 @@ page {
 // ==== Plain elements, by where they stand ====
 
 style glyph {
+    when in criterion { margin-top: 4px }
+    when in trouble { margin-top: 2px; color: you }
     when in tab(active) { color: you; fill: youwash }
     when in item { color: dim }
     when in leafrow { color: dim }
@@ -1443,7 +1445,29 @@ style demandtitle { font-weight: 650; line-height: 20px }
 
 style demandwords { color: dim; line-height: 19px }
 
-style criterion { display: flex; gap: 7px; align: center; margin: 0; font-size: 12px; line-height: 20px; color: dim }
+style criterion { display: flex; gap: 7px; align: start; margin: 0; font-size: 12px; line-height: 20px; color: dim }
+
+style troubles { background: sheet; border-bottom: 1px solid line; border-left: 1px solid line; padding: 6px 12px }
+
+style trouble {
+    display: flex
+    gap: 8px
+    align: start
+    width: 100%
+    padding: 6px 8px
+    border: none
+    radius: 8px
+    background: transparent
+    color: ink
+    font: inherit
+    font-size: 13px
+    line-height: 18px
+    text-align: start
+    cursor: pointer
+    :hover { background: soft }
+}
+
+style refusal { margin: 0; color: ink; font-size: 12px; line-height: 17px; overflow-wrap: anywhere }
 
 style madein { color: dim; font-size: 12px; line-height: 20px; white-space: nowrap }
 

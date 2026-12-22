@@ -87,7 +87,7 @@
  "native.title": "Drawn by LilyFrame's native engine",
  "native.drawing": "The native engine is drawing the page…",
  "native.note": "A still picture: it cannot be edited.",
- "notice.outside": "This element belongs to another page",
+ "notice.outside": "Files changed outside the Studio: the project was read again.",
  "problem.title": "The code does not compile: the page shown is the last one that worked.",
  "problem.code": "See the code",
  "problem.line": "line {0}",
@@ -708,5 +708,7 @@
  "error.nothing-to-call": "There is nothing of that name to call: {0}",
  "error.not-allowed-here": "This project does not allow sending to an outside service.",
  "error.refused-attribute": "This attribute is not allowed: {0}",
- "native.note-web": "The page as an application on this computer. A still picture: it cannot be edited."
+ "native.note-web": "The page as an application on this computer. A still picture: it cannot be edited.",
+ "publish.native": "This folder is a site. The Studio does not pack an application for {0} yet: LilyFrame's native engine opens this folder as it is.",
+ "publish.no-server": "Not written: {0} does not compile. {1} The published pages will get no answer from this flow."
 }

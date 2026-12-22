@@ -8,7 +8,8 @@ import ui.kit.{Icon, Round, Quiet, Strong, Typed, placed};
 import ui.desk.{host, say, refuse, project};
 import ui.names.{spoken};
 import core.project.{baseName};
-import ui.flowdesk.{Entry, pageEntries, flowEntries, newFlow, openLogic, logicNow, routineNow, stepNow, isFlow, flowNow, whenFlow, setWhen, routineTitle, tryFlow, stopFlow, toldStep, Told, endNow, endTroubleNow, endTimeNow, reachable, Leafy, setPiece, removeStepNow, repeatStep, noteOf, secretsAsked, secretSet, secretsNow, codeOf};
+import ui.flowdesk.{Entry, pageEntries, flowEntries, newFlow, openLogic, logicNow, routineNow, stepNow, isFlow, flowNow, whenFlow, setWhen, routineTitle, tryFlow, stopFlow, toldStep, Told, endNow, endTroubleNow, endTimeNow, reachable, Leafy, setPiece, removeStepNow, repeatStep, noteOf, secretsAsked, secretSet, secretsNow, codeOf, troubles, stepAt};
+import ui.types.{Problem};
 import ui.blocks.{Blocks, Value, Condition, giveCode, givenOf, givenLabel, iconOf, titleOf, opened};
 import ui.wires.{Wires, ZoomWires};
 
@@ -62,6 +63,14 @@ fun Views(): Node {
     return <div class={s.switch} role="group" aria-label={t("logic.view")}>{for (x in ["blocks", "wires"]) <button type="button" class={s.segment(active: board.logicView() == x)} aria-pressed={board.logicView() == x} onClick={fun(e: Event) { board.setLogicAdd(""); board.setLogicView(x); }}><Icon name={if (x == "blocks") "list" else "wire"} size={14}/>{t("logic." + x)}</button>}</div>;
 }
 
+/// What the compiler refuses, said of the step it stands in: a click opens that step, or the code.
+fun Trouble(p: Problem): Node {
+    Step? at = stepAt(p.line);
+    return <button type="button" class={s.trouble} onClick={fun(e: Event) {
+        if (at == null) { board.setCodeFile(if (p.path == "") board.logicFile() else p.path); board.setSection("code"); } else { board.setLogicStep((at as Step).id); }
+    }}><Icon name="warn" size={15}/><span><b>{if (at == null) tt("problem.line", str(p.line), "") else titleOf(at as Step)}</b> {p.message}</span></button>;
+}
+
 export fun LogicDesk(): Node {
     return <section class={s.logic} aria-label={t("logic.title")}>
         <div class={s.logichead}>
@@ -70,6 +79,7 @@ export fun LogicDesk(): Node {
             {if (isFlow() && board.running() == "") <Strong word="logic.try" onPress={fun(): Void { board.setLogicStep(-1); tryFlow(board.logicInput()); }}/>}
             {if (board.running() != "") <Quiet word="do.stop" icon="stop" boxed={true} onPress={fun(): Void { stopFlow(); }}/>}
         </div>
+        {if (troubles().length > 0) <div class={s.troubles} role="alert">{for (p in troubles().take(3).collect()) <Trouble p={p}/>}</div>}
         {if (board.logicView() == "blocks") <div class={s.scroller}><Blocks/>{if (opened().length == 0) <p class={s.lead}>{t("logic.nothing")}</p>}</div> else <div class={s.scroller(wires: true)} data-room="1" data-well="1"><Wires/>{if (opened().length == 0) <p class={s.lead}>{t("logic.nothing")}</p>}</div>}
         {if (board.logicView() == "wires") <ZoomWires/>}
     </section>;

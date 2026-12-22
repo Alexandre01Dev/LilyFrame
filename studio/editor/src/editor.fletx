@@ -21,7 +21,7 @@ import ui.assistant.{learnHelper, prepared, answered, tookPictures, proposalBuil
 import ui.logic.{LogicList, LogicDesk, LogicSettings};
 import ui.wires.{zoomWires};
 import ui.brief.{BriefList, BriefDesk, BriefSettings};
-import ui.flowdesk.{learnFlows, learnRun, removeStepNow, repeatStep};
+import ui.flowdesk.{learnFlows, learnRun, learnCheck, checkFlow, removeStepNow, repeatStep};
 import ui.server.{Server, learnServices, learnLines, learnOffer, wasReset, wasDeclared};
 import ui.others.{Tests, Preferences, HistoryMenu, Published};
 
@@ -55,6 +55,7 @@ fun hear(text: String): Void {
     else if (kind == "log") { learnLines(wire); }
     else if (kind == "flows") { learnFlows(wire); }
     else if (kind == "run") { learnRun(wire); }
+    else if (kind == "checked") { learnCheck(wire); }
     else if (kind == "download") { learnOffer(wire); }
     else if (kind == "declared") { wasDeclared(wire); }
     else if (kind == "reset") { wasReset(wire); }
@@ -82,7 +83,7 @@ fun built(wire: Wire): Void {
     String id = wire.next();
     String time = wire.next();
     List<Problem> problems = readProblems(wire);
-    if (slot == "canvas") { wasBuilt(of, id, problems); }
+    if (slot == "canvas") { wasBuilt(of, id, problems); checkFlow(); }
     if (slot == "proposal") { proposalBuilt(of, id, problems); }
     if (slot == "preview" && of == previewTicket) {
         if (id == "") { refuse("does-not-compile", ""); } else { host("window", [id, pageAddress(board.page())]); }
@@ -112,6 +113,7 @@ fun published(wire: Wire): Void {
     out.server = wire.next();
     List<String> written = wire.list();
     out.needs = wire.list();
+    out.troubles = problems.filter((p: Problem) -> p.level == "error");
     board.setPublished(out);
 }
 

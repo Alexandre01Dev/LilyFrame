@@ -120,7 +120,9 @@ fun Parcel(x: Shipped): Node {
         <span class={s.path}>{x.folder}</span>
         <span class={s.small}>{tt("publish.count", str(x.files), str(x.kilobytes))}</span>
         {if (x.others > 0) <span class={s.small}>{tt("publish.others", str(x.others), "")}</span>}
-        <p class={s.explain}>{t(if (x.server == "") "publish.note" else "publish.note-server")}</p>
+        {if (x.troubles.length == 0) <p class={s.explain}>{t(if (x.server == "") "publish.note" else "publish.note-server")}</p>}
+        {if (x.troubles.length > 0) <b class={s.strongly}>{t("publish.server")}</b>}
+        {if (x.troubles.length > 0) <p class={s.refusal}>{tt("publish.no-server", x.troubles[0].path, x.troubles[0].message)}</p>}
         {if (x.server != "") <b class={s.strongly}>{t("publish.server")}</b>}
         {if (x.server != "") <div class={s.row}><span class={s.path}>{commandOf(x)}</span><Round icon="copy" word="publish.copy" small={true} onPress={fun(): Void { host("copy", [commandOf(x)]); }}/></div>}
         {if (x.needs.length > 0) <p class={s.explain}>{t("publish.needs")}</p>}
@@ -130,11 +132,19 @@ fun Parcel(x: Shipped): Node {
 
 fun commandOf(x: Shipped): String { return "node ${x.server}/serve.mjs"; }
 
+/// The systems among the platforms shown: a site is published, no application is packed for them.
+fun nativeNames(): String {
+    List<String> out = [];
+    for (f in board.frames()) { if (f.system != "" && !out.contains(t("platform." + f.system))) { out.add(t("platform." + f.system)); } }
+    return out.join(", ");
+}
+
 export fun Published(): Node {
     Element panel = <div class={s.panel} data-menu="published" role="dialog" aria-label={t("publish.title")}>
         <h3 class={s.heading}>{t("publish.title")}</h3>
         {if (board.publishing()) <p class={s.para}>{t("publish.running")}</p>}
         {if (board.published() != null) <Parcel x={board.published() as Shipped}/>}
+        {if (nativeNames() != "") <p class={s.note}>{tt("publish.native", nativeNames(), "")}</p>}
     </div> as Element;
     panel.style.setProperty("right", "10px");
     panel.style.setProperty("top", "48px");

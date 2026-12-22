@@ -44,6 +44,25 @@ test("nothing outside the project is read or written", () => {
     assert.equal(readFileSync(join(work, "outside.flet"), "utf8"), "outside");
 });
 
+test("the site is published inside the project, and what was published is no source", () => {
+    const folder = mkdtempSync(join(tmpdir(), "lily-site-"));
+    try {
+        const pad = (site) => writeFileSync(join(folder, "project.pad"), `project { sources = "src" site = "x" }\nsite = "${site}"\n`.replace(/ site = "x"/, ""));
+        pad("dist");
+        const files = new ProjectFiles(folder);
+        for (const [said, taken] of [["public", "public"], ["../elsewhere", "dist"], [".git/hooks", "dist"], ["/tmp/x", "dist"], [".", "dist"], ["src", "dist"]]) {
+            pad(said);
+            assert.equal(files.folders().site, taken, said);
+        }
+        pad("public");
+        for (const p of ["public/home.html", "public-server/serve.mjs", "src/home.fletx"]) { mkdirSync(join(folder, p, ".."), { recursive: true }); writeFileSync(join(folder, p), "x"); }
+        assert.deepEqual(files.list().map((f) => f.path), ["project.pad", "src/home.fletx"]);
+        assert.throws(() => files.read("public/home.html"), { code: "bad-path" });
+        symlinkSync(tmpdir(), join(folder, "out-link"));
+        assert.throws(() => files.within(join(folder, "out-link", "site"), "out-link"), { code: "bad-path" });
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
 test("a save writes all of its files or none, and never over a change made elsewhere", () => {
     const root = project({ "src/a.moss": "a", "src/b.moss": "b" });
     const files = new ProjectFiles(root);

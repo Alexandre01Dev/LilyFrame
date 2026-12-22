@@ -4,7 +4,7 @@ include ui.board as board;
 import core.project.{Project, nodeRef, nodeName};
 import core.logic.{Logic, Routine, Body, Step, Slot, parseLogic, traced, namesAt, plainText};
 import core.operations.{Operation, secretsRead};
-import core.scan.{splitOn, reindent, indentAt};
+import core.scan.{splitOn, reindent, indentAt, indexFrom};
 import core.markup.{Mark, Link};
 import core.wire.{Wire};
 import core.declared.{DECLARED, whenOf, withWhen};
@@ -81,8 +81,9 @@ export fun openLogic(file: String, key: String): Void {
     if (board.logicFile() != file || board.logicKey() != key) { board.setLogicStep(-1); board.setLogicAdd(""); }
     board.setLogicFile(file);
     board.setLogicKey(key);
-    if (toldOf != file) { forget(file); }
+    if (toldOf != file) { forget(file); board.setFlowProblems(List<Problem>()); }
     board.setSection("logic");
+    checkFlow();
 }
 
 /// The word of what happens to an element: `onClick` is "clicked".
@@ -493,6 +494,42 @@ export fun tryFlow(input: String): Void {
     for (x in sourcesOf(shadow, false)) { parts.add(x); }
     board.setRunning("building");
     host("flow-run", parts);
+}
+
+var checking: Int = 0;
+
+/// Asks the compiler about the flow shown: a page's code is read with its page, a flow only here.
+export fun checkFlow(): Void {
+    if (!isFlow() || board.section() != "logic") { return; }
+    checking += 1;
+    List<String> parts = [str(checking), flowNow()];
+    for (x in sourcesOf(project(), false)) { parts.add(x); }
+    host("flow-check", parts);
+}
+
+export fun learnCheck(wire: Wire): Void {
+    if (wire.number() != checking) { return; }
+    board.setFlowProblems(readProblems(wire).filter((p: Problem) -> p.level == "error"));
+}
+
+/// What the compiler refuses in what is shown.
+export fun troubles(): List<Problem> {
+    return if (isFlow()) board.flowProblems() else board.problems();
+}
+
+/// The smallest step a line of the file stands in, or null.
+export fun stepAt(line: Int): Step? {
+    Logic? found = logicNow();
+    if (found == null || line < 1) { return null; }
+    Logic logic = found as Logic;
+    var at = 0;
+    for (i in 1..line) { at = indexFrom(logic.text, "\n", at) + 1; if (at == 0) { return null; } }
+    while (at < logic.text.length && logic.text.substring(at, 1) == " ") { at += 1; }
+    Step? best = null;
+    for (one in logic.steps) {
+        if (one.start <= at && at < one.end && (best == null || one.end - one.start < (best as Step).end - (best as Step).start)) { best = one; }
+    }
+    return best;
 }
 
 export fun stopFlow(): Void { host("flow-stop", [board.running()]); }

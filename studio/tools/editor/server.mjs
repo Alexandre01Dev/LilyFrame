@@ -139,6 +139,7 @@ export async function launch({ folder, frog: asked, engine: askedEngine, port = 
             return { ...made, problems: [...made.problems, ...server.problems], server: { folder: server.folder, files: server.files, needs: server.needs } };
         },
         "GET flows": async () => ({ ...flows.kit(), ...(await flows.state()) }),
+        "POST flow/check": (wanted) => flows.check(wanted),
         "POST flow/run": (wanted) => flows.start(wanted),
         "GET flow/seen": (_, url) => flows.seen(url.searchParams.get("run"), Number(url.searchParams.get("since")) || 0),
         "POST flow/stop": ({ run: id }) => flows.stop(id),

@@ -35,6 +35,8 @@ export class Shipped {
     var others: Int = 0;
     var server: String = "";
     var needs: List<String> = [];
+    /// Why the server was not written, when a flow does not compile.
+    var troubles: List<Problem> = [];
 }
 
 /// The platforms the editor offers. The sizes are those of common devices; the form and the system are what the page's

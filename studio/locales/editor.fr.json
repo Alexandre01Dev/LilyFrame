@@ -87,7 +87,7 @@
  "native.title": "Dessiné par le moteur natif de LilyFrame",
  "native.drawing": "Le moteur natif dessine la page…",
  "native.note": "Une image fixe : elle ne se modifie pas.",
- "notice.outside": "Cet élément vient d'une autre page",
+ "notice.outside": "Des fichiers ont changé en dehors du Studio : le projet a été relu.",
  "problem.title": "Le code ne se compile pas : la page montrée est la dernière qui marchait.",
  "problem.code": "Voir le code",
  "problem.line": "ligne {0}",
@@ -708,5 +708,7 @@
  "error.nothing-to-call": "Il n'y a rien de ce nom à appeler : {0}",
  "error.not-allowed-here": "Ce projet n'autorise pas l'envoi à un service extérieur.",
  "error.refused-attribute": "Cet attribut n'est pas permis : {0}",
- "native.note-web": "La page comme une application sur cet ordinateur. Une image fixe : elle ne se modifie pas."
+ "native.note-web": "La page comme une application sur cet ordinateur. Une image fixe : elle ne se modifie pas.",
+ "publish.native": "Ce dossier est un site. Le Studio n'emballe pas encore d'application pour {0} : le moteur natif de LilyFrame ouvre ce dossier tel quel.",
+ "publish.no-server": "Pas écrit : {0} ne se compile pas. {1} Les pages publiées n'auront pas de réponse de ce flux."
 }

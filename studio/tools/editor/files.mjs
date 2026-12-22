@@ -31,12 +31,34 @@ export class ProjectFiles {
         if (!existsSync(join(this.root, "project.pad"))) { fail(422, "not-a-project", folder); }
     }
 
+    /// The folder the project keeps its modules in, and the one its site is published to (project.pad). A name that
+    /// leaves the project or hides is not taken.
+    folders() {
+        const pad = readFileSync(join(this.root, "project.pad"), "utf8");
+        const word = (name, otherwise) => {
+            const said = new RegExp(`^\\s*${name}\\s*=\\s*"([^"]+)"`, "m").exec(pad)?.[1] ?? otherwise;
+            return said.split(/[\\/]/).some((p) => p === "" || p.startsWith(".")) ? otherwise : said;
+        };
+        const sources = word("sources", "src"), site = word("site", "dist");
+        return { sources, site: (sources + "/").startsWith(site + "/") ? "dist" : site };
+    }
+
+    /// Where the site is published, and the server beside it: what the Studio wrote itself is no source.
+    published() {
+        const { site } = this.folders();
+        return [site, `${site}-server`];
+    }
+
     /// The place of `path` on the disk, checked: inside the project, no hidden folder, no link that leaves it.
     place(path) {
         if (typeof path !== "string" || path === "" || path.length > 300 || /[\\\0-\x1f\x7f:*?"<>|]/.test(path)) { fail(400, "bad-path", String(path)); }
         const parts = path.split("/");
-        if (parts.some((p) => p === "" || p === "." || p === ".." || p.startsWith(".")) || SKIPPED.has(parts[0])) { fail(400, "bad-path", path); }
-        const full = join(this.root, ...parts);
+        if (parts.some((p) => p === "" || p === "." || p === ".." || p.startsWith(".")) || SKIPPED.has(parts[0]) || this.published().some((p) => (path + "/").startsWith(p + "/"))) { fail(400, "bad-path", path); }
+        return this.within(join(this.root, ...parts), path);
+    }
+
+    /// `full`, when no link of its folders leaves the project.
+    within(full, path) {
         let above = full;
         while (!existsSync(above)) { above = dirname(above); }
         const real = realpathSync(above);
@@ -46,13 +68,13 @@ export class ProjectFiles {
 
     /// Every file of the project the editor may show: { path, kind: "text" | "picture" | "other", size }.
     list() {
-        const out = [];
+        const out = [], published = this.published();
         const walk = (folder, prefix, depth) => {
             for (const entry of readdirSync(folder, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
                 if (entry.name.startsWith(".") || out.length >= MOST_FILES) { continue; }
                 const path = prefix + entry.name;
                 if (entry.isDirectory()) {
-                    if (!SKIPPED.has(entry.name) && depth < 12) { walk(join(folder, entry.name), path + "/", depth + 1); }
+                    if (!SKIPPED.has(entry.name) && !published.includes(path) && depth < 12) { walk(join(folder, entry.name), path + "/", depth + 1); }
                 } else if (entry.isFile()) {
                     const extension = extname(entry.name).toLowerCase();
                     const size = statSync(join(folder, entry.name)).size;

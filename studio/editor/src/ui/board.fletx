@@ -59,6 +59,8 @@ store {
     logicFile: String = ""
     logicKey: String = ""
     logicStep: Int = -1
+    /// What the compiler refuses in the flow shown.
+    flowProblems: List<Problem> = []
     logicView: String = "blocks"
     logicAdd: String = ""
     logicInput: String = ""

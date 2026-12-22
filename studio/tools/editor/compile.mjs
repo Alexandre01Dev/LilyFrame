@@ -104,14 +104,7 @@ export class Compiler {
         this.sources = new Map();
     }
 
-    /// The folder the project keeps its modules in, and the one its site is published to (project.pad).
-    folders() {
-        const pad = this.files.read("project.pad").text;
-        const word = (name, otherwise) => new RegExp(`^\\s*${name}\\s*=\\s*"([^"]+)"`, "m").exec(pad)?.[1] ?? otherwise;
-        const inside = (p) => !p.startsWith("/") && !p.split(/[\\/]/).includes("..");
-        const sources = word("sources", "src"), site = word("site", "dist");
-        return { sources: inside(sources) ? sources : "src", site: inside(site) ? site : "dist" };
-    }
+    folders() { return this.files.folders(); }
 
     /// Builds with some files as the editor holds them. `slot` names what the build is for: a newer request of the same
     /// slot replaces one that has not started, which then answers `{ replaced: true }`.
@@ -201,7 +194,7 @@ export class Compiler {
         const made = await this.build("publish", {});
         if (!made.id) { return { ...made, folder: "", files: [], others: [] }; }
         const { site } = this.folders();
-        const to = join(this.files.root, site);
+        const to = this.files.within(join(this.files.root, site), site);
         const from = this.builds.get(made.id);
         const files = listed(from);
         for (const path of files) {

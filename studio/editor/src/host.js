@@ -132,6 +132,12 @@
             const secrets = new Map(f.flows.flatMap((x) => x.secrets.map((s) => [s.name, s.set])));
             tell("flows", f.steps, f.data, ...list([...secrets], ([name, set]) => [name, flag(set)]));
         },
+        async "flow-check"(r) {
+            const ticket = r.next(), name = r.next();
+            const texts = Object.fromEntries(r.many(() => [r.next(), r.next()]));
+            const { problems: found } = await ask("POST", "flow/check", { name, texts, removed: r.many() });
+            tell("checked", ticket, ...problems(found));
+        },
         async "flow-run"(r) {
             const name = r.next(), input = r.next();
             const texts = Object.fromEntries(r.many(() => [r.next(), r.next()]));

@@ -106,6 +106,12 @@ export class Flows {
         return made;
     }
 
+    /// What the compiler says of a flow as the editor holds it.
+    async check({ name, texts, removed }) {
+        const built = await this.module(name, texts, removed ?? []);
+        return { problems: built.out ? [] : built.problems };
+    }
+
     /// Starts a run by hand. `texts` are the sources as the editor holds them, the flow's own telling its steps.
     async start({ name, input, texts, removed }) {
         const built = await this.module(name, texts, removed ?? []);
@@ -154,10 +160,15 @@ export class Flows {
         if (flows.length === 0) { return { folder: "", files: [], needs: [], problems: [] }; }
         const to = `${folder}-server`, written = [];
         const put = (path, act) => { mkdirSync(dirname(join(to, path)), { recursive: true }); act(join(to, path)); written.push(`${basename(to)}/${path}`); };
-        const list = {};
+        const list = {}, ready = new Map();
+        // All of them compile, or none is written: half a server would answer some pages only.
         for (const f of flows) {
             const built = await this.module(f.name, {}, []);
-            if (!built.out) { return { folder: "", files: written, needs: [], problems: built.problems }; }
+            if (!built.out) { return { folder: "", files: [], needs: [], problems: built.problems }; }
+            ready.set(f.name, built);
+        }
+        for (const f of flows) {
+            const built = ready.get(f.name);
             for (const file of [`${f.name}.js`, "froglet-vm.js"]) { put(`flows/${f.name}/${file}`, (at) => copyFileSync(join(built.out, file), at)); }
             list[f.name] = { when: f.when, secrets: [].concat(f.secrets ?? []) };
         }
