@@ -1,0 +1,127 @@
+// The assistant's proposals, the names of the nodes on the canvas, and the form messages travel in.
+import core.project.{Project, nodeName};
+import core.registry.{Registry};
+import core.history.{History, Draft};
+import core.markup.{parseMarkup, Screen, Mark};
+import core.wire.{Wire, pack};
+import core.instrument.{instrumented, numbered};
+import core.proposal.{Proposal, Piece, readProposal, trial};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) { panic("${label}:\n--- got\n${got}\n--- want\n${expected}"); }
+}
+
+fun home(): String {
+    return "include std.dom;\ninclude \"site.moss\" as s;\n\nfun Row(n: String): Node { return <li>{n}</li>; }\n\nexport fun App(): Node {\n    return <main class={s.page}>\n        <h1>Bread</h1>\n        <ul>{for (n in [\"a\"]) <Row n={n}/>}</ul>\n        <Row n=\"b\"/>\n        <p>Fresh</p>\n    </main>;\n}\n";
+}
+
+fun opened(): History {
+    Project p = Project(Registry());
+    p.put("src/home.fletx", home());
+    p.put("src/site.moss", "tokens {\n    ink: #111111\n}\nstyle page {\n    padding: 8px\n}\n");
+    return History(p);
+}
+
+fun id(h: History, tag: String): String {
+    for (m in h.project.screen("src/home.fletx").marks) {
+        if (m.name == tag) { return nodeName("src/home.fletx", m.id); }
+    }
+    panic("no ${tag}");
+}
+
+fun operation(kind: String, node: String, nodes: List<String>, parent: String, index: Int, name: String, value: String?, markup: String, moss: String): List<String> {
+    List<String> out = [kind, node, str(nodes.length)];
+    for (n in nodes) { out.add(n); }
+    for (t in [parent, str(index), name, if (value == null) "0" else "1", value ?? "", "", "", "0", "", markup, moss]) { out.add(t); }
+    return out;
+}
+
+fun proposal(pieces: List<List<List<String>>>): Proposal {
+    List<String> out = ["Done", "test", str(pieces.length)];
+    for (p in pieces) {
+        out.add("Piece ${out.length}");
+        out.add("");
+        out.add(str(p.length));
+        for (op in p) {
+            for (t in op) { out.add(t); }
+        }
+    }
+    return readProposal(pack(out));
+}
+
+fun testWire() {
+    Wire w = Wire(pack(["a:b", "", "12", "1", "2", "x", "é\n"]));
+    want("text", w.next(), "a:b");
+    want("empty", w.next(), "");
+    want("number", str(w.number()), "12");
+    want("flag", str(w.flag()), "true");
+    want("list", w.list().join("|"), "x|é\n");
+    want("end", str(w.more()), "false");
+    var code = "";
+    try { Wire("9:abc").next(); } catch (e: Error) { code = e.code; }
+    want("cut", code, "wire");
+}
+
+fun testInstrumented() {
+    String out = instrumented("a.fletx", parseMarkup("fun App(): Node {\n    return <main><Row n=\"b\"/><b>x</b>{for (n in l) <Row n={n}/>}</main>;\n}\n"));
+    want("marks", out.substring(0, out.indexOf("\nfun studioUse")), "fun App(): Node {\n    return <main data-n=\"a.fletx#0\">{studioUse(<Row n=\"b\"/>, \"a.fletx#1\")}<b data-n=\"a.fletx#2\">x</b>{for (n in l) studioUse(<Row n={n}/>, \"a.fletx#5\")}</main>;\n}\n");
+    want("numbers", numbered(parseMarkup("fun A(): Node { return <p>x</p>; }")), "fun A(): Node { return <p data-n=\"0\">x</p>; }");
+}
+
+/// The second piece names a node by the number it had before the first one moved everything.
+fun testNamesFollow() {
+    History h = opened();
+    List<String> none = [];
+    Proposal p = proposal([
+        [operation("insert", "", none, id(h, "main"), 0, "", null, "<p class={own.note}>New</p>", "style note {\n    color: ink\n}")],
+        [operation("text", id(h, "p"), none, "", 0, "", "Warm", "", "")]
+    ]);
+    Draft draft = trial(h, p) ?? throw Error(p.refusal, p.refusedDetail);
+    String text = draft.project.text("src/home.fletx");
+    want("both", str(text.contains("<p class={s.note}>New</p>\n        <h1>") && text.contains("<p>Warm</p>")), "true");
+    want("untouched", h.project.text("src/home.fletx"), home());
+    want("touched", str(p.pieces[0].touched.length + p.pieces[1].touched.length), "2");
+    p.pieces[0].kept = false;
+    Draft less = trial(h, p) ?? throw Error(p.refusal, p.refusedDetail);
+    want("one", less.project.text("src/home.fletx"), home().replace("Fresh", "Warm"));
+    want("sheet left", less.project.text("src/site.moss"), h.project.text("src/site.moss"));
+    h.accept(less, "assistant", "", "assistant", "");
+    h.undo();
+    want("undone", h.project.text("src/home.fletx"), home());
+}
+
+fun testRefusedWhole() {
+    History h = opened();
+    List<String> none = [];
+    Proposal p = proposal([
+        [operation("text", id(h, "p"), none, "", 0, "", "Warm", "", "")],
+        [operation("insert", "", none, id(h, "main"), 0, "", null, "<script>x</script>", "")]
+    ]);
+    want("refused", str(trial(h, p) == null), "true");
+    want("reason", p.refusal, "refused-element");
+    want("untouched", h.project.text("src/home.fletx"), home());
+}
+
+fun testStale() {
+    History h = opened();
+    Proposal p = Proposal();
+    p.read["src/home.fletx"] = home();
+    want("fresh", str(p.stale(h.project)), "false");
+    h.project.put("src/home.fletx", home() + "\n");
+    want("stale", str(p.stale(h.project)), "true");
+}
+
+fun testNewPageWithStyles() {
+    History h = opened();
+    List<String> none = [];
+    Proposal p = proposal([[operation("page", "", none, "", 0, "flour", null, "<main class={own.page}>\n    <h1>Flour</h1>\n</main>", "style page {\n    padding: 20px\n}")]]);
+    Draft draft = trial(h, p) ?? throw Error(p.refusal, p.refusedDetail);
+    want("page", draft.project.text("src/flour.fletx"), "include std.dom;\ninclude \"site.moss\" as s;\n\nexport fun App(): Node {\n    return <main class={s.page2}>\n        <h1>Flour</h1>\n    </main>;\n}\n");
+}
+
+testWire();
+testInstrumented();
+testNamesFollow();
+testRefusedWhole();
+testStale();
+testNewPageWithStyles();

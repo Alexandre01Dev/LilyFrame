@@ -1,0 +1,11 @@
+// Alder Mill, a small bakery's site: the project LilyFrame Studio's editor is tried on.
+// `frog build --target web src -o dist` builds it; `node studio/tools/editor.mjs studio/exemples/alder-mill` edits it.
+project {
+    include std
+    sources = "src"
+    site    = "dist"
+    platforms desktop mobile web
+    app {
+        title = "Alder Mill"
+    }
+}

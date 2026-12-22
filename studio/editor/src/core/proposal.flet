@@ -1,0 +1,174 @@
+/// What the assistant proposes: pieces of change, each made of the editor's own operations. The pieces are tried on a
+/// copy of the project. A proposal in which one operation cannot be done is refused whole, with the reason; the pieces
+/// that can be done are then taken or left one by one, and what is kept becomes one step of the history.
+import core.wire.{Wire};
+import core.scan.{splitOn};
+import core.project.{Project, NodeRef, nodeRef, nodeName, Anchor};
+import core.operations.{Operation, perform, nodeAt};
+import core.history.{History, Draft};
+import core.markup.{Screen, Mark};
+
+export class Piece {
+    var title: String = "";
+    var why: String = "";
+    var operations: List<Operation> = [];
+    var kept: Bool = true;
+    /// The nodes it leaves, in the draft it was tried in: what the canvas outlines.
+    var touched: List<String> = [];
+}
+
+export class Proposal {
+    var summary: String = "";
+    var model: String = "";
+    var pieces: List<Piece> = [];
+    /// The texts of the files it was made for: once one of them has changed, its node numbers mean something else.
+    var read: Map<String, String> = {};
+    /// Why it was refused: the piece, the operation, the code and what it is about. Empty when it can be done.
+    var refusal: String = "";
+    var refusedPiece: String = "";
+    var refusedDetail: String = "";
+
+    fun stale(project: Project): Bool {
+        for (path, text in this.read) {
+            if (!project.has(path) || project.text(path) != text) { return true; }
+        }
+        return false;
+    }
+
+    fun count(): Int {
+        var n = 0;
+        for (p in this.pieces) {
+            if (p.kept) { n += 1; }
+        }
+        return n;
+    }
+}
+
+/// An operation as host.js writes it: kind, node, nodes, parent, index, name, whether there is a value, value, sheet,
+/// style, path, theme, markup, moss.
+fun readOperation(wire: Wire): Operation {
+    Operation op = Operation(wire.next());
+    op.node = wire.next();
+    op.nodes = wire.list();
+    op.parent = wire.next();
+    op.index = wire.number();
+    op.name = wire.next();
+    Bool some = wire.flag();
+    String value = wire.next();
+    op.value = if (some) value else null;
+    op.sheet = wire.next();
+    op.style = wire.next();
+    op.path = wire.list();
+    op.theme = wire.next();
+    op.markup = wire.next();
+    op.moss = wire.next();
+    return op;
+}
+
+export fun readProposal(text: String): Proposal {
+    Wire wire = Wire(text);
+    Proposal out = Proposal();
+    out.summary = wire.next();
+    out.model = wire.next();
+    Int pieces = wire.number();
+    for (i in 0..pieces) {
+        Piece piece = Piece();
+        piece.title = wire.next();
+        piece.why = wire.next();
+        Int count = wire.number();
+        for (j in 0..count) { piece.operations.add(readOperation(wire)); }
+        out.pieces.add(piece);
+    }
+    return out;
+}
+
+/// The names a proposal uses are those of the source it was shown; they are followed as the operations before change it.
+class Names {
+    var project: Project;
+    var anchors: Map<String, Anchor> = {};
+
+    init(project: Project) {
+        this.project = project;
+    }
+
+    fun keep(name: String) {
+        if (name == "" || this.anchors.containsKey(name)) { return; }
+        NodeRef spot = nodeRef(name);
+        this.anchors[name] = this.project.anchor(spot.path, this.project.mark(name).start);
+    }
+
+    fun now(name: String): String {
+        if (name == "") { return ""; }
+        Anchor? anchor = this.anchors.get(name);
+        if (anchor == null) { throw Error("no-node", name); }
+        return nodeAt(this.project, anchor as Anchor) ?? throw Error("no-node", name);
+    }
+}
+
+fun resolved(op: Operation, names: Names): Operation {
+    Operation out = Operation(op.kind);
+    out.node = names.now(op.node);
+    out.nodes = op.nodes.map((n: String) -> names.now(n));
+    out.parent = names.now(op.parent);
+    out.index = op.index;
+    out.name = op.name;
+    out.value = op.value;
+    out.code = op.code;
+    out.sheet = op.sheet;
+    out.style = op.style;
+    out.path = op.path;
+    out.theme = op.theme;
+    out.markup = op.markup;
+    out.moss = op.moss;
+    return out;
+}
+
+/// Tries the kept pieces, in order, on a copy of the project. The reason of a refusal is left in the proposal.
+export fun trial(history: History, proposal: Proposal): Draft? {
+    Draft draft = Draft(history.project.copy());
+    Names names = Names(draft.project);
+    proposal.refusal = "";
+    var at = "";
+    try {
+        for (piece in proposal.pieces) {
+            at = piece.title;
+            for (op in piece.operations) {
+                names.keep(op.node);
+                names.keep(op.parent);
+                for (n in op.nodes) { names.keep(n); }
+            }
+        }
+        List<Anchor> all = [];
+        List<List<Anchor>> each = [];
+        for (piece in proposal.pieces) {
+            List<Anchor> own = [];
+            if (piece.kept) {
+                at = piece.title;
+                for (op in piece.operations) {
+                    for (a in perform(draft.project, resolved(op, names))) {
+                        // Followed through the pieces that come after.
+                        Anchor kept = draft.project.anchor(a.path, a.offset);
+                        own.add(kept);
+                        all.add(kept);
+                    }
+                }
+            }
+            each.add(own);
+        }
+        for (i in 0..proposal.pieces.length) {
+            List<String> touched = [];
+            for (a in each[i]) {
+                String? name = nodeAt(draft.project, a);
+                if (name != null && !touched.contains(name as String)) { touched.add(name as String); }
+            }
+            proposal.pieces[i].touched = touched;
+        }
+        draft.selected = all;
+    } catch (e: Error) {
+        proposal.refusal = e.code;
+        proposal.refusedPiece = at;
+        proposal.refusedDetail = e.message;
+        return null;
+    }
+    return draft;
+}

@@ -1,0 +1,190 @@
+// Builds the project for the canvas, the preview and the published site, with the Froglet compiler of this machine.
+//
+// The canvas and the preview are built from a copy, so that the project's folder is never written and what is not
+// saved yet can be seen. One build at a time; a newer request replaces the one that waits.
+
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { fail } from "./files.mjs";
+
+const KEPT = 6;
+
+/// Runs a program to its end: { code, out, err }.
+export function run(program, args, { cwd, input = null, wait = 60000, env = process.env } = {}) {
+    return new Promise((done) => {
+        const child = spawn(program, args, { cwd, env, windowsHide: true });
+        let out = "", err = "";
+        const timer = setTimeout(() => child.kill("SIGKILL"), wait);
+        child.stdout.on("data", (b) => { if (out.length < 4e6) { out += b; } });
+        child.stderr.on("data", (b) => { if (err.length < 4e6) { err += b; } });
+        child.on("error", (e) => { clearTimeout(timer); done({ code: -1, out, err: e.message }); });
+        child.on("close", (code) => { clearTimeout(timer); done({ code: code ?? -1, out, err }); });
+        child.stdin.on("error", () => {});
+        child.stdin.end(input ?? "");
+    });
+}
+
+/// The compiler's errors, each with its place: { code, message, path, line, column, help }.
+export function problems(text, root) {
+    const out = [];
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const head = /^(error|warning) ([A-Z]+\d+): (.*)$/.exec(lines[i]);
+        if (!head) { continue; }
+        const found = { level: head[1], code: head[2], message: head[3], path: "", line: 0, column: 0, help: "" };
+        for (let j = i + 1; j < Math.min(i + 12, lines.length) && !/^(error|warning)[ :]/.test(lines[j]); j++) {
+            const at = /^\s*--> (.*):(\d+):(\d+)$/.exec(lines[j]);
+            if (at && !found.path) {
+                found.path = relative(root, at[1]).replaceAll("\\", "/");
+                found.line = Number(at[2]);
+                found.column = Number(at[3]);
+            }
+            const help = /^\s*= help: (.*)$/.exec(lines[j]);
+            if (help) { found.help = help[1]; }
+        }
+        out.push(found);
+    }
+    return out;
+}
+
+const SYSTEMS = ["windows", "macos", "linux", "android", "ios"];
+const FORMS = ["mobile", "tablet", "desktop"];
+
+/// The self-compiled Froglet of 2026-12-21 writes a platform block under attributes no host sets
+/// (`[data-lily-platform~=mobile]`); LilyFrame's hosts and the page's own runtime set `data-platform` and
+/// `data-form-factor` (docs/moss.md, "Platforms"). This writes the documented selectors instead. A sheet that is
+/// already right is left as it is.
+export function platformSelectors(css) {
+    return css
+        .replace(/\[data-lily-platform~=reduced-motion\] ([^{}]*)\{([^{}]*)\}/g, "@media (prefers-reduced-motion:reduce){$1{$2}}")
+        .replace(/\[data-lily-platform~=print\] ([^{}]*)\{([^{}]*)\}/g, "@media print{$1{$2}}")
+        .replace(/\[data-lily-platform~=([a-z0-9]+)\]/g, (whole, name) =>
+            SYSTEMS.includes(name) ? `[data-platform=${name}]` : FORMS.includes(name) ? `[data-form-factor=${name}]` : `[data-platform-version=${name}]`)
+        .replaceAll("[data-lily-target=web]", "[data-platform=web]")
+        .replaceAll("[data-lily-target=native]", ":where(:root):not([data-platform=web])");
+}
+
+function rewriteSheets(folder) {
+    for (const entry of readdirSync(folder, { withFileTypes: true, recursive: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".css")) { continue; }
+        const path = join(entry.parentPath ?? entry.path, entry.name);
+        const before = readFileSync(path, "utf8");
+        const after = platformSelectors(before);
+        if (after !== before) { writeFileSync(path, after); }
+    }
+}
+
+export class Compiler {
+    constructor(files, frog) {
+        this.files = files;
+        this.frog = frog;
+        this.work = mkdtempSync(join(tmpdir(), "lily-editor-"));
+        this.builds = new Map();
+        this.last = Promise.resolve();
+        this.wanted = new Map();
+    }
+
+    /// The folder the project keeps its modules in, and the one its site is published to (project.pad).
+    folders() {
+        const pad = this.files.read("project.pad").text;
+        const word = (name, otherwise) => new RegExp(`^\\s*${name}\\s*=\\s*"([^"]+)"`, "m").exec(pad)?.[1] ?? otherwise;
+        const inside = (p) => !p.startsWith("/") && !p.split(/[\\/]/).includes("..");
+        const sources = word("sources", "src"), site = word("site", "dist");
+        return { sources: inside(sources) ? sources : "src", site: inside(site) ? site : "dist" };
+    }
+
+    /// Builds with some files as the editor holds them. `slot` names what the build is for: a newer request of the same
+    /// slot replaces one that has not started, which then answers `{ replaced: true }`.
+    build(slot, texts, removed = []) {
+        const ticket = Symbol();
+        this.wanted.set(slot, ticket);
+        const turn = this.last.then(() => (this.wanted.get(slot) === ticket ? this.make(texts, removed) : { replaced: true }));
+        this.last = turn.catch(() => {});
+        return turn;
+    }
+
+    async make(texts, removed) {
+        const { sources } = this.folders();
+        const copy = join(this.work, "project");
+        rmSync(copy, { recursive: true, force: true });
+        mkdirSync(join(copy, sources), { recursive: true });
+        for (const f of this.files.list()) {
+            if (removed.includes(f.path) || (f.path in texts)) { continue; }
+            const to = join(copy, f.path);
+            mkdirSync(dirname(to), { recursive: true });
+            copyFileSync(this.files.place(f.path), to, constants.COPYFILE_FICLONE);
+        }
+        for (const [path, text] of Object.entries(texts)) {
+            this.files.place(path);
+            const to = join(copy, path);
+            mkdirSync(dirname(to), { recursive: true });
+            writeFileSync(to, text);
+        }
+        const id = randomBytes(12).toString("hex");
+        const out = join(this.work, id);
+        const started = Date.now();
+        const r = await run(this.frog, ["build", "--target", "web", sources, "-o", out], { cwd: copy });
+        const found = problems(r.err + "\n" + r.out, copy);
+        if (r.code !== 0 || !existsSync(out)) {
+            rmSync(out, { recursive: true, force: true });
+            if (!found.some((p) => p.level === "error")) {
+                found.push({ level: "error", code: "", message: (r.err || r.out || "frog").trim().slice(0, 600), path: "", line: 0, column: 0, help: "" });
+            }
+            return { id: "", problems: found, time: Date.now() - started };
+        }
+        rewriteSheets(out);
+        this.builds.set(id, out);
+        for (const [old, folder] of this.builds) {
+            if (this.builds.size <= KEPT) { break; }
+            this.builds.delete(old);
+            rmSync(folder, { recursive: true, force: true });
+        }
+        return { id, problems: found, time: Date.now() - started };
+    }
+
+    /// A file of a build, or null.
+    file(id, path) {
+        const folder = this.builds.get(id);
+        if (!folder || path.split("/").some((p) => p === "" || p.startsWith("."))) { return null; }
+        const full = join(folder, path);
+        return existsSync(full) && statSync(full).isFile() ? readFileSync(full) : null;
+    }
+
+    /// Builds what is saved and writes the site into the project's own folder for it. Only the files of the build are
+    /// written; what else is in that folder stays, and is named in the answer.
+    async publish() {
+        const made = await this.build("publish", {});
+        if (!made.id) { return { ...made, folder: "", files: [], others: [] }; }
+        const { site } = this.folders();
+        const to = join(this.files.root, site);
+        const from = this.builds.get(made.id);
+        const files = listed(from);
+        for (const path of files) {
+            mkdirSync(dirname(join(to, path)), { recursive: true });
+            copyFileSync(join(from, path), join(to, path));
+        }
+        const others = listed(to).filter((p) => !files.includes(p));
+        return { ...made, folder: to, files: files.map((path) => ({ path, size: statSync(join(to, path)).size })), others };
+    }
+
+    close() {
+        rmSync(this.work, { recursive: true, force: true });
+    }
+}
+
+function listed(folder) {
+    return readdirSync(folder, { withFileTypes: true, recursive: true })
+        .filter((e) => e.isFile() && !e.name.startsWith("."))
+        .map((e) => relative(folder, join(e.parentPath ?? e.path, e.name)).replaceAll("\\", "/")).sort();
+}
+
+/// The compiler to use: the one asked for, else `frog` of the PATH. Answers its version, or fails.
+export async function findFrog(asked) {
+    const frog = asked || process.env.LILY_FROG || "frog";
+    const r = await run(frog, ["--version"], { wait: 15000 });
+    if (r.code !== 0) { fail(422, "no-compiler", frog); }
+    return { frog, version: (r.out || r.err).trim().split("\n")[0] };
+}

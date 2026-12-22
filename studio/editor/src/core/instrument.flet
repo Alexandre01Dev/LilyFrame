@@ -1,0 +1,47 @@
+/// A screen's source with its nodes named, for the canvas: each element carries `data-n="src/home.fletx#12"`, and each
+/// use of a component marks what the component drew with `data-use`. Only the copy that is built has them, never the
+/// project's files.
+import core.markup.{Screen, Mark};
+import core.edits.{TextEdit, edit, applyEdits};
+import core.project.{nodeName, Span, outerSpan};
+
+fun helper(): String {
+    return [
+        "",
+        "fun studioUse(node: Node, name: String): Node {",
+        "    Element el = node as Element;",
+        "    el.setAttribute(\"data-use\", (name + \" \" + (el.getAttribute(\"data-use\") ?? \"\")).trim());",
+        "    return node;",
+        "}",
+        ""
+    ].join("\n");
+}
+
+export fun instrumented(path: String, screen: Screen): String {
+    List<TextEdit> edits = [];
+    var uses = false;
+    for (m in screen.marks) {
+        String name = nodeName(path, m.id);
+        if (m.kind == "element") {
+            edits.add(edit(m.nameEnd, 0, " data-n=\"${name}\""));
+        } else if (m.kind == "component") {
+            uses = true;
+            Span outer = outerSpan(screen, m);
+            // Straight inside a tag it needs a hole; in a hole or in code it already is an expression.
+            Bool bare = m.parent >= 0 && screen.marks[m.parent].isTag() && outer.start == m.start;
+            edits.add(edit(m.start, 0, if (bare) "{studioUse(" else "studioUse("));
+            edits.add(edit(m.end, 0, ", \"${name}\")" + (if (bare) "}" else "")));
+        }
+    }
+    String out = applyEdits(screen.text, edits);
+    return if (uses) out + helper() else out;
+}
+
+/// The source as the assistant is shown it: each node carries its number, `data-n="12"`.
+export fun numbered(screen: Screen): String {
+    List<TextEdit> edits = [];
+    for (m in screen.marks) {
+        if (m.isTag()) { edits.add(edit(m.nameEnd, 0, " data-n=\"${m.id}\"")); }
+    }
+    return applyEdits(screen.text, edits);
+}

@@ -934,7 +934,15 @@ fun newPage(draft: Project, op: Operation): Anchor {
     if (sheet == null) { draft.create(folder + target, "style page {\n    padding: 40px\n}\n"); }
     Sheet styles = draft.sheet(joined(folder, target));
     String main = if (styles.style("page") == null) "<main>" else "<main class={${alias}.page}>";
-    String body = if (op.markup.trim() == "") "${main}\n        <h1>${title}</h1>\n    </main>" else reindent(op.markup.trim(), "", "    ");
+    var body: String = if (op.markup.trim() == "") "${main}\n        <h1>${title}</h1>\n    </main>" else reindent(op.markup.trim(), "", "    ");
+    if (op.moss.trim() != "") {
+        // The styles are named against a page that exists, then the page gets its markup.
+        draft.create(path, "include std.dom;\ninclude \"${target}\" as ${alias};\n\nexport fun App(): Node {\n    return <main/>;\n}\n");
+        body = reindent(bringStyles(draft, path, op.markup.trim(), op.moss), "", "    ");
+        Int start = indexFrom(draft.text(path), "<main/>", 0);
+        draft.change(path, [edit(start, 7, body)]);
+        return draft.anchor(path, draft.screen(path).marks[0].start);
+    }
     draft.create(path, "include std.dom;\ninclude \"${target}\" as ${alias};\n\nexport fun App(): Node {\n    return ${body};\n}\n");
     return draft.anchor(path, draft.screen(path).marks[0].start);
 }

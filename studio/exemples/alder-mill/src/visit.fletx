@@ -1,0 +1,15 @@
+include std.dom;
+include "site.moss" as s;
+import shared.{Top, Foot};
+
+export fun App(): Node {
+    return <main class={s.page}>
+        <Top/>
+        <section class={s.story}>
+            <h1 class={s.heading}>Visit</h1>
+            <p>The shop is in the yard, behind the blue gate. The mill can be seen on Tuesday mornings.</p>
+            <p>Orders for Wednesday close on Monday evening.</p>
+        </section>
+        <Foot/>
+    </main>;
+}

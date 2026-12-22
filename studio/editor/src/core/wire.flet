@@ -1,0 +1,60 @@
+/// How the editor and what surrounds it (the launcher's answers, the previewed page) exchange structured data: a run
+/// of strings, each written as its length, a colon and its text. A number is its digits, a list its count and then its
+/// items. The other side is host.js.
+import core.scan.{leadingInt};
+
+export fun pack(parts: List<String>): String {
+    List<String> out = [];
+    for (p in parts) {
+        out.add(str(p.length));
+        out.add(":");
+        out.add(p);
+    }
+    return out.join("");
+}
+
+export class Wire {
+    var text: String = "";
+    var at: Int = 0;
+
+    init(text: String) {
+        this.text = text;
+    }
+
+    fun more(): Bool {
+        return this.at < this.text.length;
+    }
+
+    fun next(): String {
+        var length = 0;
+        while (true) {
+            if (this.at >= this.text.length) { throw Error("wire", str(this.at)); }
+            String c = this.text.substring(this.at, 1);
+            this.at += 1;
+            if (c == ":") { break; }
+            Int digit = "0123456789".indexOf(c);
+            if (digit < 0) { throw Error("wire", str(this.at)); }
+            length = length * 10 + digit;
+        }
+        if (this.at + length > this.text.length) { throw Error("wire", str(this.at)); }
+        String out = this.text.substring(this.at, length);
+        this.at += length;
+        return out;
+    }
+
+    fun number(): Int {
+        String digits = this.next();
+        return leadingInt(digits) ?? throw Error("wire", digits);
+    }
+
+    fun flag(): Bool {
+        return this.next() == "1";
+    }
+
+    fun list(): List<String> {
+        Int count = this.number();
+        List<String> out = [];
+        for (i in 0..count) { out.add(this.next()); }
+        return out;
+    }
+}
