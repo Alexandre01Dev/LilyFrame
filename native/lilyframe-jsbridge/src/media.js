@@ -281,7 +281,9 @@
     const asked = st.asked = { at, host: false, net: 0, timer: 0 };
     const done = (r) => { if (st.asked === asked) { st.asked = null; arrived(st, at, r); } };
     const mode = st.cors === null ? 'no-cors' : 'cors', credentials = st.cors === null ? 'include' : st.cors;
-    if (netRoute(url, { mode, credentials })) {
+    // (A page from the web asks its app's main process, with CORS too: the bridge's own network hides the piece's place in
+    // the file, Content-Range, which few servers expose.)
+    if (!d.networkPage() && netRoute(url, { mode, credentials })) {
       let head = null;
       const chunks = [];
       let length = 0;

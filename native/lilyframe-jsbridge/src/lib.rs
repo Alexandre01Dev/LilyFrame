@@ -84,6 +84,7 @@ macro_rules! dom_source {
             include_str!("dom/js/0895-select.js"),
             include_str!("dom/js/0896-top-layer.js"),
             include_str!("dom/js/0897-editing.js"),
+            include_str!("dom/js/0898-fullscreen.js"),
             include_str!("dom/js/09-host.js"),
             include_str!("dom/js/99-end.js"),
             "\0"

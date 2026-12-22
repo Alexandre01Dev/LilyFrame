@@ -83,6 +83,9 @@ function zoomKey(url) {
   }
 }
 
+/** How long a window may take to fill the screen for its page (AppKit's own animation takes 0.7 s). */
+const FULL_SCREEN_WAIT = Number(process.env.UNBOUND_ELECTRON_FULL_SCREEN_WAIT) || 5000;
+
 let server = null;
 /**
  * The link's server, listening. (One promise for all: two windows loading in the same turn both wait for it to listen;
@@ -942,6 +945,8 @@ class BrowserWindow extends EventEmitter {
     const frame = wc.mainFrame;
     const navigationDetails = (to) => ({ url: to, isSameDocument: false, isMainFrame: true, frame, initiator: undefined });
     wc._loading = true;
+    // (What the page names is loaded so too: protocol.cjs.)
+    wc._ignoreCache = how.cache === 'bypass';
     emitNative(wc, 'did-start-loading');
     emitNative(wc, 'did-start-navigation', navigationDetails(url), url, false, true, frame.processId, frame.routingId);
     const headers = {};
@@ -1644,6 +1649,10 @@ class BrowserWindow extends EventEmitter {
       case 'leave-full-screen':
         this._fullscreen = msg.ev === 'enter-full-screen';
         this.emit(msg.ev);
+        this._pageFullScreenChanged();
+        break;
+      case 'html-full-screen':
+        this._htmlFullScreen(msg.on === true);
         break;
       case 'show':
       case 'hide':
@@ -1739,6 +1748,74 @@ class BrowserWindow extends EventEmitter {
     if (this._destroyed) return;
     if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, cmd);
     else this._queue.push([TO_WINDOW.COMMAND, cmd]);
+  }
+  // ---- A page's full screen (the Fullscreen API), as Electron does it: the window that shows it fills the screen, the
+  // page told once it does; each says so (enter-html-full-screen, leave-html-full-screen). ----
+  /** This page asked for it, or gives it back. */
+  _htmlFullScreen(on) {
+    const wc = this.webContents;
+    const win = BrowserWindow.fromWebContents(wc);
+    if (!on) {
+      if (win && win._fullScreenPage && win._fullScreenPage.wc === wc) win._endPageFullScreen();
+      else this._toPage({ t: 'fullscreen', on: false });
+      return;
+    }
+    const answer = (yes) => {
+      if (this._destroyed) return;
+      const shown = BrowserWindow.fromWebContents(wc);
+      if (yes !== true || !shown || !shown.isFullScreenable() || (shown._fullScreenPage && shown._fullScreenPage.wc !== wc)) {
+        this._toPage({ t: 'fullscreen', on: false });
+        return;
+      }
+      if (shown._fullScreenPage) return;
+      // (`was`: full screen before, the user's own: it stays when the page's ends.)
+      shown._fullScreenPage = { wc, was: shown._fullscreen, told: false };
+      const gone = () => shown._fullScreenPage && shown._fullScreenPage.wc === wc && shown._endPageFullScreen();
+      shown._fullScreenPage.off = () => { wc.off('destroyed', gone); wc.off('did-navigate', gone); wc.off('render-process-gone', gone); };
+      wc.once('destroyed', gone); wc.once('did-navigate', gone); wc.once('render-process-gone', gone);
+      if (shown._fullScreenPage.was) shown._pageFullScreenChanged();
+      else {
+        shown.setFullScreen(true);
+        // (macOS may refuse it and say nothing, the session locked for one: the page is told no, not left waiting.)
+        const page = shown._fullScreenPage;
+        page.late = setTimeout(() => shown._fullScreenPage === page && !page.told && shown._endPageFullScreen(), FULL_SCREEN_WAIT);
+        page.late.unref?.();
+      }
+    };
+    // (The app's own answer first, as to any permission a page asks for.)
+    const ask = wc.session && wc.session._permissionRequest;
+    if (typeof ask !== 'function') return answer(true);
+    try {
+      ask(wc, 'fullscreen', answer, { requestingUrl: wc.getURL(), isMainFrame: true });
+    } catch (e) {
+      answer(false);
+      throw e;
+    }
+  }
+  /** The window fills the screen now, or no longer does: the page that asked for it is told. */
+  _pageFullScreenChanged() {
+    const page = this._fullScreenPage;
+    if (!page) return;
+    if (!this._fullscreen) return this._endPageFullScreen();
+    if (page.told) return;
+    page.told = true;
+    clearTimeout(page.late);
+    this.emit('enter-html-full-screen');
+    page.wc.emit('enter-html-full-screen');
+    if (!page.wc._win._destroyed) page.wc._win._toPage({ t: 'fullscreen', on: true });
+  }
+  _endPageFullScreen() {
+    const page = this._fullScreenPage;
+    if (!page) return;
+    this._fullScreenPage = null;
+    clearTimeout(page.late);
+    page.off();
+    if (!page.was && this._fullscreen) this.setFullScreen(false);
+    if (page.told) {
+      this.emit('leave-html-full-screen');
+      page.wc.emit('leave-html-full-screen');
+    }
+    if (page.wc._win && !page.wc._win._destroyed) page.wc._win._toPage({ t: 'fullscreen', on: false });
   }
   _toPage(msg) {
     if (this._destroyed) return;
@@ -2407,6 +2484,9 @@ function subframe(wc, parent, name, url) {
   return frame;
 }
 
+/** A fetch's cache modes, but for the usual one (http-cache.cjs). */
+const FETCH_CACHE = new Set(['no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached']);
+
 /**
  * A window's fetch() or XMLHttpRequest ({ url, method, headers, body, credentials, mode }) of the app's scheme or of
  * the web, answered as the window's fetch reads it ({ status, statusText, headers, body64, url, redirected, type });
@@ -2415,14 +2495,14 @@ function subframe(wc, parent, name, url) {
  * `empty`), an opaque answer keeps its bytes for the bridge's decoder, and a refusal is `{ status: 0, failed: true }`.
  * `context` as resolvePage's.
  */
-async function protocolFetch({ url, method, headers, body, body64, credentials, mode, destination }, context = null) {
+async function protocolFetch({ url, method, headers, body, body64, credentials, mode, destination, cache }, context = null) {
   // (A body that is no ASCII text comes in base64, `body64`: its bytes sent as the page gave them.)
   const sent = typeof body64 === 'string' ? Buffer.from(body64, 'base64') : body == null ? null : String(body);
   // (`destination` image: the JS bridge's img of another origin, asked as Blink's img asks it, its opaque answer's bytes
   // kept for its decoder; any other a page's fetch's own, `empty`.)
   // (video, audio: a media element's, asked piece by piece for its player, answered as an img's is.)
   const image = ['image', 'video', 'audio'].includes(destination) ? { destination } : {};
-  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, ...image });
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...image });
   const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
   // (An img's request cancelled or failed: an answer that says so, which the bridge tells from a host that does not
   // fetch the web, and fires the img's error event for, as Blink's does on CORS's refusal; a fetch's, none: a TypeError.)

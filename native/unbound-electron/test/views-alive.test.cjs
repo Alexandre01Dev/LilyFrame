@@ -119,7 +119,8 @@ test('a view’s page lives on through moves between windows, is not held up by 
     const scale = bytes.readInt32LE(18) / 820;
     const at = (x, y) => bmpPixel(bytes, Math.round(x * scale), Math.round(y * scale));
     const want = {
-      header: [[400, 20], '#1c1917'],
+      // (Left of its text, which 400, 20 is on: Brave on this Mac draws the "s" of "its" from 396.9 to 404.2, as we do.)
+      header: [[4, 20], '#1c1917'],
       counterBar: [[60, 90], '#1e3a8a'],
       counterPage: [[200, 470], '#dbeafe'],
       busyPage: [[760, 400], '#fef3c7'],

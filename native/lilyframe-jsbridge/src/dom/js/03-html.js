@@ -610,7 +610,7 @@
     's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr', 'input', 'button', 'select', 'textarea', 'svg']);
   function defaultDisplay(id) {
     if (getA(id, 'hidden') !== null) return 'none';
-    const local = N.string(id, 0);
+    const local = localNameOf(id);
     if (['script', 'style', 'template', 'head', 'meta', 'link', 'title', 'noscript'].includes(local)) return 'none';
     if (local === 'li') return 'list-item';
     if (local === 'table') return 'table';
@@ -814,7 +814,7 @@
         const k = N.kind(c);
         if (k === 3 || k === 4) out += N.string(c, 3).replace(/[\t\n\r ]+/g, ' ');
         else if (k === 1) {
-          const local = N.string(c, 0);
+          const local = localNameOf(c);
           if (local === 'br') { out += '\n'; continue; }
           if (['script', 'style', 'template', 'head', 'noscript'].includes(local) || getA(c, 'hidden') !== null) continue;
           const block = !INLINE.has(local);
@@ -848,7 +848,7 @@
   const FOCUSABLE = new Set(['button', 'input', 'select', 'textarea', 'iframe', 'object', 'embed', 'summary']);
   function focusableByDefault(id) {
     if (N.ns(id) !== 1) return false;
-    const local = N.string(id, 0);
+    const local = localNameOf(id);
     if (FOCUSABLE.has(local)) return !(local === 'input' && asciiLower(getA(id, 'type') ?? '') === 'hidden');
     if ((local === 'a' || local === 'area') && getA(id, 'href') !== null) return true;
     // (By a press or a script; Tab goes to what it holds: focusNext, 09-host.js.)
@@ -868,7 +868,7 @@
   // Whether what a script focuses matches `:focus-visible` (its ring), as Blink: unless a press (`pressed`) was the last
   // of the user's to move the focus, with no key since (`keyed`).
   const focusRing = { pressed: false, keyed: false };
-  const isEdited = (id) => N.ns(id) === 1 && ['input', 'textarea', 'select'].includes(N.string(id, 0));
+  const isEdited = (id) => N.ns(id) === 1 && ['input', 'textarea', 'select'].includes(localNameOf(id));
   // A key pressed: what has the focus shows it from now on.
   function keyShowsFocus({ key, ctrlKey, altKey, metaKey }) {
     if (ctrlKey || altKey || metaKey || ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(key)) return;
@@ -954,7 +954,7 @@
   };
   function isDisabledControl(id) {
     if (N.ns(id) !== 1) return false;
-    const local = N.string(id, 0);
+    const local = localNameOf(id);
     if (!['button', 'input', 'select', 'textarea', 'fieldset', 'optgroup', 'option'].includes(local) && !formAssociatedCustom(id)) return false;
     return N.matches(id, ':disabled') === true;
   }
@@ -1132,7 +1132,7 @@
   const clicking = new Set();
   function activationOf(id) {
     if (N.kind(id) !== 1 || N.ns(id) !== 1) return null;
-    const local = N.string(id, 0);
+    const local = localNameOf(id);
     if (local === 'select') {
       const owned = selectPopup?.id === id;
       const managed = getA(id, 'aria-expanded') === 'true';
@@ -1222,7 +1222,7 @@
   }
   function interactiveInside(target, label) {
     for (let n = target; n && n !== label; n = N.parent(n)) {
-      if (N.ns(n) === 1 && ['a', 'button', 'input', 'select', 'textarea', 'details', 'embed', 'iframe', 'label'].includes(N.string(n, 0))) return true;
+      if (N.ns(n) === 1 && ['a', 'button', 'input', 'select', 'textarea', 'details', 'embed', 'iframe', 'label'].includes(localNameOf(n))) return true;
     }
     return false;
   }
@@ -1232,9 +1232,9 @@
     if (f !== null) {
       const root = N.root(label);
       const e = N.elements(root, 3, f)[0];
-      return e && (LABELABLE.has(N.string(e, 0)) && N.ns(e) === 1 && !(isHtml(e, 'input') && inputType(e) === 'hidden')) ? e : 0;
+      return e && (LABELABLE.has(localNameOf(e)) && N.ns(e) === 1 && !(isHtml(e, 'input') && inputType(e) === 'hidden')) ? e : 0;
     }
-    return N.elements(label, 0, '').find((e) => N.ns(e) === 1 && LABELABLE.has(N.string(e, 0)) && !(isHtml(e, 'input') && inputType(e) === 'hidden')) || 0;
+    return N.elements(label, 0, '').find((e) => N.ns(e) === 1 && LABELABLE.has(localNameOf(e)) && !(isHtml(e, 'input') && inputType(e) === 'hidden')) || 0;
   }
   function fireSimple(id, type, init) {
     return fireEvent(wrap(id), new Event(type, init || {}));
@@ -1931,7 +1931,7 @@
     return (href !== null ? href : N.getAttrNS(e, XLINK_NS, 'href') ?? '').trim();
   }
   function loadSvgImage(e) {
-    if (N.kind(e) !== 1 || N.ns(e) !== 2 || N.string(e, 0) !== 'image' || N.owner(e) !== N.main()) return;
+    if (N.kind(e) !== 1 || N.ns(e) !== 2 || localNameOf(e) !== 'image' || N.owner(e) !== N.main()) return;
     const raw = svgImageURL(e);
     if (raw === '' || svgImagesAsked.has(raw) || /^(?:data|blob):/i.test(raw)) return;
     let href;
@@ -2192,7 +2192,7 @@
   htmlInterface('HTMLAudioElement', 'audio', class extends HTMLMediaElement {});
   // A media element, or a source of one, put into the page: it has something to play, or nothing is done.
   function mediaInserted(id) {
-    const tag = N.string(id, 0);
+    const tag = localNameOf(id);
     if (tag !== 'video' && tag !== 'audio' && tag !== 'source' || N.ns(id) !== 1) return;
     const e = tag === 'source' ? N.parent(id) : id;
     if (tag === 'source' ? !(isHtml(e, 'video') || isHtml(e, 'audio')) || N.getAttr(e, 'src') !== null
@@ -2451,7 +2451,7 @@
   const LISTED = new Set(['button', 'fieldset', 'input', 'object', 'output', 'select', 'textarea']);
   function formElements(form) {
     const root = N.root(form);
-    return N.elements(root, 0, '').filter((e) => N.ns(e) === 1 && (LISTED.has(N.string(e, 0)) || formAssociatedCustom(e)) &&
+    return N.elements(root, 0, '').filter((e) => N.ns(e) === 1 && (LISTED.has(localNameOf(e)) || formAssociatedCustom(e)) &&
       !(isHtml(e, 'input') && inputType(e) === 'image') && formOwner(e) === form);
   }
   class HTMLFormControlsCollection extends HTMLCollection {
@@ -2699,7 +2699,7 @@
       text: {
         get() {
           let t = '';
-          const walk = (n) => { for (let x = N.first(n); x; x = N.next(x)) { if (N.kind(x) === 3 || N.kind(x) === 4) t += N.string(x, 3); else if (N.kind(x) === 1 && !(isHtml(x, 'script') || (N.ns(x) === 2 && N.string(x, 0) === 'script'))) walk(x); } };
+          const walk = (n) => { for (let x = N.first(n); x; x = N.next(x)) { if (N.kind(x) === 3 || N.kind(x) === 4) t += N.string(x, 3); else if (N.kind(x) === 1 && !(isHtml(x, 'script') || (N.ns(x) === 2 && localNameOf(x) === 'script'))) walk(x); } };
           walk(this[ID]);
           return t.replace(/[\t\n\f\r ]+/g, ' ').trim();
         },
@@ -2784,7 +2784,7 @@
     controlCommon(c);
     Object.defineProperties(c.prototype, {
       type: { get() { return 'fieldset'; }, configurable: true },
-      elements: { get() { const id = this[ID]; return cachedCollection(id, '\u0004elements', () => liveList(HTMLCollection.prototype, () => N.elements(id, 0, '').filter((e) => N.ns(e) === 1 && LISTED.has(N.string(e, 0))))); }, configurable: true },
+      elements: { get() { const id = this[ID]; return cachedCollection(id, '\u0004elements', () => liveList(HTMLCollection.prototype, () => N.elements(id, 0, '').filter((e) => N.ns(e) === 1 && LISTED.has(localNameOf(e))))); }, configurable: true },
     });
   });
   iface('HTMLLegendElement', 'legend', (c) => {
@@ -2831,7 +2831,7 @@
     set style(v) { styleOf(this[ID]).cssText = v; }
     get className() { return animatedString(this[ID], 'class'); }
     get ownerSVGElement() {
-      for (let p = N.parent(this[ID]); p && N.kind(p) === 1; p = N.parent(p)) if (N.ns(p) === 2 && N.string(p, 0) === 'svg') return wrap(p);
+      for (let p = N.parent(this[ID]); p && N.kind(p) === 1; p = N.parent(p)) if (N.ns(p) === 2 && localNameOf(p) === 'svg') return wrap(p);
       return null;
     }
     get viewportElement() { return this.ownerSVGElement; }
@@ -2936,14 +2936,14 @@
   function elementPrototype(id) {
     switch (N.ns(id)) {
       case 1: {
-        const local = N.string(id, 0);
+        const local = localNameOf(id);
         const custom = customPrototype(id);
         if (custom) return custom;
         const known = HTML_INTERFACES[local];
         if (known) return known.prototype;
         return validCustomElementName(local) ? HTMLElement.prototype : HTMLUnknownElement.prototype;
       }
-      case 2: return (SVG_INTERFACES[N.string(id, 0)] || SVGElement).prototype;
+      case 2: return (SVG_INTERFACES[localNameOf(id)] || SVGElement).prototype;
       case 3: return MathMLElement.prototype;
     }
     return Element.prototype;

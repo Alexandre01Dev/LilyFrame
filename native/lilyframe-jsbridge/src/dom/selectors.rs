@@ -21,7 +21,9 @@ pub const CHECKED_DIRTY: u16 = 1 << 10;
 pub const POPOVER_OPEN: u16 = 1 << 13;
 /// A dialog shown by showModal().
 pub const MODAL: u16 = 1 << 14;
-pub const STATES: u16 = POPOVER_OPEN | MODAL | CHECKED | FOCUS | HOVER | ACTIVE | CUSTOM_DEFINED | TARGET | INDETERMINATE | FOCUS_VISIBLE | CHECKED_DIRTY;
+/// An element in full screen (dom/js/0898-fullscreen.js).
+pub const FULLSCREEN: u16 = 1 << 15;
+pub const STATES: u16 = FULLSCREEN | POPOVER_OPEN | MODAL | CHECKED | FOCUS | HOVER | ACTIVE | CUSTOM_DEFINED | TARGET | INDETERMINATE | FOCUS_VISIBLE | CHECKED_DIRTY;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -684,12 +686,13 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "indeterminate" => Pseudo::State(INDETERMINATE),
         "popover-open" => Pseudo::State(POPOVER_OPEN),
         "modal" => Pseudo::State(MODAL),
+        "fullscreen" | "-webkit-full-screen" => Pseudo::State(FULLSCREEN),
         "open" => Pseudo::Open,
         "defined" => Pseudo::Defined,
         "disabled" => Pseudo::Disabled(true),
         "enabled" => Pseudo::Disabled(false),
         "link" | "any-link" | "-webkit-any-link" => Pseudo::Link,
-        "visited" | "target-within" | "current" | "past" | "future" | "playing" | "paused" | "fullscreen"
+        "visited" | "target-within" | "current" | "past" | "future" | "playing" | "paused"
         | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "picture-in-picture"
         | "closed" | "host" | "blank" | "local-link" => Pseudo::Never,
         "required" => Pseudo::Required(true),

@@ -758,7 +758,11 @@
       const name = item[0], payload = item[1];
       // (The main process's word on the page's localStorage is the DOM's, not the preload's: 07-window.js.)
       if (name === 'electron' && powers.isArray(payload)) {
-        for (let k = 0; k < payload.length; k++) if (payload[k] && payload[k].t === 'storage') storageChanged(payload[k]);
+        for (let k = 0; k < payload.length; k++) {
+          const m = payload[k];
+          if (m && m.t === 'storage') storageChanged(m);
+          else if (m && m.t === 'fullscreen') windowFullscreen(m.on === true);
+        }
       }
       const fn = typeof name === 'string' ? powers.pluginListener(name) : undefined;
       if (fn) { try { fn(payload); } catch (e) { reportException(e); } }
@@ -1475,8 +1479,8 @@
     return e;
   }
   const childNs = (e, ns) => {
-    if (ns === SVG_NS && ['foreignObject', 'desc', 'title'].includes(N.string(e, 0))) return HTML_NS;
-    if (ns === MATHML_NS && N.string(e, 0) === 'annotation-xml' && /^(text\/html|application\/xhtml\+xml)$/i.test(N.getAttr(e, 'encoding') || '')) return HTML_NS;
+    if (ns === SVG_NS && ['foreignObject', 'desc', 'title'].includes(localNameOf(e))) return HTML_NS;
+    if (ns === MATHML_NS && localNameOf(e) === 'annotation-xml' && /^(text\/html|application\/xhtml\+xml)$/i.test(N.getAttr(e, 'encoding') || '')) return HTML_NS;
     return N.ns(e) === 2 ? SVG_NS : N.ns(e) === 3 ? MATHML_NS : HTML_NS;
   };
   // A shadow root its host's template declares, attached where the parser reads the template (the scripts after it see
@@ -1531,7 +1535,7 @@
         if (more && isHtml(id, 'img')) updateImageData(id);
         if (more) mediaInserted(id);
         if (asks & 2) loadStyleImages(id);
-        if (custom && (definitions.size || validCustomElementName(N.string(id, 0)))) tryUpgrade(id);
+        if (custom && (definitions.size || validCustomElementName(localNameOf(id)))) tryUpgrade(id);
         if (!more) {
           if (c.c && c.c.length) lists.push([c.c, 0, id, ns === HTML_NS && tag !== 'svg' && tag !== 'math' ? HTML_NS : childNs(id, namespaceOf(id))]);
           continue;
@@ -1595,7 +1599,7 @@
       mediaInserted(c);
       loadStyleImages(c);
       loadSvgImage(c);
-      if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
+      if (definitions.size || validCustomElementName(localNameOf(c))) tryUpgrade(c);
       if (isHtml(c, 'iframe')) { loadFrame(c, true); syncFrameIndices(); }
       if (isHtml(c, 'link')) { elementAhead(c); linkInserted(c); }
       if (isHtml(c, 'script')) {
@@ -1660,17 +1664,98 @@
       if (parsing && Number.isNaN(N.hostId(id))) parseInsertedByScript.push(id);
     };
   }
+  // document.write while the page is read (HTML's document.write() steps): the text parsed in at the insertion point,
+  // after what was written before it (one insertion point for a script the parser ran and for the scripts it wrote, as
+  // the parser's input stream has one). The scripts written run as the parser's own: an inline one at once, inside the
+  // call; one with a src (classic, neither async nor defer) once the script that wrote it returned, before the parser
+  // goes on (HTML's pending parsing-blocking script), what was written after it waiting for it. Others (async, defer,
+  // modules, a script inside a written element) run as inserted ones do. Before, the fragment's scripts were marked
+  // already started and never ran: WebGL Aquarium's tdl.require writes `<script src>` for each of its files, and the
+  // page's next script found tdl.sync undefined.
+  let writeState = null; // { parent, last, blocked, rest, text }: the writing of the script the parser runs
+  let scriptDepth = 0;
   documentWrite = (doc, text) => {
     if (doc !== mainDocument || !parsing || !currentScript) {
       if (doc === mainDocument && !parsing) hostCall('console', ['warn', 'document.write after the page was read is ignored.']);
       return;
     }
-    const script = idOf(currentScript);
-    const parent = N.parent(script);
-    if (!parent) return;
-    const fragment = parseHtmlFragment(N.kind(parent) === 1 ? parent : N.createElement(mainDocument, HTML_NS, 'body'), text);
-    preInsert(fragment, parent, N.next(script));
+    if (!writeState) {
+      const script = idOf(currentScript);
+      const parent = N.parent(script);
+      if (!parent) return;
+      writeState = { parent, last: script, blocked: 0, rest: [], text: '' };
+    }
+    const w = writeState;
+    if (w.blocked) w.text += text;
+    else writeNodes(w, text);
   };
+  function writeNodes(w, text) {
+    const fragment = parseHtmlFragment(N.kind(w.parent) === 1 ? w.parent : N.createElement(mainDocument, HTML_NS, 'body'), text);
+    const ahead = [];
+    for (const s of N.elements(fragment, 1, 'script')) {
+      alreadyStarted.delete(s);
+      const src = N.getAttr(s, 'src');
+      if (src !== null && src.trim() !== '') try { ahead.push(new URL(src.trim(), documentBaseURL(mainDocument)).href); } catch { /* not a URL */ }
+    }
+    if (ahead.length) scriptsAhead(ahead);
+    placeWritten(w, childIds(fragment));
+  }
+  // The nodes written put in one after the other, their scripts run as they are reached; from a script with a src on,
+  // kept until it ran.
+  function placeWritten(w, nodes) {
+    for (let i = 0; i < nodes.length; i++) {
+      if (w.blocked) {
+        for (let k = i; k < nodes.length; k++) w.rest.push(nodes[k]);
+        return;
+      }
+      const c = nodes[i];
+      const kind = isHtml(c, 'script') ? scriptKind(c) : null;
+      const external = kind === 'classic' && N.getAttr(c, 'src') !== null;
+      const blocking = external && N.getAttr(c, 'async') === null && N.getAttr(c, 'defer') === null;
+      const inline = kind === 'classic' && !external;
+      if (blocking || inline) { parserInserted.add(c); alreadyStarted.add(c); }
+      const tail = N.parent(w.last) === w.parent ? w.last : N.last(w.parent);
+      preInsert(c, w.parent, tail ? N.next(tail) : N.first(w.parent));
+      w.last = c;
+      if (!(blocking || inline) || N.getAttr(c, 'nomodule') !== null) continue;
+      if (inline) runWritten(w, c);
+      else w.blocked = c;
+    }
+  }
+  // A script written run; what it wrote in turn (after it) is then where the insertion point is.
+  function runWritten(w, s) {
+    if (scriptDepth === 0) checkpoint();
+    if (runScriptElement(s, false)) fireEvent(wrap(s), new Event('load'));
+    const inner = writeState;
+    if (inner && inner !== w && inner.parent === w.parent && N.parent(inner.last) === w.parent) w.last = inner.last;
+    writeState = w;
+  }
+  // Once the script the parser ran returned: each script with a src it wrote, then what was written after it.
+  function finishWrites() {
+    const w = writeState;
+    while (w && w.blocked) {
+      const s = w.blocked;
+      w.blocked = 0;
+      runWritten(w, s);
+      const rest = w.rest.splice(0), text = w.text;
+      w.text = '';
+      placeWritten(w, rest);
+      if (w.blocked) w.text = text + w.text;
+      else if (text) writeNodes(w, text);
+    }
+  }
+  {
+    const run = runScriptElement;
+    runScriptElement = (id, module, errorNow) => {
+      const outer = scriptDepth === 0;
+      if (outer) writeState = null;
+      scriptDepth++;
+      let r;
+      try { r = run(id, module, errorNow); } finally { scriptDepth--; }
+      if (outer) finishWrites();
+      return r;
+    };
+  }
 
   // ---- The host's pointer and keys, as a browser makes events of them (__lily_event's classes 'pointer' and 'text',
   // and the target 'active'). The host says where the pointer is and what it does, which key and what text; the DOM
@@ -1750,17 +1835,67 @@
     if (was && was !== pointerCapture && isConnected(was)) fireEvent(wrap(was), pointerEvent('lostpointercapture', m, { bubbles: true, cancelable: false }));
     if (pointerCapture && was !== pointerCapture) fireEvent(wrap(pointerCapture), pointerEvent('gotpointercapture', m, { bubbles: true, cancelable: false }));
   }
+  // ---- Pointer Lock 2.0: the mouse's movement, not its place, given to one element of this window's document (its
+  // events all go there, movementX and movementY as the pointer moves, clientX and clientY kept where it was locked).
+  // Only from a user's gesture, or again after the page itself let it go; never while the page is hidden. Escape always
+  // frees it (and is not given to the page), as the page hidden or its window left does, or the element leaving the
+  // document. The host is told ('pointerLock' 1 or 0) so that it may hide and hold the system's pointer. ----
+  let pointerLock = 0;
+  let pointerLockAt = [0, 0];
+  let pointerLockAgain = false; // (released by the page's exitPointerLock: it may lock again without a gesture)
+  const pointerLockEvent = (type) => queueTask(() => fireEvent(documentObject, new Event(type, { bubbles: true, composed: false })));
+  function pointerLockHeld() {
+    if (pointerLock && inDocument(pointerLock) !== mainDocument) releasePointerLock(false);
+    return pointerLock;
+  }
+  function releasePointerLock(byPage) {
+    if (!pointerLock) return;
+    pointerLock = 0;
+    pointerLockAgain = byPage;
+    hostCall('pointerLock', '0');
+    pointerLockEvent('pointerlockchange');
+  }
+  function requestPointerLockOf(id, options) {
+    if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function') {
+      return Promise.reject(new TypeError("Failed to execute 'requestPointerLock' on 'Element': The provided value is not of type 'PointerLockOptions'."));
+    }
+    const fail = (name, why) => { pointerLockEvent('pointerlockerror'); return Promise.reject(new DOMException(why, name)); };
+    if (inDocument(id) !== mainDocument) return fail('WrongDocumentError', 'The element is not in this window\'s document.');
+    if (pageHidden) return fail('WrongDocumentError', 'The page is not shown.');
+    if (pointerLockHeld() === id) return Promise.resolve();
+    if (!pointerLock && !pointerLockAgain && !transientActivation()) {
+      return fail('NotAllowedError', 'The request needs a user gesture.');
+    }
+    pointerLock = id;
+    pointerLockAgain = false;
+    pointerLockAt = [input.x, input.y];
+    hostCall('pointerLock', '1');
+    return new Promise((resolve) => queueTask(() => { fireEvent(documentObject, new Event('pointerlockchange', { bubbles: true, composed: false })); resolve(); }));
+  }
+  function exitPointerLockOf(doc) {
+    if (doc === mainDocument && pointerLockHeld()) releasePointerLock(true);
+  }
+  function pointerLockElementOf(doc) {
+    if (idOf(doc) !== mainDocument || !pointerLockHeld()) return null;
+    return retarget(wrap(pointerLock), doc);
+  }
   const BUTTON_BITS = [1, 4, 2, 8, 16];
   function pointerInput(m) {
     const i = m.init || {};
     // (How far a move went since the last: VS Code's menus ignore a mousemove of none.)
-    const [px, py] = [input.x, input.y];
-    input.x = +i.x || 0;
-    input.y = +i.y || 0;
+    const [px, py] = [input.hostX ?? input.x, input.hostY ?? input.y];
+    input.hostX = input.x = +i.x || 0;
+    input.hostY = input.y = +i.y || 0;
     [input.dx, input.dy] = m.type === 'move' ? [input.x - px, input.y - py] : [0, 0];
+    // (locked: what the host measured when it held the pointer still, else how far it went; its place the locked one)
+    const locked = pointerLockHeld();
+    if (locked) {
+      if (m.type === 'move' && Number.isFinite(+i.movementX) && Number.isFinite(+i.movementY)) [input.dx, input.dy] = [+i.movementX, +i.movementY];
+      [input.x, input.y] = pointerLockAt;
+    }
     const hit = m.target === undefined || m.target === null || m.target === 'none' ? 0 : pointerTarget(N.byHostId(+m.target));
     const under = isElementId(hit) ? hit : bodyId();
-    const captured = pointerCapture && isConnected(pointerCapture) ? pointerCapture : 0;
+    const captured = locked || (pointerCapture && isConnected(pointerCapture) ? pointerCapture : 0);
     const target = captured || under;
     if (!target) return '';
     const button = i.button | 0;
@@ -1821,12 +1956,12 @@
           }
         }
         // Windows opens the context menu when the right button goes up.
-        if (button === 2) fireEvent(wrap(under), pointerEvent('contextmenu', m, { button, detail: 0 }));
+        if (button === 2) fireEvent(wrap(locked || under), pointerEvent('contextmenu', m, { button, detail: 0 }));
         if (pointerCapture) { pointerCapture = 0; pointerCaptureChanged = true; }
         captureEvents(m);
         input.down = 0;
         input.suppressMouse = false;
-        if (captured && under !== input.hovered) hoverTo(under, m);
+        if (captured && !locked && under !== input.hovered) hoverTo(under, m);
         return '';
       }
       case 'wheel': {
@@ -1855,24 +1990,84 @@
   const TEXT_INPUTS = new Set(['text', 'search', 'tel', 'url', 'email', 'password', 'number']);
   function editable(id) {
     if (!isElementId(id) || N.ns(id) !== 1) return false;
-    const local = N.string(id, 0);
+    const local = localNameOf(id);
     if (local !== 'textarea' && !(local === 'input' && TEXT_INPUTS.has(inputType(id)))) return false;
     return getA(id, 'readonly') === null && !isDisabledControl(id);
   }
-  // What the user's edit of a text control asks first: false when the page cancelled it.
+  // What the user's edit of a text control asks first: false when the page cancelled it. (A script's own command asks
+  // nothing, as in Blink.)
   function beforeInput(id, inputKind, data) {
+    if (commanded) return true;
     return fireEvent(wrap(id), new G.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: inputKind, data: data ?? null }));
+  }
+  // What of a text the control's maxlength lets the user put in place of start..end.
+  function fittingText(id, start, end, text) {
+    const el = wrap(id), most = inputType(id) === 'number' ? -1 : el.maxLength;
+    const room = Math.max(0, most - (el.value.length - (end - start)));
+    if (most < 0 || text.length <= room) return text;
+    return text.slice(0, room > 0 && isHigh(text.charCodeAt(room - 1)) ? room - 1 : room);
   }
   // The user's edit of a text control: beforeinput (cancelable), the value changed, the caret after the text, input.
   function editText(id, start, end, text, inputKind, data) {
     const el = wrap(id);
     if (!beforeInput(id, inputKind, data)) return true;
+    const fits = fittingText(id, start, end, text);
+    if (fits === '' && start === end) return true;
+    if (data === text) data = fits;
+    text = fits;
     const v = el.value;
+    const selected = [el.selectionStart, el.selectionEnd];
     el.value = v.slice(0, start) + text + v.slice(end);
     const caret = start + text.length;
     el.setSelectionRange(caret, caret);
+    noteFieldEdit(el, v, { kind: inputKind, at: start, old: v.slice(start, end), text, selected });
     if (!typing || typing.id !== id) typing = { id, from: v };
     fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: inputKind, data: data ?? null }));
+    return true;
+  }
+  // The user's edits of a text control, to be undone: { value, done, undone, open } each, the edits { kind, at, old, text,
+  // selected }. Dropped once its value is not what they made of it: a script changed it.
+  const fieldEdits = new WeakMap();
+  const FIELD_EDITS_KEPT = 200;
+  function noteFieldEdit(el, was, edit) {
+    let h = fieldEdits.get(el);
+    if (!h || h.value !== was) fieldEdits.set(el, h = { done: [], undone: [], open: false });
+    // Blink's typing command: what is typed joins what was typed or deleted just before it, a character deleted joins what
+    // was deleted the same way; undone at once then. An undo selects what a key had deleted.
+    const { kind, at, old, text, selected } = edit, typed = kind === 'insertText' || kind === 'insertLineBreak';
+    const last = h.open && selected[0] === selected[1] && h.done.at(-1);
+    if (last && typed && last.at + last.text.length === at) {
+      last.text += text;
+      last.kind = kind;
+    } else if (last && kind === 'deleteContentBackward' && /^delete.*Backward$/.test(last.kind) && at + old.length === last.at) {
+      last.old = old + last.old;
+      last.at = last.selected[0] = at;
+    } else if (last && kind === 'deleteContentForward' && /^delete.*Forward$/.test(last.kind) && at === last.at) last.old += old;
+    else {
+      if (kind.startsWith('delete')) edit.selected = [at, at + old.length];
+      if (h.done.push(edit) > FIELD_EDITS_KEPT) h.done.shift();
+    }
+    h.undone = [];
+    h.open = true;
+    h.value = el.value;
+    // (Made something else of it, as a type's own rules do: it cannot be put back.)
+    if (h.value !== was.slice(0, at) + text + was.slice(at + old.length)) fieldEdits.delete(el);
+  }
+  // Ctrl+Z, Ctrl+Y there: nothing is asked when there is nothing to undo, as in Blink.
+  function undoField(id, back) {
+    const el = wrap(id), h = fieldEdits.get(el), v = el.value;
+    if (!h || h.value !== v || !(back ? h.done : h.undone).length) return true;
+    if (!beforeInput(id, back ? 'historyUndo' : 'historyRedo')) return true;
+    if (el.value !== v) return true;
+    const edit = (back ? h.done : h.undone).pop();
+    (back ? h.undone : h.done).push(edit);
+    h.open = false;
+    const { at, old, text, selected } = edit;
+    el.value = h.value = back ? v.slice(0, at) + old + v.slice(at + text.length) : v.slice(0, at) + text + v.slice(at + old.length);
+    if (back) el.setSelectionRange(...selected);
+    else el.setSelectionRange(at + text.length, at + text.length);
+    if (!typing || typing.id !== id) typing = { id, from: v };
+    fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: back ? 'historyUndo' : 'historyRedo', data: null }));
     return true;
   }
   const WORD = /[\p{L}\p{N}_]/u;
@@ -1953,14 +2148,17 @@
       el.setSelectionRange(0, el.value.length);
       return true;
     }
-    if (command === 'inserttext' || command === 'delete' || command === 'forwarddelete') {
+    if (['inserttext', 'delete', 'forwarddelete', 'undo', 'redo'].includes(command)) {
       if (!editable(id)) return false;
-      const el = wrap(id);
+      const el = wrap(id), before = commanded;
       let [s, e] = [el.selectionStart, el.selectionEnd];
-      if (command === 'inserttext') { editText(id, s, e, String(value ?? ''), 'insertText', String(value ?? '')); return true; }
-      if (s === e) { if (command === 'delete') s = Math.max(0, s - 1); else e = Math.min(el.value.length, e + 1); }
-      if (s !== e) editText(id, s, e, '', command === 'delete' ? 'deleteContentBackward' : 'deleteContentForward');
-      return true;
+      commanded = true;
+      try {
+        if (command === 'undo' || command === 'redo') return undoField(id, command === 'undo');
+        if (command === 'inserttext') return editText(id, s, e, String(value ?? ''), 'insertText', String(value ?? ''));
+        if (s === e) { if (command === 'delete') s = Math.max(0, s - charBefore(el.value, s)); else e = Math.min(el.value.length, e + charAfter(el.value, e)); }
+        return s === e || editText(id, s, e, '', command === 'delete' ? 'deleteContentBackward' : 'deleteContentForward');
+      } finally { commanded = before; }
     }
     if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : inHost ? pasteText : null);
     if (command !== 'copy' && command !== 'cut') return false;
@@ -2061,8 +2259,12 @@
       const backward = el.selectionDirection === 'backward';
       const anchor = backward ? e : s, focusAt = backward ? s : e;
       const textarea = isHtml(id, 'textarea');
+      // (macOS: Option for a word, Command for the line and the text; elsewhere Control for a word and the text.)
+      const word = lilyMacintosh ? !!i.altKey : ctrl, line = lilyMacintosh && !!i.metaKey;
       const move = (to) => {
         to = Math.max(0, Math.min(v.length, to));
+        // (What is typed after a move is undone on its own.)
+        if (fieldEdits.has(el)) fieldEdits.get(el).open = false;
         if (shift) el.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? 'backward' : 'forward');
         else el.setSelectionRange(to, to);
         return true;
@@ -2070,25 +2272,30 @@
       switch (key) {
         case 'Backspace':
           if (s !== e) return editText(id, s, e, '', 'deleteContentBackward');
-          if (s === 0) return true;
-          return ctrl ? editText(id, wordLeft(v, s), s, '', 'deleteWordBackward') : editText(id, s - charBefore(v, s), s, '', 'deleteContentBackward');
+          if (s === 0) return beforeInput(id, line ? 'deleteSoftLineBackward' : word ? 'deleteWordBackward' : 'deleteContentBackward') || true;
+          if (line) return editText(id, lineStart(v, s) < s ? lineStart(v, s) : s - 1, s, '', 'deleteSoftLineBackward');
+          return word ? editText(id, wordLeft(v, s), s, '', 'deleteWordBackward') : editText(id, s - charBefore(v, s), s, '', 'deleteContentBackward');
         case 'Delete':
           if (s !== e) return editText(id, s, e, '', 'deleteContentForward');
-          if (s === v.length) return true;
-          return ctrl ? editText(id, s, wordRight(v, s), '', 'deleteWordForward') : editText(id, s, s + charAfter(v, s), '', 'deleteContentForward');
+          if (s === v.length) return beforeInput(id, line ? 'deleteSoftLineForward' : word ? 'deleteWordForward' : 'deleteContentForward') || true;
+          if (line) return editText(id, s, lineEnd(v, s) > s ? lineEnd(v, s) : s + 1, '', 'deleteSoftLineForward');
+          return word ? editText(id, s, wordRight(v, s), '', 'deleteWordForward') : editText(id, s, s + charAfter(v, s), '', 'deleteContentForward');
         case 'Enter':
           return textarea && !ctrl ? editText(id, s, e, '\n', 'insertLineBreak') : false;
         case 'ArrowLeft':
-          if (!shift && s !== e && !ctrl) return move(s);
-          return move(ctrl ? wordLeft(v, focusAt) : focusAt - charBefore(v, focusAt));
+          if (line) return move(lineStart(v, shift ? focusAt : s));
+          if (!shift && s !== e && !word) return move(s);
+          return move(word ? wordLeft(v, focusAt) : focusAt - charBefore(v, focusAt));
         case 'ArrowRight':
-          if (!shift && s !== e && !ctrl) return move(e);
-          return move(ctrl ? wordRight(v, focusAt) : focusAt + charAfter(v, focusAt));
+          if (line) return move(lineEnd(v, shift ? focusAt : e));
+          if (!shift && s !== e && !word) return move(e);
+          return move(word ? wordRight(v, focusAt) : focusAt + charAfter(v, focusAt));
         case 'Home':
           return move(textarea && !ctrl ? lineStart(v, focusAt) : 0);
         case 'End':
           return move(textarea && !ctrl ? lineEnd(v, focusAt) : v.length);
         case 'ArrowUp': case 'ArrowDown': {
+          if (line) return move(key === 'ArrowUp' ? 0 : v.length);
           if (!textarea) return false;
           const ls = lineStart(v, focusAt), col = focusAt - ls;
           if (key === 'ArrowUp') return ls === 0 ? move(0) : move(Math.min(lineStart(v, ls - 1) + col, ls - 1));
@@ -2096,8 +2303,23 @@
           return le === v.length ? move(v.length) : move(Math.min(le + 1 + col, lineEnd(v, le + 1)));
         }
       }
+      // macOS' own keys of a text (Control and a letter), as in an editing host.
+      if (lilyMacintosh && i.ctrlKey && !i.metaKey && !i.altKey) {
+        switch (String(key).toLowerCase()) {
+          // (A selection is left at its edge.)
+          case 'a': return move(lineStart(v, shift ? focusAt : s));
+          case 'e': return move(lineEnd(v, shift ? focusAt : e));
+          case 'b': return move(!shift && s !== e ? s : focusAt - charBefore(v, focusAt));
+          case 'f': return move(!shift && s !== e ? e : focusAt + charAfter(v, focusAt));
+          case 'h': return s !== e || s > 0 ? editText(id, s !== e ? s : s - charBefore(v, s), e, '', 'deleteContentBackward') : true;
+          case 'd': return s !== e || s < v.length ? editText(id, s, s !== e ? e : s + charAfter(v, s), '', 'deleteContentForward') : true;
+          case 'k': return s !== e || s < v.length ? editText(id, s, s !== e ? e : lineEnd(v, s) > s ? lineEnd(v, s) : s + 1, '', 'deleteHardLineForward') : true;
+        }
+      }
       if (ctrl && !i.altKey) {
         switch (String(key).toLowerCase()) {
+          case 'z': return undoField(id, !shift);
+          case 'y': if (!lilyMacintosh) return undoField(id, false); break;
           case 'a': el.setSelectionRange(0, v.length); return true;
           case 'c': return clipboardAction(id, 'copy', v.slice(s, e), null) || true;
           case 'x': return clipboardAction(id, 'cut', v.slice(s, e), () => editText(id, s, e, '', 'deleteByCut')) || true;
@@ -2278,6 +2500,12 @@
       // The user's own paste or copy (Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X, Ctrl+Insert, Shift+Delete), for this call only:
       // the clipboard is theirs to give or take, with no capability (07-window.js; trust.rs checks the same natively).
       const k = m.class === 'keyboard' && m.type === 'keydown' ? (m.init || {}) : null;
+      if (pointerLock && ((k && k.key === 'Escape') || (m.type === 'blur' && m.target === 'window'))) {
+        releasePointerLock(false);
+        // (Escape ends the full screen with it, as in Blink.)
+        if (k) { escapeFullscreen(); checkpoint(); return 'prevented'; }
+      }
+      if (k && k.key === 'Escape' && escapeFullscreen()) return '';
       if (k) keyShowsFocus(k);
       const keyName = k ? String(k.key || '') : '', lowerKey = keyName.toLowerCase(), command = !!(k && (k.ctrlKey || k.metaKey));
       const clipboardKeyBefore = userClipboardKey;
@@ -2350,6 +2578,7 @@
     __lily_pump(text) { invalidateLayoutCache(); return pump(+text || 0); },
     __lily_next() { return nextDue(); },
     __lily_net_close() { netCloseRealm(); return ''; },
+    __lily_awaits() { return String(netAwaited()); },
     __lily_pty(text) { deliverPty(text); return ''; },
     __lily_node(text) { deliverNode(text); return ''; },
     __lily_plugin(text) { deliverPlugin(text); return ''; },
@@ -2431,6 +2660,7 @@
       const hidden = text === 'hidden';
       if (hidden === pageHidden) return;
       pageHidden = hidden;
+      if (hidden) releasePointerLock(false);
       queueTask(() => fireEvent(documentObject, new Event('visibilitychange', { bubbles: true })));
     },
   };

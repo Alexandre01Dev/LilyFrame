@@ -817,6 +817,13 @@ main process is the page's network, as Chromium's network service is a renderer'
     `Cache-Control: max-age=0`; `reloadIgnoringCache()` sends `Pragma: no-cache` and `Cache-Control: no-cache`
     (`navigation_request.cc`'s `CalculateCacheLoadFlags`, `http_network_transaction.cc`). The page's reload has the page
     as its initiator and its referrer, as Blink's (`local_frame.cc`); the app's reload repeats the navigation's own;
+  - what the servers' answers let a browser keep is kept, once the app asks for it (`session.setHttpCache({ folder,
+    maxBytes })`, `null` to stop; not Electron's: its own cache is always on). `http-cache.cjs` follows RFC 9111 as a
+    private cache: `Cache-Control`, `Expires`, a tenth of the time since `Last-Modified`, `ETag` and
+    `If-Modified-Since` asked again and their 304, `Vary` (the values hashed), `stale-while-revalidate`; one copy per
+    page's site, as Chromium partitions its own. Files of mode 0600 in a 0700 folder, 200 MB at most, the least
+    recently used gone first. `getCacheSize()` and `clearCache()` are Electron's. A `fetch`'s `cache` modes are
+    followed. A preflight's answer is used again for its `Access-Control-Max-Age` (2 hours at most);
   - a navigation that posts sends its initiator's `Origin` (`null` for the app's own);
   - the requests go out with exactly these headers, through Node's `http`, `https` and `http2` (`send`). TLS offers
     ALPN `h2, http/1.1`; when the server picks h2, one connection per origin carries its requests, else HTTP/1.1

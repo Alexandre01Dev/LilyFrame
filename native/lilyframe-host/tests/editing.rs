@@ -10,6 +10,7 @@ use lilyframe_host::json::{self, Json};
 use lilyframe_host::session::{Input, script_input};
 use lilyframe_host::{Pointer, PointerKind};
 use lilyframe_host::scripts::{JsWorld, Scripts, host_op};
+use lilyframe_host::selection::SelectionStyle;
 use lilyframe_host::view::{View, ViewOptions};
 
 #[path = "support/fake_host.rs"]
@@ -251,6 +252,25 @@ fn the_caret_of_the_host_with_the_focus_is_drawn_in_its_colour() {
     // Nodes that are not there: no caret, and nothing breaks.
     o.record("{\"o\":\"dsel\",\"a\":[\"t\",9999,1],\"f\":[\"b\",-1,4],\"e\":12345}".into());
     o.draw();
+}
+
+/// The system's selection is seen through, as Chromium paints it: the same on white, its text kept readable on a dark
+/// page. A page's `::selection` is as it wrote it, with no background of the system's when it gives none (Brave's pixels).
+#[test]
+fn what_is_selected_is_seen_through_its_colour() {
+    let mut o = Open::new(
+        "seen",
+        "<style>body { background: #111; color: #eee } #r::selection { background: #ff0000 } #b::selection { background: #3366ff } #t::selection { background: rgba(255,0,0,.3) } #n::selection { background: transparent } #c::selection { color: #00ff00 }</style><p>none</p><p id=r>opaque</p><p id=b>bluish</p><p id=t>through</p><p id=n>nothing</p><p id=c>colour</p>",
+    );
+    let system = SelectionStyle::platform().background;
+    for (text, rgba, painted) in [("none", system, 1), ("opaque", 0xFF0000FF, 1), ("bluish", 0x3366FFFF, 1), ("through", 0xFF00004D, 1), ("nothing", system, 0), ("colour", system, 0)] {
+        let id = o.id(text);
+        o.record(format!("{{\"o\":\"dsel\",\"a\":[\"t\",{id},0],\"f\":[\"t\",{id},4],\"e\":null}}"));
+        assert_eq!(drawn(&o.draw(), rgba).len(), painted, "{text}");
+    }
+    if cfg!(target_os = "macos") {
+        assert_eq!(system, 0x80BCFE99);
+    }
 }
 
 #[test]

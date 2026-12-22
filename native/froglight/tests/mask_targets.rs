@@ -180,3 +180,24 @@ fn a_mask_shows_nothing_where_the_picture_under_it_is_transparent() {
     // its picture's, twice, and the third's mask).
     assert_eq!(text.lines().filter(|l| l.contains("Target at ")).map(|l| l.split(':').next().unwrap_or("")).collect::<std::collections::BTreeSet<_>>().len(), 5, "{text}");
 }
+
+/// Under a clip-path, a box that draws its border alone: three sides and round corners above (VS Code's connected tab),
+/// and the four sides of another.
+const BORDERED: &str = "<!DOCTYPE html><html><head><style>
+  div { position: absolute; top: 20px; width: 160px; height: 120px; box-sizing: border-box }
+  #tab { left: 20px; border: 4px solid #0000ff; border-bottom: 0; border-radius: 10px 10px 0 0; clip-path: inset(0 0 20px) }
+  #box { left: 220px; border: 4px solid #0000ff; border-radius: 10px; clip-path: inset(0 0 20px) }
+</style></head><body style=\"margin:0;background:#00ff00\"><div id=tab></div><div id=box></div></body></html>";
+
+#[test]
+fn a_border_alone_under_a_clip_path_leaves_its_inside_as_it_is() {
+    let Some((text, picture)) = run(BORDERED, "clipped-borders") else { return };
+    let (green, blue) = ((0, 255, 0), (0, 0, 255));
+    for (name, x) in [("three sides", 20.0), ("four sides", 220.0)] {
+        assert!(is(picture.at(x + 80.0, 22.0), blue), "{name}, above: {:?}", picture.at(x + 80.0, 22.0));
+        assert!(is(picture.at(x + 2.0, 80.0), blue), "{name}, at the left: {:?}", picture.at(x + 2.0, 80.0));
+        // (White, the clip's coverage, before: a ring's inside is not shaded.)
+        assert!(is(picture.at(x + 80.0, 80.0), green), "{name}, inside: {:?}: {text}", picture.at(x + 80.0, 80.0));
+        assert!(is(picture.at(x + 2.0, 130.0), green), "{name}, cut by the clip: {:?}", picture.at(x + 2.0, 130.0));
+    }
+}

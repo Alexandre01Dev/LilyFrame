@@ -1,0 +1,412 @@
+[<p>a</p>]	delete	<p>|<br></p>
+[<p>a</p>]	insertText=Z	<p>Z|</p>
+[<p>a</p>]	insertParagraph	<p><br></p><p>|<br></p>
+[<p>a</p><p>b</p>]	delete	<p>|<br></p>
+[<p>a</p><p>b</p>]	insertText=Z	<p>Z|</p>
+[<p>a</p><p>b</p>]	insertParagraph	<p><br></p><p>|<br></p>
+[<p>a</p>]<p>b</p>	delete	<p>|b</p>
+[<p>a</p>]<p>b</p>	insertText=Z	<p>Z|b</p>
+[<p>a</p>]<p>b</p>	insertParagraph	<p><br></p><p>|b</p>
+<p>a</p>[<p>b</p>]	delete	<p>a</p><p>|<br></p>
+<p>a</p>[<p>b</p>]	insertText=Z	<p>a</p><p>Z|</p>
+<p>a</p>[<p>b</p>]	insertParagraph	<p>a</p><p><br></p><p>|<br></p>
+<p>x[y</p><p>b</p>]	delete	<p>x|</p>
+<p>x[y</p><p>b</p>]	insertText=Z	<p>xZ|</p>
+<p>x[y</p><p>b</p>]	insertParagraph	<p>x</p><p>|<br></p>
+[<p>a</p><p>b]c</p>	delete	<p>|c</p>
+[<p>a</p><p>b]c</p>	insertText=Z	<p>Z|c</p>
+[<p>a</p><p>b]c</p>	insertParagraph	<p><br></p><p>|c</p>
+[<ul><li>a</li><li>b</li></ul>]	delete	<ul><li>|<br></li></ul>
+[<ul><li>a</li><li>b</li></ul>]	insertText=Z	<ul><li>Z|</li></ul>
+[<ul><li>a</li><li>b</li></ul>]	insertParagraph	<div>|<br></div>
+[<h1>t</h1><p>b</p>]	delete	<h1>|<br></h1>
+[<h1>t</h1><p>b</p>]	insertText=Z	<h1>Z|</h1>
+[<h1>t</h1><p>b</p>]	insertParagraph	<h1><br></h1><div>|<br></div>
+[<p><b>a</b></p>]	delete	<p>|<br></p>
+[<p><b>a</b></p>]	insertText=Z	<p><b>Z|</b></p>
+[<p><b>a</b></p>]	insertParagraph	<p><br></p><p>|<br></p>
+[<p>a</p><ul><li>b</li></ul>]	delete	<p>|<br></p>
+[<p>a</p><ul><li>b</li></ul>]	insertText=Z	<p>Z|</p>
+[<p>a</p><ul><li>b</li></ul>]	insertParagraph	<p><br></p><p>|<br></p>
+[<div><p>a</p></div>]	delete	<p>|<br></p>
+[<div><p>a</p></div>]	insertText=Z	<div><p>Z|</p></div>
+[<div><p>a</p></div>]	insertParagraph	<p><br></p><p>|<br></p>
+[<p><img></p>]	delete	<p>|<br></p>
+[<p><img></p>]	insertText=Z	<p>Z|</p>
+[<p><img></p>]	insertParagraph	<p><br></p><p>|<br></p>
+[<p><br></p>]	insertText=Z	<p>Z|</p>
+[<p><br></p>]	insertParagraph	<p><br></p><p>|<br></p>
+[text<p>b</p>]	delete	|<br>
+[text<p>b</p>]	insertText=Z	Z|
+[text<p>b</p>]	insertParagraph	<br><div>|<br></div>
+[<p>a</p>text]	delete	<p>|<br></p>
+[<p>a</p>text]	insertText=Z	<p>Z|</p>
+[<p>a</p>text]	insertParagraph	<p><br></p><p>|<br></p>
+[a]	delete	|<br>
+[a]	insertText=Z	Z|
+[a]	insertParagraph	<br><div>|<br></div>
+<p>[a</p><p>b]</p>	delete	<p>|<br></p>
+<p>[a</p><p>b]</p>	insertText=Z	<p>Z|</p>
+<p>[a</p><p>b]</p>	insertParagraph	<p><br></p><p>|<br></p>
+<p><b>[ab]</b></p>	delete	<p>|<br></p>
+<p><b>[ab]</b></p>	insertText=Z	<p><b>Z|</b></p>
+<p><b>[ab]</b></p>	insertParagraph	<p><br></p><p>|<br></p>
+<p><b>a[b]c</b></p>	delete	<p><b>a|c</b></p>
+<p><b>a[b]c</b></p>	insertText=Z	<p><b>aZ|c</b></p>
+<p><b>a[b]c</b></p>	insertParagraph	<p><b>a</b></p><p><b>|c</b></p>
+<p>x<b>[ab]</b>y</p>	delete	<p>x|y</p>
+<p>x<b>[ab]</b>y</p>	insertText=Z	<p>x<b>Z|</b>y</p>
+<p>x<b>[ab]</b>y</p>	insertParagraph	<p>x</p><p>|y</p>
+<p>x[<b>ab</b>]y</p>	delete	<p>x|y</p>
+<p>x[<b>ab</b>]y</p>	insertText=Z	<p>x<b>Z|</b>y</p>
+<p>x[<b>ab</b>]y</p>	insertParagraph	<p>x</p><p>|y</p>
+<p>x<b>[ab</b>c]y</p>	delete	<p>x|y</p>
+<p>x<b>[ab</b>c]y</p>	insertText=Z	<p>x<b>Z|</b>y</p>
+<p>x<b>[ab</b>c]y</p>	insertParagraph	<p>x</p><p>|y</p>
+<blockquote><p>[a]</p></blockquote>	delete	<blockquote><p>|<br></p></blockquote>
+<blockquote><p>[a]</p></blockquote>	insertText=Z	<blockquote><p>Z|</p></blockquote>
+<blockquote><p>[a]</p></blockquote>	insertParagraph	<blockquote><p><br></p><p>|<br></p></blockquote>
+[<table><tbody><tr><td>a</td></tr></tbody></table>]	delete	|<br>
+[<table><tbody><tr><td>a</td></tr></tbody></table>]	insertText=Z	Z|
+[<table><tbody><tr><td>a</td></tr></tbody></table>]	insertParagraph	<br><div>|<br></div>
+<p>a</p>[<hr>]<p>b</p>	delete	<p>a</p><p>|b</p>
+<p>a</p>[<hr>]<p>b</p>	insertText=Z	<p>a</p><p>Z|b</p>
+<p>a</p>[<hr>]<p>b</p>	insertParagraph	<p>a</p><p><br></p><p>|b</p>
+<p>a[</p><p>b</p>]	delete	<p>a|</p>
+<p>a[</p><p>b</p>]	insertText=Z	<p>aZ|</p>
+<p>a[</p><p>b</p>]	insertParagraph	<p>a</p><p>|<br></p>
+<p>a[</p><p>]b</p>	delete	<p>a|b</p>
+<p>a[</p><p>]b</p>	insertText=Z	<p>aZ|b</p>
+<p>a[</p><p>]b</p>	insertParagraph	<p>a</p><p>|b</p>
+[<p>a</p><p>]b</p>	delete	<p>|b</p>
+[<p>a</p><p>]b</p>	insertText=Z	<p>Z|b</p>
+[<p>a</p><p>]b</p>	insertParagraph	<p><br></p><p>|b</p>
+[<div>a</div><div>b</div>]	delete	|<br>
+[<div>a</div><div>b</div>]	insertText=Z	<div>Z|</div>
+[<div>a</div><div>b</div>]	insertParagraph	<br><div>|<br></div>
+x[<div>a</div>]	delete	x|
+x[<div>a</div>]	insertText=Z	xZ|
+x[<div>a</div>]	insertParagraph	x<div>|<br></div>
+foo|\n   bar	insertText=x	foox|_ _ bar
+foo|\n   bar	insertText= 	foo_| _ _bar
+foo|\n   bar	delete	fo| bar
+foo|\n   bar	forwardDelete	foo|bar
+foo\n   |bar	insertText=x	foo x|bar
+foo\n   |bar	insertText= 	foo_ |bar
+foo\n   |bar	delete	foo|bar
+foo\n   |bar	forwardDelete	foo |ar
+foo\n | bar	insertText=x	foo x|bar
+foo\n | bar	insertText= 	foo_ |bar
+foo\n | bar	delete	foo|bar
+foo\n | bar	forwardDelete	foo |ar
+\n  |foo	insertText=x	x|foo
+\n  |foo	insertText= 	_|foo
+\n  |foo	delete	\n  |foo
+\n  |foo	forwardDelete	|oo
+\n  foo|\n  	insertText=x	\n  foox|
+\n  foo|\n  	insertText= 	\n  foo_|
+\n  foo|\n  	delete	\n  fo|
+\n  foo|\n  	forwardDelete	\n  foo|\n  
+foo|  bar	insertText=x	foox|_ bar
+foo|  bar	insertText= 	foo_| _bar
+foo|  bar	delete	fo| bar
+foo|  bar	forwardDelete	foo|bar
+foo  |bar	insertText=x	foo x|bar
+foo  |bar	insertText= 	foo_ |bar
+foo  |bar	delete	foo|bar
+foo  |bar	forwardDelete	foo |ar
+foo\n|bar	insertText=x	foo x|bar
+foo\n|bar	insertText= 	foo_ |bar
+foo\n|bar	delete	foo|bar
+foo\n|bar	forwardDelete	foo |ar
+<p>\n  |foo\n  </p>	insertText=x	<p>x|foo\n  </p>
+<p>\n  |foo\n  </p>	insertText= 	<p>_|foo\n  </p>
+<p>\n  |foo\n  </p>	delete	<p>\n  |foo\n  </p>
+<p>\n  |foo\n  </p>	forwardDelete	<p>|oo\n  </p>
+<div>ab|</div>	delete	<div>a|</div>
+<div>ab|</div>	forwardDelete	<div>ab|</div>
+<div>ab|</div>	insertText=x	<div>abx|</div>
+<div>ab|</div>	insertText= 	<div>ab_|</div>
+<div>a|</div>	delete	|<br>
+<div>a|</div>	forwardDelete	<div>a|</div>
+<div>a|</div>	insertText=x	<div>ax|</div>
+<div>a|</div>	insertText= 	<div>a_|</div>
+<div>a|</div><div>b</div>	delete	<div>|<br></div><div>b</div>
+<div>a|</div><div>b</div>	forwardDelete	<div>a|b</div>
+<div>a|</div><div>b</div>	insertText=x	<div>ax|</div><div>b</div>
+<div>a|</div><div>b</div>	insertText= 	<div>a_|</div><div>b</div>
+<div>a</div><div>b|</div>	delete	<div>a</div><div>|<br></div>
+<div>a</div><div>b|</div>	forwardDelete	<div>a</div><div>b|</div>
+<div>a</div><div>b|</div>	insertText=x	<div>a</div><div>bx|</div>
+<div>a</div><div>b|</div>	insertText= 	<div>a</div><div>b_|</div>
+<div>a</div><div>|b</div>	delete	<div>a|b</div>
+<div>a</div><div>|b</div>	forwardDelete	<div>a</div><div>|<br></div>
+<div>a</div><div>|b</div>	insertText=x	<div>a</div><div>x|b</div>
+<div>a</div><div>|b</div>	insertText= 	<div>a</div><div>_|b</div>
+<div>a</div><div>|<br></div>	delete	<div>a|</div>
+<div>a</div><div>|<br></div>	forwardDelete	<div>a</div><div>|<br></div>
+<div>a</div><div>|<br></div>	insertText=x	<div>a</div><div>x|</div>
+<div>a</div><div>|<br></div>	insertText= 	<div>a</div><div>_|</div>
+<div><p>a|</p></div>	delete	<p>|<br></p>
+<div><p>a|</p></div>	forwardDelete	<div><p>a|</p></div>
+<div><p>a|</p></div>	insertText=x	<div><p>ax|</p></div>
+<div><p>a|</p></div>	insertText= 	<div><p>a_|</p></div>
+<div id="x">a|</div>	delete	<div id="x">|<br></div>
+<div id="x">a|</div>	forwardDelete	<div id="x">a|</div>
+<div id="x">a|</div>	insertText=x	<div id="x">ax|</div>
+<div id="x">a|</div>	insertText= 	<div id="x">a_|</div>
+<div><div>ab|</div></div>	delete	<div><div>a|</div></div>
+<div><div>ab|</div></div>	forwardDelete	<div><div>ab|</div></div>
+<div><div>ab|</div></div>	insertText=x	<div><div>abx|</div></div>
+<div><div>ab|</div></div>	insertText= 	<div><div>ab_|</div></div>
+<div>|ab</div>	delete	<div>|ab</div>
+<div>|ab</div>	forwardDelete	<div>|b</div>
+<div>|ab</div>	insertText=x	<div>x|ab</div>
+<div>|ab</div>	insertText= 	<div>_|ab</div>
+<div>a[b]c</div>	delete	<div>a|c</div>
+<div>a[b]c</div>	forwardDelete	<div>a|c</div>
+<div>a[b]c</div>	insertText=x	<div>ax|c</div>
+<div>a[b]c</div>	insertText= 	<div>a |c</div>
+a<br>b|	delete	a<br>|<br>
+a<br>b|	forwardDelete	a<br>b|
+a<br>b|	insertText=x	a<br>bx|
+a<br>b|	insertText= 	a<br>b_|
+a<br>b|<br>c	delete	a<br>|<br>c
+a<br>b|<br>c	forwardDelete	a<br>b|c
+a<br>b|<br>c	insertText=x	a<br>bx|<br>c
+a<br>b|<br>c	insertText= 	a<br>b_|<br>c
+<p>a<br>b|</p>	delete	<p>a<br>|<br></p>
+<p>a<br>b|</p>	forwardDelete	<p>a<br>b|</p>
+<p>a<br>b|</p>	insertText=x	<p>a<br>bx|</p>
+<p>a<br>b|</p>	insertText= 	<p>a<br>b_|</p>
+<p>a<br>bc|</p>	delete	<p>a<br>b|</p>
+<p>a<br>bc|</p>	forwardDelete	<p>a<br>bc|</p>
+<p>a<br>bc|</p>	insertText=x	<p>a<br>bcx|</p>
+<p>a<br>bc|</p>	insertText= 	<p>a<br>bc_|</p>
+x<b>|ab</b>y	delete	<b>|ab</b>y
+x<b>|ab</b>y	forwardDelete	x|<b>b</b>y
+x<b>|ab</b>y	insertText=x	xx|<b>ab</b>y
+x<b>|ab</b>y	insertText= 	x_|<b>ab</b>y
+<b>x</b>|ab	delete	|ab
+<b>x</b>|ab	forwardDelete	<b>x|</b>b
+<b>x</b>|ab	insertText=x	<b>xx|</b>ab
+<b>x</b>|ab	insertText= 	<b>x_|</b>ab
+<b>a|</b>	delete	|<br>
+<b>a|</b>	forwardDelete	<b>a|</b>
+<b>a|</b>	insertText=x	<b>ax|</b>
+<b>a|</b>	insertText= 	<b>a_|</b>
+<p>a</p>|<p>b</p>	delete	<p>a|b</p>
+<p>a</p>|<p>b</p>	forwardDelete	<p>a</p><p>|<br></p>
+<p>a</p>|<p>b</p>	insertText=x	<p>a</p><p>x|b</p>
+<p>a</p>|<p>b</p>	insertText= 	<p>a</p><p>_|b</p>
+<p>a</p><hr>|<p>b</p>	delete	<p>a</p><p>|b</p>
+<p>a</p><hr>|<p>b</p>	forwardDelete	<p>a</p><hr><p>|<br></p>
+<p>a</p><hr>|<p>b</p>	insertText=x	<p>a</p><hr><p>x|b</p>
+<p>a</p><hr>|<p>b</p>	insertText= 	<p>a</p><hr><p>_|b</p>
+|	insertParagraph	<div><br></div><div>|<br></div>
+|	insertLineBreak	<br>|<br>
+|	insertText=x	x|
+|	delete	|
+|	forwardDelete	|
+|<br>	insertParagraph	<br><div>|<br></div>
+|<br>	insertLineBreak	<br>|<br>
+|<br>	insertText=x	x|
+|<br>	delete	|<br>
+|<br>	forwardDelete	|<br>
+a<br>|<br>	insertParagraph	a<br><br><div>|<br></div>
+a<br>|<br>	insertLineBreak	a<br><br>|<br>
+a<br>|<br>	insertText=x	a<br>x|
+a<br>|<br>	delete	a|<br>
+a<br>|<br>	forwardDelete	a<br>|<br>
+a|<br>b	insertLineBreak	a<br>|<br>b
+a|<br>b	insertText=x	ax|<br>b
+a|<br>b	delete	|<br>b
+a|<br>b	forwardDelete	a|b
+a<br>|b	insertLineBreak	a<br><br>|b
+a<br>|b	insertText=x	a<br>x|b
+a<br>|b	delete	a|b
+a<br>|b	forwardDelete	a<br>|<br>
+|a	insertParagraph	<div><br></div>|a
+|a	insertLineBreak	<br>|a
+|a	insertText=x	x|a
+|a	delete	|a
+|a	forwardDelete	|<br>
+a<div>|<br></div>	insertParagraph	a<div><br></div><div>|<br></div>
+a<div>|<br></div>	insertLineBreak	a<div><br>|<br></div>
+a<div>|<br></div>	insertText=x	a<div>x|</div>
+a<div>|<br></div>	delete	a|
+a<div>|<br></div>	forwardDelete	a<div>|<br></div>
+<br>|<br>	insertParagraph	<br><br><div>|<br></div>
+<br>|<br>	insertLineBreak	<br><br>|<br>
+<br>|<br>	insertText=x	<br>x|
+<br>|<br>	delete	|<br>
+<br>|<br>	forwardDelete	<br>|<br>
+<div>|<br></div>	insertParagraph	<div><br></div><div>|<br></div>
+<div>|<br></div>	insertLineBreak	<div><br>|<br></div>
+<div>|<br></div>	insertText=x	<div>x|</div>
+<div>|<br></div>	forwardDelete	<div>|<br></div>
+<p>a</p>|<br>	insertParagraph	<p>a</p><br><div>|<br></div>
+<p>a</p>|<br>	insertLineBreak	<p>a</p><br>|<br>
+<p>a</p>|<br>	insertText=x	<p>a</p>x|
+<p>a</p>|<br>	delete	<p>a|</p>
+<p>a</p>|<br>	forwardDelete	<p>a</p>|<br>
+a<br>|<br>b	insertLineBreak	a<br><br>|<br>b
+a<br>|<br>b	insertText=x	a<br>x|<br>b
+a<br>|<br>b	delete	a|<br>b
+a<br>|<br>b	forwardDelete	a<br>|b
+a|<div>b</div>	insertLineBreak	a<br>|<br><div>b</div>
+a|<div>b</div>	insertText=x	ax|<div>b</div>
+a|<div>b</div>	delete	|<br><div>b</div>
+a|<div>b</div>	forwardDelete	a|b
+|<div>b</div>	insertParagraph	<div><br></div><div>|b</div>
+|<div>b</div>	insertLineBreak	<div><br>|b</div>
+|<div>b</div>	insertText=x	<div>x|b</div>
+|<div>b</div>	delete	|<div>b</div>
+|<div>b</div>	forwardDelete	|<br>
+\n<p>a[</p>\n<p>b</p>\n]	delete	\n<p>a|</p>\n
+\n<p>a[</p>\n<p>b</p>\n]	insertText=Z	\n<p>aZ|</p>\n
+\n<p>a[</p>\n<p>b</p>\n]	insertText= 	\n<p>a_|</p>\n
+\n<p>a[</p>\n<p>b</p>\n]	insertParagraph	\n<p>a</p><p>|<br></p>\n
+[\n<p>a</p>\n<p>b</p>\n]	delete	\n<p>|<br></p>\n
+[\n<p>a</p>\n<p>b</p>\n]	insertText=Z	\n<p>Z|</p>\n
+[\n<p>a</p>\n<p>b</p>\n]	insertText= 	\n<p>_|</p>\n
+[\n<p>a</p>\n<p>b</p>\n]	insertParagraph	\n<p><br></p><p>|<br></p>\n
+[<div>\n<p>a</p>\n<p>b</p>\n</div>]	delete	\n<p>|<br></p>\n
+[<div>\n<p>a</p>\n<p>b</p>\n</div>]	insertText=Z	<div>\n<p>Z|</p>\n</div>
+[<div>\n<p>a</p>\n<p>b</p>\n</div>]	insertText= 	<div>\n<p>_|</p>\n</div>
+[<div>\n<p>a</p>\n<p>b</p>\n</div>]	insertParagraph	\n<p><br></p><p>|<br></p>\n
+\n<p>a</p>\n[<p>b</p>\n]	delete	\n<p>a</p>\n<p>|<br></p>\n
+\n<p>a</p>\n[<p>b</p>\n]	insertText=Z	\n<p>a</p>\n<p>Z|</p>\n
+\n<p>a</p>\n[<p>b</p>\n]	insertText= 	\n<p>a</p>\n<p>_|</p>\n
+\n<p>a</p>\n[<p>b</p>\n]	insertParagraph	\n<p>a</p>\n<p><br></p><p>|<br></p>\n
+\n<p>a</p>\n|<p>b</p>\n	delete	\n<p>a|b</p>\n
+\n<p>a</p>\n|<p>b</p>\n	insertText=Z	\n<p>a</p>\n<p>Z|b</p>\n
+\n<p>a</p>\n|<p>b</p>\n	insertText= 	\n<p>a</p>\n<p>_|b</p>\n
+\n<p>a</p>\n|<p>b</p>\n	insertParagraph	\n<p>a</p>\n<p><br></p><p>|b</p>\n
+[<p>a</p>]text	delete	<p>|text</p>
+[<p>a</p>]text	insertText=Z	<p>Z|text</p>
+[<p>a</p>]text	insertText= 	<p>_|text</p>
+[<p>a</p>]text	insertParagraph	<p><br></p><p>|text</p>
+<p>a</p>[x]<p>b</p>	delete	<p>a</p>|<br><p>b</p>
+<p>a</p>[x]<p>b</p>	insertText=Z	<p>a</p>Z|<p>b</p>
+a<br>[b]<br>c	delete	a<br>|<br>c
+a<br>[b]<br>c	insertText=Z	a<br>Z|<br>c
+a<br>[b]<br>c	insertText= 	a<br>_|<br>c
+a<br>[b]	delete	a<br>|<br>
+a<br>[b]	insertText=Z	a<br>Z|
+a<br>[b]	insertText= 	a<br>_|
+a<br>[b]	insertParagraph	a<br><br><div>|<br></div>
+[a]	insertText= 	_|
+[a]	insertText= x 	_x_|
+[a]	insertText=x y	x y|
+<p>[a]</p>	insertText= 	<p>_|</p>
+<p>[a]</p>	insertText= x 	<p>_x_|</p>
+<p>[a]</p>	insertText=x y	<p>x y|</p>
+<p>[a]b</p>	insertText= 	<p>_|b</p>
+<p>[a]b</p>	insertText= x 	<p>_x |b</p>
+<p>[a]b</p>	insertText=x y	<p>x y|b</p>
+<p>a[b]</p>	insertText= 	<p>a_|</p>
+<p>a[b]</p>	insertText= x 	<p>a x_|</p>
+<p>a[b]</p>	insertText=x y	<p>ax y|</p>
+<p>a[b] c</p>	insertText= 	<p>a_| c</p>
+<p>a[b] c</p>	insertText= x 	<p>a x_| c</p>
+<p>a[b] c</p>	insertText=x y	<p>ax y| c</p>
+<p>a [b]c</p>	insertText= 	<p>a_ |c</p>
+<p>a [b]c</p>	insertText= x 	<p>a_ x |c</p>
+<p>a [b]c</p>	insertText=x y	<p>a x y|c</p>
+<p>[a] b</p>	insertText= 	<p>_| b</p>
+<p>[a] b</p>	insertText= x 	<p>_x_| b</p>
+<p>[a] b</p>	insertText=x y	<p>x y| b</p>
+<p>[a</p><p>b]c</p>	insertText= 	<p>_|c</p>
+<p>[a</p><p>b]c</p>	insertText= x 	<p>_x |c</p>
+<p>[a</p><p>b]c</p>	insertText=x y	<p>x y|c</p>
+<p>x<b>[ab]</b></p>	insertText= 	<p>x<b>_|</b></p>
+<p>x<b>[ab]</b></p>	insertText=x y	<p>x<b>x y|</b></p>
+== pre-wrap
+a|	insertText=x	ax|
+a|	insertText= 	a |
+a|	insertLineBreak	a\n|\n
+a|	insertParagraph	a<div>|<br></div>
+a|	delete	|<br>
+a|	forwardDelete	a|
+a\n|\n	insertText=x	a\nx|
+a\n|\n	insertText= 	a\n |
+a\n|\n	insertLineBreak	a\n\n|\n
+a\n|\n	delete	a|\n
+a\nb|	insertText=x	a\nbx|
+a\nb|	insertText= 	a\nb |
+a\nb|	insertLineBreak	a\nb\n|\n
+a\nb|	insertParagraph	a\nb<div>|<br></div>
+a\nb|	delete	a\n|<br>
+a\nb|	forwardDelete	a\nb|
+a\n|b	insertText=x	a\nx|b
+a\n|b	insertText= 	a\n |b
+a\n|b	insertLineBreak	a\n\n|b
+a\n|b	insertParagraph	a\n<br><div>|b</div>
+a\n|b	delete	a|b
+a\n|b	forwardDelete	a\n|<br>
+a|\nb	insertText=x	ax|\nb
+a|\nb	insertText= 	a |\nb
+a|\nb	insertLineBreak	a\n|\nb
+a|\nb	delete	|\nb
+a|\nb	forwardDelete	a|b
+a|<br>	insertText=x	ax|<br>
+a|<br>	insertText= 	a |<br>
+a|<br>	insertLineBreak	a\n|<br>
+a|<br>	delete	|<br>
+a|<br>	forwardDelete	a|<br>
+|<br>	insertText=x	x|
+|<br>	insertText= 	 |
+|<br>	insertLineBreak	\n|<br>
+|<br>	insertParagraph	<br><div>|<br></div>
+|<br>	delete	|<br>
+|<br>	forwardDelete	|<br>
+a\n|<br>	insertText=x	a\nx|
+a\n|<br>	insertText= 	a\n |
+a\n|<br>	insertLineBreak	a\n\n|<br>
+a\n|<br>	insertParagraph	a\n<br><div>|<br></div>
+a\n|<br>	delete	a|<br>
+a\n|<br>	forwardDelete	a\n|<br>
+|	insertText=x	x|
+|	insertText= 	 |
+|	insertLineBreak	\n|\n
+|	insertParagraph	<div><br></div><div>|<br></div>
+|	delete	|
+|	forwardDelete	|
+a\n\n|b	insertText=x	a\n\nx|b
+a\n\n|b	insertText= 	a\n\n |b
+a\n\n|b	insertLineBreak	a\n\n\n|b
+a\n\n|b	insertParagraph	a\n\n<br><div>|b</div>
+a\n\n|b	delete	a\n|b
+a\n\n|b	forwardDelete	a\n\n|<br>
+a\nb|\nc	insertText=x	a\nbx|\nc
+a\nb|\nc	insertText= 	a\nb |\nc
+a\nb|\nc	insertLineBreak	a\nb\n|\nc
+a\nb|\nc	delete	a\n|\nc
+a\nb|\nc	forwardDelete	a\nb|c
+<p>a\nb|</p>	insertText=x	<p>a\nbx|</p>
+<p>a\nb|</p>	insertText= 	<p>a\nb |</p>
+<p>a\nb|</p>	insertLineBreak	<p>a\nb\n|\n</p>
+<p>a\nb|</p>	insertParagraph	<p>a\nb</p><p>|<br></p>
+<p>a\nb|</p>	delete	<p>a\n|<br></p>
+<p>a\nb|</p>	forwardDelete	<p>a\nb|</p>
+<p>a\nb|</p><p>c</p>	insertText=x	<p>a\nbx|</p><p>c</p>
+<p>a\nb|</p><p>c</p>	insertText= 	<p>a\nb |</p><p>c</p>
+<p>a\nb|</p><p>c</p>	insertLineBreak	<p>a\nb\n|\n</p><p>c</p>
+<p>a\nb|</p><p>c</p>	insertParagraph	<p>a\nb</p><p>|<br></p><p>c</p>
+<p>a\nb|</p><p>c</p>	delete	<p>a\n|<br></p><p>c</p>
+<p>a\nb|</p><p>c</p>	forwardDelete	<p>a\nb|c</p>
+<p>a\n|\n</p><p>c</p>	insertText=x	<p>a\nx|</p><p>c</p>
+<p>a\n|\n</p><p>c</p>	insertText= 	<p>a\n |</p><p>c</p>
+<p>a\n|\n</p><p>c</p>	insertLineBreak	<p>a\n\n|\n</p><p>c</p>
+<p>a\n|\n</p><p>c</p>	delete	<p>a|\n</p><p>c</p>
+<p>a</p><p>|b\nc</p>	insertText=x	<p>a</p><p>x|b\nc</p>
+<p>a</p><p>|b\nc</p>	insertText= 	<p>a</p><p> |b\nc</p>
+<p>a</p><p>|b\nc</p>	insertLineBreak	<p>a</p><p>\n|b\nc</p>
+<p>a</p><p>|b\nc</p>	insertParagraph	<p>a</p><p><br></p><p>|b\nc</p>
+<p>a</p><p>|b\nc</p>	forwardDelete	<p>a</p><p>|\nc</p>
+<p>a|</p><p>b\nc</p>	insertText=x	<p>ax|</p><p>b\nc</p>
+<p>a|</p><p>b\nc</p>	insertText= 	<p>a |</p><p>b\nc</p>
+<p>a|</p><p>b\nc</p>	insertLineBreak	<p>a\n|\n</p><p>b\nc</p>
+<p>a|</p><p>b\nc</p>	insertParagraph	<p>a</p><p>|<br></p><p>b\nc</p>
+<p>a|</p><p>b\nc</p>	delete	<p>|<br></p><p>b\nc</p>

@@ -339,12 +339,27 @@
     invalidateLayoutCache();
     if (layoutWatched()) queueRenderingStep();
   }
+  // An element around a target that neither scrolls nor is fixed: nothing of it is read but that.
+  const PLAIN = Object.freeze({ flags: 0 });
+  // Whether the host answers `layouts` (known at the first question).
+  let layoutsAnswered = true;
   // The layout as one frame's observations read it, each element's once (targets share their ancestors): the host's
   // `layout` answer (null for no box; its size as laid out, `drawn` where it is drawn), or its `box` for a host that does
-  // not give it.
+  // not give it. What `ask` was given is known from one question (the host's `layouts`), the rest is asked one at a time:
+  // a feed watches thousands of elements, and a question for each took half the time its scripts ran.
   function frameLayout() {
-    const read = new Map();
-    return (id) => {
+    const read = new Map(), parents = new Map();
+    // What lays an element out, as `layoutParent`, 0 when it is no element.
+    const parentOf = (id) => {
+      let p = parents.get(id);
+      if (p === undefined) {
+        p = layoutParent(id);
+        if (p && N.kind(p) !== 1) p = 0;
+        parents.set(id, p);
+      }
+      return p;
+    };
+    const layout = (id) => {
       let l = read.get(id);
       if (l !== undefined) return l;
       l = null;
@@ -362,7 +377,64 @@
       read.set(id, l);
       return l;
     };
+    layout.parentOf = parentOf;
+    // The targets a question with a `band` found drawn wholly out of it.
+    layout.far = new Set();
+    // Asks for `targets` (a Set) and, with `around`, for the elements around them. With a `band` ([left, top, right,
+    // bottom]), a target that does not touch it is only told to be `far`.
+    layout.ask = (targets, around, band) => {
+      if (!layoutsAnswered) return;
+      const ids = [];
+      let whole = '', only = '';
+      for (const id of targets) {
+        if (read.has(id)) continue;
+        const h = N.hostId(id);
+        if (numberIsNaN(h)) { read.set(id, null); continue; }
+        whole += ids.length ? ',' + h : h;
+        ids.push(id);
+      }
+      const first = ids.length;
+      if (around) {
+        const seen = new Set();
+        for (const id of targets)
+          for (let p = parentOf(id); p && !seen.has(p); p = parentOf(p)) {
+            seen.add(p);
+            if (read.has(p) || targets.has(p)) continue;
+            const h = N.hostId(p);
+            if (numberIsNaN(h)) { read.set(p, null); continue; }
+            only += ids.length > first ? ',' + h : h;
+            ids.push(p);
+          }
+      }
+      if (ids.length < 2) return;
+      forceLayout();
+      const r = hostJson('layouts', whole + ';' + only + (band ? ';' + band.join() : ''));
+      if (!Array.isArray(r) || r.length !== ids.length) { layoutsAnswered = false; return; }
+      for (let i = 0; i < ids.length; i++) {
+        const b = r[i];
+        if (b === 1 && band) layout.far.add(ids[i]);
+        else read.set(ids[i], b === 0 ? PLAIN : Array.isArray(b) && b.length === 15 && b.every(Number.isFinite)
+          ? { x: b[0], y: b[1], width: b[2], height: b[3], flags: b[4], border: b.slice(5, 9), clientWidth: b[9], clientHeight: b[10], drawn: b.slice(11) }
+          : null);
+      }
+    };
+    return layout;
   }
+  // The rectangle that holds what any observer with an implicit root (or a document's) can see of a target: null when
+  // there is no such observer. What is drawn wholly out of it intersects none of their roots, whatever clips it.
+  function seenBand(place) {
+    let band = null;
+    const own = [0, 0, viewport[0], viewport[1]];
+    for (const o of intersectionObservers) {
+      const s = layoutObserverState.get(o);
+      if (!s.targets.size || rootIsElement(s)) continue;
+      // (In an iframe, told its place or not, a target is clipped by its frame's viewport whatever the margin.)
+      const r = place && s.rootId === 0 ? own : grow(own, s.rootMargin);
+      band = band ? [Math.min(band[0], r[0], own[0]), Math.min(band[1], r[1], own[1]), Math.max(band[2], r[2], own[2]), Math.max(band[3], r[3], own[3])] : r;
+    }
+    return band;
+  }
+  const rootIsElement = (s) => s.rootId !== 0 && N.kind(s.rootId) !== 9;
   // What lays an element out: its parent, a shadow root's host.
   function layoutParent(id) {
     const p = N.parent(id);
@@ -421,9 +493,8 @@
     let rect = box;
     let reached = s.rootId === 0 || N.kind(s.rootId) === 9;
     let below = target;
-    for (let p = target ? layoutParent(id) : 0; p && rect; p = layoutParent(p)) {
+    for (let p = target ? layout.parentOf(id) : 0; p && rect; p = layout.parentOf(p)) {
       if (p === s.rootId) { reached = true; break; }
-      if (N.kind(p) !== 1) break;
       const l = layout(p);
       // No box (display: contents): what is around it.
       if (!l) continue;
@@ -469,6 +540,9 @@
   function updateLayoutObservers(time = clock + PAGE_TIME_OFFSET) {
     // Sizes as laid out: a transformation draws a box larger or turned, it does not resize it.
     const sized = frameLayout();
+    const watched = new Set();
+    for (const o of resizeObservers) for (const id of layoutObserverState.get(o).targets.keys()) watched.add(id);
+    sized.ask(watched);
     for (const o of resizeObservers) {
       const s = layoutObserverState.get(o);
       const entries = [];
@@ -494,9 +568,31 @@
     const layout = frameLayout();
     let place;
     const placeOf = () => (place === undefined ? (place = framePlace()) : place);
+    // First which of the targets are drawn anywhere near what can be seen, then all of those that are, of the ones that
+    // were in sight until now or were never looked at, and of an observer whose root is an element.
+    let implicit = false;
+    watched.clear();
     for (const o of intersectionObservers) {
       const s = layoutObserverState.get(o);
+      if (rootIsElement(s)) continue;
+      if (s.rootId === 0 && s.targets.size) implicit = true;
+      for (const [id, t] of s.targets) if (t.index === 0) watched.add(id);
+    }
+    if (watched.size > 1) layout.ask(watched, false, seenBand(implicit ? placeOf() : null));
+    watched.clear();
+    for (const o of intersectionObservers) {
+      const s = layoutObserverState.get(o);
+      const element = rootIsElement(s);
+      if (element && s.targets.size) watched.add(s.rootId);
+      for (const [id, t] of s.targets) if (element || t.index !== 0 || !layout.far.has(id)) watched.add(id);
+    }
+    layout.ask(watched, true);
+    for (const o of intersectionObservers) {
+      const s = layoutObserverState.get(o);
+      const element = rootIsElement(s);
       for (const [id, t] of s.targets) {
+        // (Far from what this observer sees, as it was.)
+        if (t.index === 0 && !element && layout.far.has(id)) continue;
         const r = intersectionOf(s, id, layout, placeOf);
         const visible = s.trackVisibility && r.index > 0;
         if (r.index === t.index && visible === t.visible) continue;

@@ -1563,6 +1563,16 @@ uint32_t lf_ui_document_read_boxes(lf_ui_document *document, const lf_ui_node_id
                                    uint32_t node_count, lf_ui_box *boxes, uint32_t box_capacity,
                                    lf_ui_pointer_result *out_result);
 
+/*
+ * Where each node's box is (additive to document ABI 51: absent from older libraries, resolve it explicitly): the
+ * record of lf_ui_document_read_boxes with its flags, its border box as laid out and as drawn, its border widths and
+ * its client size, every other member zero. For a host that asks thousands of boxes a frame: the rest of the record
+ * costs a walk of each node's children.
+ */
+uint32_t lf_ui_document_read_places(lf_ui_document *document, const lf_ui_node_id *nodes,
+                                   uint32_t node_count, lf_ui_box *boxes, uint32_t box_capacity,
+                                   lf_ui_pointer_result *out_result);
+
 /* Each node's committed style as the host sent it (getComputedStyle's declared values; used sizes
  * and edges are read_boxes'), its string offsets zero (they named the batch's text; lengths are kept);
  * all zero for an identifier naming no live node. style_capacity must be at least node_count. */

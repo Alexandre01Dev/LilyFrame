@@ -1,0 +1,725 @@
+a|b	insertText= 	a |b
+a|b	insertText=x	ax|b
+a|b	insertText= x 	a x |b
+a|b	insertText=x y	ax y|b
+a|b	delete	|b
+a|b	forwardDelete	a|
+a| b	insertText= 	a_| b
+a| b	insertText=x	ax| b
+a| b	insertText= x 	a x_| b
+a| b	insertText=x y	ax y| b
+a| b	delete	|_b
+a| b	forwardDelete	a|b
+a |b	insertText= 	a_ |b
+a |b	insertText=x	a x|b
+a |b	insertText= x 	a_ x |b
+a |b	insertText=x y	a x y|b
+a |b	delete	a|b
+a |b	forwardDelete	a_|
+a|_b	insertText= 	a_| b
+a|_b	insertText=x	ax| b
+a|_b	insertText= x 	a x_| b
+a|_b	insertText=x y	ax y| b
+a|_b	delete	|_b
+a|_b	forwardDelete	a|b
+a_|b	insertText= 	a_ |b
+a_|b	insertText=x	a x|b
+a_|b	insertText= x 	a_ x |b
+a_|b	insertText=x y	a x y|b
+a_|b	delete	a|b
+a_|b	forwardDelete	a_|
+a| _b	insertText= 	a_| _b
+a| _b	insertText=x	ax|_ b
+a| _b	insertText= x 	a x_| _b
+a| _b	insertText=x y	ax y|_ b
+a| _b	delete	|_ b
+a| _b	forwardDelete	a| b
+a |_b	insertText= 	a_ |_b
+a |_b	insertText=x	a x| b
+a |_b	insertText= x 	a_ x_| b
+a |_b	insertText=x y	a x y| b
+a |_b	delete	a| b
+a |_b	forwardDelete	a |b
+a _|b	insertText= 	a_ _|b
+a _|b	insertText=x	a_ x|b
+a _|b	insertText= x 	a_ _x |b
+a _|b	insertText=x y	a_ x y|b
+a _|b	delete	a |b
+a _|b	forwardDelete	a__|
+a|_ b	insertText= 	a_| _b
+a|_ b	insertText=x	ax|_ b
+a|_ b	insertText= x 	a x_| _b
+a|_ b	insertText=x y	ax y|_ b
+a|_ b	delete	|_ b
+a|_ b	forwardDelete	a| b
+a_| b	insertText= 	a_ |_b
+a_| b	insertText=x	a x| b
+a_| b	insertText= x 	a_ x_| b
+a_| b	insertText=x y	a x y| b
+a_| b	delete	a| b
+a_| b	forwardDelete	a |b
+a_ |b	insertText= 	a_ _|b
+a_ |b	insertText=x	a_ x|b
+a_ |b	insertText= x 	a_ _x |b
+a_ |b	insertText=x y	a_ x y|b
+a_ |b	delete	a |b
+a_ |b	forwardDelete	a__|
+a|_ _b	insertText= 	a_| _ b
+a|_ _b	insertText=x	ax|_ _b
+a|_ _b	insertText= x 	a x_| _ b
+a|_ _b	insertText=x y	ax y|_ _b
+a|_ _b	delete	|_ _b
+a|_ _b	forwardDelete	a|_ b
+a_| _b	insertText= 	a_ |_ b
+a_| _b	insertText=x	a x|_ b
+a_| _b	insertText= x 	a_ x_| _b
+a_| _b	insertText=x y	a x y|_ b
+a_| _b	delete	a|_ b
+a_| _b	forwardDelete	a_| b
+a_ |_b	insertText= 	a_ _| b
+a_ |_b	insertText=x	a_ x| b
+a_ |_b	insertText= x 	a_ _x_| b
+a_ |_b	insertText=x y	a_ x y| b
+a_ |_b	delete	a_| b
+a_ |_b	forwardDelete	a_ |b
+a_ _|b	insertText= 	a_ _ |b
+a_ _|b	insertText=x	a_ _x|b
+a_ _|b	insertText= x 	a_ _ x |b
+a_ _|b	insertText=x y	a_ _x y|b
+a_ _|b	delete	a_ |b
+a_ _|b	forwardDelete	a_ _|
+a| _ b	insertText= 	a_| _ b
+a| _ b	insertText=x	ax|_ _b
+a| _ b	insertText= x 	a x_| _ b
+a| _ b	insertText=x y	ax y|_ _b
+a| _ b	delete	|_ _b
+a| _ b	forwardDelete	a|_ b
+a |_ b	insertText= 	a_ |_ b
+a |_ b	insertText=x	a x|_ b
+a |_ b	insertText= x 	a_ x_| _b
+a |_ b	insertText=x y	a x y|_ b
+a |_ b	delete	a|_ b
+a |_ b	forwardDelete	a_| b
+a _| b	insertText= 	a_ _| b
+a _| b	insertText=x	a_ x| b
+a _| b	insertText= x 	a_ _x_| b
+a _| b	insertText=x y	a_ x y| b
+a _| b	delete	a_| b
+a _| b	forwardDelete	a_ |b
+a _ |b	insertText= 	a_ _ |b
+a _ |b	insertText=x	a_ _x|b
+a _ |b	insertText= x 	a_ _ x |b
+a _ |b	insertText=x y	a_ _x y|b
+a _ |b	delete	a_ |b
+a _ |b	forwardDelete	a_ _|
+a|__b	insertText= 	a_| _b
+a|__b	insertText=x	ax|_ b
+a|__b	insertText= x 	a x_| _b
+a|__b	insertText=x y	ax y|_ b
+a|__b	delete	|_ b
+a|__b	forwardDelete	a| b
+a_|_b	insertText= 	a_ |_b
+a_|_b	insertText=x	a x| b
+a_|_b	insertText= x 	a_ x_| b
+a_|_b	insertText=x y	a x y| b
+a_|_b	delete	a| b
+a_|_b	forwardDelete	a |b
+a__|b	insertText= 	a_ _|b
+a__|b	insertText=x	a_ x|b
+a__|b	insertText= x 	a_ _x |b
+a__|b	insertText=x y	a_ x y|b
+a__|b	delete	a |b
+a__|b	forwardDelete	a__|
+|b	insertText= 	_|b
+|b	delete	|b
+|b	forwardDelete	|<br>
+| b	insertText= 	_|b
+| b	delete	| b
+| b	forwardDelete	|<br>
+ |b	insertText= 	_|b
+ |b	delete	 |b
+ |b	forwardDelete	|<br>
+|_b	insertText= 	_| b
+|_b	delete	|_b
+|_b	forwardDelete	|b
+_|b	insertText= 	_ |b
+_|b	delete	|b
+_|b	forwardDelete	_|
+| _b	insertText= 	_| b
+| _b	delete	| _b
+| _b	forwardDelete	|b
+ |_b	insertText= 	_| b
+ |_b	delete	 |_b
+ |_b	forwardDelete	|b
+ _|b	insertText= 	_ _|b
+ _|b	delete	|b
+ _|b	forwardDelete	__|
+|_ b	insertText= 	_| _b
+|_ b	delete	|_ b
+|_ b	forwardDelete	|_b
+_| b	insertText= 	_ |_b
+_| b	delete	|_b
+_| b	forwardDelete	_|b
+_ |b	insertText= 	_ _|b
+_ |b	delete	_|b
+_ |b	forwardDelete	__|
+|_ _b	insertText= 	_| _ b
+|_ _b	delete	|_ _b
+|_ _b	forwardDelete	|_ b
+_| _b	insertText= 	_ |_ b
+_| _b	delete	|_ b
+_| _b	forwardDelete	_| b
+_ |_b	insertText= 	_ _| b
+_ |_b	delete	_| b
+_ |_b	forwardDelete	_ |b
+_ _|b	insertText= 	_ _ |b
+_ _|b	delete	_ |b
+_ _|b	forwardDelete	_ _|
+| _ b	insertText= 	_| _b
+| _ b	delete	| _ b
+| _ b	forwardDelete	|_b
+ |_ b	insertText= 	_| _b
+ |_ b	delete	 |_ b
+ |_ b	forwardDelete	|_b
+ _| b	insertText= 	_ _| b
+ _| b	delete	|_b
+ _| b	forwardDelete	_ |b
+ _ |b	insertText= 	_ _ |b
+ _ |b	delete	_ |b
+ _ |b	forwardDelete	_ _|
+|__b	insertText= 	_| _b
+|__b	delete	|__b
+|__b	forwardDelete	|_b
+_|_b	insertText= 	_ |_b
+_|_b	delete	|_b
+_|_b	forwardDelete	_|b
+__|b	insertText= 	_ _|b
+__|b	delete	_|b
+__|b	forwardDelete	__|
+a|	insertText= 	a_|
+a|	delete	|<br>
+a|	forwardDelete	a|
+a| 	insertText= 	a_|
+a| 	delete	|<br>
+a| 	forwardDelete	a| 
+a |	insertText= 	a_|
+a |	delete	|<br>
+a |	forwardDelete	a |
+a|_	insertText= 	a_|_
+a|_	delete	|_
+a|_	forwardDelete	a|
+a_|	insertText= 	a__|
+a_|	delete	a|
+a_|	forwardDelete	a_|
+a| _	insertText= 	a_| _
+a| _	delete	|__
+a| _	forwardDelete	a|_
+a |_	insertText= 	a_ |_
+a |_	delete	a|_
+a |_	forwardDelete	a_|
+a _|	insertText= 	a_ _|
+a _|	delete	a_|
+a _|	forwardDelete	a _|
+a|_ 	insertText= 	a_| _
+a|_ 	delete	|__
+a|_ 	forwardDelete	a|
+a_| 	insertText= 	a__|
+a_| 	delete	a|
+a_| 	forwardDelete	a_| 
+a_ |	insertText= 	a__|
+a_ |	delete	a|
+a_ |	forwardDelete	a_ |
+a|_ _	insertText= 	a_| __
+a|_ _	delete	|_ _
+a|_ _	forwardDelete	a|__
+a_| _	insertText= 	a_ |__
+a_| _	delete	a|__
+a_| _	forwardDelete	a_|_
+a_ |_	insertText= 	a_ _|_
+a_ |_	delete	a_|_
+a_ |_	forwardDelete	a__|
+a_ _|	insertText= 	a_ __|
+a_ _|	delete	a__|
+a_ _|	forwardDelete	a_ _|
+a| _ 	insertText= 	a_| __
+a| _ 	delete	|_ _
+a| _ 	forwardDelete	a|__
+a |_ 	insertText= 	a_ |__
+a |_ 	delete	a|__
+a |_ 	forwardDelete	a_|
+a _| 	insertText= 	a_ _|
+a _| 	delete	a_|
+a _| 	forwardDelete	a _| 
+a _ |	insertText= 	a_ _|
+a _ |	delete	a_|
+a _ |	forwardDelete	a _ |
+a|__	insertText= 	a_| _
+a|__	delete	|__
+a|__	forwardDelete	a|_
+a_|_	insertText= 	a_ |_
+a_|_	delete	a|_
+a_|_	forwardDelete	a_|
+a__|	insertText= 	a_ _|
+a__|	delete	a_|
+a__|	forwardDelete	a__|
+<b>a</b>|b	insertText= 	<b>a_|</b>b
+<b>a</b>|b	delete	|b
+<b>a</b>|b	forwardDelete	<b>a|</b>
+<b>a</b>| b	insertText= 	<b>a_|</b> b
+<b>a</b>| b	delete	|_b
+<b>a</b>| b	forwardDelete	<b>a|</b>b
+<b>a</b> |b	insertText= 	<b>a</b>_ |b
+<b>a</b> |b	delete	<b>a|</b>b
+<b>a</b> |b	forwardDelete	<b>a</b>_|
+<b>a</b>|_b	insertText= 	<b>a_|</b>_b
+<b>a</b>|_b	delete	|_b
+<b>a</b>|_b	forwardDelete	<b>a|</b>b
+<b>a</b>_|b	insertText= 	<b>a</b>_ |b
+<b>a</b>_|b	delete	<b>a|</b>b
+<b>a</b>_|b	forwardDelete	<b>a</b>_|
+<b>a</b>| _b	insertText= 	<b>a_|</b> _b
+<b>a</b>| _b	delete	|_ b
+<b>a</b>| _b	forwardDelete	<b>a|</b>_b
+<b>a</b> |_b	insertText= 	<b>a</b>_ |_b
+<b>a</b> |_b	delete	<b>a|</b>_b
+<b>a</b> |_b	forwardDelete	<b>a</b>_|b
+<b>a</b> _|b	insertText= 	<b>a</b>_ _|b
+<b>a</b> _|b	delete	<b>a</b>_|b
+<b>a</b> _|b	forwardDelete	<b>a</b>__|
+<b>a</b>|_ b	insertText= 	<b>a_|</b>_ b
+<b>a</b>|_ b	delete	|_ b
+<b>a</b>|_ b	forwardDelete	<b>a|</b>_b
+<b>a</b>_| b	insertText= 	<b>a</b>_ |_b
+<b>a</b>_| b	delete	<b>a|</b>_b
+<b>a</b>_| b	forwardDelete	<b>a</b>_|b
+<b>a</b>_ |b	insertText= 	<b>a</b>_ _|b
+<b>a</b>_ |b	delete	<b>a</b>_|b
+<b>a</b>_ |b	forwardDelete	<b>a</b>__|
+<b>a</b>|_ _b	insertText= 	<b>a_|</b>_ _b
+<b>a</b>|_ _b	delete	|_ _b
+<b>a</b>|_ _b	forwardDelete	<b>a|</b>_ b
+<b>a</b>_| _b	insertText= 	<b>a</b>_ |_ b
+<b>a</b>_| _b	delete	<b>a|</b>_ b
+<b>a</b>_| _b	forwardDelete	<b>a</b>_| b
+<b>a</b>_ |_b	insertText= 	<b>a</b>_ _| b
+<b>a</b>_ |_b	delete	<b>a</b>_| b
+<b>a</b>_ |_b	forwardDelete	<b>a</b>_ |b
+<b>a</b>_ _|b	insertText= 	<b>a</b>_ _ |b
+<b>a</b>_ _|b	delete	<b>a</b>_ |b
+<b>a</b>_ _|b	forwardDelete	<b>a</b>_ _|
+<b>a</b>| _ b	insertText= 	<b>a_|</b> _ b
+<b>a</b>| _ b	delete	|_ _b
+<b>a</b>| _ b	forwardDelete	<b>a|</b>_ b
+<b>a</b> |_ b	insertText= 	<b>a</b>_ |_ b
+<b>a</b> |_ b	delete	<b>a|</b>_ b
+<b>a</b> |_ b	forwardDelete	<b>a</b>_| b
+<b>a</b> _| b	insertText= 	<b>a</b>_ _| b
+<b>a</b> _| b	delete	<b>a</b>_| b
+<b>a</b> _| b	forwardDelete	<b>a</b>_ |b
+<b>a</b> _ |b	insertText= 	<b>a</b>_ _ |b
+<b>a</b> _ |b	delete	<b>a</b>_ |b
+<b>a</b> _ |b	forwardDelete	<b>a</b>_ _|
+<b>a</b>|__b	insertText= 	<b>a_|</b>__b
+<b>a</b>|__b	delete	|_ b
+<b>a</b>|__b	forwardDelete	<b>a|</b>_b
+<b>a</b>_|_b	insertText= 	<b>a</b>_ |_b
+<b>a</b>_|_b	delete	<b>a|</b>_b
+<b>a</b>_|_b	forwardDelete	<b>a</b>_|b
+<b>a</b>__|b	insertText= 	<b>a</b>_ _|b
+<b>a</b>__|b	delete	<b>a</b>_|b
+<b>a</b>__|b	forwardDelete	<b>a</b>__|
+a|<b>b</b>	insertText= 	a_|<b>b</b>
+a|<b>b</b>	delete	<b>|b</b>
+a|<b>b</b>	forwardDelete	a|
+a| <b>b</b>	insertText= 	a_|_<b>b</b>
+a| <b>b</b>	delete	<b>|b</b>
+a| <b>b</b>	forwardDelete	a|<b>b</b>
+a |<b>b</b>	insertText= 	a__|<b>b</b>
+a |<b>b</b>	delete	a|<b>b</b>
+a |<b>b</b>	forwardDelete	a_|
+a|_<b>b</b>	insertText= 	a_|_<b>b</b>
+a|_<b>b</b>	delete	|_<b>b</b>
+a|_<b>b</b>	forwardDelete	a|<b>b</b>
+a_|<b>b</b>	insertText= 	a__|<b>b</b>
+a_|<b>b</b>	delete	a|<b>b</b>
+a_|<b>b</b>	forwardDelete	a_|
+a| _<b>b</b>	insertText= 	a_| _<b>b</b>
+a| _<b>b</b>	delete	|__<b>b</b>
+a| _<b>b</b>	forwardDelete	a|_<b>b</b>
+a |_<b>b</b>	insertText= 	a_ |_<b>b</b>
+a |_<b>b</b>	delete	a|_<b>b</b>
+a |_<b>b</b>	forwardDelete	a |<b>b</b>
+a _|<b>b</b>	insertText= 	a_ _|<b>b</b>
+a _|<b>b</b>	delete	a |<b>b</b>
+a _|<b>b</b>	forwardDelete	a _|
+a|_ <b>b</b>	insertText= 	a_| _<b>b</b>
+a|_ <b>b</b>	delete	|__<b>b</b>
+a|_ <b>b</b>	forwardDelete	a|_<b>b</b>
+a_| <b>b</b>	insertText= 	a_ |_<b>b</b>
+a_| <b>b</b>	delete	a|_<b>b</b>
+a_| <b>b</b>	forwardDelete	a_|<b>b</b>
+a_ |<b>b</b>	insertText= 	a_ _|<b>b</b>
+a_ |<b>b</b>	delete	a_|<b>b</b>
+a_ |<b>b</b>	forwardDelete	a__|
+a|_ _<b>b</b>	insertText= 	a_| __<b>b</b>
+a|_ _<b>b</b>	delete	|_ _<b>b</b>
+a|_ _<b>b</b>	forwardDelete	a|__<b>b</b>
+a_| _<b>b</b>	insertText= 	a_ |__<b>b</b>
+a_| _<b>b</b>	delete	a|__<b>b</b>
+a_| _<b>b</b>	forwardDelete	a_|_<b>b</b>
+a_ |_<b>b</b>	insertText= 	a_ _|_<b>b</b>
+a_ |_<b>b</b>	delete	a_|_<b>b</b>
+a_ |_<b>b</b>	forwardDelete	a_ |<b>b</b>
+a_ _|<b>b</b>	insertText= 	a_ __|<b>b</b>
+a_ _|<b>b</b>	delete	a_ |<b>b</b>
+a_ _|<b>b</b>	forwardDelete	a_ _|
+a| _ <b>b</b>	insertText= 	a_| __<b>b</b>
+a| _ <b>b</b>	delete	|_ _<b>b</b>
+a| _ <b>b</b>	forwardDelete	a|__<b>b</b>
+a |_ <b>b</b>	insertText= 	a_ |__<b>b</b>
+a |_ <b>b</b>	delete	a|__<b>b</b>
+a |_ <b>b</b>	forwardDelete	a_|_<b>b</b>
+a _| <b>b</b>	insertText= 	a_ _|_<b>b</b>
+a _| <b>b</b>	delete	a_|_<b>b</b>
+a _| <b>b</b>	forwardDelete	a _|<b>b</b>
+a _ |<b>b</b>	insertText= 	a_ __|<b>b</b>
+a _ |<b>b</b>	delete	a _|<b>b</b>
+a _ |<b>b</b>	forwardDelete	a __|
+a|__<b>b</b>	insertText= 	a_| _<b>b</b>
+a|__<b>b</b>	delete	|__<b>b</b>
+a|__<b>b</b>	forwardDelete	a|_<b>b</b>
+a_|_<b>b</b>	insertText= 	a_ |_<b>b</b>
+a_|_<b>b</b>	delete	a|_<b>b</b>
+a_|_<b>b</b>	forwardDelete	a_|<b>b</b>
+a__|<b>b</b>	insertText= 	a_ _|<b>b</b>
+a__|<b>b</b>	delete	a_|<b>b</b>
+a__|<b>b</b>	forwardDelete	a__|
+<b>a|</b>c	insertText= 	<b>a_|</b>c
+<b>a|</b>c	delete	|c
+<b>a|</b>c	forwardDelete	<b>a|</b>
+<b>a| </b>c	insertText= 	<b>a_|_</b>c
+<b>a| </b>c	forwardDelete	<b>a|</b>c
+<b>a |</b>c	insertText= 	<b>a__|</b>c
+<b>a |</b>c	delete	<b>a|</b>c
+<b>a |</b>c	forwardDelete	<b>a_|</b>
+<b>a|_</b>c	insertText= 	<b>a_|_</b>c
+<b>a|_</b>c	delete	<b>|_</b>c
+<b>a|_</b>c	forwardDelete	<b>a|</b>c
+<b>a_|</b>c	insertText= 	<b>a__|</b>c
+<b>a_|</b>c	delete	<b>a|</b>c
+<b>a_|</b>c	forwardDelete	<b>a_|</b>
+<b>a| _</b>c	insertText= 	<b>a_| _</b>c
+<b>a| _</b>c	delete	<b>|__</b>c
+<b>a| _</b>c	forwardDelete	<b>a|_</b>c
+<b>a |_</b>c	insertText= 	<b>a_ |_</b>c
+<b>a |_</b>c	delete	<b>a|_</b>c
+<b>a |_</b>c	forwardDelete	<b>a |</b>c
+<b>a _|</b>c	insertText= 	<b>a_ _|</b>c
+<b>a _|</b>c	delete	<b>a |</b>c
+<b>a _|</b>c	forwardDelete	<b>a _|</b>
+<b>a|_ </b>c	insertText= 	<b>a_| _</b>c
+<b>a|_ </b>c	delete	<b>|__</b>c
+<b>a|_ </b>c	forwardDelete	<b>a|_</b>c
+<b>a_| </b>c	insertText= 	<b>a_ |_</b>c
+<b>a_| </b>c	delete	<b>a|_</b>c
+<b>a_| </b>c	forwardDelete	<b>a_|</b>c
+<b>a_ |</b>c	insertText= 	<b>a_ _|</b>c
+<b>a_ |</b>c	delete	<b>a_|</b>c
+<b>a_ |</b>c	forwardDelete	<b>a__|</b>
+<b>a|_ _</b>c	insertText= 	<b>a_| __</b>c
+<b>a|_ _</b>c	delete	<b>|_ _</b>c
+<b>a|_ _</b>c	forwardDelete	<b>a|__</b>c
+<b>a_| _</b>c	insertText= 	<b>a_ |__</b>c
+<b>a_| _</b>c	delete	<b>a|__</b>c
+<b>a_| _</b>c	forwardDelete	<b>a_|_</b>c
+<b>a_ |_</b>c	insertText= 	<b>a_ _|_</b>c
+<b>a_ |_</b>c	delete	<b>a_|_</b>c
+<b>a_ |_</b>c	forwardDelete	<b>a_ |</b>c
+<b>a_ _|</b>c	insertText= 	<b>a_ __|</b>c
+<b>a_ _|</b>c	delete	<b>a_ |</b>c
+<b>a_ _|</b>c	forwardDelete	<b>a_ _|</b>
+<b>a| _ </b>c	insertText= 	<b>a_| __</b>c
+<b>a| _ </b>c	delete	<b>|_ _</b>c
+<b>a| _ </b>c	forwardDelete	<b>a|__</b>c
+<b>a |_ </b>c	insertText= 	<b>a_ |__</b>c
+<b>a |_ </b>c	delete	<b>a|__</b>c
+<b>a |_ </b>c	forwardDelete	<b>a_|_</b>c
+<b>a _| </b>c	insertText= 	<b>a_ _|_</b>c
+<b>a _| </b>c	delete	<b>a_|_</b>c
+<b>a _| </b>c	forwardDelete	<b>a _|</b>c
+<b>a _ |</b>c	insertText= 	<b>a_ __|</b>c
+<b>a _ |</b>c	delete	<b>a _|</b>c
+<b>a _ |</b>c	forwardDelete	<b>a __|</b>
+<b>a|__</b>c	insertText= 	<b>a_| _</b>c
+<b>a|__</b>c	delete	<b>|__</b>c
+<b>a|__</b>c	forwardDelete	<b>a|_</b>c
+<b>a_|_</b>c	insertText= 	<b>a_ |_</b>c
+<b>a_|_</b>c	delete	<b>a|_</b>c
+<b>a_|_</b>c	forwardDelete	<b>a_|</b>c
+<b>a__|</b>c	insertText= 	<b>a_ _|</b>c
+<b>a__|</b>c	delete	<b>a_|</b>c
+<b>a__|</b>c	forwardDelete	<b>a__|</b>
+a<b>|b</b>	insertText= 	a_|<b>b</b>
+a<b>|b</b>	delete	<b>|b</b>
+a<b>|b</b>	forwardDelete	a|
+a<b>| b</b>	insertText= 	a_|<b> b</b>
+a<b>| b</b>	delete	<b>|_b</b>
+a<b>| b</b>	forwardDelete	a|<b>b</b>
+a<b> |b</b>	insertText= 	a<b>_ |b</b>
+a<b> |b</b>	delete	a|<b>b</b>
+a<b> |b</b>	forwardDelete	a<b>_|</b>
+a<b>|_b</b>	insertText= 	a_|<b>_b</b>
+a<b>|_b</b>	delete	<b>|_b</b>
+a<b>|_b</b>	forwardDelete	a|<b>b</b>
+a<b>_|b</b>	insertText= 	a<b>_ |b</b>
+a<b>_|b</b>	delete	a|<b>b</b>
+a<b>_|b</b>	forwardDelete	a<b>_|</b>
+a<b>| _b</b>	insertText= 	a_|<b> _b</b>
+a<b>| _b</b>	delete	<b>|_ b</b>
+a<b>| _b</b>	forwardDelete	a|<b>_b</b>
+a<b> |_b</b>	insertText= 	a<b>_ |_b</b>
+a<b> |_b</b>	delete	a|<b>_b</b>
+a<b> |_b</b>	forwardDelete	a<b>_|b</b>
+a<b> _|b</b>	insertText= 	a<b>_ _|b</b>
+a<b> _|b</b>	delete	a<b>_|b</b>
+a<b> _|b</b>	forwardDelete	a<b>__|</b>
+a<b>|_ b</b>	insertText= 	a_|<b>_ b</b>
+a<b>|_ b</b>	delete	<b>|_ b</b>
+a<b>|_ b</b>	forwardDelete	a|<b>_b</b>
+a<b>_| b</b>	insertText= 	a<b>_ |_b</b>
+a<b>_| b</b>	delete	a|<b>_b</b>
+a<b>_| b</b>	forwardDelete	a<b>_|b</b>
+a<b>_ |b</b>	insertText= 	a<b>_ _|b</b>
+a<b>_ |b</b>	delete	a<b>_|b</b>
+a<b>_ |b</b>	forwardDelete	a<b>__|</b>
+a<b>|_ _b</b>	insertText= 	a_|<b>_ _b</b>
+a<b>|_ _b</b>	delete	<b>|_ _b</b>
+a<b>|_ _b</b>	forwardDelete	a|<b>_ b</b>
+a<b>_| _b</b>	insertText= 	a<b>_ |_ b</b>
+a<b>_| _b</b>	delete	a|<b>_ b</b>
+a<b>_| _b</b>	forwardDelete	a<b>_| b</b>
+a<b>_ |_b</b>	insertText= 	a<b>_ _| b</b>
+a<b>_ |_b</b>	delete	a<b>_| b</b>
+a<b>_ |_b</b>	forwardDelete	a<b>_ |b</b>
+a<b>_ _|b</b>	insertText= 	a<b>_ _ |b</b>
+a<b>_ _|b</b>	delete	a<b>_ |b</b>
+a<b>_ _|b</b>	forwardDelete	a<b>_ _|</b>
+a<b>| _ b</b>	insertText= 	a_|<b> _ b</b>
+a<b>| _ b</b>	delete	<b>|_ _b</b>
+a<b>| _ b</b>	forwardDelete	a|<b>_ b</b>
+a<b> |_ b</b>	insertText= 	a<b>_ |_ b</b>
+a<b> |_ b</b>	delete	a|<b>_ b</b>
+a<b> |_ b</b>	forwardDelete	a<b>_| b</b>
+a<b> _| b</b>	insertText= 	a<b>_ _| b</b>
+a<b> _| b</b>	delete	a<b>_| b</b>
+a<b> _| b</b>	forwardDelete	a<b>_ |b</b>
+a<b> _ |b</b>	insertText= 	a<b>_ _ |b</b>
+a<b> _ |b</b>	delete	a<b>_ |b</b>
+a<b> _ |b</b>	forwardDelete	a<b>_ _|</b>
+a<b>|__b</b>	insertText= 	a_|<b>__b</b>
+a<b>|__b</b>	delete	<b>|_ b</b>
+a<b>|__b</b>	forwardDelete	a|<b>_b</b>
+a<b>_|_b</b>	insertText= 	a<b>_ |_b</b>
+a<b>_|_b</b>	delete	a|<b>_b</b>
+a<b>_|_b</b>	forwardDelete	a<b>_|b</b>
+a<b>__|b</b>	insertText= 	a<b>_ _|b</b>
+a<b>__|b</b>	delete	a<b>_|b</b>
+a<b>__|b</b>	forwardDelete	a<b>__|</b>
+<p>a|</p><p>b</p>	insertText= 	<p>a_|</p><p>b</p>
+<p>a|</p><p>b</p>	delete	<p>|<br></p><p>b</p>
+<p>a|</p><p>b</p>	forwardDelete	<p>a|b</p>
+<p>a| </p><p>b</p>	insertText= 	<p>a_|</p><p>b</p>
+<p>a| </p><p>b</p>	delete	<p>|<br></p><p>b</p>
+<p>a| </p><p>b</p>	forwardDelete	<p>a|b</p>
+<p>a |</p><p>b</p>	insertText= 	<p>a_|</p><p>b</p>
+<p>a |</p><p>b</p>	delete	<p>|<br></p><p>b</p>
+<p>a |</p><p>b</p>	forwardDelete	<p>a|b</p>
+<p>a|_</p><p>b</p>	insertText= 	<p>a_|_</p><p>b</p>
+<p>a|_</p><p>b</p>	delete	<p>|_</p><p>b</p>
+<p>a|_</p><p>b</p>	forwardDelete	<p>a|</p><p>b</p>
+<p>a_|</p><p>b</p>	insertText= 	<p>a__|</p><p>b</p>
+<p>a_|</p><p>b</p>	delete	<p>a|</p><p>b</p>
+<p>a_|</p><p>b</p>	forwardDelete	<p>a |b</p>
+<p>a| _</p><p>b</p>	insertText= 	<p>a_| _</p><p>b</p>
+<p>a| _</p><p>b</p>	delete	<p>|__</p><p>b</p>
+<p>a| _</p><p>b</p>	forwardDelete	<p>a|_</p><p>b</p>
+<p>a |_</p><p>b</p>	insertText= 	<p>a_ |_</p><p>b</p>
+<p>a |_</p><p>b</p>	delete	<p>a|_</p><p>b</p>
+<p>a |_</p><p>b</p>	forwardDelete	<p>a_|</p><p>b</p>
+<p>a _|</p><p>b</p>	insertText= 	<p>a_ _|</p><p>b</p>
+<p>a _|</p><p>b</p>	delete	<p>a_|</p><p>b</p>
+<p>a _|</p><p>b</p>	forwardDelete	<p>a_ |b</p>
+<p>a|_ </p><p>b</p>	insertText= 	<p>a_| _</p><p>b</p>
+<p>a|_ </p><p>b</p>	delete	<p>|__</p><p>b</p>
+<p>a|_ </p><p>b</p>	forwardDelete	<p>a|</p><p>b</p>
+<p>a_| </p><p>b</p>	insertText= 	<p>a__|</p><p>b</p>
+<p>a_| </p><p>b</p>	delete	<p>a|</p><p>b</p>
+<p>a_| </p><p>b</p>	forwardDelete	<p>a |b</p>
+<p>a_ |</p><p>b</p>	insertText= 	<p>a__|</p><p>b</p>
+<p>a_ |</p><p>b</p>	delete	<p>a|</p><p>b</p>
+<p>a_ |</p><p>b</p>	forwardDelete	<p>a |b</p>
+<p>a|_ _</p><p>b</p>	insertText= 	<p>a_| __</p><p>b</p>
+<p>a|_ _</p><p>b</p>	delete	<p>|_ _</p><p>b</p>
+<p>a|_ _</p><p>b</p>	forwardDelete	<p>a|__</p><p>b</p>
+<p>a_| _</p><p>b</p>	insertText= 	<p>a_ |__</p><p>b</p>
+<p>a_| _</p><p>b</p>	delete	<p>a|__</p><p>b</p>
+<p>a_| _</p><p>b</p>	forwardDelete	<p>a_|_</p><p>b</p>
+<p>a_ |_</p><p>b</p>	insertText= 	<p>a_ _|_</p><p>b</p>
+<p>a_ |_</p><p>b</p>	delete	<p>a_|_</p><p>b</p>
+<p>a_ |_</p><p>b</p>	forwardDelete	<p>a__|</p><p>b</p>
+<p>a_ _|</p><p>b</p>	insertText= 	<p>a_ __|</p><p>b</p>
+<p>a_ _|</p><p>b</p>	delete	<p>a__|</p><p>b</p>
+<p>a_ _|</p><p>b</p>	forwardDelete	<p>a_ _|b</p>
+<p>a| _ </p><p>b</p>	insertText= 	<p>a_| __</p><p>b</p>
+<p>a| _ </p><p>b</p>	delete	<p>|_ _</p><p>b</p>
+<p>a| _ </p><p>b</p>	forwardDelete	<p>a|__</p><p>b</p>
+<p>a |_ </p><p>b</p>	insertText= 	<p>a_ |__</p><p>b</p>
+<p>a |_ </p><p>b</p>	delete	<p>a|__</p><p>b</p>
+<p>a |_ </p><p>b</p>	forwardDelete	<p>a_|</p><p>b</p>
+<p>a _| </p><p>b</p>	insertText= 	<p>a_ _|</p><p>b</p>
+<p>a _| </p><p>b</p>	delete	<p>a_|</p><p>b</p>
+<p>a _| </p><p>b</p>	forwardDelete	<p>a_ |b</p>
+<p>a _ |</p><p>b</p>	insertText= 	<p>a_ _|</p><p>b</p>
+<p>a _ |</p><p>b</p>	delete	<p>a_|</p><p>b</p>
+<p>a _ |</p><p>b</p>	forwardDelete	<p>a_ |b</p>
+<p>a|__</p><p>b</p>	insertText= 	<p>a_| _</p><p>b</p>
+<p>a|__</p><p>b</p>	delete	<p>|__</p><p>b</p>
+<p>a|__</p><p>b</p>	forwardDelete	<p>a|_</p><p>b</p>
+<p>a_|_</p><p>b</p>	insertText= 	<p>a_ |_</p><p>b</p>
+<p>a_|_</p><p>b</p>	delete	<p>a|_</p><p>b</p>
+<p>a_|_</p><p>b</p>	forwardDelete	<p>a_|</p><p>b</p>
+<p>a__|</p><p>b</p>	insertText= 	<p>a_ _|</p><p>b</p>
+<p>a__|</p><p>b</p>	delete	<p>a_|</p><p>b</p>
+<p>a__|</p><p>b</p>	forwardDelete	<p>a_ |b</p>
+a<br>|b	insertText= 	a<br>_|b
+a<br>|b	delete	a|b
+a<br>|b	forwardDelete	a<br>|<br>
+a<br>| b	insertText= 	a<br>_|b
+a<br>| b	delete	a|b
+a<br>| b	forwardDelete	a<br>|<br>
+a<br> |b	insertText= 	a<br>_|b
+a<br> |b	delete	a|b
+a<br> |b	forwardDelete	a<br>|<br>
+a<br>|_b	insertText= 	a<br>_| b
+a<br>|_b	delete	a|_b
+a<br>|_b	forwardDelete	a<br>|b
+a<br>_|b	insertText= 	a<br>_ |b
+a<br>_|b	delete	a<br>|b
+a<br>_|b	forwardDelete	a<br>_|
+a<br>| _b	insertText= 	a<br>_| b
+a<br>| _b	delete	a|_b
+a<br>| _b	forwardDelete	a<br>|b
+a<br> |_b	insertText= 	a<br>_| b
+a<br> |_b	delete	a|_b
+a<br> |_b	forwardDelete	a<br>|b
+a<br> _|b	insertText= 	a<br>_ _|b
+a<br> _|b	delete	a<br>|b
+a<br> _|b	forwardDelete	a<br>__|
+a<br>|_ b	insertText= 	a<br>_| _b
+a<br>|_ b	delete	a|_ b
+a<br>|_ b	forwardDelete	a<br>|_b
+a<br>_| b	insertText= 	a<br>_ |_b
+a<br>_| b	delete	a<br>|_b
+a<br>_| b	forwardDelete	a<br>_|b
+a<br>_ |b	insertText= 	a<br>_ _|b
+a<br>_ |b	delete	a<br>_|b
+a<br>_ |b	forwardDelete	a<br>__|
+a<br>|_ _b	insertText= 	a<br>_| _ b
+a<br>|_ _b	delete	a|_ _b
+a<br>|_ _b	forwardDelete	a<br>|_ b
+a<br>_| _b	insertText= 	a<br>_ |_ b
+a<br>_| _b	delete	a<br>|_ b
+a<br>_| _b	forwardDelete	a<br>_| b
+a<br>_ |_b	insertText= 	a<br>_ _| b
+a<br>_ |_b	delete	a<br>_| b
+a<br>_ |_b	forwardDelete	a<br>_ |b
+a<br>_ _|b	insertText= 	a<br>_ _ |b
+a<br>_ _|b	delete	a<br>_ |b
+a<br>_ _|b	forwardDelete	a<br>_ _|
+a<br>| _ b	insertText= 	a<br>_| _b
+a<br>| _ b	delete	a|_ b
+a<br>| _ b	forwardDelete	a<br>|_b
+a<br> |_ b	insertText= 	a<br>_| _b
+a<br> |_ b	delete	a|_ b
+a<br> |_ b	forwardDelete	a<br>|_b
+a<br> _| b	insertText= 	a<br>_ _| b
+a<br> _| b	delete	a<br>|_b
+a<br> _| b	forwardDelete	a<br>_ |b
+a<br> _ |b	insertText= 	a<br>_ _ |b
+a<br> _ |b	delete	a<br>_ |b
+a<br> _ |b	forwardDelete	a<br>_ _|
+a<br>|__b	insertText= 	a<br>_| _b
+a<br>|__b	delete	a|_ b
+a<br>|__b	forwardDelete	a<br>|_b
+a<br>_|_b	insertText= 	a<br>_ |_b
+a<br>_|_b	delete	a<br>|_b
+a<br>_|_b	forwardDelete	a<br>_|b
+a<br>__|b	insertText= 	a<br>_ _|b
+a<br>__|b	delete	a<br>_|b
+a<br>__|b	forwardDelete	a<br>__|
+a|<br>b	insertText= 	a_|<br>b
+a|<br>b	delete	|<br>b
+a|<br>b	forwardDelete	a|b
+a| <br>b	insertText= 	a_|<br>b
+a| <br>b	delete	|<br>b
+a| <br>b	forwardDelete	a|b
+a |<br>b	insertText= 	a_|<br>b
+a |<br>b	delete	|<br>b
+a |<br>b	forwardDelete	a|b
+a|_<br>b	insertText= 	a_|_<br>b
+a|_<br>b	delete	|_<br>b
+a|_<br>b	forwardDelete	a|<br>b
+a_|<br>b	insertText= 	a__|<br>b
+a_|<br>b	delete	a|<br>b
+a_|<br>b	forwardDelete	a_|b
+a| _<br>b	insertText= 	a_| _<br>b
+a| _<br>b	delete	|__<br>b
+a| _<br>b	forwardDelete	a|_<br>b
+a |_<br>b	insertText= 	a_ |_<br>b
+a |_<br>b	delete	a|_<br>b
+a |_<br>b	forwardDelete	a_|<br>b
+a _|<br>b	insertText= 	a_ _|<br>b
+a _|<br>b	delete	a_|<br>b
+a _|<br>b	forwardDelete	a _|b
+a|_ <br>b	insertText= 	a_| _<br>b
+a|_ <br>b	delete	|__<br>b
+a|_ <br>b	forwardDelete	a|<br>b
+a_| <br>b	insertText= 	a__|<br>b
+a_| <br>b	delete	a|<br>b
+a_| <br>b	forwardDelete	a_|b
+a_ |<br>b	insertText= 	a__|<br>b
+a_ |<br>b	delete	a|<br>b
+a_ |<br>b	forwardDelete	a_|b
+a|_ _<br>b	insertText= 	a_| __<br>b
+a|_ _<br>b	delete	|_ _<br>b
+a|_ _<br>b	forwardDelete	a|__<br>b
+a_| _<br>b	insertText= 	a_ |__<br>b
+a_| _<br>b	delete	a|__<br>b
+a_| _<br>b	forwardDelete	a_|_<br>b
+a_ |_<br>b	insertText= 	a_ _|_<br>b
+a_ |_<br>b	delete	a_|_<br>b
+a_ |_<br>b	forwardDelete	a__|<br>b
+a_ _|<br>b	insertText= 	a_ __|<br>b
+a_ _|<br>b	delete	a__|<br>b
+a_ _|<br>b	forwardDelete	a_ _|b
+a| _ <br>b	insertText= 	a_| __<br>b
+a| _ <br>b	delete	|_ _<br>b
+a| _ <br>b	forwardDelete	a|__<br>b
+a |_ <br>b	insertText= 	a_ |__<br>b
+a |_ <br>b	delete	a|__<br>b
+a |_ <br>b	forwardDelete	a_|<br>b
+a _| <br>b	insertText= 	a_ _|<br>b
+a _| <br>b	delete	a_|<br>b
+a _| <br>b	forwardDelete	a _|b
+a _ |<br>b	insertText= 	a_ _|<br>b
+a _ |<br>b	delete	a_|<br>b
+a _ |<br>b	forwardDelete	a _|b
+a|__<br>b	insertText= 	a_| _<br>b
+a|__<br>b	delete	|__<br>b
+a|__<br>b	forwardDelete	a|_<br>b
+a_|_<br>b	insertText= 	a_ |_<br>b
+a_|_<br>b	delete	a|_<br>b
+a_|_<br>b	forwardDelete	a_|<br>b
+a__|<br>b	insertText= 	a_ _|<br>b
+a__|<br>b	delete	a_|<br>b
+a__|<br>b	forwardDelete	a__|b

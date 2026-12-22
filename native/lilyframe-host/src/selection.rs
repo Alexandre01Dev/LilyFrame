@@ -36,7 +36,7 @@ impl SelectionStyle {
         }
     }
     pub fn macos() -> Self {
-        Self { background: 0xB3D7FFFF, text: 0, select_trailing_whitespace: false, ..Self::windows() }
+        Self { background: seen_through(0xB3D7FFFF), text: 0, select_trailing_whitespace: false, ..Self::windows() }
     }
     pub fn linux() -> Self {
         Self { background: 0x3584E4FF, text: 0xFFFFFFFF, select_trailing_whitespace: false, ..Self::windows() }
@@ -50,6 +50,24 @@ impl SelectionStyle {
             Self::windows()
         }
     }
+}
+
+/// The system's selection colour as Chromium paints it: an opaque one is made translucent, the same on white, so that
+/// what is selected on a dark page keeps its light text readable (Blink's `Color::BlendWithWhite`: the least opaque of
+/// four alphas that can give it). A page's own `::selection` is painted as it wrote it.
+pub(crate) fn seen_through(rgba: u32) -> u32 {
+    if rgba & 0xFF != 0xFF {
+        return rgba;
+    }
+    let mut out = rgba;
+    for alpha in [153i32, 170, 187, 204] {
+        let parts = [24, 16, 8].map(|shift| ((((rgba >> shift) & 0xFF) as i32 - (255 - alpha)) as f32 / (alpha as f32 / 255.0)) as i32);
+        out = parts.iter().fold(0, |v, &c| v << 8 | c.clamp(0, 255) as u32) << 8 | alpha as u32;
+        if parts.iter().all(|&c| c >= 0) {
+            break;
+        }
+    }
+    out
 }
 
 /// A place in a text leaf: the leaf and a character offset.

@@ -9,6 +9,13 @@ pub fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("FROG_TRACE_COMPILES").is_some())
 }
 
+/// Whether `FROG_TRACE_LAYOUT` is set: each question of a script about the layout that takes over 2 ms, on stderr. Read
+/// once: a script asks thousands of them at a time.
+pub fn layout() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FROG_TRACE_LAYOUT").is_some())
+}
+
 /// Whether `LF_TRACE_LIVE` is set: what each change of a live page's DOM cost on its way to the view (its places, the
 /// view's rebase, the element places synced), on stderr. Read once: the per-change paths ask it at every batch.
 pub fn live() -> bool {

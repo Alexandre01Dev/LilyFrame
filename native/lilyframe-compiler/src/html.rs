@@ -50,13 +50,15 @@ pub struct RareElement {
     pub adopted: Vec<std::sync::Arc<str>>,
     /// A dialog `showModal` opened (`:modal`).
     pub modal: bool,
-    /// An element of the top layer (a modal dialog, an open popover): the order it was opened in, from 1; 0 out of it.
+    /// An element in full screen (`:fullscreen`).
+    pub fullscreen: bool,
+    /// An element of the top layer (a modal dialog, an open popover, one in full screen): the order it was opened in, from 1; 0 out of it.
     pub top_layer: u32,
 }
 
 impl OrNone for RareElement {
     fn none() -> &'static RareElement {
-        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, top_layer: 0 };
+        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, fullscreen: false, top_layer: 0 };
         &NONE
     }
 }

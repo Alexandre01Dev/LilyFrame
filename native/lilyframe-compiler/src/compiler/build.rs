@@ -527,7 +527,7 @@ impl Compilation {
         }
         if top_layer != 0
             && !none
-            && (self.dom[element].modal || self.dom[element].popover_open)
+            && (self.dom[element].modal || self.dom[element].popover_open || self.dom[element].fullscreen)
             && let Some(backdrop) = self.backdrop_box(element, &c, &mut paint)
         {
             self.tree.add(node, &[backdrop]);

@@ -1,0 +1,121 @@
+== f "" 0,0
+U ::  => "" 0,0
+a :: beforeinput "a" insertText - x R | input "a" insertText - => "a" 1,1
+b :: beforeinput "b" insertText - x R | input "b" insertText - => "ab" 2,2
+c :: beforeinput "c" insertText - x R | input "c" insertText - => "abc" 3,3
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "" 0,0
+U ::  => "" 0,0
+R :: beforeinput null historyRedo - x R | input null historyRedo - => "abc" 3,3
+R ::  => "abc" 3,3
+== f "one" 3,3
+a :: beforeinput "a" insertText - x R | input "a" insertText - => "onea" 4,4
+b :: beforeinput "b" insertText - x R | input "b" insertText - => "oneab" 5,5
+Backspace :: beforeinput null deleteContentBackward - x R | input null deleteContentBackward - => "onea" 4,4
+Backspace :: beforeinput null deleteContentBackward - x R | input null deleteContentBackward - => "one" 3,3
+c :: beforeinput "c" insertText - x R | input "c" insertText - => "onec" 4,4
+U :: input null historyUndo - => "oneab" 3,5
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one" 3,3
+U ::  => "one" 3,3
+R :: beforeinput null historyRedo - x R | input null historyRedo - => "oneab" 5,5
+R :: input null historyRedo - => "onec" 4,4
+R ::  => "onec" 4,4
+== f "one two" 7,7
+Backspace :: beforeinput null deleteContentBackward - x R | input null deleteContentBackward - => "one tw" 6,6
+Backspace :: beforeinput null deleteContentBackward - x R | input null deleteContentBackward - => "one t" 5,5
+U :: input null historyUndo - => "one two" 5,7
+U ::  => "one two" 5,7
+== f "one two" 0,0
+Delete :: beforeinput null deleteContentForward - x R | input null deleteContentForward - => "ne two" 0,0
+Delete :: beforeinput null deleteContentForward - x R | input null deleteContentForward - => "e two" 0,0
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one two" 0,1
+R :: beforeinput null historyRedo - x R | input null historyRedo - => "e two" 0,0
+== f "one two" 0,3
+x :: beforeinput "x" insertText - x R | input "x" insertText - => "x two" 1,1
+y :: beforeinput "y" insertText - x R | input "y" insertText - => "xy two" 2,2
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one two" 0,3
+R :: beforeinput null historyRedo - x R | input null historyRedo - => "xy two" 2,2
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one two" 0,3
+z :: beforeinput "z" insertText - x R | input "z" insertText - => "z two" 1,1
+R ::  => "z two" 1,1
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one two" 0,3
+== f "one" 3,3
+a :: beforeinput "a" insertText - x R | input "a" insertText - => "onea" 4,4
+ArrowLeft ::  => "onea" 3,3
+b :: beforeinput "b" insertText - x R | input "b" insertText - => "oneba" 4,4
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "onea" 3,3
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one" 3,3
+== f "one" 3,3
+a :: beforeinput "a" insertText - x R | input "a" insertText - => "onea" 4,4
+=document.getElementById('f').value = 'other' ::  => "other" 5,5
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "other" 5,5
+R :: beforeinput null historyRedo - x R | input null historyRedo - => "other" 5,5
+== f "one" 3,3
+a :: beforeinput "a" insertText - x R | input "a" insertText - => "onea" 4,4
+=document.getElementById('f').setSelectionRange(1,1) ::  => "onea" 1,1
+b :: beforeinput "b" insertText - x R | input "b" insertText - => "obnea" 2,2
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "onea" 1,1
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one" 3,3
+== f "one two three" 13,13
+Backspace+alt :: beforeinput null deleteWordBackward - x R | input null deleteWordBackward - => "one two " 8,8
+Backspace+alt :: beforeinput null deleteWordBackward - x R | input null deleteWordBackward - => "one " 4,4
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one two " 4,8
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one two three" 8,13
+== f "one two three" 8,8
+Backspace+meta :: beforeinput null deleteSoftLineBackward - x R | input null deleteSoftLineBackward - => "three" 0,0
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one two three" 0,8
+Backspace+meta :: beforeinput null deleteContentBackward - x R | input null deleteContentBackward - => "three" 0,0
+Backspace+meta :: beforeinput null deleteSoftLineBackward - x R => "three" 0,0
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one two three" 0,8
+== f "one two three" 4,4
+Delete+alt :: beforeinput null deleteWordForward - x R | input null deleteWordForward - => "one  three" 4,4
+k+ctrl :: beforeinput null deleteHardLineForward - x R | input null deleteHardLineForward - => "one " 4,4
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one  three" 4,10
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one two three" 4,7
+h+ctrl :: beforeinput null deleteContentBackward - x R | input null deleteContentBackward - => "one  three" 4,4
+d+ctrl :: beforeinput null deleteContentForward - x R | input null deleteContentForward - => "one three" 4,4
+== f "one two three" 5,5
+ArrowLeft+alt ::  => "one two three" 4,4
+ArrowLeft+alt ::  => "one two three" 0,0
+ArrowRight+alt ::  => "one two three" 3,3
+ArrowRight+alt+shift ::  => "one two three" 3,7
+ArrowLeft+meta ::  => "one two three" 0,0
+ArrowRight+meta ::  => "one two three" 13,13
+ArrowLeft+alt+shift ::  => "one two three" 8,13
+ArrowLeft+meta+shift ::  => "one two three" 0,13
+ArrowUp ::  => "one two three" 0,0
+ArrowDown ::  => "one two three" 13,13
+ArrowUp+meta ::  => "one two three" 0,0
+ArrowDown+meta ::  => "one two three" 13,13
+== f "one two three" 5,9
+ArrowLeft ::  => "one two three" 5,5
+a+ctrl ::  => "one two three" 0,0
+e+ctrl ::  => "one two three" 13,13
+b+ctrl ::  => "one two three" 12,12
+f+ctrl ::  => "one two three" 13,13
+== f "one two three" 5,9
+ArrowLeft+alt ::  => "one two three" 8,8
+== f "one two three" 5,9
+ArrowRight+meta ::  => "one two three" 13,13
+== t "one\ntwo\nthree" 5,5
+ArrowLeft+meta ::  => "one\ntwo\nthree" 4,4
+ArrowRight+meta ::  => "one\ntwo\nthree" 7,7
+Enter :: beforeinput null insertLineBreak - x R | input null insertLineBreak - => "one\ntwo\n\nthree" 8,8
+a :: beforeinput "a" insertText - x R | input "a" insertText - => "one\ntwo\na\nthree" 9,9
+Enter :: beforeinput null insertLineBreak - x R | input null insertLineBreak - => "one\ntwo\na\n\nthree" 10,10
+b :: beforeinput "b" insertText - x R | input "b" insertText - => "one\ntwo\na\nb\nthree" 11,11
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one\ntwo\nthree" 7,7
+U ::  => "one\ntwo\nthree" 7,7
+R :: beforeinput null historyRedo - x R | input null historyRedo - => "one\ntwo\na\nb\nthree" 11,11
+ArrowUp+meta ::  => "one\ntwo\na\nb\nthree" 0,0
+ArrowDown+meta ::  => "one\ntwo\na\nb\nthree" 17,17
+Backspace+meta :: beforeinput null deleteSoftLineBackward - x R | input null deleteSoftLineBackward - => "one\ntwo\na\nb\n" 12,12
+Backspace+meta :: beforeinput null deleteSoftLineBackward - x R | input null deleteSoftLineBackward - => "one\ntwo\na\nb" 11,11
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one\ntwo\na\nb\n" 11,12
+a+ctrl ::  => "one\ntwo\na\nb\n" 10,10
+k+ctrl :: beforeinput null deleteHardLineForward - x R | input null deleteHardLineForward - => "one\ntwo\na\n\n" 10,10
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "one\ntwo\na\nb\n" 10,11
+== m "ab" 2,2
+c :: beforeinput "c" insertText - x R | input "c" insertText - => "abc" 3,3
+d :: beforeinput "d" insertText - x R => "abc" 3,3
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "ab" 2,2
+U :: beforeinput null historyUndo - x R | input null historyUndo - => "ab" 2,2

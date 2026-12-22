@@ -918,6 +918,22 @@ fn a_websocket_sends_text_and_binary_closes_with_its_code_and_reason_and_counts_
 
 // ---- What fails, and how. ----
 
+/// `__lily_awaits`, what the host asks before it takes a page for settled (froglight's start-up snapshot).
+#[test]
+fn the_requests_under_way_are_counted_and_an_open_socket_is_none() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    assert_eq!(p.call("__lily_awaits", ""), "0");
+    let r = p.run(&format!(
+        "globalThis.c = new AbortController(); fetch('http://127.0.0.1:{0}/slow-head', {{ signal: c.signal }}).catch(() => {{}});
+         globalThis.w = new WebSocket('ws://127.0.0.1:{0}/ws'); await new Promise((d) => {{ w.onopen = d; }}); return w.readyState;",
+        s.port
+    ));
+    assert_eq!((r.as_str(), p.call("__lily_awaits", "").as_str()), ("1", "1"));
+    p.eval("c.abort(); 0");
+    assert_eq!((p.eval("String(w.readyState)").as_str(), p.call("__lily_awaits", "").as_str()), ("1", "0"));
+}
+
 #[test]
 fn errors_name_the_missing_capability_and_timeouts_aborts_and_closed_connections_fail_cleanly() {
     let s = server();

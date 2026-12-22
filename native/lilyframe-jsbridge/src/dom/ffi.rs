@@ -132,6 +132,28 @@ pub unsafe extern "C" fn lfdom_ns(w: *mut DomWorld, id: u32) -> u32 {
     if valid(w, id) { w.dom.nodes[id as usize].ns as u32 } else { 0 }
 }
 
+/// An element's name as a number, whose strings the scripts keep (02-element.js): 0 when it is no element, 1 when it has a
+/// prefix, else its local name's atom * 4 + 2 for an HTML element of an HTML document (its `tagName` in capitals) + 1 for
+/// an HTML element.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_name_key(w: *mut DomWorld, id: u32) -> u32 {
+    let w = world!(w);
+    if !valid(w, id) {
+        return 0;
+    }
+    let n = &w.dom.nodes[id as usize];
+    if n.kind != super::ELEMENT {
+        return 0;
+    }
+    if !w.dom.prefix(id).is_empty() || n.name == 0 {
+        return 1;
+    }
+    n.name << 2 | (w.dom.html_in_html(id) as u32) << 1 | (n.ns == super::NS_HTML) as u32
+}
+
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
@@ -182,7 +204,8 @@ pub unsafe extern "C" fn lfdom_compare(w: *mut DomWorld, a: u32, b: u32) -> u32 
 }
 
 /// Which string of a node: 0 local name, 1 prefix, 2 namespace URI, 3 data, 4 textContent, 5 innerHTML, 6 outerHTML,
-/// 7 a doctype's public id, 8 its system id.
+/// 7 a doctype's public id, 8 its system id, 9 an element's qualified name as `tagName` gives it (in capitals for an HTML
+/// one in an HTML document).
 ///
 /// # Safety
 /// `w` came from `lfdom_new`; `length` is writable.
@@ -202,6 +225,14 @@ pub unsafe extern "C" fn lfdom_string(w: *mut DomWorld, id: u32, which: u32, len
         6 => w.dom.serialize_outer(id),
         7 => w.dom.doctype_ids.get(&id).map(|p| p.0.clone()).unwrap_or_default(),
         8 => w.dom.doctype_ids.get(&id).map(|p| p.1.clone()).unwrap_or_default(),
+        9 => {
+            let (prefix, local) = (w.dom.prefix(id), w.dom.local_name(id));
+            let mut name = if prefix.is_empty() { local.to_string() } else { format!("{prefix}:{local}") };
+            if w.dom.html_in_html(id) {
+                name.make_ascii_uppercase();
+            }
+            name
+        }
         _ => String::new(),
     };
     out_text(w, &text, length)
@@ -740,7 +771,7 @@ fn env_flag(name: &str, cell: &std::sync::OnceLock<bool>) -> bool {
 }
 
 /// Elements under `root` (in tree order): 0 every element, 1 of this qualified name (HTML ones lower-cased first),
-/// 2 having all these classes, 3 with this id (the first only).
+/// 2 having all these classes, 3 with this id (the first only), 4 the first HTML one of this name with an `href` (`base`).
 ///
 /// # Safety
 /// `w` came from `lfdom_new`; `arg` has `n` bytes; `length` is writable.
@@ -759,7 +790,11 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
     {
         return out_ids(w, found, length);
     }
-    if valid(w, root) {
+    // A name without a colon is an element's local name, and that one has no prefix: names are compared by their atoms,
+    // and nothing has one never met.
+    let named = (how == 1 && arg != "*" && !arg.contains(':')) || how == 4;
+    let (plain, lower_atom) = if named { (dom.atoms.find(arg), dom.atoms.find(&lower)) } else { (None, None) };
+    if valid(w, root) && !(named && plain.is_none() && lower_atom.is_none()) {
         let mut steps = 0;
         for id in dom.descendants(root) {
             if super::out_of_budget(&mut steps) {
@@ -770,9 +805,21 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
             }
             let keep = match how {
                 0 => true,
+                4 => dom.node(id).ns == super::NS_HTML && Some(dom.node(id).name) == plain && dom.get_attr_ns(id, NS_NONE, "href").is_some(),
+                1 if named => {
+                    let node = dom.node(id);
+                    let wanted = if plain != lower_atom && dom.html_in_html(id) { lower_atom } else { plain };
+                    Some(node.name) == wanted && dom.prefix(id).is_empty()
+                }
                 1 => {
-                    let qualified = if dom.prefix(id).is_empty() { dom.local_name(id).to_string() } else { format!("{}:{}", dom.prefix(id), dom.local_name(id)) };
-                    arg == "*" || if dom.html_in_html(id) { qualified == lower } else { qualified == arg }
+                    let wanted = if dom.html_in_html(id) { lower.as_str() } else { arg };
+                    let (prefix, local) = (dom.prefix(id), dom.local_name(id));
+                    arg == "*"
+                        || if prefix.is_empty() {
+                            local == wanted
+                        } else {
+                            wanted.strip_prefix(&*prefix).and_then(|rest| rest.strip_prefix(':')) == Some(&*local)
+                        }
                 }
                 2 => {
                     let have = dom.get_attr_ns(id, NS_NONE, "class").unwrap_or("");
@@ -786,7 +833,7 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
             };
             if keep {
                 ids.push(id);
-                if how == 3 {
+                if how >= 3 {
                     break;
                 }
             }

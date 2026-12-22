@@ -2797,13 +2797,22 @@ impl LiveSite {
                             self.dom.el(e).set_attr("value", v);
                         }
                     }
-                    "popoverOpen" | "modal" => {
+                    "popoverOpen" | "modal" | "fullscreen" => {
                         let on = *value == crate::record::PropValue::On(true);
                         self.opened += on as u32;
                         let order = if on { self.opened } else { 0 };
                         let element = self.dom.el(e);
-                        if name == "modal" { element.modal = on } else { element.popover_open = on }
-                        element.top_layer = order;
+                        match name {
+                            "modal" => element.modal = on,
+                            "fullscreen" => element.fullscreen = on,
+                            _ => element.popover_open = on,
+                        }
+                        // (A dialog that leaves full screen is still open over the page. The root, in full screen, stays the page.)
+                        if element.tag == "html" {
+                            element.top_layer = 0;
+                        } else if on || !(element.modal || element.popover_open || element.fullscreen) {
+                            element.top_layer = order;
+                        }
                     }
                     // (What the scripts show over the page, a dialog and its popover included: a select's list.)
                     "topLayer" => {

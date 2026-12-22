@@ -57,6 +57,7 @@ pub mod media;
 pub mod memory;
 pub mod motion;
 pub mod node;
+pub mod number_map;
 pub mod page;
 pub mod paint;
 pub mod paint_order;

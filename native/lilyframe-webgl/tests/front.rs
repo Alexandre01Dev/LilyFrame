@@ -116,19 +116,19 @@ fn memory_is_bounded_per_page() {
     let b = g.object(1.0);
     g.n("bindBuffer", &[ARRAY, b]);
     let mb = |n: f64| n * 1048576.0;
-    g.n("bufferData", &[ARRAY, mb(300.0), 0x88E4 as f64]);
-    g.expect(OUT_OF_MEMORY, "300 MB");
-    g.n("bufferData", &[ARRAY, mb(120.0), 0x88E4 as f64]);
-    g.expect(0, "120 MB");
+    g.n("bufferData", &[ARRAY, mb(600.0), 0x88E4 as f64]);
+    g.expect(OUT_OF_MEMORY, "600 MB");
+    g.n("bufferData", &[ARRAY, mb(250.0), 0x88E4 as f64]);
+    g.expect(0, "250 MB");
     let c = g.object(1.0);
     g.n("bindBuffer", &[ARRAY, c]);
-    g.n("bufferData", &[ARRAY, mb(120.0), 0x88E4 as f64]);
-    g.expect(0, "240 MB");
+    g.n("bufferData", &[ARRAY, mb(250.0), 0x88E4 as f64]);
+    g.expect(0, "500 MB");
     let d = g.object(1.0);
     g.n("bindBuffer", &[ARRAY, d]);
-    g.n("bufferData", &[ARRAY, mb(120.0), 0x88E4 as f64]);
-    g.expect(OUT_OF_MEMORY, "360 MB");
-    assert!(p.memory() > (240 << 20) && p.memory() <= (256 << 20), "{}", p.memory());
+    g.n("bufferData", &[ARRAY, mb(250.0), 0x88E4 as f64]);
+    g.expect(OUT_OF_MEMORY, "750 MB");
+    assert!(p.memory() > (500 << 20) && p.memory() <= (512 << 20), "{}", p.memory());
     // Another context of the page shares the bound.
     let (other, _) = create(&mut p, 16.0, 16.0, 1.0, false).unwrap();
     let mut h = G { p: &mut p, id: other };
@@ -140,13 +140,13 @@ fn memory_is_bounded_per_page() {
     let mut g = G { p: &mut p, id: a };
     g.n("deleteObject", &[1.0, b]);
     g.n("bindBuffer", &[ARRAY, d]);
-    g.n("bufferData", &[ARRAY, mb(120.0), 0x88E4 as f64]);
-    g.expect(0, "120 MB after a deletion");
+    g.n("bufferData", &[ARRAY, mb(250.0), 0x88E4 as f64]);
+    g.expect(0, "250 MB after a deletion");
     // A canvas past the bound is made smaller, never refused nor allowed past.
     let (big, _) = create(&mut p, 100000.0, 100000.0, 1.0, false).unwrap();
     let g = G { p: &mut p, id: big };
     let Ret::Nums(s) = call(g.p, big, "drawingSize", vec![]) else { panic!() };
-    assert!(s[0] <= 4096.0 && s[1] <= 4096.0 && s[0] * s[1] * 16.0 <= (16 << 20) as f64, "{s:?}");
+    assert!(s[0] <= 4096.0 && s[1] <= 4096.0 && s[0] * s[1] * 16.0 <= (12 << 20) as f64, "{s:?}");
     // Destroying them gives everything back.
     for id in [a, other, big] {
         call(&mut p, id, "destroy", vec![]);
@@ -155,35 +155,92 @@ fn memory_is_bounded_per_page() {
     assert_eq!(p.count(), 0);
 }
 
+/// A texture of 4096 x 4096 (64 MB, null data: zeroed) made and bound.
+fn big_texture(g: &mut G) -> f64 {
+    let t = g.object(2.0);
+    g.n("bindTexture", &[TEX2D, t]);
+    g.c("texImage", vec![A::N(0.0), A::N(TEX2D), A::N(0.0), A::N(RGBA), A::N(0.0), A::N(0.0), A::N(0.0), A::N(4096.0), A::N(4096.0), A::N(1.0), A::N(0.0), A::N(RGBA), A::N(UBYTE), A::N(0.0), A::Z, A::N(0.0), A::N(2.0)]);
+    g.expect(0, "64 MB");
+    t
+}
+
 #[test]
-fn a_deleted_framebuffer_lets_its_deleted_texture_go_when_room_is_needed() {
+fn a_deleted_texture_gives_its_memory_back_at_once() {
     let mut p = page();
     let mut g = context(&mut p, 1.0);
-    // A 64 MB texture at 4096 x 4096 (null data: zeroed).
-    let big = |g: &mut G| {
-        let t = g.object(2.0);
-        g.n("bindTexture", &[TEX2D, t]);
-        g.c("texImage", vec![A::N(0.0), A::N(TEX2D), A::N(0.0), A::N(RGBA), A::N(0.0), A::N(0.0), A::N(0.0), A::N(4096.0), A::N(4096.0), A::N(1.0), A::N(0.0), A::N(RGBA), A::N(UBYTE), A::N(0.0), A::Z, A::N(0.0), A::N(2.0)]);
-        t
-    };
-    let first = big(&mut g);
+    let empty = g.p.memory();
+    let t = big_texture(&mut g);
+    assert!(g.p.memory() >= empty + (64 << 20));
+    g.n("deleteObject", &[2.0, t]);
+    assert_eq!(g.p.memory(), empty, "back as soon as it is deleted");
+    // Twelve of them in a row (768 MB in all, past the page's bound), each deleted: never refused, never held.
+    for _ in 0..12 {
+        let t = big_texture(&mut g);
+        g.n("deleteObject", &[2.0, t]);
+        assert_eq!(g.p.memory(), empty);
+    }
+}
+
+#[test]
+fn a_deleted_texture_attached_to_a_framebuffer_comes_back_with_it() {
+    const FB: f64 = 0x8D40 as f64;
+    const COLOR0: f64 = 0x8CE0 as f64;
+    let mut p = page();
+    let mut g = context(&mut p, 1.0);
+    let empty = g.p.memory();
+    // Deleted while a framebuffer (not bound) holds it: kept, as GL keeps it, until the framebuffer goes.
+    let t = big_texture(&mut g);
     let fb = g.object(4.0);
-    g.n("bindFramebuffer", &[0x8D40 as f64, fb]);
-    g.n("framebufferTexture2D", &[0x8D40 as f64, 0x8CE0 as f64, TEX2D, first, 0.0]);
-    g.n("bindFramebuffer", &[0x8D40 as f64, 0.0]);
-    big(&mut g);
-    big(&mut g);
-    g.expect(0, "192 MB");
-    // Deleted, the framebuffer (not bound) still holds the texture: both kept until room is needed.
+    g.n("bindFramebuffer", &[FB, fb]);
+    g.n("framebufferTexture2D", &[FB, COLOR0, TEX2D, t, 0.0]);
+    g.n("bindFramebuffer", &[FB, 0.0]);
+    g.n("deleteObject", &[2.0, t]);
+    assert!(g.p.memory() >= empty + (64 << 20), "held by the framebuffer");
     g.n("deleteObject", &[4.0, fb]);
-    g.n("deleteObject", &[2.0, first]);
-    g.n("bindTexture", &[TEX2D, 0.0]);
-    let fourth = big(&mut g);
-    g.expect(0, "64 MB more: the framebuffer forgotten, then its texture");
-    assert!(g.p.memory() <= 3 * (64 << 20) + (1 << 20), "{}", g.p.memory());
-    big(&mut g);
-    g.expect(OUT_OF_MEMORY, "past the bound with nothing to forget");
-    g.n("deleteObject", &[2.0, fourth]);
+    assert_eq!(g.p.memory(), empty, "the framebuffer and its texture back together");
+    // Deleted while attached, then another texture attached in its place: back then.
+    let t = big_texture(&mut g);
+    let fb = g.object(4.0);
+    g.n("bindFramebuffer", &[FB, fb]);
+    g.n("framebufferTexture2D", &[FB, COLOR0, TEX2D, t, 0.0]);
+    g.n("bindFramebuffer", &[FB, 0.0]);
+    g.n("deleteObject", &[2.0, t]);
+    g.n("bindFramebuffer", &[FB, fb]);
+    let small = g.object(2.0);
+    g.n("bindTexture", &[TEX2D, small]);
+    g.c("texImage", vec![A::N(0.0), A::N(TEX2D), A::N(0.0), A::N(RGBA), A::N(0.0), A::N(0.0), A::N(0.0), A::N(4.0), A::N(4.0), A::N(1.0), A::N(0.0), A::N(RGBA), A::N(UBYTE), A::N(0.0), A::Z, A::N(0.0), A::N(2.0)]);
+    g.n("framebufferTexture2D", &[FB, COLOR0, TEX2D, small, 0.0]);
+    g.expect(0, "a small texture attached");
+    assert!(g.p.memory() < empty + (1 << 20), "the replaced texture back: {}", g.p.memory() - empty);
+    // Deleted while the bound framebuffer holds it: detached (GL ES's rule), back at once.
+    let before = g.p.memory();
+    let t = big_texture(&mut g);
+    g.n("framebufferTexture2D", &[FB, COLOR0, TEX2D, t, 0.0]);
+    g.expect(0, "attached to the bound framebuffer");
+    g.n("deleteObject", &[2.0, t]);
+    assert_eq!(g.p.memory(), before);
+    g.n("bindFramebuffer", &[FB, 0.0]);
+}
+
+#[test]
+fn the_drawing_buffer_is_charged_what_it_takes() {
+    let mut p = page();
+    // create(width, height, version, alpha, depth, stencil, antialias, premultiplied, preserve)
+    let make = |p: &mut Pages, depth: f64, stencil: f64| match call(p, 0.0, "create", [100.0, 50.0, 1.0, 1.0, depth, stencil, 0.0, 1.0, 0.0].iter().map(|x| A::N(*x)).collect()) {
+        Ret::Nums(v) => v[0],
+        _ => panic!("a context"),
+    };
+    let a = make(&mut p, 1.0, 1.0);
+    assert_eq!(p.memory(), 100 * 50 * 16, "colours, depth and stencil, the presented copy, the page's");
+    call(&mut p, a, "destroy", vec![]);
+    let a = make(&mut p, 0.0, 0.0);
+    assert_eq!(p.memory(), 100 * 50 * 12, "no depth nor stencil: 4 bytes less a pixel");
+    // Its size set again: charged at the new one.
+    call(&mut p, a, "resize", vec![A::N(200.0), A::N(100.0)]);
+    assert_eq!(p.memory(), 200 * 100 * 12);
+    call(&mut p, a, "destroy", vec![]);
+    assert_eq!(p.memory(), 0);
+    assert_eq!(lilyframe_webgl::front::PAGE_MEMORY, 512 << 20);
 }
 
 #[test]

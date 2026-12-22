@@ -8,7 +8,7 @@ use crate::flex::{
     MeasureRequest,
 };
 use crate::retained::test_documents::{insert, sized};
-use crate::retained::{Measurer, Mutation, NodeRef, RetainedError, StylePatch, Text, fields};
+use crate::retained::{Measurer, Mutation, NodeRef, RetainedError, StylePatch, Text, WaysUp, fields};
 use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
@@ -8990,6 +8990,7 @@ fn boxes_read_as_the_cssom_view_reads_them() {
     let pinned = boxes(5);
     assert_eq!(pinned.flags, box_flags::LAID_OUT | box_flags::FIXED);
     assert_eq!(pinned.offset_parent, None);
+    places_as_boxes(&document, &ids);
 
     // A removed node is no longer live.
     apply(
@@ -9000,6 +9001,69 @@ fn boxes_read_as_the_cssom_view_reads_them() {
         "",
     );
     assert_eq!(document.node_boxes(ids[3]), None);
+    assert_eq!(document.node_place(ids[3], &mut WaysUp::default()), None);
+}
+
+/// The place alone of each node is the boxes' own, whatever was read before it: alone, down the tree, and up it.
+#[track_caller]
+fn places_as_boxes(document: &UiDocument, ids: &[NodeId]) {
+    let (mut down, mut up) = (WaysUp::default(), WaysUp::default());
+    let check = |index: usize, ways: &mut WaysUp, order: &str| {
+        let (all, place) = (document.node_boxes(ids[index]).unwrap(), document.node_place(ids[index], ways).unwrap());
+        assert_eq!(
+            (place.flags, place.border_box, place.drawn_box, place.border, place.client),
+            (all.flags, all.border_box, all.drawn_box, all.border, all.client),
+            "box {index}, {order}"
+        );
+    };
+    for index in 0..ids.len() {
+        check(index, &mut WaysUp::default(), "alone");
+        check(index, &mut down, "down");
+        check(ids.len() - 1 - index, &mut up, "up");
+    }
+}
+
+/// Trees of boxes in the flow, absolute, fixed, scrolled, transformed, hidden and without a box of their own: a place
+/// read after others is the one read alone.
+#[test]
+fn a_place_read_after_others_is_the_one_read_alone() {
+    use crate::flex::Position;
+    use crate::retained::Transform;
+    let mut seeded = Seeded(0x91ace);
+    let mut scrolled = 0;
+    for _ in 0..200 {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, static_block(400.0, 400.0))];
+        for index in 1..40_usize {
+            let mut style = static_block(20.0 + seeded.next(0, 100) as f64, 10.0 + seeded.next(0, 60) as f64);
+            style.layout.position = match seeded.next(0, 10) {
+                0 => Position::Absolute,
+                1 => Position::Fixed,
+                2 | 3 => Position::Relative,
+                _ => Position::Static,
+            };
+            style.layout.inset.left = Length::Points(seeded.next(0, 9) as f64);
+            if seeded.next(0, 3) == 0 {
+                style.layout.overflow = Overflow::Hidden;
+            }
+            match seeded.next(0, 12) {
+                0 => style.transform = Some(Transform { a: 2.0, d: 2.0, e: 5.0, ..Transform::IDENTITY }),
+                1 => style.layout.display = Display::None,
+                2 => style.layout.display = Display::Contents,
+                _ => {}
+            }
+            // (Mostly deep: the last few boxes hold the next.)
+            operations.push(insert(Some(index - 1 - seeded.next(0, index.min(4) as u64) as usize), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        for &id in &ids {
+            if seeded.next(0, 2) == 0 && matches!(document.set_scroll(id, 7.0, seeded.next(1, 31) as f64), Ok(Some(_))) {
+                scrolled += 1;
+            }
+        }
+        places_as_boxes(&document, &ids);
+    }
+    assert!(scrolled > 200, "{scrolled} boxes scrolled");
 }
 
 /// What overflows a box that is no scroll container counts in its scroll size, without its end padding, up to a box that
@@ -17336,6 +17400,71 @@ fn a_column_height_makes_rows_of_columns() {
     assert_eq!(rects[1], (0.0, 0.0, 300.0, 130.0));
     let placed: Vec<_> = [0.0, 70.0].iter().flat_map(|&y| [0.0, 104.0, 208.0].map(|x| (x, y, 92.0, 60.0))).collect();
     assert_eq!(rects[2..], placed);
+}
+
+/// An absolute box whose containing block the columns split is broken between them on its own, from where the single
+/// column put it (CSS Fragmentation 3, as Blink lays out a fragmentation context's absolute boxes in its
+/// fragmentainers; WPT css-break `out-of-flow-in-multicolumn-002`): in two columns 25 wide and 100 high filled in turn,
+/// an absolute box 5 by 10 at the top of a relative block holds a child 25 by 400, which runs on into two columns past
+/// the container's (the union of its fragments 100 by 100); the absolute box stays 5 by 10, the block 140 high after
+/// the relative one is in the first two columns. Without it the child stays 25 by 400 in the first column; so does
+/// that child when it is absolute too, broken after the box that laid it out (`-022`). An empty
+/// absolute box 30 high, 80 below the top of a block 90 high, is cut as an empty block is (`-001`): 20 at the first
+/// column's end, 10 at the second's top.
+#[test]
+fn an_absolute_box_is_broken_between_columns_on_its_own() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(50.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut holder = column_block(None);
+    holder.layout.width = Length::Points(30.0);
+    holder.layout.position = Position::Relative;
+    let mut absolute = sized(5.0, 10.0);
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    let mut after = column_block(Some(140.0));
+    after.layout.width = Length::Points(20.0);
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root.clone()),
+        insert(Some(0), container.clone()),
+        insert(Some(1), holder.clone()),
+        insert(Some(2), absolute.clone()),
+        insert(Some(3), static_block(25.0, 400.0)),
+        insert(Some(1), after),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[1..], [(0.0, 0.0, 50.0, 100.0), (0.0, 0.0, 30.0, 0.0), (0.0, 0.0, 5.0, 10.0), (0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 45.0, 100.0)]);
+    // The child absolute too, laid out by the absolute box: broken after it, in its columns (`-022`).
+    let mut inner = static_block(25.0, 400.0);
+    inner.layout.position = Position::Absolute;
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root.clone()),
+        insert(Some(0), container.clone()),
+        insert(Some(1), holder),
+        insert(Some(2), absolute),
+        insert(Some(3), inner),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[3..], [(0.0, 0.0, 5.0, 10.0), (0.0, 0.0, 100.0, 100.0)]);
+    // 80 below the top of a block 90 high: cut at the first column's end.
+    let mut tall = column_block(Some(90.0));
+    tall.layout.position = Position::Relative;
+    let mut low = sized(10.0, 30.0);
+    low.layout.display = Display::Block;
+    low.layout.position = Position::Absolute;
+    low.layout.inset.top = Length::Points(80.0);
+    let (mut page, _) = document();
+    let operations = [insert(None, root), insert(Some(0), container), insert(Some(1), tall), insert(Some(2), low)];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[2..], [(0.0, 0.0, 25.0, 90.0), (0.0, 0.0, 35.0, 100.0)]);
 }
 
 /// Audit of multicol step 2c, C2: a box is painted with its own fragments only. An empty record's layout identity

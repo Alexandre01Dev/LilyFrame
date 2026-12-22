@@ -285,14 +285,14 @@ impl Reads {
         match name {
             // (No state is on while a page is opened: they match nothing.)
             "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "visited" | "target" | "target-within" | "current" | "past" | "future"
-            | "playing" | "paused" | "seeking" | "buffering" | "stalled" | "muted" | "volume-locked" | "fullscreen" | "-webkit-full-screen"
+            | "playing" | "paused" | "seeking" | "buffering" | "stalled" | "muted" | "volume-locked"
             | "picture-in-picture" | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "state" | "drag" | "-webkit-drag"
             | "window-inactive" | "-internal-autofill-selected" => {}
             "link" | "any-link" | "-webkit-any-link" => there("href", &["a", "area"]),
             "open" | "closed" => there("open", &["details", "dialog"]),
             "part" => there("part", &[]),
             "empty" => read.empty = true,
-            "popover-open" | "modal" => read.popover = true,
+            "popover-open" | "modal" | "fullscreen" | "-webkit-full-screen" => read.popover = true,
             "read-only" | "read-write" => {
                 there("contenteditable", CONTROLS);
                 whole(read, "contenteditable");
@@ -420,7 +420,7 @@ impl Features {
             h.write_u8(selector::is_empty(dom, id) as u8);
         }
         if self.popover {
-            h.write_u8((e.popover_open && e.has_attr("popover")) as u8 | (e.modal as u8) << 1);
+            h.write_u8((e.popover_open && e.has_attr("popover")) as u8 | (e.modal as u8) << 1 | (e.fullscreen as u8) << 2);
         }
         if self.controls && CONTROLS.contains(&e.tag.as_str()) {
             h.write_u8(1 | (e.indeterminate as u8) << 1 | (selector::disabled(dom, id) as u8) << 2);

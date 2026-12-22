@@ -5,12 +5,15 @@
 //! settled the first time and when the window closes, in a cache folder, one file per site, page (with its query) and
 //! window size. At the next start of the same page in a window of the same size, FrogLight opens that bundle (no
 //! scripts: a static page, a few milliseconds) and draws it in place of the page until the page has settled (nine
-//! tenths of the snapshot's nodes and 300 ms without growing, or half and a second: `caught_up`), a key or a press,
-//! the window resized, or 20 s gone. A capture never uses it. FROGLIGHT_STARTUP_SNAPSHOT=0 turns it off; LILYFRAME_CACHE sets the cache folder. The folder is the user's own,
+//! tenths of the snapshot's nodes and 300 ms without growing, or half and a second: `caught_up`; or something of it to
+//! see and 1.5 s in which nothing of it changed nor is awaited: `Stillness`), a key or a press, the window resized, or
+//! 20 s gone. A capture never uses it. FROGLIGHT_STARTUP_SNAPSHOT=0 turns it off; LILYFRAME_CACHE sets the cache folder. The folder is the user's own,
 //! checked as the JS code cache's is (private_dir.rs); one that is not is set aside unread, and when it cannot be,
 //! no snapshot is taken or shown.
 
+use lilyframe_host::draw::{DrawList, ItemKind, Rect};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Whether snapshots are taken and shown (FROGLIGHT_STARTUP_SNAPSHOT=0: never).
 pub fn enabled() -> bool {
@@ -111,9 +114,47 @@ pub fn save(live: &mut lilyframe_host::live::LiveSite, path: &Path) -> Result<(u
 /// the snapshot shown its whole 30 s). Growing, not changing: a live page (a clock, a spinner, a toast that comes and
 /// goes) changes its structure every few hundred milliseconds; waited for to hold still, it stayed hidden under the last
 /// run's picture the whole 20 s, its own already drawn and the presses on it dropped.
-pub fn caught_up(nodes: usize, of: usize, still: std::time::Duration) -> bool {
-    use std::time::Duration;
+pub fn caught_up(nodes: usize, of: usize, still: Duration) -> bool {
     (nodes * 10 >= of * 9 && still >= Duration::from_millis(300)) || (nodes * 2 >= of && still >= Duration::from_secs(1))
+}
+
+/// How long a page has stood still under its snapshot: its nodes as many, its scripts changing nothing, no answer they
+/// asked for still to come. What lets go of a snapshot of far more than the page starts with, which `caught_up` never
+/// does: a browser's bar left with its panel open, 196 nodes against the 59 it opens with, hid the bar the whole 20 s.
+#[derive(Default)]
+pub struct Stillness {
+    page: (usize, u64),
+    looked: Option<Instant>,
+    still: Duration,
+}
+
+/// How long that is enough for, and what one look counts for at most: scripts that keep the page's thread for two seconds
+/// (VS Code's, before its first frame) are no page at rest.
+const STILL: Duration = Duration::from_millis(1500);
+const A_LOOK: Duration = Duration::from_millis(100);
+
+impl Stillness {
+    /// The page looked at: its nodes, the records its scripts have made (`Scripts::records`), whether an answer is awaited
+    /// (`Scripts::awaits`), whether something of it is to be seen (`shows`). Whether it has settled.
+    pub fn look(&mut self, nodes: usize, records: u64, awaits: bool, shows: bool, now: Instant) -> bool {
+        let since = self.looked.replace(now).map_or(Duration::ZERO, |t| now.saturating_duration_since(t).min(A_LOOK));
+        if std::mem::replace(&mut self.page, (nodes, records)) != (nodes, records) || awaits {
+            self.still = Duration::ZERO;
+        } else {
+            self.still += since;
+        }
+        shows && self.still >= STILL
+    }
+}
+
+/// Whether a page's frame shows a text, a picture or a box, not its canvas's background alone.
+pub fn shows(list: &DrawList, page: Rect) -> bool {
+    let all = |r: &Rect| r.x <= page.x && r.y <= page.y && r.x + r.w >= page.x + page.w && r.y + r.h >= page.y + page.h;
+    list.items.iter().any(|i| match i.kind {
+        ItemKind::Glyph | ItemKind::Image | ItemKind::Ring | ItemKind::Shape => i.rgba & 0xFF != 0,
+        ItemKind::Rect => i.rgba & 0xFF != 0 && !all(&i.rect),
+        _ => false,
+    })
 }
 
 /// The snapshots kept: one per folder VS Code opened and window size, about a megabyte each.
@@ -151,6 +192,49 @@ mod tests {
             super::caught_up(20, 49, ms(5000)),
         ];
         assert_eq!(cases, [false, true, false, true, false]);
+    }
+
+    /// Looks every 50 ms, as under a snapshot: at what time the page is found settled (None: not in ten seconds).
+    fn settles(mut page: impl FnMut(u64) -> (usize, u64, bool, bool)) -> Option<u64> {
+        let (start, mut still) = (std::time::Instant::now(), super::Stillness::default());
+        (0..200).map(|i| i * 50).find(|&at| {
+            let (nodes, records, awaits, shows) = page(at);
+            still.look(nodes, records, awaits, shows, start + std::time::Duration::from_millis(at))
+        })
+    }
+
+    #[test]
+    fn a_page_far_smaller_than_its_snapshot_shows_once_it_stands_still() {
+        // A browser's bar of 59 nodes under the picture of 196 it was left at: never half of it.
+        assert!(!super::caught_up(59, 196, std::time::Duration::from_secs(19)));
+        assert_eq!(settles(|at| (if at < 200 { 10 } else { 59 }, at.min(200), false, true)), Some(1700));
+        // One still growing, or whose scripts still change it, or that waits for an answer, stays under it.
+        assert_eq!(settles(|at| (10 + at as usize / 1000, 0, false, true)), None);
+        assert_eq!(settles(|at| (59, at / 1000, false, true)), None);
+        assert_eq!(settles(|_| (59, 1, true, true)), None);
+        assert_eq!(settles(|at| (59, 1, at < 3000, true)), Some(4450));
+        // Nothing of it to see yet: the picture stays.
+        assert_eq!(settles(|_| (8, 1, false, false)), None);
+    }
+
+    #[test]
+    fn scripts_that_keep_the_thread_are_no_page_at_rest() {
+        let (now, mut still) = (std::time::Instant::now(), super::Stillness::default());
+        assert!(!still.look(59, 1, false, true, now));
+        assert!(!still.look(59, 1, false, true, now + std::time::Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_canvas_background_alone_shows_nothing() {
+        use lilyframe_host::draw::{DrawList, Rect};
+        let page = Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+        let mut list = DrawList::new();
+        list.rect(page, 0x1c1917ff, 0.0, None);
+        assert!(!super::shows(&list, page));
+        list.rect(Rect { h: 44.0, ..page }, 0, 0.0, None);
+        assert!(!super::shows(&list, page), "nor does a clear box");
+        list.rect(Rect { h: 44.0, ..page }, 0x5865f2ff, 0.0, None);
+        assert!(super::shows(&list, page));
     }
 
     #[test]

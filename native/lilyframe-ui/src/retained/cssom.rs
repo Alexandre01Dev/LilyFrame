@@ -68,33 +68,153 @@ pub struct NodeBoxes {
     pub offset: (f64, f64),
 }
 
+/// What of a node's boxes says where it is (`UiDocument::node_place`): `NodeBoxes` without what costs a walk of its
+/// children (`scroll_size`) or a search for its offset parent.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NodePlace {
+    pub flags: u32,
+    pub border_box: crate::flex::Rect,
+    pub drawn_box: crate::flex::Rect,
+    pub border: Edges,
+    pub client: (f64, f64),
+}
+
+/// What the way up from a node says of where it is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct WayUp {
+    /// It or an ancestor is `display: none`.
+    none: bool,
+    /// It is a fixed box, or in one.
+    fixed: bool,
+    /// Something on the way transforms it (itself, a scroll container of it).
+    transformed: bool,
+    /// How far the scroll offsets move it (`UiDocument::scrolled_by`).
+    scrolled: (f64, f64),
+}
+
+/// The ways up already walked, for nodes read one after the other in a document that does not change meanwhile: thousands
+/// of them share most of their ancestors, and each walk goes to the root.
+#[derive(Debug, Default)]
+pub struct WaysUp {
+    known: std::collections::HashMap<u32, WayUp, std::hash::BuildHasherDefault<SlotHasher>>,
+    walked: Vec<u32>,
+}
+
+/// A slot's number spread by one multiplication: slots are the document's own numbers.
+#[derive(Default)]
+struct SlotHasher(u64);
+
+impl std::hash::Hasher for SlotHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u32(u32::from(byte));
+        }
+    }
+    fn write_u32(&mut self, slot: u32) {
+        self.0 = (self.0 ^ u64::from(slot)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(32);
+    }
+}
+
 impl UiDocument {
-    /// A live node's boxes; `None` for an identifier naming no live node of this document.
-    pub fn node_boxes(&self, node: NodeId) -> Option<NodeBoxes> {
+    /// Where a live node's box is, as `node_boxes` gives it; `None` for an identifier naming no live node of this
+    /// document. `ways`: what the nodes read before it, the document unchanged since, walked.
+    pub fn node_place(&self, node: NodeId, ways: &mut WaysUp) -> Option<NodePlace> {
         let entry = committed_node(&self.slots, self.epoch, node)?;
         let slot = node.slot;
-        let style = &self.styles[slot as usize].layout;
-        let Some(rect) = entry.rect else {
-            return Some(NodeBoxes::default());
+        let (Some(rect), false) = (entry.rect, self.styles[slot as usize].layout.display == Display::Contents) else {
+            return Some(NodePlace::default());
         };
-        if self.boxless(slot) {
-            return Some(NodeBoxes::default());
+        let way = self.way_up(slot, ways);
+        Some(if way.none { NodePlace::default() } else { self.placed(slot, rect, entry.scroller, way) })
+    }
+
+    /// The way up from `slot`. A box in the flow is where its parent is, moved by the parent's scroll as well; an absolute
+    /// or fixed one has a way of its own (`way_walked`).
+    fn way_up(&self, slot: u32, ways: &mut WaysUp) -> WayUp {
+        let WaysUp { known, walked } = ways;
+        walked.clear();
+        let mut at = slot;
+        let mut way = loop {
+            if let Some(&way) = known.get(&at) {
+                break way;
+            }
+            let position = self.styles[at as usize].layout.position;
+            let parent = self.slots[at as usize].node.as_ref().and_then(|node| node.parent);
+            match parent {
+                Some(parent) if !matches!(position, Position::Fixed | Position::Absolute) && walked.len() < MAX_DEPTH as usize => {
+                    walked.push(at);
+                    at = parent;
+                }
+                _ => {
+                    let way = self.way_walked(at);
+                    known.insert(at, way);
+                    break way;
+                }
+            }
+        };
+        // Back down, each from its parent (`at`).
+        while let Some(child) = walked.pop() {
+            let (dx, dy) = self.scroll_of(at);
+            let style = &self.styles[child as usize];
+            way = WayUp {
+                none: way.none || style.layout.display == Display::None,
+                fixed: way.fixed,
+                transformed: way.transformed || style.transform.is_some(),
+                scrolled: (way.scrolled.0 + dx, way.scrolled.1 + dy),
+            };
+            known.insert(child, way);
+            at = child;
         }
+        way
+    }
+
+    /// The way up from `slot`, walked for it alone.
+    fn way_walked(&self, slot: u32) -> WayUp {
+        let mut transformed = self.styles[slot as usize].transform.is_some();
+        let (mut current, mut out) = (slot, false);
+        for _ in 0..MAX_DEPTH {
+            // (As `drawn_box` goes.)
+            let fixed = self.styles[current as usize].layout.position == Position::Fixed;
+            let parent = if fixed {
+                self.fixed_in(current)
+            } else {
+                self.slots[current as usize].node.as_ref().and_then(|node| node.parent)
+            };
+            let Some(parent) = parent.filter(|_| !transformed) else {
+                break;
+            };
+            out = !fixed && self.passes_by(current, parent, out);
+            transformed = !out && self.styles[parent as usize].transform.is_some();
+            current = parent;
+        }
+        WayUp {
+            none: self.hidden(slot),
+            fixed: self.in_fixed(slot),
+            transformed,
+            scrolled: self.scrolled_by(slot),
+        }
+    }
+
+    /// The place of the box of `slot`, laid out at `rect` with the scrollbars of `scroller`.
+    fn placed(&self, slot: u32, rect: Rect, scroller: [f32; 4], way: WayUp) -> NodePlace {
+        let style = &self.styles[slot as usize].layout;
         let mut flags = box_flags::LAID_OUT;
         if style.scroll_container() {
             flags |= box_flags::SCROLLS;
         }
-        if self.in_fixed(slot) {
+        if way.fixed {
             flags |= box_flags::FIXED;
         }
         let inline = style.inline && style.display == Display::Block;
         if inline {
             flags |= box_flags::INLINE;
         }
-        let (dx, dy) = self.scrolled_by(slot);
+        let (dx, dy) = way.scrolled;
         let border = style.border;
-        let (margin, padding) = self.used_edges(slot, rect.width);
-        let [_, _, bar_x, bar_y] = entry.scroller.map(f64::from);
+        let [_, _, bar_x, bar_y] = scroller.map(f64::from);
         let client = if inline {
             (0.0, 0.0)
         } else {
@@ -103,7 +223,34 @@ impl UiDocument {
                 (rect.height - border.top - border.bottom - bar_y).max(0.0),
             )
         };
-        let (max_x, max_y) = if inline || flags & box_flags::SCROLLS != 0 {
+        let border_box = crate::flex::Rect {
+            x: rect.x - dx,
+            y: rect.y - dy,
+            width: rect.width,
+            height: rect.height,
+        };
+        NodePlace {
+            flags,
+            border_box,
+            drawn_box: if way.transformed { self.drawn_box(slot, rect, border_box) } else { border_box },
+            border,
+            client,
+        }
+    }
+
+    /// A live node's boxes; `None` for an identifier naming no live node of this document.
+    pub fn node_boxes(&self, node: NodeId) -> Option<NodeBoxes> {
+        let entry = committed_node(&self.slots, self.epoch, node)?;
+        let slot = node.slot;
+        let Some(rect) = entry.rect else {
+            return Some(NodeBoxes::default());
+        };
+        if self.boxless(slot) {
+            return Some(NodeBoxes::default());
+        }
+        let NodePlace { flags, border_box, drawn_box, border, client } = self.placed(slot, rect, entry.scroller, self.way_walked(slot));
+        let (margin, padding) = self.used_edges(slot, rect.width);
+        let (max_x, max_y) = if flags & (box_flags::INLINE | box_flags::SCROLLS) != 0 {
             self.scroll_max(slot)
         } else {
             self.overflow_past(slot, client)
@@ -125,16 +272,10 @@ impl UiDocument {
             }
             None => (rect.x, rect.y),
         };
-        let border_box = crate::flex::Rect {
-            x: rect.x - dx,
-            y: rect.y - dy,
-            width: rect.width,
-            height: rect.height,
-        };
         Some(NodeBoxes {
             flags,
             border_box,
-            drawn_box: self.drawn_box(slot, rect, border_box),
+            drawn_box,
             margin,
             border,
             padding,
@@ -226,9 +367,11 @@ impl UiDocument {
 
     /// `display: contents`, or `display: none` on it or an ancestor.
     fn boxless(&self, slot: u32) -> bool {
-        if self.styles[slot as usize].layout.display == Display::Contents {
-            return true;
-        }
+        self.styles[slot as usize].layout.display == Display::Contents || self.hidden(slot)
+    }
+
+    /// `display: none` on it or an ancestor.
+    fn hidden(&self, slot: u32) -> bool {
         let mut current = Some(slot);
         for _ in 0..=MAX_DEPTH {
             let Some(index) = current else {

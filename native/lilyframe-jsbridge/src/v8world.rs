@@ -1719,6 +1719,30 @@ fn canvas_image_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgumen
     rv.set_bool(crate::canvas2d::image(out, w, src, sw, spec));
 }
 
+/// __dom.canvasText(spec, outline, out), as dombind.c's: a text's metrics, then its outline when `outline`, into the
+/// Float64Array `out` (src/canvas_text.rs: `lfcanvas_text`); how many numbers, -(how many) when `out` is too short, 0
+/// when none (`spec` not a string, or longer than a million characters).
+fn canvas_text_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let v = args.get(0);
+    // (a string only: nothing of the page's runs between the view taken and the call)
+    if !v.is_string() {
+        return rv.set_int32(0);
+    }
+    let Some(spec) = v.to_string(scope) else { return rv.set_int32(0) };
+    if spec.length() > 1 << 20 {
+        return rv.set_int32(0);
+    }
+    let spec = spec.to_rust_string_lossy(scope);
+    let outline = args.get(1).boolean_value(scope);
+    let Some(out) = canvas_view(scope, args.get(2), true) else { return rv.set_int32(0) };
+    if out.0 as usize % 8 != 0 {
+        return rv.set_int32(0);
+    }
+    // SAFETY: the view's own bytes, alive while it is (an argument of this call), aligned; nothing runs meanwhile.
+    let n = unsafe { crate::canvas2d::text::lfcanvas_text(spec.as_ptr(), spec.len(), outline as u32, out.0 as *mut f64, out.1 / 8) };
+    rv.set_double(n as f64);
+}
+
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).
 macro_rules! put_functions {
     ($scope:expr, $object:expr, $($name:literal => $f:ident),* $(,)?) => {
@@ -2297,9 +2321,82 @@ macro_rules! paste_lfdom {
     (child_count) => { dom::lfdom_child_count };
     (template_content) => { dom::lfdom_template_content };
     (quirks) => { dom::lfdom_quirks };
+    (name_key) => { dom::lfdom_name_key };
 }
 
-link!(parent, first, last, prev, next, owner, kind, ns, root, index, child_count, template_content, quirks);
+link!(parent, first, last, prev, next, owner, kind, ns, root, index, child_count, template_content, quirks, name_key);
+
+/// The functions a page's scripts call the most, from a node's number (or nothing) to a number: V8's optimised code calls
+/// each straight, with its arguments in registers, and one called otherwise (`$slow`) takes the DOM it was made with
+/// (`install_dom`) instead of looking for its realm's. A page with an iframe looked for it at each of the thousands of
+/// calls of a turn.
+macro_rules! quick {
+    ($($name:ident, $slow:ident, $fast:ident, ($($id:ident)?), $ret:ty, $kind:ident, $set:ident, $call:path);* $(;)?) => {
+        $(fn $slow(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+            let Some(dom) = dom_given(args.data()) else { return };
+            $(let $id = u(scope, &args, 0);)?
+            let _ = &scope;
+            // SAFETY: the DOM the function was made with, which lives as long as its world.
+            rv.$set(unsafe { $call(dom $(, $id)?) });
+        }
+
+        extern "C" fn $fast(_: v8::Local<v8::Object>, $($id: u32,)? options: *const v8::fast_api::FastApiCallbackOptions) -> $ret {
+            // SAFETY: V8 gives the options of the call, valid for its time; the DOM, as above. Nothing here touches V8's heap.
+            match dom_given(unsafe { (*options).data }) {
+                Some(dom) => unsafe { $call(dom $(, $id)?) },
+                None => <$ret>::default(),
+            }
+        })*
+
+        /// Puts these functions on `object`, over `dom`.
+        fn install_quick(scope: &mut v8::PinScope, object: v8::Local<v8::Object>, dom: *mut DomWorld) {
+            use v8::fast_api::{CFunction, CFunctionInfo, CTypeInfo, Int64Representation, Type};
+            let data: v8::Local<v8::Value> = v8::External::new(scope, dom.cast()).into();
+            $({
+                const FAST: &[CFunction] = &[CFunction::new(
+                    $fast as *const c_void,
+                    &CFunctionInfo::new(
+                        CTypeInfo::new(Type::$kind, v8::fast_api::Flags::empty()),
+                        &[
+                            CTypeInfo::new(Type::V8Value, v8::fast_api::Flags::empty()),
+                            $(CTypeInfo::new(quick!(@argument $id), v8::fast_api::Flags::empty()),)?
+                            CTypeInfo::new(Type::CallbackOptions, v8::fast_api::Flags::empty()),
+                        ],
+                        Int64Representation::Number,
+                    ),
+                )];
+                let template = v8::FunctionTemplate::builder($slow).data(data).build_fast(scope, FAST);
+                if let Some(function) = template.get_function(scope) {
+                    let k = utf8(scope, stringify!($name).as_bytes());
+                    object.set(scope, k.into(), function.into());
+                }
+            })*
+        }
+    };
+    (@argument $id:ident) => { Type::Uint32 };
+}
+
+/// The DOM a function was made with (`install_quick`).
+fn dom_given(data: v8::Local<v8::Value>) -> Option<*mut DomWorld> {
+    let dom = v8::Local::<v8::External>::try_from(data).ok()?.value().cast::<DomWorld>();
+    (!dom.is_null()).then_some(dom)
+}
+
+quick! {
+    parent, parent_slow, parent_fast, (id), u32, Uint32, set_uint32, dom::lfdom_parent;
+    first, first_slow, first_fast, (id), u32, Uint32, set_uint32, dom::lfdom_first;
+    last, last_slow, last_fast, (id), u32, Uint32, set_uint32, dom::lfdom_last;
+    prev, prev_slow, prev_fast, (id), u32, Uint32, set_uint32, dom::lfdom_prev;
+    next, next_slow, next_fast, (id), u32, Uint32, set_uint32, dom::lfdom_next;
+    owner, owner_slow, owner_fast, (id), u32, Uint32, set_uint32, dom::lfdom_owner;
+    kind, kind_slow, kind_fast, (id), u32, Uint32, set_uint32, dom::lfdom_kind;
+    ns, ns_slow, ns_fast, (id), u32, Uint32, set_uint32, dom::lfdom_ns;
+    nameKey, name_key_slow, name_key_fast, (id), u32, Uint32, set_uint32, dom::lfdom_name_key;
+    root, root_slow, root_fast, (id), u32, Uint32, set_uint32, dom::lfdom_root;
+    main, main_slow, main_fast, (), u32, Uint32, set_uint32, dom::lfdom_main;
+    hostId, host_id_slow, host_id_fast, (id), f64, Float64, set_double, dom::lfdom_host_id;
+    version, version_slow, version_fast, (), f64, Float64, set_double, dom::lfdom_version;
+}
 
 fn main_fn(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     rv.set_uint32(unsafe { dom::lfdom_main(dom_of(scope)) });
@@ -2846,6 +2943,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "sheetText" => sheet_text, "parent" => parent, "first" => first,
         "last" => last, "prev" => prev, "next" => next, "owner" => owner, "kind" => kind, "ns" => ns, "root" => root,
         "index" => index, "childCount" => child_count, "templateContent" => template_content, "quirks" => quirks,
+        "nameKey" => name_key,
         "main" => main_fn, "contains" => contains, "compare" => compare, "childAt" => child_at, "string" => string,
         "setData" => set_data, "setTextContent" => set_text_content, "attrCount" => attr_count, "attrAt" => attr_at,
         "getAttr" => get_attr, "getAttrNS" => get_attr_ns, "setAttr" => set_attr, "setAttrNS" => set_attr_ns,
@@ -2859,7 +2957,11 @@ fn install_dom(scope: &mut v8::PinScope) {
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
         "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
         "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room,
-        "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call, "webgl" => webgl_call, "webglSetup" => webgl_setup, "mediaSetup" => media_setup);
+        "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call, "canvasText" => canvas_text_call, "webgl" => webgl_call, "webglSetup" => webgl_setup, "mediaSetup" => media_setup);
+    let dom = dom_of(scope);
+    if !dom.is_null() {
+        install_quick(scope, object, dom);
+    }
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());

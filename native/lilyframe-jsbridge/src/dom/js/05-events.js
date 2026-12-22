@@ -777,7 +777,7 @@
   defineHandlers(HTMLElement.prototype, GLOBAL_HANDLERS);
   defineHandlers(SVGElement.prototype, GLOBAL_HANDLERS);
   defineHandlers(MathMLElement.prototype, GLOBAL_HANDLERS);
-  defineHandlers(Document.prototype, GLOBAL_HANDLERS.concat(['fullscreenchange', 'fullscreenerror', 'pointerlockchange', 'pointerlockerror', 'freeze', 'resume', 'prerenderingchange']));
+  defineHandlers(Document.prototype, GLOBAL_HANDLERS.concat(['fullscreenchange', 'fullscreenerror', 'webkitfullscreenchange', 'webkitfullscreenerror', 'pointerlockchange', 'pointerlockerror', 'freeze', 'resume', 'prerenderingchange']));
   defineHandlers(TextTrackCue.prototype, ['enter', 'exit']);
   defineHandlers(TextTrack.prototype, ['cuechange']);
   defineHandlers(TextTrackList.prototype, ['change', 'addtrack', 'removetrack']);

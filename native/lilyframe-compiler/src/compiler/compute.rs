@@ -1857,7 +1857,8 @@ impl Compilation {
         (self.viewport_width, self.viewport_height)
     }
 
-    /// The colours `::selection` gives the element's selected text.
+    /// The colours `::selection` gives the element's selected text. An element with such a rule has no background of the
+    /// system's: none given, or `transparent`, is none (white with no alpha here, 0 being the system's).
     fn selection(&self, pseudo: &[(String, Cascaded)], c: &mut Computed) {
         for (name, cascaded) in pseudo {
             if name != "selection" {
@@ -1871,11 +1872,14 @@ impl Compilation {
             let value = super::lower_invariant(&value);
             let current = c.color;
             let color = tokens(&value).iter().filter_map(|t| self.try_color(t).map(|x| x.unwrap_or(current))).next_back();
-            let Some(color) = color else { continue };
+            const NONE: u32 = 0xFFFF_FF00;
             if d.property == "background" || d.property == "background-color" {
-                c.selection_background = Some(color);
-            } else if d.property == "color" {
-                c.selection_text = Some(color);
+                c.selection_background = Some(color.filter(|&v| v & 0xFF != 0).unwrap_or(NONE));
+                continue;
+            }
+            c.selection_background.get_or_insert(NONE);
+            if d.property == "color" && color.is_some() {
+                c.selection_text = color;
             }
         }
     }

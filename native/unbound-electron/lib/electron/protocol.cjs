@@ -34,6 +34,7 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const { CookieStore } = require('./cookies.cjs');
 const { CompileCache } = require('./compile-cache.cjs');
+const { HttpCache, PreflightCache } = require('./http-cache.cjs');
 const { DomStorage } = require('./dom-storage.cjs');
 
 const lazy = {
@@ -426,6 +427,9 @@ class Session extends EventEmitter {
     this._localStorage = new DomStorage(() => sessionFile(partition, 'unbound-local-storage'));
     // (What its pages' compilations leave for their next load, when it is asked for: lib/electron/compile-cache.cjs.)
     this._compiled = new CompileCache(() => sessionFile(partition, 'compiled'));
+    // (What servers let it keep of their answers, when it is asked for: lib/electron/http-cache.cjs.)
+    this._http = new HttpCache(() => sessionFile(partition, 'http-cache'));
+    this._preflights = new PreflightCache();
     this.serviceWorkers = Object.assign(new EventEmitter(), { getAllRunning: () => ({}), getFromVersionID: () => null });
     this.extensions = Object.assign(new EventEmitter(), { getAllExtensions: () => [], loadExtension: () => Promise.reject(new Error('unbound-electron: no extensions')), removeExtension() {}, getExtension: () => null });
     this.netLog = { startLogging: () => Promise.resolve(), stopLogging: () => Promise.resolve(), currentlyLogging: false };
@@ -498,8 +502,13 @@ class Session extends EventEmitter {
   resolveHost(host) {
     return require('node:dns').promises.lookup(host, { all: true }).then((list) => ({ endpoints: list.map((a) => ({ address: a.address, family: a.family === 6 ? 'ipv6' : 'ipv4' })) }));
   }
+  /** unbound-electron's own (http-cache.cjs): `{ folder, maxBytes }`, or null for none. */
+  setHttpCache(options) {
+    this._http.set(options);
+  }
   clearCache() {
-    return Promise.resolve();
+    this._preflights.clear();
+    return this._http.clear();
   }
   /** (Of what it may clear, the pages' localStorage: of `options.origin` only when it is given, unless `options.storages`
    *  leaves it out.) */
@@ -534,7 +543,7 @@ class Session extends EventEmitter {
     this._localStorage.flush();
   }
   getCacheSize() {
-    return Promise.resolve(0);
+    return this._http.size();
   }
   setSpellCheckerEnabled(v) {
     this._spellcheck = !!v;
@@ -659,6 +668,18 @@ async function respond(url, init = {}, redirects = 0) {
 function headerOf(headers, name) {
   const key = Object.keys(headers || {}).find((k) => k.toLowerCase() === name);
   return key === undefined ? '' : headers[key];
+}
+
+/** The site a request is made for, by which the HTTP cache keeps its answer: its window's page's (Chromium's network
+ *  isolation key), a window's page's own for the page itself. */
+function siteOf(url, wc, resourceType, initiator) {
+  const page = resourceType === 'mainFrame' ? url : (wc && wc.getURL && wc.getURL()) || initiator || url;
+  try {
+    const u = new URL(page);
+    return `${u.protocol}//${require('./public-suffix.cjs').domainAndRegistry(u.hostname) || u.host}`;
+  } catch {
+    return '';
+  }
 }
 
 /** An object of headers without the one named `name` (in any case). */
@@ -823,14 +844,20 @@ async function respondOnce(url, init = {}, redirects = 0) {
       // (A preflight's own Fetch Metadata: mode cors, the destination of the page's fetch it is for, empty.)
       Object.assign(preflightHeaders, network.fetchMetadata(url, { chain: Array.isArray(init.urlChain) ? init.urlChain : [], initiator, mode: 'cors', destination: 'empty' }) || {});
       preflightHeaders['Accept-Encoding'] = network.acceptEncoding(url, preflightHeaders);
-      let pre;
-      try {
-        pre = await network.send(url, { method: 'OPTIONS', headers: preflightHeaders });
-      } catch (e) {
-        return failNetwork(network.netError(e));
+      // (One answered a moment ago for this origin and address is not asked again, if it allows this request too.)
+      const key = JSON.stringify([siteOf(url, wc, resourceType, initiator), pageOrigin, credentials, url]);
+      const before = ses._preflights.get(key);
+      if (!before || network.preflightCheck(url, pageOrigin, credentials, upper, names, before.status, before.headers)) {
+        let pre;
+        try {
+          pre = await network.send(url, { method: 'OPTIONS', headers: preflightHeaders });
+        } catch (e) {
+          return failNetwork(network.netError(e));
+        }
+        const refused = network.preflightCheck(url, pageOrigin, credentials, upper, names, pre.status, pre.headers);
+        if (refused) return failNetwork(network.failure('FAILED'), refused);
+        ses._preflights.set(key, pre.status, pre.headers);
       }
-      const refused = network.preflightCheck(url, pageOrigin, credentials, upper, names, pre.status, pre.headers);
-      if (refused) return failNetwork(network.failure('FAILED'), refused);
     }
   }
 
@@ -844,7 +871,10 @@ async function respondOnce(url, init = {}, redirects = 0) {
     try {
       // (`cache`: a reload's, its Cache-Control the network's to add (http_network_transaction.cc).)
       // (`stream`: the main process's own request, its body given as it comes (network.send).)
-      answer = await network.send(url, { method: upper, headers: requestHeaders, body, cache: init.cache || null, signal: init.signal || null, stream: !!init.stream });
+      // (A page loaded again without its cache (reloadIgnoringCache) loads all it names so.)
+      const cache = init.cache || (wc && wc._ignoreCache && wc.isLoading() ? 'bypass' : null);
+      const asked = { method: upper, headers: requestHeaders, body, cache, signal: init.signal || null, stream: !!init.stream };
+      answer = await ses._http.send(siteOf(url, wc, resourceType, initiator), url, asked, network.send);
     } catch (e) {
       return failNetwork(network.netError(e));
     }
@@ -876,7 +906,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   if (browser && setCookies.length) answer.setCookies = setCookies.slice();
   // (The session keeps what the server set, for every request that carries cookies, as Chromium's store does.)
   if (isWeb && withCookies) for (const line of setCookies) ses.cookies.setFromHeader(url, line);
-  const done = { ...details, statusCode, fromCache: false, ip: '', responseHeaders: headerValues(answer.headers || {}, true) };
+  const done = { ...details, statusCode, fromCache: !!answer.fromCache, ip: '', responseHeaders: headerValues(answer.headers || {}, true) };
   // (A server's redirect, followed as fetch follows it: 303, and 301 or 302 of a POST, become GET without a body.)
   const location = !answer.file && isWeb && [301, 302, 303, 307, 308].includes(answer.status) ? String(headerOf(answer.headers, 'location') || '') : '';
   if (location && init.redirect !== 'manual') {

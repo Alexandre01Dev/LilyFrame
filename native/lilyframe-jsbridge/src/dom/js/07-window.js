@@ -1686,7 +1686,7 @@
         }
         queueTask(() => fetchFromHost(bytes));
       }, (e) => { if (!done) { done = true; reject(e); } });
-      const extra = { credentials: s.credentials, mode: s.mode };
+      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }) };
       const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
@@ -1964,7 +1964,7 @@
       const walk = (n) => {
         for (let c = N.first(n); c; c = N.next(c)) {
           if (N.kind(c) === 1) {
-            if (N.ns(c) === 1 && N.string(c, 0) === localName && (extendsName === null || N.getAttr(c, 'is') === name || isValueOf(c) === name)) candidates.push(c);
+            if (N.ns(c) === 1 && localNameOf(c) === localName && (extendsName === null || N.getAttr(c, 'is') === name || isValueOf(c) === name)) candidates.push(c);
             const sr = shadowOf.get(c);
             if (sr) walk(sr);
           }
@@ -2025,7 +2025,7 @@
         result = Reflect.construct(def.constructor, []);
         const id = idOf(result);
         if (id === undefined || !(result instanceof HTMLElement)) throw new TypeError('The custom element constructor did not return an HTMLElement.');
-        if (N.attrCount(id) || N.first(id) || N.parent(id) || N.owner(id) !== doc || N.string(id, 0) !== local) throw fail('NotSupportedError', 'The custom element constructor broke the rules.');
+        if (N.attrCount(id) || N.first(id) || N.parent(id) || N.owner(id) !== doc || localNameOf(id) !== local) throw fail('NotSupportedError', 'The custom element constructor broke the rules.');
         return id;
       } catch (e) {
         reportException(e);
@@ -2069,15 +2069,15 @@
     return s && s.state === 'custom' ? s.definition.prototype : null;
   };
   formAssociatedCustom = (id) => !!ceStates.get(id)?.definition?.formAssociated;
-  const definitionOf = (id) => ceStates.get(id)?.definition || definitions.get(N.string(id, 0)) || null;
+  const definitionOf = (id) => ceStates.get(id)?.definition || definitions.get(localNameOf(id)) || null;
   function tryUpgrade(id, anyDocument) {
     if (N.ns(id) !== 1) return;
     const s = ceStates.get(id);
     if (s && s.state !== 'undefined' && s.state !== 'uncustomized') return;
     const doc = N.owner(id);
-    const def = anyDocument ? definitions.get(N.string(id, 0)) || (isValueOf(id) && definitions.get(isValueOf(id))) : lookupDefinition(doc, HTML_NS, N.string(id, 0), isValueOf(id));
+    const def = anyDocument ? definitions.get(localNameOf(id)) || (isValueOf(id) && definitions.get(isValueOf(id))) : lookupDefinition(doc, HTML_NS, localNameOf(id), isValueOf(id));
     if (!def) {
-      if (validCustomElementName(N.string(id, 0)) && !s) ceStates.set(id, { state: 'undefined', definition: null });
+      if (validCustomElementName(localNameOf(id)) && !s) ceStates.set(id, { state: 'undefined', definition: null });
       return;
     }
     upgrade(id, def);
@@ -3564,7 +3564,7 @@
     const doc = N.main();
     const found = [];
     for (const e of N.elements(doc, 0, '')) {
-      if (N.getAttrNS(e, '', 'id') === name || (N.ns(e) === 1 && NAMED_BY_NAME.has(N.string(e, 0)) && N.getAttrNS(e, '', 'name') === name)) found.push(e);
+      if (N.getAttrNS(e, '', 'id') === name || (N.ns(e) === 1 && NAMED_BY_NAME.has(localNameOf(e)) && N.getAttrNS(e, '', 'name') === name)) found.push(e);
     }
     if (!found.length) return undefined;
     if (found.length === 1) {
@@ -3583,7 +3583,7 @@
     const out = [];
     const id = N.getAttrNS(e, '', 'id');
     if (id) out.push(id);
-    if (N.ns(e) === 1 && NAMED_BY_NAME.has(N.string(e, 0))) {
+    if (N.ns(e) === 1 && NAMED_BY_NAME.has(localNameOf(e))) {
       const name = N.getAttrNS(e, '', 'name');
       if (name && name !== id) out.push(name);
     }

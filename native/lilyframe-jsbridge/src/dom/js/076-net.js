@@ -88,17 +88,25 @@
     if (body.length >= BLOB_PIECE && (netTakesPieces ??= hostCall('net.pieces') === '1')) body = blob ? bytes.pieces : [bytes];
     else if (blob) body = bytes.bytes;
     const id = +hostCallBytes('net.send', head + '\n', body);
-    netHandlers.set(id, (ev, payload) => {
+    const handler = (ev, payload) => {
       if (ev.e === 'end' || ev.e === 'error') netHandlers.delete(id);
       // (Why CORS refused an answer is the console's to say, never the page's to know.)
       if (ev.console) hostCall('console', ['error', ev.console]);
       const f = on[ev.e];
       if (f) f(ev, payload);
-    });
+    };
+    handler.request = true;
+    netHandlers.set(id, handler);
     return id;
   }
   function netAbort(id) {
     if (id && netHandlers.delete(id)) hostCall('net.abort', String(id));
+  }
+  // How many of its requests are under way (its sockets, open for as long as the page, are not awaited).
+  function netAwaited() {
+    let n = 0;
+    for (const h of netHandlers.values()) if (h.request) n++;
+    return n;
   }
   // This realm goes (its iframe removed or navigated): its requests and sockets end, and the bridge drops what they left
   // waiting, so that nobody's unread events hold the world's budget (audit M2, R5).

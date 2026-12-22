@@ -27,6 +27,9 @@ mod reclaim;
 /// The media elements, over a host whose players say what the tests make them say (src/media.js).
 mod media_elements;
 
+/// Full screen (dom/js/0898-fullscreen.js).
+mod fullscreen;
+
 /// getElementById and `#id` queries answered by the native DOM's id index, through every change a script makes.
 mod id_index;
 
@@ -62,6 +65,8 @@ struct HostState {
     scrolled: std::collections::HashMap<String, (f64, f64)>,
     /// `layout` answers given as they are, by host id, before the model's.
     raw_layout: std::collections::HashMap<&'static str, String>,
+    /// The host has no `layouts` answer.
+    no_layouts: bool,
     /// This page shown in an iframe (`frame`, as the hosts answer it): its viewport's origin, its visible part, the top
     /// viewport's size, in the top page; None: the top page. `raw_frame`: an answer as it is.
     frame: Option<[f64; 8]>,
@@ -167,6 +172,21 @@ impl HostState {
             laid,
         ))
     }
+}
+
+/// The `layouts` answer for one element: what `layout` (or, without it, `box`) would say of it.
+fn shown_in_layouts(state: &HostState, id: &str, around: bool) -> String {
+    let (laid, drawn, flags) = match state.shown(id) {
+        Some((laid, drawn, l)) => (laid, drawn, l.scrolls.is_some() as u8),
+        None if id == "7" => ([0.0, 100.0, 200.0, 60.0], [0.0, 100.0, 200.0, 60.0], 1),
+        None if id == "8" => ([10.0, 180.0, 30.0, 20.0], [10.0, 180.0, 30.0, 20.0], 0),
+        None => ([10.0, 20.0, 30.0, 40.0], [10.0, 20.0, 30.0, 40.0], 0),
+    };
+    if around && flags == 0 {
+        return "0".to_string();
+    }
+    let ([x, y, w, h], [dx, dy, dw, dh]) = (laid, drawn);
+    format!("[{x},{y},{w},{h},{flags},0,0,0,0,{w},{h},{dx},{dy},{dw},{dh}]")
 }
 
 unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
@@ -346,6 +366,21 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         }
         // Its overflow as its style computes it (the core's number): auto for a box that scrolls, visible for the others.
         "overflow" if state.laid_out.contains_key(arg) => Some(if state.laid_out[arg].scrolls.is_some() { "3" } else { "0" }.to_string()),
+        // Many elements in one question; a host whose `layout` is malformed (or that is told so) does not have it.
+        "layouts" if state.raw_layout.is_empty() && !state.no_layouts => {
+            let mut parts = arg.split(';');
+            let (whole, around) = (parts.next().unwrap(), parts.next().unwrap());
+            let band: Option<Vec<f64>> = parts.next().map(|band| band.split(',').map(|edge| edge.parse().unwrap()).collect());
+            let far = |id: &str| match (&band, state.shown(id)) {
+                (Some(band), Some((_, [x, y, w, h], _))) => x > band[2] || x + w < band[0] || y > band[3] || y + h < band[1],
+                _ => false,
+            };
+            let one = |id: &str| if far(id) { "1".to_string() } else { shown_in_layouts(state, id, false) };
+            let ids = |list: &'_ str| list.split(',').filter(|id| !id.is_empty()).map(str::to_string).collect::<Vec<_>>();
+            let mut all: Vec<String> = ids(whole).iter().map(|id| one(id)).collect();
+            all.extend(ids(around).iter().map(|id| shown_in_layouts(state, id, true)));
+            Some(format!("[{}]", all.join(",")))
+        }
         // A host's answer as it is, whatever it holds (the security tests' malformed ones).
         "layout" if state.raw_layout.contains_key(arg) => Some(state.raw_layout[arg].clone()),
         "frame" if state.raw_frame.is_some() => state.raw_frame.clone(),
@@ -2600,7 +2635,16 @@ fn the_computed_zoom_is_one_as_the_page_is_drawn() {
 /// ResizeObserver at its size as laid out.
 #[test]
 fn transformed_boxes_are_observed_where_they_are_drawn_and_sized_as_laid_out() {
+    for no_layouts in [false, true] {
+        observe_transformed_boxes(no_layouts);
+    }
+}
+
+/// With a host that answers `layouts` (one question a frame for the intersection observers' elements, none for each) and
+/// with one that does not.
+fn observe_transformed_boxes(no_layouts: bool) {
     let mut w = World::new();
+    w.host.no_layouts = no_layouts;
     // #s1 translated 250 px down; #s2 scaled by half about its centre; #box (scrolling 200 px) scaled by half about its
     // top left corner, #in 150 px into it drawn 75 px into it.
     w.host.laid_out.insert("4", Laid { rect: [0.0, 0.0, 400.0, 200.0], around: None, scrolls: None, drawn: Some([0.0, 250.0, 400.0, 200.0]) });
@@ -2624,12 +2668,98 @@ fn transformed_boxes_are_observed_where_they_are_drawn_and_sized_as_laid_out() {
     );
     // #s1 shows its top 50 px (a quarter), #s2 its top 50 of 100 (half); #in is under #box's scaled scrollport (700 to
     // 750). The resize observer sees #s2 as laid out.
+    w.host.asked.clear();
     w.call("__lily_pump", "20");
+    let asked = |w: &World, op: &str| w.host.asked.iter().filter(|(o, _)| o == op).count();
+    assert_eq!(asked(&w, "layouts"), 1);
+    // (#s2 for the resize observer, one element.)
+    assert_eq!(asked(&w, "layout") == 1, !no_layouts, "{:?}", w.host.asked);
     assert_eq!(w.eval("seen.splice(0).join('|')"), "size 400x200|s1 true 0.25 250 200|s2 true 0.5 250 100|in false 0 775 25");
     // The window scrolled 200: both sections all in view.
     w.scroll(&[("null", 0.0, 200.0)]);
+    w.host.asked.clear();
     w.call("__lily_pump", "40");
+    // (A host without the answer is not asked again.)
+    assert_eq!(asked(&w, "layouts"), !no_layouts as usize);
     assert_eq!(w.eval("seen.splice(0).join('|')"), "s1 true 1 50 200|s2 true 1 50 100");
+}
+
+/// A target drawn far from what can be seen is not looked at closely again until it comes near: a page watches thousands of
+/// them. What the observers say is the same with a host that does not tell which are far.
+/// The names are kept by the scripts, each once: whatever the kind of the element, its namespace, its prefix and its
+/// document, and again after it goes from an HTML document to an XML one and back.
+#[test]
+fn an_elements_names_follow_its_document_and_its_namespace() {
+    let mut w = World::new();
+    w.call("__lily_load", SECTIONS);
+    w.eval(
+        "var html = 'http://www.w3.org/1999/xhtml', svg = 'http://www.w3.org/2000/svg';
+         var xml = document.implementation.createDocument(html, 'html', null);
+         var said = (e) => [e.localName, e.tagName, e.nodeName, e.prefix].join(' ');
+         var all = [document.createElement('Section'), document.createElementNS(html, 'x:Section'), document.createElementNS(svg, 'linearGradient'),
+           document.createElementNS(svg, 's:linearGradient'), document.createElementNS('urn:a', 'section'), document.createElementNS(null, 'section'),
+           xml.createElementNS(html, 'section'), document.createElement('section'), document.createElement('my-card')];",
+    );
+    let first = "section SECTION SECTION |Section X:SECTION X:SECTION x|linearGradient linearGradient linearGradient |linearGradient s:linearGradient \
+                 s:linearGradient s|section section section |section section section |section section section |section SECTION SECTION |my-card MY-CARD MY-CARD ";
+    for _ in 0..2 {
+        assert_eq!(w.eval("all.map(said).join('|')"), first);
+    }
+    // To an XML document and back: in small letters there.
+    assert_eq!(w.eval("xml.adoptNode(all[0]); [said(all[0]), said(all[7]), all[0].matches('section'), xml.importNode(all[7]).tagName].join('|')"), "section section section |section SECTION SECTION |true|section");
+    assert_eq!(w.eval("document.adoptNode(all[0]); said(all[0])"), "section SECTION SECTION ");
+    assert_eq!(w.eval("[document.createTextNode('a').nodeName, document.createComment('b').nodeName, document.nodeName, document.createDocumentFragment().nodeName].join(' ')"), "#text #comment #document #document-fragment");
+}
+
+#[test]
+fn a_target_far_from_the_viewport_is_looked_at_again_when_it_comes_near() {
+    let mut told = vec![];
+    for no_layouts in [false, true] {
+        let mut w = World::new();
+        w.host.no_layouts = no_layouts;
+        w.host.laid_out.insert("4", Laid { rect: [0.0, 1000.0, 400.0, 200.0], around: None, scrolls: None, drawn: None });
+        w.host.laid_out.insert("5", Laid { rect: [0.0, 2000.0, 400.0, 200.0], around: None, scrolls: None, drawn: None });
+        w.host.laid_out.insert("7", Laid { rect: [0.0, 5000.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: None });
+        w.host.laid_out.insert("8", Laid { rect: [0.0, 5020.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: None });
+        w.call("__lily_load", SECTIONS);
+        w.call("__lily_run", "");
+        // One that sees the window alone, one that sees 100 px around it, one whose root is a far box.
+        w.eval(
+            "var seen = [];
+             const say = (name) => (es) => { for (const e of es) seen.push(name + ' ' + e.target.id + ' ' + e.isIntersecting); };
+             const own = new IntersectionObserver(say('own')), wide = new IntersectionObserver(say('wide'), { rootMargin: '100px' });
+             for (const id of ['s1', 's2']) { own.observe(document.getElementById(id)); wide.observe(document.getElementById(id)); }
+             new IntersectionObserver(say('box'), { root: document.getElementById('box') }).observe(document.getElementById('in'));",
+        );
+        let mut clock = 0;
+        let mut step = |w: &mut World, scroll: f64| {
+            w.scroll(&[("null", 0.0, scroll)]);
+            w.host.asked.clear();
+            clock += 20;
+            w.call("__lily_pump", &clock.to_string());
+            w.eval("seen.splice(0).join('|')")
+        };
+        let mut all = vec![];
+        // The first time, all of them are told of. Then #s1's top is 50 px under the window (300 high), then in it, then
+        // back out; #s2 stays far.
+        for scroll in [0.0, 100.0, 650.0, 750.0, 650.0, 0.0] {
+            all.push(step(&mut w, scroll));
+            // (Never looked at one by one: the host's `layout` is not asked when it answers all at once.)
+            let alone = w.host.asked.iter().filter(|(op, _)| op == "layout").count();
+            assert!(no_layouts || alone == 0, "{scroll}: {:?}", w.host.asked);
+        }
+        assert_eq!(all[1..], ["", "wide s1 true", "own s1 true", "own s1 false", "wide s1 false"]);
+        assert_eq!(all[0], "own s1 false|own s2 false|wide s1 false|wide s2 false|box in true");
+        if !no_layouts {
+            // At rest: which are near is asked of the two far ones, their places are not.
+            step(&mut w, 1.0);
+            let asked: Vec<&str> = w.host.asked.iter().filter(|(op, _)| op == "layouts").map(|(_, arg)| arg.as_str()).collect();
+            assert!(asked[0].starts_with("4,5;;"), "{asked:?}");
+            assert!(asked.len() == 2 && !asked[1].contains('4') && !asked[1].contains('5'), "{asked:?}");
+        }
+        told.push(all);
+    }
+    assert_eq!(told[0], told[1]);
 }
 
 /// The scrolls a script asked of the host (`scroll` operations), in order.
@@ -3312,6 +3442,14 @@ fn a_page_from_the_web_has_its_sessions_cookies_and_network() {
     assert_eq!(w.eval("got"), "https://net.test/final true basic ok");
     let fetched = w.host.asked.iter().rev().find(|(op, _)| op == "fetch").map(|(_, a)| a.clone()).unwrap();
     assert!(fetched.contains(r#""url":"https://net.test/api""#) && fetched.contains(r#""credentials":"include""#) && fetched.contains(r#""mode":"cors""#), "{fetched}");
+    // Its cache mode too, when it is not the default one (the session's HTTP cache is the main process's).
+    assert!(!fetched.contains("\"cache\""), "{fetched}");
+    w.eval("fetch('/api', { cache: 'no-store' })");
+    for t in 0..4 {
+        w.call("__lily_pump", &format!("{}", 200 + t * 20));
+    }
+    let fetched = w.host.asked.iter().rev().find(|(op, _)| op == "fetch").map(|(_, a)| a.clone()).unwrap();
+    assert!(fetched.contains(r#""cache":"no-store""#), "{fetched}");
     w.eval("location.href = '/next'");
     assert_eq!(w.host.navigated.last().map(String::as_str), Some(r#"{"url":"https://net.test/next","replace":false}"#), "no gesture needed: {:?}", w.host.console);
 
@@ -4404,7 +4542,7 @@ fn window_open_asks_the_host_only_on_a_gesture_once() {
     assert_eq!(w.host.opened, [r#"{"url":"https://example.com/c","target":"_blank"}"#]);
 }
 
-/// What the bridge does not give a page at all: full screen, the file system's pickers.
+/// What a page is not given: full screen by a host that has none, the file system's pickers.
 #[test]
 fn full_screen_and_the_file_pickers_are_not_given() {
     let w = World::new();
@@ -5229,6 +5367,8 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
 // Modal dialogs and popovers: focus, Escape, light dismiss, what is inert.
 #[path = "tests_editing.rs"]
 mod editing;
+#[path = "tests_fields.rs"]
+mod fields;
 #[path = "tests_top_layer.rs"]
 mod top_layer;
 
@@ -5240,6 +5380,18 @@ mod media;
 #[cfg(feature = "webgl")]
 #[path = "tests_webgl.rs"]
 mod webgl_page;
+
+// document.write while the page is read: written scripts run as the parser's (src/dom/js/09-host.js).
+#[path = "tests_document_write.rs"]
+mod document_write;
+
+// The 2D canvas's strokes and text drawn (src/canvas2d.rs, src/canvas_text.rs, src/dom/js/0864-canvas.js).
+#[path = "tests_canvas_draw.rs"]
+mod canvas_draw;
+
+// Pointer Lock (src/dom/js/09-host.js).
+#[path = "tests_pointer_lock.rs"]
+mod pointer_lock;
 
 // What a realm reads of the stack while another realm calls it (C2-ter).
 #[path = "tests_frames.rs"]

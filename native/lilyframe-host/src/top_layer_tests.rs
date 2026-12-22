@@ -120,6 +120,21 @@ fn a_modal_dialog_is_over_the_page_with_its_backdrop_out_of_what_holds_it() {
 }
 
 #[test]
+fn an_element_in_full_screen_fills_the_window_over_all() {
+    let mut shown = Shown::new("full");
+    shown.style("s", "width:30px !important;transform:scale(2);margin:9px");
+    shown.change(&[("d", "open", true), ("d", "modal", true)]);
+    shown.change(&[("s", "fullscreen", true)]);
+    // Out of what holds it, over the open dialog, as large as the window whatever its own style.
+    assert_eq!(shown.painted().last(), Some(&7));
+    assert_eq!(shown.at(7), [0, 0, 400, 300]);
+    both(&shown, 390.0, 290.0, "s");
+    shown.change(&[("s", "fullscreen", false)]);
+    assert_ne!(shown.at(7), [0, 0, 400, 300]);
+    both(&shown, 200.0, 150.0, "d");
+}
+
+#[test]
 fn the_last_opened_is_over_the_others_whatever_their_order_in_the_page() {
     let mut shown = Shown::new("order");
     shown.change(&[("e", "open", true), ("e", "modal", true)]);

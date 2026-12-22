@@ -14,7 +14,8 @@
 // from (gzip, deflate, br, zstd: net/http/http_request_headers.cc), a reload's Cache-Control
 // (net/http/http_network_transaction.cc), and HTTP/2 when the server picks it by ALPN, as Chromium offers it
 // (`h2`, `http/1.1`). The request is sent with exactly these headers, by Node's own http, https and http2 (send).
-// Not here: an HTTP cache, a preflight cache, HTTP authentication's prompts, client certificates, a proxy (the
+// The HTTP cache and the preflights remembered are the session's, before this file (http-cache.cjs, protocol.cjs).
+// Not here: HTTP authentication's prompts, client certificates, a proxy (the
 // requests go direct), Chromium's TLS stack (BoringSSL: Node's OpenSSL makes the connection, as it is), client hints
 // (Sec-CH-UA: the engine has no navigator.userAgentData to agree with), and Upgrade-Insecure-Requests (the engine
 // does not honour the CSP directive the header says it honours).

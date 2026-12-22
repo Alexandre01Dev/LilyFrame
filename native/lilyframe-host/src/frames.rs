@@ -36,6 +36,8 @@ struct FrameScripts {
     pending_move: Option<((f32, f32), i32)>,
     /// Where they last heard the pointer (a point of the window): where it left from.
     at: (f32, f32),
+    /// They took the last key: the character it types is not for their page (`Session::swallow_char`).
+    swallow_char: bool,
 }
 
 impl FrameScripts {
@@ -98,6 +100,9 @@ pub(crate) struct Frame {
     pub iframe: Iframe,
     /// The frame number of the view it was last painted in.
     pub painted_in: u64,
+    /// Whether its page was drawn at its last turn: one out of the view, of no size or without a box only runs its
+    /// scripts, and nothing its view waits to draw is due (`frames_wake_at`).
+    drawn: bool,
     pub started: bool,
     pub view: Option<Box<View>>,
     /// Why it shows nothing (its page could not be compiled or laid out).
@@ -139,6 +144,7 @@ impl Frame {
         Frame {
             iframe,
             painted_in: u64::MAX,
+            drawn: false,
             started: false,
             view: None,
             error: None,
@@ -460,7 +466,8 @@ impl View {
         f.place = place;
         // Out of the view (scrolled away), or empty: not drawn.
         let seen = content.intersect(&self.bounds);
-        if content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0 {
+        f.drawn = content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0;
+        if f.drawn {
             if !f.started {
                 self.list_frames();
                 self.start_frame(n, &mut f);
@@ -675,7 +682,7 @@ impl View {
                         Some(web) => Scripts::start_web_frame(world.as_mut(), &mut view, dom, (w, h), Some(live), &name, web.frame.clone()),
                         None => Scripts::start_named(world.as_mut(), &mut view, dom, &[], (w, h), Some(live), &name),
                     };
-                    f.scripts = Some(FrameScripts { world, scripts, pending_move: None, at: (0.0, 0.0) });
+                    f.scripts = Some(FrameScripts { world, scripts, pending_move: None, at: (0.0, 0.0), swallow_char: false });
                 }
                 f.view = Some(Box::new(view));
                 // (Its document up and its scripts run: Electron's did-frame-finish-load, once for the document.)
@@ -728,6 +735,7 @@ impl View {
                 }
             };
             f.content = content;
+            f.drawn = false;
             // Not drawn: nothing of it shows in the top page (its observers with the implicit root see nothing), its own
             // viewport not taken for the top one's; none for one told nothing (`withholds`).
             let place = crate::view::FramePlace { origin: (content.x, content.y), visible: None, top: self.frame_place.map_or(self.screen_bounds, |p| p.top) };
@@ -880,11 +888,21 @@ impl View {
     /// Whether a pointer event at a point of the window (as `pointer` is given it) goes to the page of an iframe of ours
     /// that shows one: the one pressed in until the release, else the one under it (`iframe_pointer`'s).
     pub(crate) fn pointer_in_frame(&self, x: f32, y: f32) -> bool {
+        self.frame_at(x, y).is_some()
+    }
+
+    /// That iframe's node.
+    pub(crate) fn frame_at(&self, x: f32, y: f32) -> Option<usize> {
         if self.iframes.is_empty() {
-            return false;
+            return None;
         }
         let (x, y) = self.page_point(x, y);
-        self.frame_under((x, y), (x - self.bounds.x, y - self.bounds.y)).is_some_and(|n| self.iframes.get(&n).is_some_and(|f| f.view.is_some()))
+        self.frame_under((x, y), (x - self.bounds.x, y - self.bounds.y)).filter(|n| self.iframes.get(n).is_some_and(|f| f.view.is_some()))
+    }
+
+    /// Whether an iframe showing a page of ours has the focus: the keys are its page's.
+    pub(crate) fn frame_focused(&self) -> bool {
+        !self.iframes.is_empty() && self.doc.focused().0.and_then(|n| self.iframes.get(&n)).is_some_and(|f| f.view.is_some())
     }
 
     fn put_frame(&mut self, n: usize, view: Box<View>, scripts: Option<FrameScripts>) {
@@ -945,16 +963,17 @@ impl View {
         Some((focused?, view, f.scripts.take()))
     }
 
-    /// A key while an iframe of the page has the focus: its page's (its view's, then its scripts'); true when one took it.
+    /// A key while an iframe of the page has the focus: its page's scripts', then its view's when they left it, as the
+    /// page around's own (`Session::key`); true when an iframe has the focus.
     pub(crate) fn iframe_key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32) -> bool {
         let Some((n, mut view, mut scripts)) = self.focused_frame() else { return false };
-        view.key(host, key, action, mods);
-        if let Some(s) = scripts.as_mut() {
-            use crate::input::keys;
-            let kind = if action == keys::RELEASE { "keyup" } else { "keydown" };
-            let (name, key_code) = crate::session::named_key(key, mods, None, true);
-            let k = crate::scripts::KeyInput { kind, key: &name, code: keys::code(key), key_code, repeat: action == keys::REPEAT, mods };
-            s.scripts.key_event(s.world.as_mut(), &mut view, &k);
+        let taken = scripts.as_mut().is_some_and(|s| {
+            let taken = s.hear(&mut view, Input::Key(key, action, mods, None, true));
+            s.swallow_char = taken && action != crate::input::keys::RELEASE;
+            taken
+        });
+        if !taken {
+            view.key(host, key, action, mods);
         }
         self.put_frame(n, view, scripts);
         true
@@ -962,21 +981,26 @@ impl View {
 
     /// A typed character while an iframe of the page has the focus: its page's.
     pub(crate) fn iframe_text(&mut self, host: &mut dyn Host, codepoint: u32) -> bool {
-        let Some((n, mut view, scripts)) = self.focused_frame() else { return false };
-        view.text(host, codepoint);
+        let Some((n, mut view, mut scripts)) = self.focused_frame() else { return false };
+        let taken = scripts.as_mut().is_some_and(|s| std::mem::take(&mut s.swallow_char) || s.hear(&mut view, Input::Text(codepoint)));
+        if !taken {
+            view.text(host, codepoint);
+        }
         self.put_frame(n, view, scripts);
         true
     }
 
-    /// Whether an iframe's page moves on its own (its scrolling, a drag in it).
+    /// Whether the page of an iframe on screen moves on its own (its scrolling, a drag in it).
     pub(crate) fn frames_animating(&self) -> bool {
-        self.iframes.values().any(|f| f.view.as_ref().is_some_and(|v| v.animating()))
+        self.iframes.values().any(|f| f.drawn && f.view.as_ref().is_some_and(|v| v.animating()))
     }
 
     /// The soonest an iframe's page wants a frame (a caret's blink), or a turn for its scripts: a timer due, news of
-    /// its workers or of its page's world through a port they share (`JsWorld::pending`: now).
+    /// its workers or of its page's world through a port they share (`JsWorld::pending`: now). One that is not drawn wants
+    /// no frame: only its own frame clears what its view waits for, so a canvas drawn in a hidden iframe (YouTube has one)
+    /// stayed due for good, and its page went round some four thousand times a second, a core of the machine busy.
     pub(crate) fn frames_wake_at(&self) -> Option<Instant> {
-        let views = self.iframes.values().filter_map(|f| f.view.as_ref().and_then(|v| v.wake_at()));
+        let views = self.iframes.values().filter(|f| f.drawn).filter_map(|f| f.view.as_ref().and_then(|v| v.wake_at()));
         let timers = self.iframes.values().filter_map(|f| f.scripts.as_ref().and_then(|s| s.scripts.next_wake()));
         let news = self.iframes.values().any(|f| f.scripts.as_ref().is_some_and(|s| s.world.pending())).then(Instant::now);
         views.chain(timers).chain(news).min()

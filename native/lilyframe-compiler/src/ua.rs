@@ -48,6 +48,10 @@ dialog:modal { position: fixed; inset-block: 0; overflow: auto; max-width: calc(
 :modal::backdrop, :popover-open::backdrop { display: block; position: fixed; inset: 0; }
 :modal::backdrop { background-color: rgba(0, 0, 0, 0.1); }
 :popover-open::backdrop { pointer-events: none !important; }
+:fullscreen:not(:root) { position: fixed !important; inset: 0 !important; margin: 0 !important; box-sizing: border-box !important;
+  width: 100% !important; height: 100% !important; min-width: 0 !important; min-height: 0 !important; max-width: 100% !important;
+  max-height: 100% !important; transform: none !important; object-fit: contain; user-select: text; }
+:fullscreen:not(:root)::backdrop { display: block; position: fixed; inset: 0; background-color: black; }
 [inert] { -lilyframe-inert: inert; }
 dialog:modal:not([inert]) { -lilyframe-inert: auto; }
 audio:not([controls]) { display: none; }

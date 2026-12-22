@@ -1840,8 +1840,13 @@ fn verify(p: &Value, key: &Key, data: &[u8], signature: &[u8]) -> Result<bool> {
             }
             let hash = key.hash();
             let salt = if key.alg == Alg::RsaPss { Some(pss_salt(p)?) } else { None };
+            let rsa = key.rsa()?;
+            // (A signature is as long as the modulus: one whose first byte is 0 is not one without it, which macOS takes.)
+            if signature.len() != der::trim(&rsa.n).len() {
+                return Ok(false);
+            }
             let digest = os::digest(hash, data)?;
-            os::rsa_verify(hash, salt, &digest, &key.rsa()?, signature)
+            os::rsa_verify(hash, salt, &digest, &rsa, signature)
         }
         _ => Err(not_supported("The algorithm does not verify.")),
     }

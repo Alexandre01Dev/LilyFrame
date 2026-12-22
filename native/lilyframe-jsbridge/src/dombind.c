@@ -24,7 +24,7 @@ int lilyjs_past_budget(JSContext *ctx);
 
 #define LINK(name) uint32_t lfdom_##name(DomWorld *w, uint32_t id);
 LINK(parent) LINK(first) LINK(last) LINK(prev) LINK(next) LINK(owner) LINK(kind) LINK(ns) LINK(root) LINK(index)
-LINK(child_count) LINK(template_content) LINK(quirks)
+LINK(child_count) LINK(template_content) LINK(quirks) LINK(name_key)
 #undef LINK
 uint32_t lfdom_main(DomWorld *w);
 uint32_t lfdom_contains(DomWorld *w, uint32_t a, uint32_t b);
@@ -102,6 +102,7 @@ uint32_t lfimage_info(const uint8_t *source, size_t length, uint32_t base64, uin
 uint32_t lfimage_decode(const uint8_t *source, size_t length, uint32_t base64, uint8_t *out, size_t out_length);
 uint32_t lfcanvas_fill(uint8_t *px, size_t px_len, uint32_t w, const double *path, size_t path_len, const double *spec, size_t spec_len);
 uint32_t lfcanvas_image(uint8_t *px, size_t px_len, uint32_t w, const uint8_t *src, size_t src_len, uint32_t sw, const double *spec, size_t spec_len);
+int64_t lfcanvas_text(const uint8_t *spec, size_t spec_len, uint32_t outline, double *out, size_t out_len);
 uint32_t lfcrypto_output_kind(size_t index);
 /* WebGL (src/webgl.rs over native/lilyframe-webgl): a call's arguments (tag 0 none, 1 the number num, 2 a view's
  * bytes ptr/len of kind `kind`, 3 a string's UTF-8 ptr/len), its answer encoded (webgl.rs: encode) and valid until
@@ -146,7 +147,7 @@ static void sfree(JSContext *ctx, str *s)
 
 #define LINKFN(name) FN(name) { (void)this_val; return JS_NewUint32(ctx, lfdom_##name(W, u(ctx, argc, argv, 0))); }
 LINKFN(parent) LINKFN(first) LINKFN(last) LINKFN(prev) LINKFN(next) LINKFN(owner) LINKFN(kind) LINKFN(ns) LINKFN(root)
-LINKFN(index) LINKFN(child_count) LINKFN(template_content) LINKFN(quirks)
+LINKFN(index) LINKFN(child_count) LINKFN(template_content) LINKFN(quirks) LINKFN(name_key)
 
 FN(main) { (void)this_val; (void)argc; (void)argv; return JS_NewUint32(ctx, lfdom_main(W)); }
 FN(contains) { (void)this_val; return JS_NewBool(ctx, lfdom_contains(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
@@ -1064,6 +1065,27 @@ FN(canvasImage)
     return JS_NewBool(ctx, lfcanvas_image(px, pn, w, src, rn, sw, (const double *)spec, sn / 8) != 0);
 }
 
+/*
+ * __dom.canvasText(spec, outline, out): a text's metrics, then its outline when `outline`, into the Float64Array `out`
+ * (src/canvas_text.rs: lfcanvas_text); how many numbers, -(how many) when `out` is too short, 0 when none (`spec` not a
+ * string, or longer than 4 MiB).
+ */
+FN(canvasText)
+{
+    (void)this_val;
+    uint8_t *out;
+    size_t on, sn = 0;
+    if (argc < 3 || !JS_IsString(argv[0]) || canvas_view(ctx, argv[2], 1, &out, &on))
+        return JS_NewInt32(ctx, 0);
+    int outline = JS_ToBool(ctx, argv[1]);
+    const char *spec = JS_ToCStringLen(ctx, &sn, argv[0]);
+    if (!spec)
+        return JS_EXCEPTION;
+    int64_t n = sn > ((size_t)1 << 22) ? 0 : lfcanvas_text((const uint8_t *)spec, sn, outline > 0, (double *)out, on / 8);
+    JS_FreeCString(ctx, spec);
+    return JS_NewFloat64(ctx, (double)n);
+}
+
 /* __dom.imageRoom(): the bytes the world may still take, which this engine does not tell: -1 (the canvas's cache of
  * decoded images keeps its fixed budget). */
 FN(imageRoom)
@@ -1296,6 +1318,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("childCount", 1, js_child_count),
     JS_CFUNC_DEF("templateContent", 1, js_template_content),
     JS_CFUNC_DEF("quirks", 1, js_quirks),
+    JS_CFUNC_DEF("nameKey", 1, js_name_key),
     JS_CFUNC_DEF("main", 0, js_main),
     JS_CFUNC_DEF("contains", 2, js_contains),
     JS_CFUNC_DEF("compare", 2, js_compare),
@@ -1352,6 +1375,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("imageDecode", 2, js_imageDecode),
     JS_CFUNC_DEF("imageRoom", 0, js_imageRoom),
     JS_CFUNC_DEF("canvasFill", 4, js_canvasFill),
+    JS_CFUNC_DEF("canvasText", 3, js_canvasText),
     JS_CFUNC_DEF("canvasImage", 5, js_canvasImage),
     JS_CFUNC_DEF("webgl", 2, js_webgl),
     JS_CFUNC_DEF("webglSetup", 0, js_webglSetup),

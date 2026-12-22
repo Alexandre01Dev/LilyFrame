@@ -1903,6 +1903,35 @@ impl Document {
         Some((b, parent))
     }
 
+    /// Where nodes' boxes are: `read_box`'s records with the flags, the border and drawn boxes, the border widths and
+    /// the client size alone, which cost no walk of a node's children. One for each node, given to `each` in order: None
+    /// for a node without a box.
+    pub fn read_places(&mut self, nodes: impl IntoIterator<Item = Option<usize>>, mut each: impl FnMut(Option<&core::LayoutBox>)) {
+        // (The core remembers the way up from what it was asked for one call: a thousand share most of theirs.)
+        const AT_ONCE: usize = 1024;
+        // (A node it does not know: an identifier that names none, answered as one without a box.)
+        let mut ids = nodes.into_iter().map(|n| n.and_then(|n| self.ids.get(n).copied()).unwrap_or_default());
+        let mut asked: Vec<NodeId> = Vec::new();
+        let mut boxes: Vec<core::LayoutBox> = Vec::new();
+        loop {
+            asked.clear();
+            asked.extend(ids.by_ref().take(AT_ONCE));
+            if asked.is_empty() {
+                return;
+            }
+            let count = asked.len();
+            boxes.resize(boxes.len().max(count), core::LayoutBox::default());
+            let mut result = core::PointerResult::default();
+            // SAFETY: `count` identifiers and at least as many boxes to fill.
+            let status = unsafe {
+                core::lf_ui_document_read_places(self.doc, asked.as_ptr(), count as u32, boxes.as_mut_ptr(), count as u32, &mut result)
+            };
+            for b in &boxes[..count] {
+                each((status == core::OK && b.flags & core::BOX_LAID_OUT != 0).then_some(b));
+            }
+        }
+    }
+
     pub fn box_of(&self, n: usize) -> Option<core::SceneItem> {
         let id = self.ids.get(n)?;
         self.scene_index.get(id).map(|i| self.scene[i])

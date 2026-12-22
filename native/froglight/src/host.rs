@@ -6,6 +6,7 @@ use std::ffi::CStr;
 
 use lilyframe_host::draw::Rect;
 use lilyframe_host::images::ImageStore;
+use lilyframe_host::number_map::IdMap;
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, LateSvg};
 
@@ -26,13 +27,13 @@ pub struct EngineHost<'a> {
     fonts_by_file: HashMap<String, Vec<(u32, i32)>>,
     last_font: Option<(String, u32, i32)>,
     /// Per-frame cache of `font_texture_is_color` so drawing thousands of glyphs from 1–2 atlas pages avoids FFI locks.
-    color_textures: HashMap<u32, bool>,
-    pub glyphs: HashMap<(i32, u32), Option<Glyph>>,
+    color_textures: IdMap<u32, bool>,
+    pub glyphs: IdMap<(i32, u32), Option<Glyph>>,
     /// Glyphs at quarter-pixel offsets of their pen (1..3), and whether each face is drawn corrected.
-    pub offset_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
+    pub offset_glyphs: IdMap<(i32, u32, i32), Option<Glyph>>,
     /// Grayscale glyphs (a filtered layer's text), by face, character and quarter-pixel offset.
-    pub gray_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
-    pub corrected: HashMap<i32, bool>,
+    pub gray_glyphs: IdMap<(i32, u32, i32), Option<Glyph>>,
+    pub corrected: IdMap<i32, bool>,
     // Per-channel LCD coverage cannot be represented by one surface alpha.
     grayscale_surface: bool,
     /// The text being drawn is without the system's font smoothing (`Host::smooth_text`).
@@ -108,6 +109,8 @@ impl Uploads<'_> {
             // SAFETY: a texture this host uploaded, which nothing shows.
             unsafe { (self.e.texture_delete)(texture, self.window) };
         }
+        // (New pixels, perhaps under a name the last list drew: another picture, as `EngineHost::upload` says.)
+        *self.rewrites += 1;
         let texture = EngineHost::upload_pixels(self.e, self.window, self.bytes, w, h, rgba);
         // (One reduced to what the GPU takes is not of its picture's size: no other is written over it.)
         if self.reuses && texture != 0 && w.max(h) <= MOST_TEXELS {
@@ -235,11 +238,11 @@ impl<'a> EngineHost<'a> {
             fonts: HashMap::new(),
             fonts_by_file: HashMap::new(),
             last_font: None,
-            color_textures: HashMap::new(),
-            glyphs: HashMap::new(),
-            offset_glyphs: HashMap::new(),
-            gray_glyphs: HashMap::new(),
-            corrected: HashMap::new(),
+            color_textures: IdMap::default(),
+            glyphs: IdMap::default(),
+            offset_glyphs: IdMap::default(),
+            gray_glyphs: IdMap::default(),
+            corrected: IdMap::default(),
             grayscale_surface: crate::win_polish::glass_requested() || crate::app::window_effect().is_some(),
             unsmoothed: false,
             textures: HashMap::new(),
@@ -506,6 +509,11 @@ impl<'a> EngineHost<'a> {
     }
 
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        // New pixels are another picture, even under the name of a texture the last list drew: OpenGL (a page host's
+        // renderer) gives a deleted texture's name to the next one made. A WebGL canvas's picture, replaced at each of
+        // its frames, came back under its name, the list was the same, and the frame was not drawn again (main.rs
+        // `picture_key`): the page animated at 60 frames a second behind the first picture shown, a black one.
+        self.rewrites += 1;
         Self::upload_pixels(self.e, self.window, &mut self.texture_bytes, width, height, rgba)
     }
 

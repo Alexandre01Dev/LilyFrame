@@ -3,8 +3,12 @@
   /* global allowConstruct:writable, iteratorsRemoving:writable */
 
   const documentURL = (doc) => documents.get(doc)?.url ?? 'about:blank';
+  let baseElement = { doc: 0, version: -1, id: 0 };
   function documentBaseURL(doc) {
-    const base = N.elements(doc, 1, 'base').find((b) => N.ns(b) === 1 && N.getAttr(b, 'href') !== null);
+    // (Read for each address a script gives: the document's `base` stands until the document changes.)
+    const version = N.version();
+    if (baseElement.doc !== doc || baseElement.version !== version) baseElement = { doc, version, id: N.elements(doc, 4, 'base')[0] ?? 0 };
+    const base = baseElement.id;
     const url = documentURL(doc);
     if (!base) {
       const own = documents.get(doc)?.base;
@@ -228,7 +232,7 @@
     get doctype() { for (let c = N.first(this[ID]); c; c = N.next(c)) if (N.kind(c) === 10) return wrap(c); return null; }
     get documentElement() { return wrap(documentElementOf(this[ID])); }
     // SVG's: the document element when it is an svg element.
-    get rootElement() { const e = documentElementOf(this[ID]); return e && N.ns(e) === 2 && N.string(e, 0) === 'svg' ? wrap(e) : null; }
+    get rootElement() { const e = documentElementOf(this[ID]); return e && N.ns(e) === 2 && localNameOf(e) === 'svg' ? wrap(e) : null; }
     getElementById(elementId) {
       elementId = String(elementId);
       if (elementId === '') return null;
@@ -328,8 +332,8 @@
     get readyState() { return this[ID] === N.main() ? readyState : 'complete'; }
     get title() {
       const root = documentElementOf(this[ID]);
-      if (root && N.ns(root) === 2 && N.string(root, 0) === 'svg') {
-        const t = childIds(root).find((c) => N.ns(c) === 2 && N.string(c, 0) === 'title');
+      if (root && N.ns(root) === 2 && localNameOf(root) === 'svg') {
+        const t = childIds(root).find((c) => N.ns(c) === 2 && localNameOf(c) === 'title');
         return t ? N.string(t, 4) : '';
       }
       const t = N.elements(this[ID], 1, 'title').find((e) => N.ns(e) === 1);
@@ -417,12 +421,9 @@
     set adoptedStyleSheets(v) { const d = documents.get(this[ID]); if (d) adoptSheets(this[ID], d, v); }
     get fonts() { return fontFaceSet; }
     get scrollingElement() { return wrap(documents.get(this[ID])?.kind === 'xml' ? 0 : N.quirks(this[ID]) === 1 ? bodyOf(this[ID]) : documentElementOf(this[ID])); }
-    get fullscreenElement() { return null; }
-    get fullscreenEnabled() { return false; }
-    get pointerLockElement() { return null; }
+    get pointerLockElement() { return pointerLockElementOf(this); }
     get pictureInPictureElement() { return null; }
-    exitFullscreen() { return Promise.resolve(); }
-    exitPointerLock() {}
+    exitPointerLock() { exitPointerLockOf(this[ID]); }
     elementFromPoint(x, y) {
       forceLayout();
       const h = hostCall('hit', JSON.stringify([+x, +y]));
@@ -760,7 +761,7 @@
       const localDefault = recordNamespaces(attrs, map, locals);
       let inheritedNs = contextNs;
       const ns = N.string(node, 2) || null;
-      const local = N.string(node, 0);
+      const local = localNameOf(node);
       let qname;
       let ignoreDefault = false;
       let declaration = '';
@@ -809,7 +810,7 @@
           return;
         case 10: {
           const pub = N.string(node, 7), sys = N.string(node, 8);
-          out += '<!DOCTYPE ' + N.string(node, 0);
+          out += '<!DOCTYPE ' + localNameOf(node);
           if (pub) out += ' PUBLIC "' + pub + '"';
           else if (sys) out += ' SYSTEM';
           if (sys) out += ' "' + sys + '"';
@@ -819,7 +820,7 @@
         case 3: out += escapeXml(N.string(node, 3), false); return;
         case 4: out += '<![CDATA[' + N.string(node, 3) + ']]>'; return;
         case 8: out += '<!--' + N.string(node, 3) + '-->'; return;
-        case 7: out += '<?' + N.string(node, 0) + ' ' + N.string(node, 3) + '?>'; return;
+        case 7: out += '<?' + localNameOf(node) + ' ' + N.string(node, 3) + '?>'; return;
       }
     }
     walk(id, null, new Map([[XML_NS, ['xml']]]));

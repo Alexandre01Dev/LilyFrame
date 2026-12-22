@@ -3347,6 +3347,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut structure = (0usize, Instant::now());
     let mut grown = (0usize, Instant::now());
     let mut splash_bounds: Option<(f32, f32)> = None;
+    let mut stillness = snapshot::Stillness::default();
     let mut snapshot_saved = false;
     // --resident (resident.rs): the window's closing caught (it hides, the page goes on), whether it is hidden now, and
     // when another start asked for it (to tell how long showing it again took).
@@ -4424,6 +4425,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let step_wake = (!steps_finished(steps_done, args.steps.len(), now, wait_until) && !host.webviews.as_ref().is_some_and(|w| w.pending()))
             .then(|| step_wake_at(wait_until, started, args.steps_after));
         let step_due = step_wake.is_some_and(|t| now >= t);
+        // The start-up snapshot stands still: looked at again some times a second (has the page caught up with it?), not at
+        // each of the screen's frames. (Drawn at each, the same picture was presented 120 times a second for as long as it
+        // stayed, 20 s at most: 11 to 17 % of a core and three drawables, measured on 2026-12-22.) One that moves is drawn
+        // as a page that does.
+        let splash_wake = splash.as_ref().map(|s| if s.animating() || scripts.is_none() { now } else { last_frame + SPLASH_LOOK });
         // The window hidden (--resident): no frame for its animations or its heartbeat (a caret's blink would spin the
         // loop, nothing presented to wait on), only for what the page's scripts are due to do or were given.
         // Once trimmed at rest (>= 2 s idle), slow the silent-change poll from 500 ms to 5 s so DrawList is not rebuilt at 2 Hz.
@@ -4451,7 +4457,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 || args.redraw_always
                 || dirty
                 || settle > 0
-                || splash.is_some()
+                || splash_wake.is_some_and(|t| now >= t)
                 || view.animating()
                 || host.images.moving()
                 || host.webviews.as_ref().is_some_and(|w| w.animating())
@@ -4461,8 +4467,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let want = asked || heartbeat;
         let heartbeat_only = heartbeat && !asked;
         if want && !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
-            eprintln!("frame {} at {:.2}s: dirty {dirty} ({:?}) settle {settle} animating {} woken {woken}", view.frames,
-                started.elapsed().as_secs_f64(), traced, view.animating());
+            // (What woke the loop, by name: a wake-up that stays due has it go round without a pause.)
+            let due = |t: Option<Instant>| t.is_some_and(|t| now >= t);
+            let by: Vec<&str> = [("view", due(view.wake_at())), ("timer", due(script_wake)), ("io", scripts.as_ref().is_some_and(|s| s.io_pending())), ("surface", due(out_retry))]
+                .into_iter()
+                .filter_map(|(name, on)| on.then_some(name))
+                .collect();
+            eprintln!("frame {} at {:.2}s: dirty {dirty} ({:?}) settle {settle} animating {} woken {woken} {by:?}{}", view.frames,
+                started.elapsed().as_secs_f64(), traced, view.animating(), if by.contains(&"view") { format!(" {}", view.wake_why()) } else { String::new() });
         }
         if want && std::env::var_os("FROGLIGHT_TRACE_ANIMATING").is_some() && view.animating() {
             eprintln!("animating at frame {}: {}", view.frames, view.animating_why());
@@ -4568,7 +4580,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             let memory_wake = memory.as_ref().and_then(|m| m.next_pass());
             #[cfg(target_os = "macos")]
             let views_wake = [views_wake, window_rest.as_ref().and_then(|r| r.wake_at())].into_iter().flatten().min();
-            let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
+            let wake = [view.wake_at(), script_wake, step_wake, splash_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
                 startup_release.filter(|_| startup_spares), rest_again.filter(|_| built_since_trim)].into_iter().flatten().min();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let wake = wake.into_iter().chain(android::fling_wake()).min();
@@ -5192,10 +5204,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // The start-up snapshot drawn in place of the page until the page has settled, the window is resized, a key or
         // a press comes, or 20 s have gone.
         let mut snapshot_done = None;
+        let still = splash.is_some()
+            && match (scripts.as_ref(), world.as_mut()) {
+                (Some(s), Some(w)) => stillness.look(nodes, s.records(), s.awaits(w as &mut dyn lilyframe_host::scripts::JsWorld), snapshot::shows(&list, bounds), Instant::now()),
+                _ => false,
+            };
         if let Some(sp) = splash.as_mut() {
             let first = *splash_bounds.get_or_insert((bounds.w, bounds.h));
-            // (snapshot::caught_up: the page as complete as the snapshot and no longer growing.)
-            let complete = scripts.is_some() && snapshot::caught_up(nodes, sp.page.nodes.len(), grown.1.elapsed());
+            // (snapshot::caught_up: the page as complete as the snapshot and no longer growing; or at rest as it is.)
+            let complete = scripts.is_some() && (still || snapshot::caught_up(nodes, sp.page.nodes.len(), grown.1.elapsed()));
             let resized = first != (bounds.w, bounds.h);
             if complete || resized || started.elapsed() >= Duration::from_secs(20) {
                 snapshot_done = Some((sp.page.nodes.len(), resized));
@@ -5309,7 +5326,6 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || bench.is_some()
             || args.self_test
             || args.redraw_always
-            || splash.is_some()
             || pending_shot.is_some()
             || args.capture_steps.is_some()
             // (A change --watch brought up: its frames counted to its report, its capture drawn.)
@@ -5347,10 +5363,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // (Animating, and yet the picture on screen: a text selection held still, a transition of nothing drawn. No
             // present paced the loop then: it went round again at once, about a thousand frames a second for as long as
             // the button stayed down on scalpel's text, "waited 0.0" each. It waits for input or what is due, a frame's
-            // time at most.)
-            if view.animating() {
+            // time at most. Likewise when the view is still due after its frame, which should have cleared that.)
+            let overdue = view.wake_at().is_some_and(|t| t <= Instant::now());
+            if view.animating() || overdue {
                 let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
-                let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at()].into_iter().flatten().min();
+                let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
+                let wake = [view.wake_at().filter(|_| !overdue), script_wake, step_wake, views_wake, out_retry, inspector.wake_at()].into_iter().flatten().min();
                 let now = Instant::now();
                 let until = frame_step.saturating_sub(now.duration_since(frame_started));
                 let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
@@ -5981,6 +5999,9 @@ fn capture_window(e: &Engine, compositor: Option<&view_surface::Compositor>, sho
     }
     std::fs::rename(&part, shot).is_ok()
 }
+
+/// How often a page under its start-up snapshot is looked at (`snapshot`), nothing of the snapshot moving.
+const SPLASH_LOOK: Duration = Duration::from_millis(50);
 
 /// A frame's time on a screen whose rate is not known: the shortest a frame that animates but comes out as the picture
 /// on screen takes, waiting for input meanwhile, and the beat of the page's animation frames.

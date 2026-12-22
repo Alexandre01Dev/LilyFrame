@@ -546,7 +546,7 @@ impl Renderer {
                     && layers[l].blend == 0
                     && layers[owner].mask_at.is_some_and(|at| at + 1 == begin)
                     && layers[owner].end == Some(end + 1)
-                    && one_rectangle(&items[begin + 1..end])
+                    && one_rectangle(&items[begin + 1..end], list, scale)
                 {
                     layers[l].mode = LayerMode::Fold;
                     continue;
@@ -1526,9 +1526,15 @@ fn masked_part_draws(items: &[Item], bounds: &[Rect], layers: &[Layer], layer_at
     false
 }
 
-/// Whether what a layer holds is a filled rectangle and nothing else.
-fn one_rectangle(items: &[Item]) -> bool {
-    matches!(items, [item] if matches!(item.kind, ItemKind::Rect | ItemKind::Shape))
+/// Whether what a layer holds is one rectangle and nothing else, drawn as one quad over all of its box. A ring drawn in
+/// bands is not one: its inside is never shaded, so the mask stayed there, white (the border alone of VS Code's connected
+/// tab, under its clip-path: the whole tab white).
+fn one_rectangle(items: &[Item], list: &DrawList, scale: f32) -> bool {
+    match items {
+        [item] if item.kind == ItemKind::Rect => true,
+        [item] if item.kind == ItemKind::Shape => matches!(shape_bands(item, list, scale).as_slice(), [None]),
+        _ => false,
+    }
 }
 
 /// The last item of the layer `i` opens when it is one that draws nothing (planned already as skipped): what it holds

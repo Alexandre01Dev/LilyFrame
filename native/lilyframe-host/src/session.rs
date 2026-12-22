@@ -86,6 +86,7 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
         if !view.page_pressed && view.pointer_in_frame(at.0, at.1) {
             if matches!(input, Input::Button(PointerKind::Down, ..)) {
                 s.activated_by_frame();
+                s.focus_frame(w, view, at);
             }
             if !std::mem::replace(&mut view.pointer_left_for_frame, true) {
                 s.pointer_input(w, view, "leave", None, client(at, view), 0, mods, (0.0, 0.0));
@@ -101,6 +102,14 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
                 eprintln!("pointer down at ({:.0}, {:.0}) heard by the page: {}", at.0, at.1, view.frames_traced(at));
             }
         }
+    }
+    // With the focus in an iframe showing a page of ours, the keys and the text are that page's alone (the view hands
+    // them to it, `iframe_key`): a browser gives the page around it nothing of them but the user's gesture.
+    if matches!(input, Input::Key(..) | Input::Text(..)) && view.frame_focused() {
+        if matches!(input, Input::Key(key, action, ..) if key != keys::ESCAPE && action != keys::RELEASE) {
+            s.activated_by_frame();
+        }
+        return false;
     }
     match input {
         Input::Move(at, mods) => {

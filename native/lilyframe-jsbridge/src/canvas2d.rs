@@ -10,6 +10,10 @@
 //! Skia's kStrict constraint), else at the nearest pixel. Kassina's background (task « canvas 2D natif »): six swirls of
 //! three radial gradients each, `lighter`, a fifth of the size and stretched smoothly, and a grid of dots that light up.
 
+// The text of fillText, strokeText and measureText: its glyphs' outlines and metrics (Core Text on macOS).
+#[path = "canvas_text.rs"]
+pub mod text;
+
 /// globalCompositeOperation's operators this draws as they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -423,12 +427,29 @@ pub fn image(px: &mut [u8], w: usize, src: &[u8], sw: usize, spec: &[f64]) -> bo
 /// - 7 the transform the points after it go through (six numbers), after the base;
 /// - 8 the base (six numbers: the context's transform a Path2D is filled through); 9 no current subpath (addPath).
 ///
-/// A subpath of fewer than three points is left out. None when the commands are cut short.
+/// A subpath of fewer than three points is left out. None when the commands are cut short. Commands that start with
+/// STROKE give the outline of their stroke instead (`stroke_outline`).
 pub fn flatten(cmds: &[f64]) -> Option<Vec<f64>> {
+    if cmds.first() == Some(&STROKE) {
+        return stroke_outline(cmds);
+    }
+    let (subs, _) = flatten_subpaths(cmds)?;
+    let mut out = Vec::with_capacity(subs.iter().map(|s| s.len() + 1).sum());
+    for s in subs.iter().filter(|s| s.len() >= 6) {
+        out.push((s.len() / 2) as f64);
+        out.extend_from_slice(s);
+    }
+    Some(out)
+}
+
+/// The path's subpaths in device pixels (`[x0, y0, x1, y1, …]` each, as many points as it has), and whether each was
+/// closed (closePath), as `flatten` reads the commands.
+fn flatten_subpaths(cmds: &[f64]) -> Option<(Vec<Vec<f64>>, Vec<bool>)> {
     struct P {
         base: [f64; 6],
         m: [f64; 6],
         subs: Vec<Vec<f64>>,
+        closed: Vec<bool>,
         cur: bool,
         start: [f64; 4],
         last: [f64; 2],
@@ -446,6 +467,7 @@ pub fn flatten(cmds: &[f64]) -> Option<Vec<f64>> {
         fn move_to(&mut self, x: f64, y: f64) {
             let (px, py) = self.through(x, y);
             self.subs.push(vec![px, py]);
+            self.closed.push(false);
             self.cur = true;
             self.start = [px, py, x, y];
             self.last = [x, y];
@@ -462,7 +484,11 @@ pub fn flatten(cmds: &[f64]) -> Option<Vec<f64>> {
             if !self.cur {
                 return;
             }
+            if let Some(c) = self.closed.last_mut() {
+                *c = true;
+            }
             self.subs.push(vec![self.start[0], self.start[1]]);
+            self.closed.push(false);
             self.last = [self.start[2], self.start[3]];
         }
         #[allow(clippy::too_many_arguments)]
@@ -494,7 +520,7 @@ pub fn flatten(cmds: &[f64]) -> Option<Vec<f64>> {
             ((len * self.scale()).sqrt() * 1.5).ceil().clamp(2.0, 1024.0) as usize
         }
     }
-    let mut p = P { base: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], subs: Vec::new(), cur: false, start: [0.0; 4], last: [0.0; 2] };
+    let mut p = P { base: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], subs: Vec::new(), closed: Vec::new(), cur: false, start: [0.0; 4], last: [0.0; 2] };
     let mut at = 0;
     while at < cmds.len() {
         let code = cmds[at] as i64;
@@ -581,12 +607,296 @@ pub fn flatten(cmds: &[f64]) -> Option<Vec<f64>> {
             _ => p.cur = false,
         }
     }
-    let mut out = Vec::with_capacity(p.subs.iter().map(|s| s.len() + 1).sum());
-    for s in p.subs.iter().filter(|s| s.len() >= 6) {
-        out.push((s.len() / 2) as f64);
-        out.extend_from_slice(s);
+    Some((p.subs, p.closed))
+}
+
+/// The command that makes `flatten` give a stroke's outline instead of the path's polygons: 10, then the line width,
+/// the cap (0 butt, 1 round, 2 square), the join (0 miter, 1 round, 2 bevel), the miter limit, the transform the path
+/// is stroked through (six numbers: the context's when stroke() was called), the dash offset, the number of dashes and
+/// the dashes (an even number, as setLineDash keeps them), then the path's commands.
+pub const STROKE: f64 = 10.0;
+
+/// At most this many numbers in a stroke's outline: past it nothing is drawn (a page's path of a million round joins).
+const OUTLINE_MAX: usize = 1 << 23;
+
+struct Stroker {
+    r: f64,
+    cap: u8,
+    join: u8,
+    limit: f64,
+    m: [f64; 6],
+    /// The device pixels a unit of the path's space is (what round pieces are cut finely enough for).
+    scale: f64,
+    out: Vec<f64>,
+    /// Past OUTLINE_MAX: nothing more made, nothing drawn.
+    over: bool,
+}
+
+impl Stroker {
+    /// A polygon of user-space points, through the transform, turned counter-clockwise (the nonzero rule then adds
+    /// the pieces up: none cancels another).
+    fn polygon(&mut self, pts: &[(f64, f64)]) {
+        if pts.len() < 3 || self.over {
+            return;
+        }
+        if self.out.len() + 1 + pts.len() * 2 > OUTLINE_MAX {
+            self.over = true;
+            self.out = Vec::new();
+            return;
+        }
+        let m = &self.m;
+        let dev: Vec<(f64, f64)> = pts.iter().map(|&(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])).collect();
+        let mut area = 0.0;
+        for k in 0..dev.len() {
+            let (a, b) = (dev[k], dev[(k + 1) % dev.len()]);
+            area += a.0 * b.1 - b.0 * a.1;
+        }
+        if area == 0.0 {
+            return;
+        }
+        self.out.push(dev.len() as f64);
+        if area > 0.0 {
+            for &(x, y) in &dev {
+                self.out.extend([x, y]);
+            }
+        } else {
+            for &(x, y) in dev.iter().rev() {
+                self.out.extend([x, y]);
+            }
+        }
     }
-    Some(out)
+
+    /// The steps a turn of `angle` radians is cut into at this width.
+    fn steps(&self, angle: f64) -> usize {
+        let r = self.r * self.scale;
+        let step = if r > 0.125 { 2.0 * (1.0 - 0.125 / r).max(-1.0).acos() } else { std::f64::consts::FRAC_PI_2 };
+        (angle.abs() / step.max(1e-3)).ceil().clamp(1.0, 1024.0) as usize
+    }
+
+    /// A fan around `p` from the offset `a` to the offset `b` (unit normals times r), the shorter way round: a round
+    /// join's or cap's piece.
+    fn fan(&mut self, p: (f64, f64), a: (f64, f64), b: (f64, f64), half_turn_dir: Option<(f64, f64)>) {
+        let a0 = a.1.atan2(a.0);
+        let mut sweep = b.1.atan2(b.0) - a0;
+        if let Some(d) = half_turn_dir {
+            // A cap: half a turn, through the direction the line goes on in.
+            let mid = d.1.atan2(d.0);
+            let s = (mid - a0).sin();
+            sweep = if s >= 0.0 { std::f64::consts::PI } else { -std::f64::consts::PI };
+        } else {
+            while sweep > std::f64::consts::PI {
+                sweep -= std::f64::consts::TAU;
+            }
+            while sweep < -std::f64::consts::PI {
+                sweep += std::f64::consts::TAU;
+            }
+        }
+        let n = self.steps(sweep);
+        let mut pts = Vec::with_capacity(n + 2);
+        pts.push(p);
+        for k in 0..=n {
+            let t = a0 + sweep * k as f64 / n as f64;
+            pts.push((p.0 + self.r * t.cos(), p.1 + self.r * t.sin()));
+        }
+        self.polygon(&pts);
+    }
+
+    /// The join at `p` from the direction `d0` to `d1` (unit vectors).
+    fn join_at(&mut self, p: (f64, f64), d0: (f64, f64), d1: (f64, f64)) {
+        let cross = d0.0 * d1.1 - d0.1 * d1.0;
+        let dot = d0.0 * d1.0 + d0.1 * d1.1;
+        if cross.abs() < 1e-12 && dot > 0.0 {
+            return;
+        }
+        let r = self.r;
+        let (n0, n1) = ((-d0.1, d0.0), (-d1.1, d1.0));
+        // The outer side: away from the turn.
+        let s = if n0.0 * d1.0 + n0.1 * d1.1 > 0.0 { -1.0 } else { 1.0 };
+        let (o0, o1) = ((p.0 + s * n0.0 * r, p.1 + s * n0.1 * r), (p.0 + s * n1.0 * r, p.1 + s * n1.1 * r));
+        // (The inner side's piece too: short segments leave it uncovered otherwise.)
+        self.polygon(&[p, (p.0 - s * n0.0 * r, p.1 - s * n0.1 * r), (p.0 - s * n1.0 * r, p.1 - s * n1.1 * r)]);
+        match self.join {
+            1 => {
+                let gap = r * self.scale * (1.0 - ((1.0 + dot) / 2.0).max(0.0).sqrt());
+                if gap < 0.05 {
+                    self.polygon(&[p, o0, o1]);
+                } else {
+                    self.fan(p, (s * n0.0 * r, s * n0.1 * r), (s * n1.0 * r, s * n1.1 * r), None);
+                }
+            }
+            0 => {
+                let c = ((1.0 + dot) / 2.0).max(0.0).sqrt();
+                if c > 0.0 && 1.0 / c <= self.limit {
+                    let (bx, by) = (n0.0 + n1.0, n0.1 + n1.1);
+                    let bl = bx.hypot(by);
+                    if bl > 0.0 {
+                        let k = s * r / c / bl;
+                        self.polygon(&[p, o0, (p.0 + bx * k, p.1 + by * k), o1]);
+                        return;
+                    }
+                }
+                self.polygon(&[p, o0, o1]);
+            }
+            _ => self.polygon(&[p, o0, o1]),
+        }
+    }
+
+    /// The cap at `p`, the line going out in `d` (a unit vector).
+    fn cap_at(&mut self, p: (f64, f64), d: (f64, f64)) {
+        let r = self.r;
+        let n = (-d.1 * r, d.0 * r);
+        match self.cap {
+            1 => self.fan(p, n, (-n.0, -n.1), Some(d)),
+            2 => self.polygon(&[(p.0 + n.0, p.1 + n.1), (p.0 + n.0 + d.0 * r, p.1 + n.1 + d.1 * r), (p.0 - n.0 + d.0 * r, p.1 - n.1 + d.1 * r), (p.0 - n.0, p.1 - n.1)]),
+            _ => {}
+        }
+    }
+
+    /// One polyline (no two points the same in a row), closed or not.
+    fn line(&mut self, pts: &[(f64, f64)], closed: bool) {
+        if pts.len() < 2 {
+            return;
+        }
+        let r = self.r;
+        let n = pts.len();
+        let segs = if closed { n } else { n - 1 };
+        let dir = |a: (f64, f64), b: (f64, f64)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l = dx.hypot(dy);
+            (dx / l, dy / l)
+        };
+        for k in 0..segs {
+            let (a, b) = (pts[k], pts[(k + 1) % n]);
+            let d = dir(a, b);
+            let nn = (-d.1 * r, d.0 * r);
+            self.polygon(&[(a.0 + nn.0, a.1 + nn.1), (b.0 + nn.0, b.1 + nn.1), (b.0 - nn.0, b.1 - nn.1), (a.0 - nn.0, a.1 - nn.1)]);
+        }
+        for k in 1..n - if closed { 0 } else { 1 } {
+            let d0 = dir(pts[k - 1], pts[k]);
+            let d1 = dir(pts[k], pts[(k + 1) % n]);
+            self.join_at(pts[k], d0, d1);
+        }
+        if closed {
+            self.join_at(pts[0], dir(pts[n - 1], pts[0]), dir(pts[0], pts[1]));
+        } else {
+            let d0 = dir(pts[1], pts[0]);
+            self.cap_at(pts[0], d0);
+            let d1 = dir(pts[n - 2], pts[n - 1]);
+            self.cap_at(pts[n - 1], d1);
+        }
+    }
+}
+
+/// A polyline cut by the dash pattern (`dashes`: on, off, on, off…; from `offset` into it): its pieces, open.
+fn dashed(pts: &[(f64, f64)], closed: bool, dashes: &[f64], offset: f64, out: &mut Vec<Vec<(f64, f64)>>) {
+    let total: f64 = dashes.iter().sum();
+    if !(total > 0.0) || !total.is_finite() {
+        return;
+    }
+    let mut phase = offset.rem_euclid(total);
+    let mut k = 0;
+    while phase >= dashes[k] {
+        phase -= dashes[k];
+        k = (k + 1) % dashes.len();
+    }
+    let mut left = dashes[k] - phase;
+    let mut on = k % 2 == 0;
+    let mut piece: Vec<(f64, f64)> = if on { vec![pts[0]] } else { Vec::new() };
+    let n = pts.len();
+    let segs = if closed { n } else { n - 1 };
+    let mut cuts = 0usize;
+    for s in 0..segs {
+        let (mut a, b) = (pts[s], pts[(s + 1) % n]);
+        let mut len = (b.0 - a.0).hypot(b.1 - a.1);
+        while len > left {
+            let t = left / len;
+            let c = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            if on {
+                piece.push(c);
+                out.push(std::mem::take(&mut piece));
+            } else {
+                piece = vec![c];
+            }
+            on = !on;
+            len -= left;
+            a = c;
+            k = (k + 1) % dashes.len();
+            left = dashes[k];
+            cuts += 1;
+            if cuts > 1 << 20 {
+                return;
+            }
+        }
+        left -= len;
+        if on {
+            piece.push(b);
+        }
+    }
+    if on && piece.len() >= 2 {
+        out.push(piece);
+    }
+}
+
+/// The outline of the stroke `cmds` asks for (`STROKE`): polygons as `fill` takes them, nonzero. None when cut short or
+/// past OUTLINE_MAX; empty when there is nothing to stroke (a width of 0, a transform that flattens everything).
+fn stroke_outline(cmds: &[f64]) -> Option<Vec<f64>> {
+    let head = cmds.get(1..13)?;
+    let (w, cap, join, limit) = (head[0], head[1], head[2], head[3]);
+    let m = [head[4], head[5], head[6], head[7], head[8], head[9]];
+    let offset = head[10];
+    let nd = head[11];
+    if !(nd >= 0.0 && nd <= 4096.0) || nd.fract() != 0.0 {
+        return None;
+    }
+    let dashes = cmds.get(13..13 + nd as usize)?;
+    let path = &cmds[13 + nd as usize..];
+    if !(w.is_finite() && w > 0.0) || !m.iter().all(|v| v.is_finite()) || !(limit.is_finite() && limit > 0.0) || !offset.is_finite() {
+        return Some(Vec::new());
+    }
+    let det = m[0] * m[3] - m[1] * m[2];
+    if det == 0.0 || !det.is_finite() {
+        return Some(Vec::new());
+    }
+    let inv = [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
+    let (subs, closed) = flatten_subpaths(path)?;
+    let mut st = Stroker { r: w / 2.0, cap: cap as u8, join: join as u8, limit, m, scale: det.abs().sqrt(), out: Vec::new(), over: false };
+    let use_dashes = !dashes.is_empty() && dashes.iter().all(|d| d.is_finite() && *d >= 0.0) && dashes.iter().sum::<f64>() > 0.0;
+    for (sub, &shut) in subs.iter().zip(closed.iter()) {
+        let mut pts: Vec<(f64, f64)> = Vec::with_capacity(sub.len() / 2);
+        for p in sub.chunks_exact(2) {
+            let q = (inv[0] * p[0] + inv[2] * p[1] + inv[4], inv[1] * p[0] + inv[3] * p[1] + inv[5]);
+            if !(q.0.is_finite() && q.1.is_finite()) {
+                continue;
+            }
+            if pts.last().is_none_or(|l: &(f64, f64)| (l.0 - q.0).hypot(l.1 - q.1) > 1e-9) {
+                pts.push(q);
+            }
+        }
+        let mut shut = shut;
+        if shut && pts.len() > 2 && { let (a, b) = (pts[0], pts[pts.len() - 1]); (a.0 - b.0).hypot(a.1 - b.1) <= 1e-9 } {
+            pts.pop();
+        }
+        if pts.len() < 2 {
+            continue;
+        }
+        if shut && pts.len() == 2 {
+            // (There and back: its ends joined, not capped.)
+            shut = true;
+        }
+        if use_dashes {
+            let mut pieces = Vec::new();
+            dashed(&pts, shut, dashes, offset, &mut pieces);
+            for p in pieces {
+                st.line(&p, false);
+            }
+        } else {
+            st.line(&pts, shut);
+        }
+        if st.over {
+            return None;
+        }
+    }
+    Some(st.out)
 }
 
 /// dombind.c's `canvasFill`: the path's commands (`flatten`) filled (`fill`): 1 when drawn, else 0.
@@ -750,5 +1060,231 @@ mod tests {
         let row: Vec<u8> = (0..8).map(|x| at(&soft, 8, x, 0)[0]).collect();
         assert_eq!((row[0], row[7]), (0, 255), "{row:?}");
         assert!(row.windows(2).all(|p| p[0] <= p[1]) && row[3] > 0 && row[4] < 255, "{row:?}");
+    }
+
+
+    /// A stroke's commands: STROKE's head (width, cap, join, miter limit, the transform, the dash offset and dashes),
+    /// then the path's.
+    fn stroke_cmds(width: f64, cap: f64, join: f64, m: [f64; 6], dashes: &[f64], path: &[f64]) -> Vec<f64> {
+        let mut c = vec![STROKE, width, cap, join, 10.0];
+        c.extend(m);
+        c.extend([0.0, dashes.len() as f64]);
+        c.extend_from_slice(dashes);
+        c.extend([7.0, m[0], m[1], m[2], m[3], m[4], m[5]]);
+        c.extend_from_slice(path);
+        c
+    }
+
+    const ID: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    const BLACK: [f64; 8] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+    fn stroked(w: usize, cmds: &[f64]) -> Vec<u8> {
+        let mut px = vec![0u8; w * w * 4];
+        let outline = flatten(cmds).expect("an outline");
+        fill(&mut px, w, &outline, &BLACK);
+        px
+    }
+
+    /// A line of width 4: two pixels each side of it, its ends as its cap says (butt at the ends, square half its width
+    /// past them, round a half disc).
+    #[test]
+    fn a_line_is_stroked_with_its_width_and_caps() {
+        let line = [0.0, 10.0, 10.0, 1.0, 30.0, 10.0];
+        let butt = stroked(40, &stroke_cmds(4.0, 0.0, 0.0, ID, &[], &line));
+        for y in 8..12 {
+            assert_eq!(at(&butt, 40, 20, y)[3], 255, "row {y}");
+        }
+        assert_eq!(at(&butt, 40, 20, 7)[3], 0);
+        assert_eq!(at(&butt, 40, 20, 12)[3], 0);
+        assert_eq!(at(&butt, 40, 9, 10)[3], 0, "butt: nothing past the end");
+        assert_eq!(at(&butt, 40, 10, 10)[3], 255);
+        let square = stroked(40, &stroke_cmds(4.0, 2.0, 0.0, ID, &[], &line));
+        assert_eq!(at(&square, 40, 8, 10)[3], 255, "square: half the width past the end");
+        assert_eq!(at(&square, 40, 7, 10)[3], 0);
+        assert_eq!(at(&square, 40, 31, 9)[3], 255);
+        let round = stroked(40, &stroke_cmds(4.0, 1.0, 0.0, ID, &[], &line));
+        assert_eq!(at(&round, 40, 9, 10)[3], 255, "round: a half disc");
+        assert!(at(&round, 40, 8, 8)[3] < 128, "{:?}", at(&round, 40, 8, 8));
+        assert_eq!(at(&round, 40, 7, 10)[3], 0);
+    }
+
+    /// A right angle joined: the miter's corner filled, the bevel's cut, the round's rounded.
+    #[test]
+    fn a_corner_is_joined_as_its_join_says() {
+        let corner = [0.0, 10.0, 10.0, 1.0, 30.0, 10.0, 1.0, 30.0, 30.0];
+        let miter = stroked(40, &stroke_cmds(4.0, 0.0, 0.0, ID, &[], &corner));
+        assert_eq!(at(&miter, 40, 31, 8)[3], 255);
+        let bevel = stroked(40, &stroke_cmds(4.0, 0.0, 2.0, ID, &[], &corner));
+        assert!(at(&bevel, 40, 31, 8)[3] < 128, "{:?}", at(&bevel, 40, 31, 8));
+        assert_eq!(at(&bevel, 40, 30, 9)[3], 255);
+        let round = stroked(40, &stroke_cmds(4.0, 0.0, 1.0, ID, &[], &corner));
+        let a = at(&round, 40, 31, 8)[3];
+        assert!(a > at(&bevel, 40, 31, 8)[3] && a < 255, "{a}");
+        // (A miter longer than the limit: beveled. 10 limits a corner of 11.5 degrees or more.)
+        let sharp = [0.0, 0.0, 10.0, 1.0, 30.0, 10.0, 1.0, 0.0, 12.0];
+        let mut c = stroke_cmds(4.0, 0.0, 0.0, ID, &[], &sharp);
+        let px = stroked(60, &c);
+        assert_eq!(at(&px, 60, 40, 9)[3], 0, "beveled past the limit");
+        c[4] = 100.0;
+        let px = stroked(60, &c);
+        assert_eq!(at(&px, 60, 40, 9)[3], 255, "mitered within it");
+    }
+
+    /// A closed path is joined at its start, not capped; the inside left alone.
+    #[test]
+    fn a_closed_rectangle_is_joined_all_round() {
+        let rect = [0.0, 10.0, 10.0, 1.0, 30.0, 10.0, 1.0, 30.0, 30.0, 1.0, 10.0, 30.0, 2.0];
+        let px = stroked(40, &stroke_cmds(2.0, 0.0, 0.0, ID, &[], &rect));
+        for (x, y) in [(9, 9), (9, 20), (10, 20), (20, 9), (30, 30), (30, 9)] {
+            assert_eq!(at(&px, 40, x, y)[3], 255, "({x}, {y})");
+        }
+        for (x, y) in [(20, 20), (11, 20), (8, 20), (20, 31 + 1)] {
+            assert_eq!(at(&px, 40, x, y)[3], 0, "({x}, {y})");
+        }
+    }
+
+    /// Dashes along the line, from the offset; the transform scales the width (a line of 1 through scale(2): 2 pixels).
+    #[test]
+    fn dashes_and_the_transform() {
+        let line = [0.0, 0.0, 10.0, 1.0, 40.0, 10.0];
+        let px = stroked(40, &stroke_cmds(2.0, 0.0, 0.0, ID, &[4.0, 4.0], &line));
+        for x in [1, 2, 9, 10, 17] {
+            assert_eq!(at(&px, 40, x, 10)[3], 255, "on at {x}");
+        }
+        for x in [5, 6, 13, 14, 21] {
+            assert_eq!(at(&px, 40, x, 10)[3], 0, "off at {x}");
+        }
+        let scaled = [2.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+        let px = stroked(40, &stroke_cmds(1.0, 0.0, 0.0, scaled, &[], &[0.0, 2.0, 5.0, 1.0, 15.0, 5.0]));
+        assert_eq!(at(&px, 40, 10, 9)[3], 255);
+        assert_eq!(at(&px, 40, 10, 10)[3], 255);
+        assert_eq!(at(&px, 40, 10, 8)[3], 0);
+        assert_eq!(at(&px, 40, 10, 11)[3], 0);
+    }
+
+    /// What a page may give: nothing drawn for a width of 0, NaN, a flat transform; a path of a million round joins
+    /// past the outline's bound gives none, at once; a head cut short is None.
+    #[test]
+    fn a_hostile_stroke_draws_nothing() {
+        let line = [0.0, 0.0, 10.0, 1.0, 40.0, 10.0];
+        for c in [
+            stroke_cmds(0.0, 0.0, 0.0, ID, &[], &line),
+            stroke_cmds(f64::NAN, 0.0, 0.0, ID, &[], &line),
+            stroke_cmds(2.0, 0.0, 0.0, [0.0; 6], &[], &line),
+        ] {
+            assert_eq!(flatten(&c).map(|o| o.len()), Some(0));
+        }
+        assert!(flatten(&[STROKE, 1.0, 0.0]).is_none());
+        assert!(flatten(&[STROKE, 1.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1e9]).is_none());
+        let mut zigzag = vec![0.0, 0.0, 0.0];
+        for k in 0..200_000 {
+            zigzag.extend([1.0, k as f64, if k % 2 == 0 { 0.0 } else { 50.0 }]);
+        }
+        let t = std::time::Instant::now();
+        assert!(flatten(&stroke_cmds(40.0, 1.0, 1.0, ID, &[], &zigzag)).is_none());
+        assert!(t.elapsed().as_secs_f64() < 5.0, "{:?}", t.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::text::*;
+
+    fn spec(families: &str, weight: f64, italic: bool, size: f64, text: &str) -> String {
+        format!("{families}\0{weight}\0{}\0{size}\0{text}", if italic { 1 } else { 0 })
+    }
+
+    fn call(s: &str, outline: bool) -> Vec<f64> {
+        let mut out = vec![0.0; 1 << 16];
+        let n = unsafe { lfcanvas_text(s.as_ptr(), s.len(), outline as u32, out.as_mut_ptr(), out.len()) };
+        assert!(n >= 0, "{n}");
+        out.truncate(n as usize);
+        out
+    }
+
+    #[test]
+    fn the_spec_is_read_and_hostile_ones_refused() {
+        let s = spec("Arial, sans-serif", 700.0, true, 12.0, "hi");
+        let (f, t) = parse_spec(&s).unwrap();
+        assert_eq!(f.families, vec!["Arial", "sans-serif"]);
+        assert_eq!((f.weight, f.italic, f.size, t), (700.0, true, 12.0, "hi"));
+        for bad in ["", "a\0b\00\012\0t", "a\0400\00\0NaN\0t", "a\0400\00\0-1\0t", "a\0400\00\01e9\0t", "a\0400\00\0inf\0t"] {
+            assert!(parse_spec(bad).is_none(), "{bad:?}");
+        }
+        // (a NUL in the text is the text's)
+        assert_eq!(parse_spec("a\0400\00\010\0x\0y").unwrap().1, "x\0y");
+        let mut out = [0.0; 4];
+        assert_eq!(unsafe { lfcanvas_text(std::ptr::null(), 0, 1, out.as_mut_ptr(), 4) }, 0);
+        assert_eq!(unsafe { lfcanvas_text(b"x".as_ptr(), 1, 1, out.as_mut_ptr(), 4) }, 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn helvetica_is_measured_and_outlined() {
+        let m = call(&spec("sans-serif", 400.0, false, 100.0, "Hello"), false);
+        assert_eq!(m.len(), METRICS);
+        let (width, left, right, ascent, descent, fa, fd, ta, td) = (m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
+        eprintln!("Hello 100px Helvetica: {m:?}");
+        // (Helvetica's advances: H 722, e 556, l 222, o 556 of 1000)
+        assert!((width - 227.8).abs() < 0.5, "{width}");
+        assert!(left.abs() < 15.0 && (right - width).abs() < 15.0);
+        assert!(ascent > 60.0 && ascent < 80.0 && descent.abs() < 5.0, "{ascent} {descent}");
+        assert!(fa > 70.0 && fa < 100.0 && fd > 15.0 && fd < 30.0, "{fa} {fd}");
+        assert!((ta + td - 100.0).abs() < 1e-6);
+        let o = call(&spec("sans-serif", 400.0, false, 100.0, "Hello"), true);
+        assert_eq!(&o[..METRICS], &m[..]);
+        assert!(o.len() > METRICS + 40);
+        assert_eq!(o[METRICS], 0.0, "an outline begins with a moveTo");
+        // every command whole, and its points within the ink's box (y down: up is negative)
+        let mut i = METRICS;
+        while i < o.len() {
+            let n = match o[i] as i32 { 0 | 1 => 2, 2 => 0, 4 => 4, 5 => 6, k => panic!("command {k}") };
+            for k in 0..n / 2 {
+                let (x, y) = (o[i + 1 + 2 * k], o[i + 2 + 2 * k]);
+                assert!(x > -left - 1.0 && x < right + 1.0 && y > -ascent - 1.0 && y < descent + 1.0, "{x},{y}");
+            }
+            i += 1 + n;
+        }
+        assert_eq!(i, o.len());
+        // a font the system lacks: the next family; bold wider
+        let n = call(&spec("NoSuchFontAnywhere, sans-serif", 400.0, false, 100.0, "Hello"), false);
+        assert_eq!(n, m);
+        let b = call(&spec("sans-serif", 700.0, false, 100.0, "Hello"), false);
+        assert!(b[0] > width + 5.0, "{}", b[0]);
+        // serif and monospace are other fonts; a monospaced one: each letter the same advance
+        let t = call(&spec("serif", 400.0, false, 100.0, "Hello"), false);
+        assert!((t[0] - width).abs() > 5.0);
+        let c1 = call(&spec("monospace", 400.0, false, 100.0, "iiii"), false)[0];
+        let c2 = call(&spec("monospace", 400.0, false, 100.0, "WWWW"), false)[0];
+        assert!((c1 - c2).abs() < 1e-6 && c1 > 200.0);
+        // text the font lacks: a fallback's glyphs, still outlined
+        let k = call(&spec("sans-serif", 400.0, false, 50.0, "漢字"), true);
+        assert!(k[0] > 90.0 && k.len() > METRICS + 20, "{}", k[0]);
+        // empty text: nothing, measured 0
+        let e = call(&spec("sans-serif", 400.0, false, 50.0, ""), true);
+        assert_eq!(e[0], 0.0);
+        assert_eq!(e.len(), METRICS);
+        // too short a buffer: how many are needed
+        let mut out = [0.0; 3];
+        let s = spec("sans-serif", 400.0, false, 100.0, "Hello");
+        assert_eq!(unsafe { lfcanvas_text(s.as_ptr(), s.len(), 1, out.as_mut_ptr(), 3) }, -(o.len() as i64));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hostile_text_is_bounded() {
+        let long = "W".repeat(1 << 18);
+        let s = spec("sans-serif", 400.0, false, 100.0, &long);
+        let mut out = vec![0.0; OUTLINE_MAX + 100];
+        let n = unsafe { lfcanvas_text(s.as_ptr(), s.len(), 1, out.as_mut_ptr(), out.len()) };
+        assert!(n as usize <= OUTLINE_MAX.max(METRICS), "{n}");
+        // (cut at 65536 characters)
+        assert!(out[0] > 0.0 && out[0] < 65537.0 * 100.0);
+        let s = spec(&"x,".repeat(10000), 400.0, false, 10.0, "\u{0}\u{FFFF}\u{10FFFF}\u{202E}abc");
+        let n = unsafe { lfcanvas_text(s.as_ptr(), s.len(), 1, out.as_mut_ptr(), out.len()) };
+        assert!(n >= METRICS as i64);
+        let bad = [0xffu8, 0xfe, 0, b'4', 0, b'0', 0, b'9', 0, 0xc3];
+        let n = unsafe { lfcanvas_text(bad.as_ptr(), bad.len(), 1, out.as_mut_ptr(), out.len()) };
+        assert!(n >= 0);
     }
 }

@@ -161,7 +161,7 @@
     toString() {
       // (Blink's is the text shown: a field's selected text while it has the focus.)
       if (focused && isEdited(focused) && !isHtml(focused, 'select')) {
-        const el = wrap(focused), type = N.string(focused, 0) === 'input' ? inputType(focused) : '';
+        const el = wrap(focused), type = localNameOf(focused) === 'input' ? inputType(focused) : '';
         if (type !== 'password' && typeof el.selectionStart === 'number') return el.value.slice(el.selectionStart, el.selectionEnd);
       }
       return selectedText();
@@ -224,7 +224,7 @@
   }
   const isIsland = (id) => { const v = getA(id, 'contenteditable'); return v !== null && asciiLower(v) === 'false'; };
   const ATOMS = new Set(['img', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'input', 'textarea', 'select', 'button', 'meter', 'progress', 'hr']);
-  const isAtom = (id) => N.ns(id) !== 1 || ATOMS.has(N.string(id, 0)) || isIsland(id);
+  const isAtom = (id) => N.ns(id) !== 1 || ATOMS.has(localNameOf(id)) || isIsland(id);
 
   // An element's display, and how its white space is kept, until the tree changes.
   const editStyles = { version: -1, of: new Map() };
@@ -247,8 +247,9 @@
   }
   function blockOf(host, id) {
     let n = N.kind(id) === 1 ? id : N.parent(id);
-    while (n !== host && !editStyle(n).block) n = N.parent(n);
-    return n;
+    // (0: a page's callback moved it out of the host.)
+    while (n && n !== host && !editStyle(n).block) n = N.parent(n);
+    return n || host;
   }
 
   // The paragraph a boundary point of `host` is in, what is between two blocks' edges or `<br>`s: `text`, its characters as
@@ -531,6 +532,8 @@
     const host = editingHost(s.sn) || bodyOf(N.main());
     if (!host || !N.contains(host, fn) && host !== fn) return false;
     let to = null, goal = null, up = false;
+    // (To a line's or a paragraph's end from a selection: from its edge that way on macOS, as from its focus elsewhere.)
+    const [bn, bo] = extend || !lilyMacintosh || collapsedState(s) ? [fn, fo] : step > 0 ? [s.en, s.eo] : [s.sn, s.so];
     // A selection left by a character, not extended, is left at its edge.
     if (!extend && unit === 'character' && !collapsedState(s)) to = step > 0 ? [s.en, s.eo] : [s.sn, s.so];
     else if (unit === 'line') {
@@ -544,16 +547,17 @@
         else to = step > 0 ? lastPlace(host) : firstPlace(host);
       } else to = pointFrom(host, n, o, step, 'paragraphboundary');
     } else if (unit === 'lineboundary') {
-      const r = caretRect(fn, fo, picked.up);
+      const r = caretRect(bn, bo, picked.up);
       const edge = r && placeAtPoint(step > 0 ? 1e7 : -1e7, (r.top + r.bottom) / 2, host);
       if (edge) { to = [edge.node, edge.offset]; up = edge.up; }
-      else to = pointFrom(host, fn, fo, step, 'paragraphboundary');
+      else to = pointFrom(host, bn, bo, step, 'paragraphboundary');
     } else if (unit === 'documentboundary') to = step > 0 ? lastPlace(host) : firstPlace(host);
     else if (unit === 'paragraph') {
       const p = paragraphOf(host, fn, fo);
       const next = placeBeyond(p, step);
       to = next || pointAt(p, step > 0 ? p.text.length : 0);
-    } else to = pointFrom(host, fn, fo, step, unit === 'sentence' || unit === 'sentenceboundary' ? 'paragraphboundary' : unit);
+    } else if (unit === 'paragraphboundary') to = pointFrom(host, bn, bo, step, unit);
+    else to = pointFrom(host, fn, fo, step, unit === 'sentence' || unit === 'sentenceboundary' ? 'paragraphboundary' : unit);
     if (!to) return false;
     if (extend) pick(an, ao, ...to);
     else pick(...to);
@@ -591,7 +595,7 @@
           }
           say(text.replaceAll('\u00A0', ' ').replaceAll('\uFEFF', ''));
         } else if (kind === 1 && picked.range.intersectsNode(wrap(c))) {
-          const local = N.string(c, 0);
+          const local = localNameOf(c);
           if (local === 'br') { if (contained(picked.range, c)) { if (lines) say('\n'); else out += '\n'; } continue; }
           if (local === 'script' || local === 'style') continue;
           const own = editStyle(c);
@@ -786,10 +790,67 @@
     while (n && N.kind(n) === 1 && !isAtom(n) && !isHtml(n, 'br') && !editStyle(n).block) n = N.first(n);
     return n && N.kind(n) === 3 ? [n, 0] : place;
   }
+  // A boundary point beside a block, in it, as Blink's visible positions are: at the start of the one after it, or (`end`,
+  // where there is none) at the end of the one before; after a text it is that text's.
+  function intoBlock([node, offset], end) {
+    if (N.kind(node) !== 1) {
+      if (pastBlank(node, 1) === node) return [node, offset];
+      // (In the source's white space: between blocks it is beside them.)
+      const place = [N.parent(node), indexOf(node)], to = intoBlock(place, end);
+      return to[0] === place[0] ? [node, offset] : to;
+    }
+    const entered = (c) => c && N.kind(c) === 1 && !isAtom(c) && !isHtml(c, 'br') && !isHtml(c, 'table');
+    const before = offset > 0 ? pastBlank(N.childAt(node, offset - 1), -1) : 0;
+    if (before && !(N.kind(before) === 1 && editStyle(before).block)) return [node, offset];
+    let place = [node, offset];
+    for (let c = pastBlank(N.childAt(node, offset), 1); entered(c); c = pastBlank(N.first(c), 1)) if (editStyle(c).block) place = [c, 0];
+    if (end && place[0] === node) for (let c = before; entered(c); c = pastBlank(N.last(c), -1)) if (editStyle(c).block) place = [c, N.childCount(c)];
+    return place;
+  }
+  // The node itself or the one past the comments and the source's white space between blocks.
+  function pastBlank(n, step) {
+    while (n && N.kind(n) !== 1 && !(N.kind(n) === 3 && (!editStyle(N.parent(n)).space || /[^ \t\n\r\f]/.test(N.string(n, 3))))) n = step > 0 ? N.next(n) : N.prev(n);
+    return n;
+  }
+  // The caret beside a block, where a line of its own is not begun: in it.
+  const caretIn = ([node, offset]) => {
+    const c = pastBlank(N.kind(node) === 1 ? N.childAt(node, offset) : node, 1);
+    return c && !(N.kind(c) === 1 && editStyle(c).block) ? [node, offset] : intoBlock([node, offset], true);
+  };
+  // The end of the text before a place that starts one in the same line: what is typed there has its look, as in Blink.
+  function leftmost(host, [id, offset]) {
+    if (N.kind(id) !== 3 || offset !== 0) return [id, offset];
+    const { runs } = paragraphOf(host, id, 0);
+    const before = runs[runs.findIndex((r) => r.id === id) - 1];
+    return before && !before.atom ? [before.id, nodeLength(before.id)] : [id, offset];
+  }
+  // A place moved over the white space beside it that is not shown.
+  function overHidden(host, [id, offset], step) {
+    const run = N.kind(id) === 3 && editStyle(N.parent(id)).space && paragraphOf(host, id, offset).runs.find((r) => r.id === id);
+    if (!run || !run.map) return [id, offset];
+    const shown = new Set(run.map);
+    if (step < 0) while (offset > 0 && !shown.has(offset - 1)) offset--;
+    else while (offset < run.text.length && !shown.has(offset)) offset++;
+    return [id, offset];
+  }
+  // Whether nothing makes the line of a place left empty: a `<br>` is to hold it.
+  function lineGone(host, [node, offset]) {
+    const { text, at, to } = paragraphOf(host, node, offset), br = to && to.br;
+    if (text === '' || (at === text.length && text.endsWith('\n'))) return !br;
+    return !!br && N.kind(node) === 1 && offset > 0 && N.childAt(node, offset - 1) === br;
+  }
   // The content between two boundary points taken out, the blocks they are in joined; where the caret is then.
-  function deleteBetween(host, [sn, so], [en, eo]) {
-    if (sn === en && so === eo) return [sn, so];
+  function deleteBetween(host, start, end) {
+    let [sn, so] = start, [en, eo] = end;
+    if (sn === en && so === eo) return caretIn(start);
+    [start, end] = [overHidden(host, start, -1), overHidden(host, end, 1)];
+    // (The block it begins in is emptied, not taken: all of a page's text deleted leaves its first paragraph.)
+    [sn, so] = intoBlock(start, false);
+    [en, eo] = caretIn(end);
+    if (comparePoints(sn, so, en, eo) >= 0) [[sn, so], [en, eo]] = [start, end];
     const startBlock = blockOf(host, sn), endBlock = blockOf(host, en);
+    // (Where it begins on no line, beside a rule or a table alone, what follows is joined to nothing.)
+    const line = paragraphOf(host, sn, so), joined = line.text !== '' || !line.to || !line.to.block;
     const range = new Range();
     Object.assign(rangeState.get(range), { sn, so, en, eo });
     fileRange(range);
@@ -807,7 +868,7 @@
       const s = rangeState.get(range);
       if (N.kind(sn) !== 3) place = [s.sn, s.so];
     }
-    if (startBlock !== endBlock && isConnected(startBlock) && isConnected(endBlock)) {
+    if (joined && startBlock !== endBlock && isConnected(startBlock) && isConnected(endBlock)) {
       // The rest of the last block's line, after the first one's.
       const childOf = (block, n) => { while (n && N.parent(n) !== block) n = N.parent(n); return n; };
       let n = en === endBlock ? N.childAt(endBlock, rangeState.get(range).eo) : childOf(endBlock, en);
@@ -829,12 +890,65 @@
       }
       for (let b = endBlock; b !== host && b !== startBlock && !N.contains(b, startBlock) && isEmptyBlock(host, b);) { const p = N.parent(b); takeNode(b); b = p; }
     }
-    const block = isConnected(startBlock) ? startBlock : blockOf(host, place[0]);
+    let block = isConnected(startBlock) ? startBlock : blockOf(host, place[0]);
     if (isConnected(en) && en !== sn) place = pruneFrom(host, block, en, place);
     // (Beside what stays, in its text: before the emptied one goes.)
     if (N.kind(sn) === 3 && isConnected(sn) && N.string(sn, 3) === '') place = pruneFrom(host, block, sn, place);
-    if (isEmptyBlock(host, block) && !atLineOf(host, place)) return holdOpen(host, block);
-    return mendSpaces(host, intoText(place));
+    if (N.kind(sn) !== 3) block = blockOf(host, (place = caretIn(place))[0]);
+    if (isEmptyBlock(host, block) && !atLineOf(host, place)) return unwrapBlock(host, holdOpen(host, block));
+    // (Only white space that is not shown is left of its text.)
+    if (N.kind(place[0]) === 3 && editStyle(N.parent(place[0])).space && !/[^ \t\n\r\f]/.test(N.string(place[0], 3)) && place[1] === 0 && overHidden(host, place, 1)[1] === nodeLength(place[0])) {
+      const [id] = place;
+      changeData(id, 0, nodeLength(id), '');
+      place = pruneFrom(host, block, id, [id, 0]);
+    }
+    if (lineGone(host, place)) {
+      const [id, offset] = place;
+      if (N.kind(id) === 3) putNode(newElement(host, 'br'), N.parent(id), offset ? N.next(id) : id);
+      else putNode(newElement(host, 'br'), id, N.childAt(id, offset));
+      return place;
+    }
+    place = mendSpaces(host, intoText(place));
+    // (Beside another node's text the caret is that one's too, for Blink, and nothing is evened out there; nor is it where
+    // the deletion reached another text of the line: that one is, from its start.)
+    if (sn !== en && startBlock === endBlock) {
+      if (N.kind(en) === 3 && isConnected(en)) { keepSpaces(host, [en, 0]); return place; }
+      if (N.kind(sn) === 3) return place;
+    }
+    if (place[0] !== sn && place[0] !== en) return place;
+    const [id, offset] = place = dropHidden(host, place), after = N.kind(id) === 3 && offset === nodeLength(id) ? N.next(id) : 0;
+    return N.kind(id) === 3 && (offset < nodeLength(id) || (after && N.kind(after) === 3) || atLineEnd(host, place)) ? keepSpaces(host, place) : place;
+  }
+  // A `<div>` that says nothing around all there is goes, what it held stays (Blink's RemoveRedundantBlocks).
+  function unwrapBlock(host, place) {
+    for (let n = place[0]; n && n !== host;) {
+      const parent = N.parent(n);
+      if (isHtml(n, 'div') && !wrap(n).hasAttributes() && N.first(parent) === n && !N.next(n)) {
+        while (N.first(n)) putNode(N.first(n), parent, n);
+        takeNode(n);
+        if (place[0] === n) place = [parent, place[1]];
+      }
+      n = parent;
+    }
+    return place;
+  }
+  // The white space around a place without what is not shown of it, but beside a no-break space at an end of its text.
+  function dropHidden(host, place) {
+    const [id, offset] = place;
+    if (N.kind(id) !== 3 || !editStyle(N.parent(id)).space) return place;
+    const found = paragraphOf(host, id, offset).runs.find((r) => r.id === id);
+    if (!found || !found.map || !found.text) return place;
+    const shown = new Set(found.map), data = found.text, white = /[ \u00A0\t\n\r\f]/;
+    let from = offset, to = offset, kept = '', at = 0;
+    while (from > 0 && white.test(data[from - 1])) from--;
+    while (to < data.length && white.test(data[to])) to++;
+    for (let i = from; i < to; i++) {
+      if (!shown.has(i) && !(i === 0 && data[1] === '\u00A0') && !(i + 1 === data.length && data[i - 1] === '\u00A0')) continue;
+      kept += data[i];
+      if (i < offset) at++;
+    }
+    if (kept.length < to - from) changeData(id, from, to - from, kept);
+    return [id, from + at];
   }
   // What a deletion leaves at its place: a space no more shown there (another follows, its line starts or ends there)
   // becomes a no-break one, the one before first (Blink's DeleteSelectionCommand::FixupWhitespace).
@@ -851,8 +965,10 @@
   }
   // Whether a line stands at an empty place all the same (what a page's editor keeps there: an U+FEFF).
   const atLineOf = (host, [node, offset]) => paragraphOf(host, node, offset).text !== '';
-  // White space around the caret kept shown where the style collapses it: no-break spaces at the paragraph's edges and one
-  // of two beside each other (Blink's RebalanceWhitespace).
+  const atLineEnd = (host, [node, offset]) => { const p = paragraphOf(host, node, offset), run = p.runs.find((r) => r.id === node); return !run || run.end >= p.text.length; };
+  // White space around the caret kept shown where the style collapses it: a run of it is no-break spaces and spaces in
+  // turn, a no-break one first, and last at the end of the line or of its text node; one alone is a space, but at those
+  // ends (Blink's RebalanceWhitespace).
   function keepSpaces(host, place) {
     const [id, offset] = place;
     if (N.kind(id) !== 3 || !editStyle(N.parent(id)).space) return place;
@@ -861,14 +977,10 @@
     while (from > 0 && white.test(data[from - 1])) from--;
     while (to < data.length && white.test(data[to])) to++;
     if (from === to) return place;
-    const p = paragraphOf(host, id, offset), run = p.runs.find((r) => r.id === id);
-    const first = run && run.start === 0 && from === 0, last = run && run.end >= p.text.length && to === data.length;
-    let out = '', spaced = false;
-    for (let i = from; i < to; i++) {
-      const hard = spaced || (first && i === from) || (last && i + 1 === to);
-      out += hard ? '\u00A0' : ' ';
-      spaced = !hard;
-    }
+    const next = to === data.length ? N.next(id) : 0, joined = next && N.kind(next) === 3 && /^[^ \u00A0\t\n\r\f]/.test(N.string(next, 3));
+    const first = from === 0, last = to === data.length && !joined;
+    let out = '';
+    for (let i = from; i < to; i++) out += (to - from === 1 ? first || last : (i - from) % 2 === 0 || (last && i + 1 === to)) ? '\u00A0' : ' ';
     if (out !== data.slice(from, to)) {
       let a = 0, b = out.length;
       while (out[a] === data[from + a]) a++;
@@ -880,17 +992,24 @@
   // Text put at a place (deleted up to there before): in the text beside it, else in a text of its own.
   function putText(host, place, text) {
     if (text === '') return place;
-    const [id, offset] = intoText(place);
+    const p = paragraphOf(host, ...place), rest = p.text.slice(p.at);
+    // (What holds an empty line open, a `<br>` or in preserved white space a line feed, goes once it has text.)
+    const empty = text !== '\n' && (p.at === 0 || p.text[p.at - 1] === '\n') && (rest === '' || (rest === '\n' && !(p.to && p.to.br)));
+    // (White space beside it that is not shown would show with it: it goes first, as in Blink.)
+    place = leftmost(host, intoText(place));
+    const [id, offset] = overHidden(host, place, -1), [, end] = overHidden(host, place, 1);
     if (N.kind(id) === 3) {
+      if (end > offset) changeData(id, offset, end - offset, '');
       changeData(id, offset, 0, text);
-      dropPlaceholder(host, id);
+      if (empty && rest === '\n' && N.string(id, 3)[offset + text.length] === '\n') changeData(id, offset + text.length, 1, '');
+      else if (empty) dropPlaceholder(host, id);
       // (The space it was typed after ends its line no more.)
-      if (!COLLAPSED.test(text[0])) keepSpaces(host, [id, offset]);
+      if (/[^ ]/.test(text)) keepSpaces(host, [id, offset]);
       return keepSpaces(host, [id, offset + text.length]);
     }
     const t = N.createText(N.owner(host), 3, text);
     putNode(t, id, N.childAt(id, offset));
-    dropPlaceholder(host, t);
+    if (empty) dropPlaceholder(host, t);
     return keepSpaces(host, [t, text.length]);
   }
   // The `<br>` that held a line open goes once the line has text (a last `<br>` after a text makes no line).
@@ -898,7 +1017,7 @@
     const block = blockOf(host, id);
     let n = nodeAfter(block, id, true);
     while (n && N.kind(n) === 1 && !isHtml(n, 'br') && !isAtom(n) && N.first(n)) n = N.first(n);
-    if (!n || !isHtml(n, 'br') || editStyle(N.parent(n)).lines) return;
+    if (!n || !isHtml(n, 'br')) return;
     const after = nodeAfter(block, n, true);
     if (!after || (N.kind(after) === 1 && editStyle(after).block)) takeNode(n);
   }
@@ -947,8 +1066,15 @@
       if (!N.first(list)) takeNode(list);
       return holdOpen(host, line);
     }
-    const heading = /^h[1-6]$/.test(N.string(block, 0));
+    const heading = /^h[1-6]$/.test(localNameOf(block));
     const made = block === host || (heading && atEnd) ? newElement(host, 'div') : cloneId(block, false, N.owner(block));
+    if (block === host && p.text === '') {
+      // An empty line of the host's own stays, its `<br>` holding it; where there is nothing at all, two blocks.
+      let first = p.to && p.to.br ? childHolding(host, p.to.br, 0) : 0;
+      if (!first) { first = newElement(host, 'div'); putNode(first, host, childHolding(host, ...place)); holdOpen(host, first); }
+      putNode(made, host, N.next(first));
+      return holdOpen(host, made);
+    }
     if (atStart && !atEnd) {
       // An empty line before: the block itself keeps the caret.
       const child = block === host ? childHolding(host, ...place) : block;
@@ -967,6 +1093,8 @@
       putNode(made, N.parent(block), N.next(block));
       if (isEmptyBlock(host, block)) holdOpen(host, block);
     }
+    // (A line feed that ends the first one now makes no line of its own.)
+    if (p.text[p.at - 1] === '\n') putNode(newElement(host, 'br'), block, block === host ? made : 0);
     if (atEnd || isEmptyBlock(host, made)) return holdOpen(host, made);
     return intoText(placeFrom(host, N.first(made), 1) || [made, 0]);
   }
@@ -998,7 +1126,22 @@
     return after;
   }
 
-  const typeText = (text) => edit('insertText', { data: text, text, change: (host, a, b) => putText(host, deleteBetween(host, a, b), text) });
+  // Text typed over what is between two boundary points: it has the look of the first character it takes the place of, in
+  // whose text it goes (Blink's typing style).
+  function typeOver(host, a, b, text) {
+    let [n, offset] = intoBlock(a, false);
+    const block = blockOf(host, n);
+    if (N.kind(n) !== 3) { const c = N.childAt(n, offset); n = c || 0; offset = 0; }
+    while (n && !(N.kind(n) === 3 && offset < nodeLength(n) && blockOf(host, n) === block)) { n = N.kind(n) === 1 && isAtom(n) ? 0 : nodeAfter(block, n, false); offset = 0; }
+    if (!n || text === '' || comparePoints(n, offset, ...b) >= 0) return putText(host, deleteBetween(host, a, b), text);
+    const to = b[0] === n ? [n, b[1] + text.length] : b;
+    // (A space at its ends is shown until what it takes the place of is gone.)
+    changeData(n, offset, 0, editStyle(N.parent(n)).space ? text.replace(/^ +| +$/g, (s) => '\u00A0'.repeat(s.length)) : text);
+    deleteBetween(host, [n, offset + text.length], to);
+    if (/[^ ]/.test(text)) keepSpaces(host, [n, offset]);
+    return keepSpaces(host, [n, offset + text.length]);
+  }
+  const typeText = (text) => edit('insertText', { data: text, text, change: (host, a, b) => (a[0] === b[0] && a[1] === b[1] ? putText(host, caretIn(a), text) : typeOver(host, a, b, text)) });
   const typeLine = () => edit('insertLineBreak', { text: '\n', change: (host, a, b) => breakLine(host, deleteBetween(host, a, b)) });
   function typeParagraph() {
     if (editMode(caretHost()) === 'plain') return typeLine();
@@ -1022,6 +1165,7 @@
     const kind = 'delete' + (caretHost() && collapsedState(pickedState()) ? DELETE_KINDS[unit] : 'Content') + (step > 0 ? 'Forward' : 'Backward');
     return edit(kind, {
       reach(host, node, offset) {
+        [node, offset] = caretIn([node, offset]);
         let to = null;
         if (unit === 'lineboundary') {
           const r = caretRect(node, offset, picked.up);
@@ -1031,6 +1175,11 @@
           if (to && comparePoints(...to, node, offset) === 0) to = pointFrom(host, node, offset, step, 'character');
         } else to = pointFrom(host, node, offset, step, unit);
         if (!to) return null;
+        // (Past the edge of its paragraph, a rule or another box that is a line of its own goes whole.)
+        if (N.kind(to[0]) === 1 && blockOf(host, to[0]) !== blockOf(host, node)) {
+          const [n, o] = to, box = N.childAt(n, step > 0 ? o : o - 1);
+          if (box && N.kind(box) === 1 && isAtom(box) && editStyle(box).block) to = [n, o + step];
+        }
         // (Backspace takes a letter's accent alone, but an emoji whole.)
         if (unit === 'character' && step < 0 && to[0] === node && offset - to[1] > 1) {
           const cut = N.string(node, 3).slice(to[1], offset), last = String.fromCodePoint(cut.codePointAt(cut.length - 2) > 0xFFFF ? cut.codePointAt(cut.length - 2) : cut.charCodeAt(cut.length - 1));
@@ -1038,7 +1187,7 @@
         }
         return step > 0 ? [[node, offset], to] : [to, [node, offset]];
       },
-      change: (host, a, b) => deleteBetween(host, a, b),
+      change: (host, a, b) => (a[0] === b[0] && a[1] === b[1] ? null : deleteBetween(host, step > 0 ? leftmost(host, a) : a, b)),
     });
   }
   const cutText = () => edit('deleteByCut', { change: (host, a, b) => deleteBetween(host, a, b) });

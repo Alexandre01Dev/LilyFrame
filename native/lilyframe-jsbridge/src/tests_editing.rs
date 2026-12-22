@@ -45,6 +45,63 @@ fn text(w: &World, t: &str) -> String {
     w.call("__lily_event", &format!(r#"{{"class":"text","init":{{"data":"{t}"}}}}"#))
 }
 
+/// White space typed and deleted beside other white space, in every place of a run of it, against Brave's record
+/// (tests_spaces.txt: the content, the command, the content then; `_` a no-break space). One line of it is left out, where
+/// Blink keeps a space that ends its element as it drops the same one before an element.
+#[test]
+fn white_space_is_kept_shown_as_brave_does() {
+    let w = page();
+    let (mut wrong, mut n) = (Vec::new(), 0);
+    for line in include_str!("tests_spaces.txt").lines().filter(|l| !l.is_empty()) {
+        let mut parts = line.split('\t');
+        let (from, command, to) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+        let (command, value) = command.split_once('=').unwrap_or((command, ""));
+        let q = crate::json::quote;
+        let got = w.eval(&format!("e.focus(); set({}.replaceAll('_', '\\u00a0')); document.execCommand('{command}', false, {}); got()", q(from), q(value)));
+        n += 1;
+        if got != to {
+            wrong.push(format!("{from:?} {command} {value:?}\n   ours  {got:?}\n   Brave {to:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {n} differ\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The block a deletion begins in stays, its ends beside blocks being in them, and an empty line is held open: as in Brave
+/// (tests_blocks.txt, the same way; after `== pre-wrap`, in preserved white space). Left out of its record: what shows the
+/// same lines or white space by other nodes (Enter before a `<br>`), the lone empty block Blink takes out of its host, and
+/// its joining of one line, not all, of a paragraph with line feeds.
+#[test]
+fn a_deletion_leaves_the_block_it_began_in() {
+    let w = page();
+    // (`set`, for places beside elements too.)
+    w.eval(
+        r#"const setAt = (html) => { e.innerHTML = html.replace(/[[\]|]/g, '<!--$&-->'); const found = {}; const all = [], walk = document.createTreeWalker(e, 128); while (walk.nextNode()) all.push(walk.currentNode);
+   for (const c of all) { const p = c.previousSibling, n = c.nextSibling, up = c.parentNode, text = (x) => x && x.nodeType === 3; let at;
+     if (text(p) && text(n)) { at = [p, p.length]; p.appendData(n.data); n.remove(); } else at = text(p) ? [p, p.length] : text(n) ? [n, 0] : [up, [...up.childNodes].indexOf(c)];
+     found[c.data] = at; c.remove(); }
+   for (const p of e.querySelectorAll('p')) if (e.style.whiteSpace) p.style.whiteSpace = e.style.whiteSpace; // (nothing inherits here)
+   if (found['|']) sel.collapse(...found['|']); else sel.setBaseAndExtent(...found['['], ...found[']']); };"#,
+    );
+    let (mut wrong, mut n) = (Vec::new(), 0);
+    for line in include_str!("tests_blocks.txt").lines().filter(|l| !l.is_empty()) {
+        if let Some(style) = line.strip_prefix("== ") {
+            w.eval(&format!("e.style.whiteSpace = '{style}'"));
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let (from, command, to) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+        // (Its line feeds are written \n.)
+        let (command, value) = command.split_once('=').unwrap_or((command, ""));
+        let q = crate::json::quote;
+        let got = w.eval(&format!("e.focus(); setAt({}.replaceAll('_', '\\u00a0')); document.execCommand('{command}', false, {}); got()", q(&from.replace("\\n", "\n")), q(value))).replace('\n', "\\n").replace(" style=\"white-space: pre-wrap;\"", "");
+        n += 1;
+        if got != to {
+            wrong.push(format!("{from:?} {command} {value:?}\n   ours  {got:?}\n   Brave {to:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {n} differ\n{}", wrong.len(), wrong.join("\n"));
+}
+
 fn pump(w: &World) {
     for t in 1..4 {
         w.call("__lily_pump", &(t * 10).to_string());
@@ -155,9 +212,9 @@ fn spaces_typed_stay_shown_where_white_space_collapses() {
     text(&w, " ");
     assert_eq!(w.eval("got()"), "ab_|");
     text(&w, " ");
-    assert_eq!(w.eval("got()"), "ab _|");
+    assert_eq!(w.eval("got()"), "ab__|");
     text(&w, "c");
-    assert_eq!(w.eval("got()"), "ab _c|");
+    assert_eq!(w.eval("got()"), "ab_ c|");
     w.eval("set('ab|')");
     text(&w, " ");
     text(&w, "c");
@@ -274,6 +331,12 @@ fn the_arrows_move_the_caret_and_shift_selects() {
         assert_eq!(after(&w, from, name, more), to, "{from} {name}");
     }
     assert_eq!(after(&w, "<p>one</p><p>tw|o</p>", "a", COMMAND), "[<p>one</p><p>two</p>]");
+    // (macOS: from a selection to its paragraph's start from its start, to the end from its end.)
+    if cfg!(target_os = "macos") {
+        let control = r#","ctrlKey":true"#;
+        assert_eq!(after(&w, "<p>on[e</p><p>t]wo</p>", "a", control), "<p>|one</p><p>two</p>");
+        assert_eq!(after(&w, "<p>on[e</p><p>t]wo</p>", "e", control), "<p>one</p><p>two|</p>");
+    }
     assert_eq!(w.eval("sel.collapse(texts()[0], 1); sel.modify('extend', 'forward', 'character'); sel.modify('extend', 'forward', 'character'); [got(), sel.direction].join()"), "<p>o[ne]</p><p>two</p>,forward");
     assert_eq!(w.eval("sel.collapse(texts()[0], 2); sel.modify('extend', 'backward', 'word'); [got(), sel.direction].join()"), "<p>[on]e</p><p>two</p>,backward");
     assert_eq!(w.eval("sel.modify('move', 'forward', 'nonsense'); sel.modify('move', 'left', 'character'); got()"), "<p>|one</p><p>two</p>");

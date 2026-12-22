@@ -46,6 +46,15 @@ pub mod kind {
     /// `{surfaces: […]}`: the surfaces the page host let go of with no frame to say it in (a page at rest, or hidden):
     /// their memory is the page's until the window lets go of them too.
     pub const DROP: u8 = 19;
+
+    /// Whether a message asks no more than to be taken, which each turn of the loop does, a frame drawn or not: the
+    /// loop is woken for it, not told there is news for the page's scripts. (A picture shown and the surface given back
+    /// for it each had the page's scripts pumped, its style and layout looked at and its list made again, to find the
+    /// picture on screen: a film of 30 pictures a second had 64 turns a second, 34 of them for nothing, and the window
+    /// as many turns as pictures. Measured on 2026-12-22.)
+    pub fn only_taken(kind: u8) -> bool {
+        matches!(kind, RELEASE | FRAME | DROP)
+    }
 }
 
 /// The longest frame a view link takes (a page's regions, at most).
@@ -321,7 +330,8 @@ struct Inbox {
 }
 
 /// One end of a view link: what it sends is queued for its writing thread (never waited on), what it receives is
-/// read by its reading thread, which wakes the host's loop (`plugins::wake`); the loop takes it (`take`).
+/// read by its reading thread, which wakes the host's loop (`plugins::wake`, or the loop alone: `kind::only_taken`); the
+/// loop takes it (`take`).
 #[cfg(unix)]
 pub struct Channel {
     queue: Mutex<Option<std::sync::mpsc::Sender<(u8, Vec<u8>)>>>,
@@ -354,6 +364,7 @@ impl Channel {
         std::thread::Builder::new().name("view link in".into()).spawn(move || {
             loop {
                 let frame = read_limited(&mut reader);
+                let taken = matches!(&frame, Ok(Some((k, _))) if kind::only_taken(*k));
                 let mut inbox = read.lock().unwrap_or_else(|e| e.into_inner());
                 match frame {
                     Ok(Some(f)) => inbox.frames.push_back(f),
@@ -365,7 +376,11 @@ impl Channel {
                     }
                 }
                 drop(inbox);
-                crate::plugins::wake();
+                if taken {
+                    crate::pty::wake_host_loop();
+                } else {
+                    crate::plugins::wake();
+                }
             }
         })?;
         let peer = peer_pid(&stream);
@@ -635,6 +650,16 @@ mod tests {
         assert!(wait_for(|| window.closed()), "the window sees its link close");
         assert!(connect(path, "tok", 2, "org.lilyframe.views.none").is_err(), "no other connects");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_picture_and_its_surface_given_back_are_no_news_for_the_page() {
+        let quiet: Vec<u8> = (0..=u8::MAX).filter(|k| kind::only_taken(*k)).collect();
+        assert_eq!(quiet, [kind::RELEASE, kind::FRAME, kind::DROP]);
+        // (What the page answers with a turn of its own stays news: its layout, an input, the pointer's look, its regions.)
+        for k in [kind::HELLO, kind::LAYOUT, kind::INPUT, kind::CURSOR, kind::REGIONS] {
+            assert!(!kind::only_taken(k));
+        }
     }
 
     #[test]

@@ -40,6 +40,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 None
             }
             _ if op.starts_with("media.") && !state.plays => None,
+            "window.fullscreen" => state.plays.then(|| "1".into()),
             "media.can" => Some(if arg.contains("codecs") { "probably" } else if arg.contains("mp4") || arg.contains("webm") { "maybe" } else { "" }.into()),
             "media.mse" => Some(if arg.contains("codecs") { "1" } else { "" }.into()),
             "media.open" if arg.contains("refused") => Some("Not allowed to load local resource".into()),
@@ -64,19 +65,22 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
     0
 }
 
-struct Page {
+pub(super) struct Page {
     js: *mut Lfjs,
     host: Box<Host>,
     clock: f64,
 }
 
 impl Page {
-    fn new(plays: bool, network: bool, html: &str) -> Page {
+    pub(super) fn new(plays: bool, network: bool, html: &str) -> Page {
         let mut host = Box::new(Host { plays, ..Default::default() });
         let user = (&mut *host) as *mut Host as *mut c_void;
         let js = unsafe { lfjs_new(Some(self::host), user, 64 << 20, 1 << 20, LFJS_DOM) };
         assert!(!js.is_null());
         unsafe { lfjs_set_budget(js, 5000) };
+        // (As froglight grants a page: the network, which a media element of a page from the web is not to take.)
+        let net = r#"{"net":{"allow":["*"]}}"#;
+        assert_eq!(unsafe { lfjs_set_capabilities(js, net.as_ptr().cast(), net.len()) }, 0);
         let mut page = Page { js, host, clock: 0.0 };
         let (html, href) = (format!("{html:?}"), if network { "https://site.test/watch" } else { "file:///site/page.html" });
         page.call("__lily_load", &format!(r#"{{"href":"{href}","network":{network},"html":{html},"frameScripts":true}}"#));
@@ -85,7 +89,7 @@ impl Page {
         page
     }
 
-    fn call(&mut self, name: &str, arg: &str) -> String {
+    pub(super) fn call(&mut self, name: &str, arg: &str) -> String {
         let name = CString::new(name).unwrap();
         let status = unsafe { lfjs_call(self.js, name.as_ptr(), arg.as_ptr().cast(), arg.len()) };
         unsafe { lfjs_run_jobs(self.js) };
@@ -93,7 +97,7 @@ impl Page {
         self.said(false)
     }
 
-    fn eval(&mut self, code: &str) -> String {
+    pub(super) fn eval(&mut self, code: &str) -> String {
         let status = unsafe { lfjs_eval(self.js, code.as_ptr().cast(), code.len(), c"media-test.js".as_ptr(), 0) };
         unsafe { lfjs_run_jobs(self.js) };
         assert_eq!(status, LFJS_OK, "{}", self.said(true));
@@ -116,6 +120,18 @@ impl Page {
         self.call("__lily_mutations", "");
     }
 
+    /// Time goes on by `ms`, for one turn.
+    pub(super) fn pass(&mut self, ms: f64) {
+        self.clock += ms;
+        let clock = self.clock.to_string();
+        self.call("__lily_pump", &clock);
+    }
+
+    /// The operations asked until now forgotten.
+    pub(super) fn forget(&mut self) {
+        self.host.asked.clear();
+    }
+
     /// What player 1 says: a state with these fields over a film of 10 s, 64×36, that wants nothing.
     fn says(&mut self, fields: &str) {
         let mut state: serde::Fields = serde::fields(
@@ -132,12 +148,12 @@ impl Page {
         self.turn();
     }
 
-    fn ops(&self, op: &str) -> Vec<String> {
+    pub(super) fn ops(&self, op: &str) -> Vec<String> {
         self.host.asked.iter().filter(|(o, _)| o == op).map(|(_, a)| a.replace('\t', " ")).collect()
     }
 
     /// The events noted since the last time.
-    fn log(&mut self) -> String {
+    pub(super) fn log(&mut self) -> String {
         self.eval("log.splice(0).join(' ')")
     }
 }
@@ -225,6 +241,26 @@ fn a_video_tells_what_it_loads_in_html_s_order() {
     assert_eq!(
         p.eval("(() => { const c = document.createElement('canvas'); c.width = c.height = 1; const x = c.getContext('2d'); x.drawImage(v, 0, 0, 1, 1); try { c.toDataURL(); return 'read'; } catch (e) { return e.name; } })()"),
         "SecurityError"
+    );
+}
+
+/// Another origin's film with CORS: asked of the page's app like the others, not of the bridge's own network, which hides
+/// Content-Range (the piece's place in the file) from the page and so from its player.
+#[test]
+fn another_origins_film_with_cors_is_asked_of_the_pages_app() {
+    let mut p = video(true, "crossorigin src='https://cdn.test/film.mp4'");
+    p.says(r#"{"need":[0,true]}"#);
+    let ask = &p.ops("media.ask")[0];
+    for part in ["\"mode\":\"cors\"", "\"credentials\":\"same-origin\"", "\"destination\":\"video\""] {
+        assert!(ask.contains(part), "{part} in {ask}");
+    }
+    p.says(r#"{"came":{"status":206,"type":"cors","headers":{"content-type":"video/mp4"},"url":"https://cdn.test/film.mp4","behind":{"status":206,"range":"bytes 0-1048575/3000000"}}}"#);
+    assert_eq!(p.ops("media.take"), ["1 0 3000000"]);
+    p.says(r#"{"ready":4}"#);
+    // (What CORS let through leaves a canvas clean.)
+    assert_eq!(
+        p.eval("(() => { const c = document.createElement('canvas'); c.width = c.height = 1; const x = c.getContext('2d'); x.drawImage(v, 0, 0, 1, 1); try { c.toDataURL(); return 'read'; } catch (e) { return e.name; } })()"),
+        "read"
     );
 }
 

@@ -119,13 +119,13 @@ fn a_pages_webgl_memory_is_bounded() {
     let out = w.eval(
         "const gl = document.createElement('canvas').getContext('webgl');
          const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
-         gl.bufferData(gl.ARRAY_BUFFER, 300 * 2 ** 20, gl.STATIC_DRAW);
+         gl.bufferData(gl.ARRAY_BUFFER, 600 * 2 ** 20, gl.STATIC_DRAW);
          const r = [gl.getError().toString(16)];
          gl.bufferData(gl.ARRAY_BUFFER, 1e15, gl.STATIC_DRAW); r.push(gl.getError().toString(16));
          // A canvas past what the page may have: a smaller drawing buffer, as browsers give.
          const c = document.createElement('canvas'); c.width = 16384; c.height = 16384;
          const big = c.getContext('webgl');
-         r.push(big.drawingBufferWidth * big.drawingBufferHeight * 16 <= 256 * 2 ** 20, big.drawingBufferWidth < 16384);
+         r.push(big.drawingBufferWidth * big.drawingBufferHeight * 16 <= 512 * 2 ** 20, big.drawingBufferWidth < 16384);
          r.join(' ')",
     );
     assert_eq!(out, "505 505 true true");

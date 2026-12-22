@@ -9,7 +9,7 @@ use super::{
     RawStyle, UiDocumentHandle, optional_range, raw_id, raw_style,
 };
 use crate::flex::Edges;
-use crate::retained::{MAX_POINTER_INPUTS, NodeBoxes, NodeId};
+use crate::retained::{MAX_POINTER_INPUTS, NodeBoxes, NodeId, NodePlace, WaysUp};
 
 /// `lf_ui_box`: a node's boxes for the CSSOM View, in scene coordinates.
 #[repr(C)]
@@ -89,6 +89,29 @@ fn raw_box(node: NodeId, boxes: Option<NodeBoxes>) -> RawBox {
         drawn_y: boxes.drawn_box.y,
         drawn_width: boxes.drawn_box.width,
         drawn_height: boxes.drawn_box.height,
+    }
+}
+
+/// The place alone (`lf_ui_document_read_places`): what is not one is left zero.
+fn raw_place(node: NodeId, place: Option<NodePlace>) -> RawBox {
+    let Some(place) = place else {
+        return RawBox::default();
+    };
+    RawBox {
+        node: raw_id(Some(node)),
+        flags: place.flags,
+        x: place.border_box.x,
+        y: place.border_box.y,
+        width: place.border_box.width,
+        height: place.border_box.height,
+        border: raw_edges(place.border),
+        client_width: place.client.0,
+        client_height: place.client.1,
+        drawn_x: place.drawn_box.x,
+        drawn_y: place.drawn_box.y,
+        drawn_width: place.drawn_box.width,
+        drawn_height: place.drawn_box.height,
+        ..RawBox::default()
     }
 }
 
@@ -181,6 +204,36 @@ pub unsafe extern "C" fn lf_ui_document_read_boxes(
             box_capacity,
             out_result,
             |document, node| raw_box(node, document.node_boxes(node)),
+        )
+    }
+}
+
+/// Where each node's box is, as `lf_ui_document_read_boxes` gives it, without the rest of the record: its flags, its
+/// border box as laid out and as drawn, its border widths and its client size; the other members zero. A page asks this
+/// of thousands of boxes a frame, and the rest costs a walk of each one's children. Additive to document ABI 51.
+///
+/// # Safety
+/// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_read_places(
+    document: *mut UiDocumentHandle,
+    nodes: *const RawNodeId,
+    node_count: u32,
+    boxes: *mut RawBox,
+    box_capacity: u32,
+    out_result: *mut RawPointerResult,
+) -> u32 {
+    let ways = std::cell::RefCell::new(WaysUp::default());
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        read_each(
+            document,
+            nodes,
+            node_count,
+            boxes,
+            box_capacity,
+            out_result,
+            |document, node| raw_place(node, document.node_place(node, &mut ways.borrow_mut())),
         )
     }
 }

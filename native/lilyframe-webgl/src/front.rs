@@ -41,10 +41,11 @@ const BACK: u32 = 0x0405;
 const MAX_ATTRIBS: usize = 16;
 const MAX_UNITS: usize = 32;
 
-/// The page's limits: what its contexts may hold together, and how many it may have.
-pub const PAGE_MEMORY: i64 = 256 << 20;
+/// The page's limits: what its contexts may hold together (a ceiling against a hostile page, not what a page uses), and
+/// how many it may have.
+pub const PAGE_MEMORY: i64 = 512 << 20;
 pub const PAGE_CONTEXTS: usize = 16;
-/// A drawing buffer's bounds: a side, and its pixels (16 bytes each with its depth, its copy and the page's readback).
+/// A drawing buffer's bounds: a side, and its pixels (Context::pixel_bytes each).
 pub const MAX_SIDE: i32 = 16384;
 pub const MAX_PIXELS: i64 = 4096 * 4096;
 
@@ -306,6 +307,8 @@ pub struct Context {
     objects: HashMap<u32, Obj>,
     next: u32,
     tombstones: usize,
+    /// Tombstones past which a deletion looks for the ones nothing holds any more (twice those held at the last look).
+    purge_at: usize,
     errors: Vec<u32>,
     width: i32,
     height: i32,
@@ -489,6 +492,7 @@ impl Context {
             objects: HashMap::new(),
             next: 1,
             tombstones: 0,
+            purge_at: PURGE_AT,
             errors: Vec::new(),
             width: 0,
             height: 0,
@@ -622,13 +626,23 @@ impl Context {
         self.caps.insert(0x0BD0, true); // DITHER
     }
 
-    /// Bytes the drawing buffer takes: its colours, depth and stencil, the copy it is presented by and the page's.
-    pub fn surface_bytes(w: i32, h: i32) -> i64 {
-        w as i64 * h as i64 * 16
+    /// Bytes a pixel of a drawing buffer with these attributes takes: its colours (4, the samples of an antialiased one
+    /// resolved into them), its depth and stencil (4, when asked for), the copy it is presented by (4) and the page's
+    /// (4, read from that copy and given to the window). An antialiased one's samples are not in memory on Apple's GPUs
+    /// (their tile memory holds them); elsewhere four of each.
+    pub fn pixel_bytes(a: &Attrs) -> i64 {
+        let ds = if a.depth || a.stencil { 4 } else { 0 };
+        let samples = if a.antialias && !SAMPLES_IN_TILES { 4 * (4 + ds) } else { 0 };
+        4 + ds + 4 + 4 + samples
+    }
+
+    /// Bytes a drawing buffer of this size with these attributes takes.
+    pub fn surface_bytes(w: i32, h: i32, a: &Attrs) -> i64 {
+        w as i64 * h as i64 * Self::pixel_bytes(a)
     }
 
     pub fn memory(&self) -> i64 {
-        self.bytes + Self::surface_bytes(self.width, self.height)
+        self.bytes + Self::surface_bytes(self.width, self.height, &self.attrs)
     }
 
     pub fn size(&self) -> (i32, i32) {
@@ -910,6 +924,7 @@ impl Context {
         self.lost = true;
         self.objects.clear();
         self.tombstones = 0;
+        self.purge_at = PURGE_AT;
         self.errors.clear();
         self.lost_told = false;
         let held = self.bytes;
@@ -942,6 +957,12 @@ impl Context {
 }
 
 const OBJECT_BYTES: i64 = 256;
+/// Tombstones held before a deletion looks for those nothing holds any more.
+const PURGE_AT: usize = 64;
+/// A deleted buffer or shader smaller than this waits for purge's next pass (others are looked at when deleted).
+const SMALL_BYTES: i64 = 64 << 10;
+/// Whether an antialiased drawing buffer's samples live in the GPU's tile memory (Apple's GPUs), not in memory.
+const SAMPLES_IN_TILES: bool = cfg!(any(target_os = "ios", all(target_os = "macos", target_arch = "aarch64")));
 
 impl Context {
     /// One call of the page. Errors become the context's (getError); a call that fails returns null.
@@ -977,10 +998,71 @@ impl Context {
     /// Forgets deleted objects nothing refers to any more (a vertex array, a framebuffer, a program), giving their
     /// bytes back: again while a pass forgot some (a deleted framebuffer forgotten lets its deleted texture go).
     fn purge(&mut self, b: &mut Budget, all: bool) {
-        if self.tombstones == 0 || (!all && self.tombstones < 64) {
+        if self.tombstones == 0 || (!all && self.tombstones < self.purge_at) {
             return;
         }
         while self.tombstones > 0 && self.purge_once(b) {}
+        // Those still held are not looked at again by each deletion (a pass costs every object).
+        self.purge_at = (self.tombstones * 2).max(PURGE_AT);
+    }
+
+    /// Whether something still holds deleted object `id` (its bindings went with the deletion): a framebuffer its
+    /// texture or renderbuffer, a vertex array, a transform feedback or a uniform block binding its buffer, a program
+    /// its shader, the context its program in use. Nothing holds the other kinds.
+    fn held(&self, id: u32, kind: Kind) -> bool {
+        let in_vao = |v: &Vao| v.element == id || v.attribs.iter().any(|at| at.buffer == id);
+        match kind {
+            Kind::Program => self.program == id,
+            Kind::Buffer => {
+                in_vao(&self.default_vao)
+                    || self.default_tf.buffers.iter().any(|x| x.0 == id)
+                    || self.uniform_bindings.iter().any(|x| x.0 == id)
+                    || self.objects.values().any(|o| match &o.data {
+                        Data::VertexArray(v) => in_vao(v),
+                        Data::TransformFeedback(t) => t.buffers.iter().any(|x| x.0 == id),
+                        _ => false,
+                    })
+            }
+            Kind::Texture | Kind::Renderbuffer => self.objects.values().any(|o| match &o.data {
+                Data::Framebuffer(f) => f.attachments.iter().any(|(_, at)| match at {
+                    AttachRef::Texture { id: t, .. } => *t == id,
+                    AttachRef::Renderbuffer(r) => *r == id,
+                }),
+                _ => false,
+            }),
+            Kind::VertexShader | Kind::FragmentShader => self.objects.values().any(|o| matches!(&o.data, Data::Program(p) if p.shaders.contains(&id))),
+            _ => false,
+        }
+    }
+
+    /// Deleted object `id` forgotten at once when nothing holds it, its bytes given back to the page (the executor
+    /// freed it when it was deleted, or frees it now that nothing holds it); then the deleted ones it alone held (a
+    /// framebuffer's texture, a vertex array's buffer, a program's shader).
+    fn forget_unheld(&mut self, id: u32, b: &mut Budget) {
+        let mut next = vec![id];
+        while let Some(id) = next.pop() {
+            let Some(o) = self.objects.get(&id) else { continue };
+            if !o.deleted || self.held(id, o.kind) {
+                continue;
+            }
+            let Some(o) = self.objects.remove(&id) else { continue };
+            b.used -= o.bytes;
+            self.bytes -= o.bytes;
+            self.tombstones -= 1;
+            match &o.data {
+                Data::Framebuffer(f) => next.extend(f.attachments.iter().map(|(_, at)| match at {
+                    AttachRef::Texture { id, .. } => *id,
+                    AttachRef::Renderbuffer(r) => *r,
+                })),
+                Data::VertexArray(v) => {
+                    next.push(v.element);
+                    next.extend(v.attribs.iter().map(|at| at.buffer));
+                }
+                Data::Program(p) => next.extend(p.shaders.iter().copied()),
+                Data::TransformFeedback(t) => next.extend(t.buffers.iter().map(|x| x.0)),
+                _ => {}
+            }
+        }
     }
 
     /// One pass of purge: whether it forgot an object.
@@ -1245,9 +1327,12 @@ impl Context {
                 if t.active && !t.paused {
                     return Err(INVALID_OPERATION);
                 }
-                self.program = id;
+                let old = std::mem::replace(&mut self.program, id);
                 let name = self.name_of(id);
                 self.exec().bind(Bind::Program(name));
+                if old != id {
+                    self.forget_unheld(old, b);
+                }
                 Ret::Undefined
             }
             activeTexture => {
@@ -1583,9 +1668,16 @@ impl Context {
         if kind == Kind::VertexArray && self.vao == 0 {
             self.exec().bind(Bind::VertexArray(0));
         }
-        // Kept (a tombstone) while something may still use it: a vertex array its buffer, a framebuffer its texture.
-        self.objects.get_mut(&id).expect("checked above").deleted = true;
+        // Kept (a tombstone) while something still holds it (a vertex array its buffer, a framebuffer its texture),
+        // forgotten at once otherwise: its bytes back to the page now. Small buffers and shaders (looking costs every
+        // object, and a page deletes them by thousands) wait for the next pass of purge.
+        let o = self.objects.get_mut(&id).expect("checked above");
+        o.deleted = true;
+        let small = matches!(kind, Kind::Buffer | Kind::VertexShader | Kind::FragmentShader) && o.bytes < SMALL_BYTES;
         self.tombstones += 1;
+        if !small {
+            self.forget_unheld(id, b);
+        }
         self.purge(b, false);
         Ok(())
     }
@@ -3091,22 +3183,27 @@ impl Context {
         (COLOR_ATTACHMENT0..COLOR_ATTACHMENT0 + colors as u32).contains(&at) || matches!(at, DEPTH_ATTACHMENT | STENCIL_ATTACHMENT | DEPTH_STENCIL_ATTACHMENT)
     }
 
-    /// Records an attachment of the framebuffer bound to `target` (DEPTH_STENCIL_ATTACHMENT in WebGL 2: both).
-    fn record_attachment(&mut self, fb: u32, at: u32, what: Option<AttachRef>) {
+    /// Records an attachment of the framebuffer bound to `target` (DEPTH_STENCIL_ATTACHMENT in WebGL 2: both); returns
+    /// what the attachment points held before.
+    fn record_attachment(&mut self, fb: u32, at: u32, what: Option<AttachRef>) -> Vec<u32> {
         let w2 = self.version == 2;
+        let mut before = Vec::new();
         if let Some(Obj { data: Data::Framebuffer(f), .. }) = self.objects.get_mut(&fb) {
             let points: &[u32] = if w2 && at == DEPTH_STENCIL_ATTACHMENT { &[DEPTH_ATTACHMENT, STENCIL_ATTACHMENT, DEPTH_STENCIL_ATTACHMENT] } else { std::slice::from_ref(&at) };
             for p in points {
-                f.attachments.retain(|(x, _)| x != p);
                 // WebGL 1: DEPTH, STENCIL and DEPTH_STENCIL exclude one another (the last one wins).
-                if !w2 && matches!(*p, DEPTH_ATTACHMENT | STENCIL_ATTACHMENT | DEPTH_STENCIL_ATTACHMENT) {
-                    f.attachments.retain(|(x, _)| !matches!(*x, DEPTH_ATTACHMENT | STENCIL_ATTACHMENT | DEPTH_STENCIL_ATTACHMENT));
-                }
+                let excluded = |x: u32| x == *p || (!w2 && matches!(*p, DEPTH_ATTACHMENT | STENCIL_ATTACHMENT | DEPTH_STENCIL_ATTACHMENT) && matches!(x, DEPTH_ATTACHMENT | STENCIL_ATTACHMENT | DEPTH_STENCIL_ATTACHMENT));
+                before.extend(f.attachments.iter().filter(|(x, _)| excluded(*x)).map(|(_, a)| match a {
+                    AttachRef::Texture { id, .. } => *id,
+                    AttachRef::Renderbuffer(r) => *r,
+                }));
+                f.attachments.retain(|(x, _)| !excluded(*x));
                 if let Some(w) = what {
                     f.attachments.push((*p, w));
                 }
             }
         }
+        before
     }
 
     fn run_framebuffer(&mut self, op: Op, a: &Args, b: &mut Budget) -> Result<Ret, u32> {
@@ -3219,8 +3316,11 @@ impl Context {
                         }
                     }
                 };
-                self.record_attachment(fb, at, record);
+                let before = self.record_attachment(fb, at, record);
                 self.exec().attach(target, at, attach);
+                for id in before {
+                    self.forget_unheld(id, b);
+                }
                 Ret::Undefined
             }
             checkFramebufferStatus => {

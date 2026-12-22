@@ -513,6 +513,35 @@ pub fn reflow_records(records: &mut Vec<Record>) -> bool {
     true
 }
 
+/// Writes `value` as JSON has it. (Most of a layout's lengths are whole: those are written as integers, a tenth of the
+/// time of a shortest decimal.)
+fn push_number(out: &mut String, value: f64) {
+    use std::fmt::Write;
+    let _ = if value.trunc() == value && value.abs() < 1e15 {
+        write!(out, "{}", value as i64)
+    } else if value.is_finite() {
+        write!(out, "{value}")
+    } else {
+        out.write_str("0")
+    };
+}
+
+/// Writes `values`, a comma between two.
+fn push_numbers(out: &mut String, values: impl IntoIterator<Item = f64>) {
+    for (i, value) in values.into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_number(out, value);
+    }
+}
+
+/// A box's flags as the scripts read them: 1 it scrolls, 2 it is fixed or in a fixed box, 4 it is inline.
+fn box_bits(flags: u32) -> u32 {
+    use crate::core::{BOX_FIXED, BOX_INLINE, BOX_SCROLLS};
+    (flags & BOX_SCROLLS != 0) as u32 | ((flags & BOX_FIXED != 0) as u32) << 1 | ((flags & BOX_INLINE != 0) as u32) << 2
+}
+
 pub fn host_op(op: &str, arg: &str) -> Option<String> {
     if op == "css.supports" {
         // (Asks nothing of the page: any realm, any view, or none.)
@@ -627,9 +656,73 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // own and its ancestors' transformations, moved by the scroll of the boxes around it as its paint moves it (up
             // to a fixed box), and by the window's; none without a box.
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
-            let (b, _) = view.doc.read_box(node)?;
             let dy = view.shift(Some(node)) as f64;
-            Some(format!("[{},{},{},{}]", b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height))
+            let mut out = None;
+            view.doc.read_places([Some(node)], |b| {
+                out = b.map(|b| {
+                    let mut text = String::with_capacity(48);
+                    text.push('[');
+                    push_numbers(&mut text, [b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
+                    text.push(']');
+                    text
+                });
+            });
+            out
+        }
+        "layouts" => {
+            // Where many elements' boxes are, as a frame's observers read them in one question: `<ids>;<ids>`, the
+            // second list's those that are only looked at for what they clip, then, for some, `;<left>,<top>,<right>,
+            // <bottom>`: the band of the viewport that matters. An array, in the order asked: null for an element without
+            // a box, 0 for one of the second list that neither scrolls nor is fixed, 1 for one of the first drawn wholly
+            // out of the band, else [x, y, width, height, flags, border left, top, right, bottom, client width, height,
+            // drawn x, y, width, height], as `layout` gives them.
+            view.ensure_viewport_layout();
+            let mut parts = arg.split(';');
+            let (whole, around) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let band: Option<[f64; 4]> = parts.next().and_then(|b| {
+                let mut edges = b.split(',').map(|e| e.trim().parse::<f64>().ok().filter(|e| e.is_finite()));
+                Some([edges.next()??, edges.next()??, edges.next()??, edges.next()??])
+            });
+            let out_of = |[left, top, right, bottom]: [f64; 4], b: &crate::core::LayoutBox, dy: f64| {
+                let y = b.drawn_y + dy;
+                b.drawn_x > right || b.drawn_x + b.drawn_width < left || y > bottom || y + b.drawn_height < top
+            };
+            let node_of = |id: &str| id.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id).copied());
+            let asked = |ids: &str| if ids.is_empty() { Vec::new() } else { ids.split(',').map(node_of).collect::<Vec<_>>() };
+            let mut nodes = asked(whole);
+            let first_around = nodes.len();
+            nodes.extend(asked(around));
+            let shifts: Vec<f64> = nodes.iter().map(|&n| if n.is_some() { view.shift(n) as f64 } else { 0.0 }).collect();
+            let mut out = String::with_capacity(1024 + if band.is_some() { nodes.len() * 4 } else { first_around * 64 + (nodes.len() - first_around) * 4 });
+            out.push('[');
+            let mut at = 0;
+            view.doc.read_places(nodes.iter().copied(), |b| {
+                if at > 0 {
+                    out.push(',');
+                }
+                match b {
+                    None => out.push_str("null"),
+                    Some(b) => {
+                        let (bits, dy) = (box_bits(b.flags), shifts[at]);
+                        if at >= first_around && bits & 3 == 0 {
+                            out.push('0');
+                        } else if at < first_around && band.is_some_and(|band| out_of(band, b, dy)) {
+                            out.push('1');
+                        } else {
+                            out.push('[');
+                            push_numbers(&mut out, [b.x, b.y + dy, b.width, b.height, bits as f64]);
+                            out.push(',');
+                            push_numbers(&mut out, b.border);
+                            out.push(',');
+                            push_numbers(&mut out, [b.client_width, b.client_height, b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
+                            out.push(']');
+                        }
+                    }
+                }
+                at += 1;
+            });
+            out.push(']');
+            Some(out)
         }
         "layout" => {
             // A native resize handler can read a client size before making any
@@ -641,10 +734,10 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // as `box` gives it]; [] for an element without a box. The first four are the border box as laid out (its
             // size untransformed: offsetWidth), moved by the scrolling as `box` is.
             let Some(&node) = arg.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id)) else { return Some("[]".into()) };
-            let asked = Instant::now();
-            let read = view.doc.read_box(node);
             // FROG_TRACE_LAYOUT=1: each question over 2 ms (the core laying the page out first, when it changed).
-            if std::env::var_os("FROG_TRACE_LAYOUT").is_some() && asked.elapsed().as_secs_f64() > 0.002 {
+            let asked = crate::trace::layout().then(Instant::now);
+            let read = view.doc.read_box(node);
+            if let Some(asked) = asked.filter(|asked| asked.elapsed().as_secs_f64() > 0.002) {
                 eprintln!("trace: layout of node {node} answered in {:.1} ms ({} nodes)", asked.elapsed().as_secs_f64() * 1000.0, view.page.nodes.len());
             }
             let Some((b, parent)) = read else { return Some("[]".into()) };
@@ -659,14 +752,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     })
                 })
                 .unwrap_or(-1);
-            let flags = (b.flags & crate::core::BOX_SCROLLS != 0) as u32 | ((b.flags & crate::core::BOX_FIXED != 0) as u32) << 1 | ((b.flags & crate::core::BOX_INLINE != 0) as u32) << 2;
-            let mut values: Vec<f64> = vec![b.x, b.y + dy, b.width, b.height, flags as f64];
-            values.extend(b.margin);
-            values.extend(b.border);
-            values.extend(b.padding);
-            values.extend([b.client_width, b.client_height, b.scroll_width, b.scroll_height, b.scroll_x, b.scroll_y, parent as f64, b.offset_x, b.offset_y]);
-            values.extend([b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
-            Some(format!("[{}]", values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")))
+            let values = [b.x, b.y + dy, b.width, b.height, box_bits(b.flags) as f64]
+                .into_iter()
+                .chain(b.margin)
+                .chain(b.border)
+                .chain(b.padding)
+                .chain([b.client_width, b.client_height, b.scroll_width, b.scroll_height, b.scroll_x, b.scroll_y, parent as f64, b.offset_x, b.offset_y])
+                .chain([b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
+            let mut out = String::with_capacity(192);
+            out.push('[');
+            push_numbers(&mut out, values);
+            out.push(']');
+            Some(out)
         }
         "window.size" => {
             // The window's as its scroller has it: [client width, client height (less its classic scrollbars), its
@@ -1228,6 +1325,21 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             None
         }
+        // The window full screen for the page (dom/js/0898-fullscreen.js): "?" whether it may be, "1" asked for, on this
+        // page's gesture (taken), "0" given back. The main process does it, and answers with the window's state.
+        "window.fullscreen" => {
+            if !page || data.frame || !crate::electron::active() {
+                return None;
+            }
+            let on = arg == "1";
+            if arg == "?" {
+                return Some("1".into());
+            }
+            if on && !data.take_activation() {
+                return Some("0".into());
+            }
+            Some(if crate::electron::send_event(&format!("{{\"ev\":\"html-full-screen\",\"on\":{on}}}")) { "1" } else { "0" }.into())
+        }
         // What the desktop around the window gives an app's page (`lilyframe.dialog`, `.shell`, `.menu`: desktop.rs).
         "desktop.available" => {
             if !page || data.frame {
@@ -1471,6 +1583,8 @@ pub struct Scripts {
     /// Batches of changes compiled into the page's tree in place, and those that had to compile the whole page again.
     pub structures_in_place: u32,
     pub structures_compiled: u32,
+    /// Batches of changes that left the page as it was.
+    pub batches_without_effect: u32,
     pub bytecode_given: u32,
     reported: bool,
     /// The document's geometry as the bridge last heard of it (`report_layout`).
@@ -1488,6 +1602,8 @@ pub struct Scripts {
     /// Whether the world had news for the page at its last frame (`JsWorld::pending`: a fetch transport's answers
     /// waiting in it): not idle then, whatever its timers say.
     world_pending: bool,
+    /// The records its scripts have made (`records`).
+    records: u64,
     /// The page's selection as the bridge last gave it, or as the user made it (`tell_selection`).
     selection: Option<crate::editing::DomSelection>,
 }
@@ -1695,6 +1811,7 @@ impl Scripts {
             texts_in_place: 0,
             structures_in_place: 0,
             structures_compiled: 0,
+            batches_without_effect: 0,
             bytecode_given: 0,
             reported: false,
             laid_out: None,
@@ -1703,6 +1820,7 @@ impl Scripts {
             compiles: 0,
             viewport: (viewport.0, viewport.1, view.device_pixel_ratio()),
             world_pending: false,
+            records: 0,
             selection: None,
         };
         // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
@@ -2125,6 +2243,17 @@ impl Scripts {
         self.next_due.and_then(|ms| instant_after(self.started, ms))
     }
 
+    /// The records its scripts have made since it started: as many as before, they changed nothing of the page.
+    pub fn records(&self) -> u64 {
+        self.records
+    }
+
+    /// Whether an answer its page asked for is still to come: a request of the web under way (the main process's, or the
+    /// bridge's own network, which a world that has none does not know of), or one that came and is not read yet.
+    pub fn awaits(&self, world: &mut dyn JsWorld) -> bool {
+        self.world_pending || !self.data.borrow().later.is_empty() || world.call("__lily_awaits", "").is_ok_and(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
+    }
+
     /// Whether a timer is due within `within` from now. A capture waits for those only, as the C# host's
     /// `LilyTopFrame.Idle`: a timer further away (a carousel's 5 s interval, a clock's minute) is not waited for, as
     /// Edge's screenshot after the page loads does not wait for it, and an interval never ends.
@@ -2341,6 +2470,16 @@ impl Scripts {
     /// it to the frames around the one pressed in), though the press is the frame's (`script_input`).
     pub fn activated_by_frame(&mut self) {
         self.data.borrow_mut().activate();
+    }
+
+    /// A press at a point of the window in one of this page's iframes: the iframe has the focus here, and what had it
+    /// loses it (its blur event), as in a browser. (The page went on taking the keys for its own element.)
+    pub(crate) fn focus_frame(&mut self, world: &mut dyn JsWorld, view: &mut View, at: (f32, f32)) {
+        self.sync_view_rebase(view);
+        let id = view.frame_at(at.0, at.1).and_then(|n| self.data.borrow().node_element.get(&n).copied());
+        if let Some(id) = id {
+            self.call(world, view, "__lily_event", &format!("{{\"target\":{id},\"type\":\"focus\"}}"));
+        }
     }
 
     /// The size the page's scripts were last told of (`viewport`).
@@ -2810,6 +2949,7 @@ impl Scripts {
     }
 
     fn apply_records(&mut self, view: &mut View, records: &[Record]) {
+        self.records += records.len() as u64;
         let before = self.needs_compile;
         let mut compile = false;
         let mut props = false;
@@ -2884,6 +3024,14 @@ impl Scripts {
             app.theme_color = crate::app_window::theme_color_of(live.dom(), media);
         }
         if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, records) {
+            self.reclaim(view);
+            return;
+        }
+        // Nothing is other than it was once the batch is over (a node replaced by one that is the same, as a framework does
+        // of its placeholders): the page stands. Compiling it again for that took 50 to
+        // 80 ms, eight times, as YouTube starts.
+        if compile && changes.is_empty() && self.live.is_some() {
+            self.batches_without_effect += 1;
             self.reclaim(view);
             return;
         }

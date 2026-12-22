@@ -122,7 +122,7 @@ fn lose(c: &mut Context, budget: &mut Budget) {
         e.make_current();
     }
     let (w, h) = c.size();
-    budget.used -= c.lose() + Context::surface_bytes(w, h);
+    budget.used -= c.lose() + Context::surface_bytes(w, h, &c.attrs);
 }
 
 fn call(p: &mut Pages, args: &[Arg]) -> Ret {
@@ -173,9 +173,9 @@ fn call(p: &mut Pages, args: &[Arg]) -> Ret {
                 Op::resize => {
                     let before = c.memory();
                     let (w, h) = (num(rest.first()) as i32, num(rest.get(1)) as i32);
-                    // What the page may still take bounds the buffer (16 bytes a pixel).
+                    // What the page may still take bounds the buffer.
                     let (cw, ch) = c.size();
-                    let room = (budget.cap - budget.used + Context::surface_bytes(cw, ch)) / 16;
+                    let room = (budget.cap - budget.used + Context::surface_bytes(cw, ch, &c.attrs)) / Context::pixel_bytes(&c.attrs);
                     c.max_pixels = room.clamp(1, front::MAX_PIXELS);
                     let ok = c.resize(w, h);
                     budget.used += c.memory() - before;
@@ -216,7 +216,7 @@ fn create(p: &mut Pages, a: &[Arg]) -> Ret {
         lost = old;
     }
     let asked = (n(0).clamp(0.0, i32::MAX as f64) as i32, n(1).clamp(0.0, i32::MAX as f64) as i32);
-    let room = (p.budget.cap - p.budget.used) / 16;
+    let room = (p.budget.cap - p.budget.used) / Context::pixel_bytes(&attrs);
     if room < 1 {
         return Ret::Null;
     }

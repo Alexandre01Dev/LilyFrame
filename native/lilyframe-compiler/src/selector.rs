@@ -171,8 +171,7 @@ pub struct SelectorList {
 
 const AT_REST: &[&str] = &[
     "hover", "active", "focus", "focus-visible", "focus-within", "visited", "target", "target-within", "current",
-    "past", "future", "playing", "paused", "seeking", "buffering", "stalled", "muted", "volume-locked", "fullscreen",
-    "-webkit-full-screen", "picture-in-picture", "user-invalid", "user-valid", "autofill",
+    "past", "future", "playing", "paused", "seeking", "buffering", "stalled", "muted", "volume-locked", "picture-in-picture", "user-invalid", "user-valid", "autofill",
     "-webkit-autofill", "host", "host-context", "state", "drag", "-webkit-drag", "window-inactive",
     "-internal-autofill-selected",
 ];
@@ -181,7 +180,8 @@ const STRUCTURAL: &[&str] = &[
     "root", "empty", "first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type",
     "link", "any-link", "-webkit-any-link", "defined", "scope", "checked", "disabled", "enabled", "required",
     "optional", "read-only", "read-write", "placeholder-shown", "default", "indeterminate", "valid", "invalid",
-    "in-range", "out-of-range", "open", "closed", "blank", "popover-open", "modal",
+    "in-range", "out-of-range", "open", "closed", "blank", "popover-open", "modal", "fullscreen",
+    "-webkit-full-screen",
 ];
 
 const WITH_ARGUMENTS: &[&str] =
@@ -1449,6 +1449,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
         "checked" => of((tag == "input" && e.has_attr("checked")) || (tag == "option" && e.has_attr("selected"))),
         "popover-open" => of(e.popover_open && e.has_attr("popover")),
         "modal" => of(e.modal),
+        "fullscreen" | "-webkit-full-screen" => of(e.fullscreen),
         "indeterminate" => of(tag == "input" && eq_ci(e.attr("type").unwrap_or(""), "checkbox") && e.indeterminate
             || tag == "progress" && !e.has_attr("value")),
         "required" | "optional" => {

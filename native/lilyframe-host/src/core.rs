@@ -569,6 +569,15 @@ unsafe extern "C" {
         box_capacity: u32,
         out: *mut PointerResult,
     ) -> u32;
+    /// The same record with its place alone (flags, border box, drawn box, border, client size), the rest zero.
+    pub fn lf_ui_document_read_places(
+        document: *mut Document,
+        nodes: *const NodeId,
+        node_count: u32,
+        boxes: *mut LayoutBox,
+        box_capacity: u32,
+        out: *mut PointerResult,
+    ) -> u32;
     /// Each node's committed style as the host sent it (all zero for a node no longer in the document).
     pub fn lf_ui_document_read_styles(
         document: *mut Document,

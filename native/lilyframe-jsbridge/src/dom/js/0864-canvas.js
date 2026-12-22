@@ -578,6 +578,190 @@
     spec[2] = rule === 'evenodd' ? 1 : 0;
     N.canvasFill(px, s.w, new Float64Array(cmds), new Float64Array(spec));
   }
+  // A path's commands stroked with the stroke style: canvas2d.rs makes the outline of the line (its width, caps, joins,
+  // miter limit and dashes, in the user space of the transform now: the STROKE header) and fills it nonzero.
+  const LINE_CAPS = { butt: 0, round: 1, square: 2 }, LINE_JOINS = { miter: 0, round: 1, bevel: 2 };
+  function strokePath(s, cmds) {
+    const st = s.state, m = st.m;
+    if (!cmds.length || !(st.lineWidth > 0)) return;
+    const head = [10, st.lineWidth, LINE_CAPS[st.lineCap] ?? 0, LINE_JOINS[st.lineJoin] ?? 0, st.miterLimit, m[0], m[1], m[2], m[3], m[4], m[5],
+      st.lineDashOffset, st.dash.length].concat(st.dash);
+    fillPath(s, head.concat(cmds), 'nonzero', st.strokeStyle);
+  }
+
+  // ---- Text: the context's `font` (CSS's font shorthand, read as a browser reads it for a canvas: its size made
+  // pixels, the line height dropped), each run's glyphs set and outlined by the system's text engine (__dom.canvasText,
+  // src/canvas_text.rs: Core Text on macOS), then filled or stroked as a path, at the text's alignment and baseline as
+  // Chromium puts them. Where the system gives none: measured by an estimate, not drawn. ----
+  const FONT_KEYWORD_SIZES = { 'xx-small': 9, 'x-small': 10, small: 13, medium: 16, large: 18, 'x-large': 24, 'xx-large': 32, 'xxx-large': 48 };
+  const FONT_UNITS = { px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
+  const FONT_STRETCHES = new Set(['ultra-condensed', 'extra-condensed', 'condensed', 'semi-condensed', 'semi-expanded', 'expanded',
+    'extra-expanded', 'ultra-expanded']);
+  const FONT_SIZE = /^(?:[+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:px|pt|pc|in|cm|mm|q|em|rem|ex|ch|%)|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)$/i;
+  const FONT_FAMILY = /\s*(?:"([^"]*)"|'([^']*)'|(-?[_a-zA-Z\u00a0-\uffff][-\w\u00a0-\uffff]*(?:\s+-?[_a-zA-Z\u00a0-\uffff][-\w\u00a0-\uffff]*)*))\s*(,|$)/y;
+  // A font for the canvas: { css (as the attribute gives it back), size, weight, italic, families }, or null when CSS
+  // would not take it (the attribute then unchanged). `em`: the size relative ones are of.
+  function parseFont(v, em) {
+    const text = String(v).trim();
+    if (text.length > 1024) return null;
+    const words = [];
+    let i = 0;
+    // (the words before the size, the size, an optional /line-height, then the families)
+    const re = /\S+/y;
+    let size = null, rest = null;
+    while (i < text.length) {
+      while (i < text.length && /\s/.test(text[i])) i++;
+      re.lastIndex = i;
+      const w = re.exec(text);
+      if (!w) return null;
+      const slash = w[0].indexOf('/');
+      const head = slash >= 0 ? w[0].slice(0, slash) : w[0];
+      if (FONT_SIZE.test(head)) {
+        size = head.toLowerCase();
+        i += w[0].length;
+        if (slash < 0) {
+          const after = /^\s*\/\s*\S+/.exec(text.slice(i));
+          if (after) i += after[0].length;
+        } else if (slash === w[0].length - 1) {
+          const after = /^\s*\S+/.exec(text.slice(i));
+          if (!after) return null;
+          i += after[0].length;
+        }
+        rest = text.slice(i);
+        break;
+      }
+      words.push(w[0].toLowerCase());
+      i += w[0].length;
+      if (words.length > 4) return null;
+    }
+    if (size === null || !rest || !rest.trim()) return null;
+    let style = '', variant = '', weight = 0, stretch = '';
+    for (const k of words) {
+      if (k === 'normal') continue;
+      if ((k === 'italic' || k === 'oblique') && !style) style = k;
+      else if (k === 'small-caps' && !variant) variant = k;
+      else if (!weight && (k === 'bold' || k === 'bolder')) weight = 700;
+      else if (!weight && k === 'lighter') weight = 100;
+      else if (!weight && /^\d+(?:\.\d+)?$/.test(k) && +k >= 1 && +k <= 1000) weight = +k;
+      else if (!stretch && FONT_STRETCHES.has(k)) stretch = k;
+      else return null;
+    }
+    weight = weight || 400;
+    let px;
+    if (size in FONT_KEYWORD_SIZES) px = FONT_KEYWORD_SIZES[size];
+    else if (size === 'larger') px = em * 1.2;
+    else if (size === 'smaller') px = em / 1.2;
+    else {
+      const unit = /[a-z%]+$/.exec(size)[0], n = parseFloat(size);
+      px = unit === 'em' || unit === 'rem' ? n * em : unit === '%' ? (n * em) / 100 : unit === 'ex' || unit === 'ch' ? (n * em) / 2 : n * FONT_UNITS[unit];
+    }
+    if (!Number.isFinite(px) || px < 0) return null;
+    const families = [];
+    FONT_FAMILY.lastIndex = 0;
+    rest = rest.trim();
+    while (FONT_FAMILY.lastIndex < rest.length) {
+      const f = FONT_FAMILY.exec(rest);
+      if (!f) return null;
+      const name = f[1] ?? f[2] ?? f[3].replace(/\s+/g, ' ');
+      const quoted = f[3] === undefined;
+      if (!quoted && /^(inherit|initial|unset|revert|default)$/i.test(name)) return null;
+      if (f[4] === ',' && FONT_FAMILY.lastIndex >= rest.length) return null;
+      if (!/[,\0]/.test(name) && name) families.push(name);
+      if (f[4] === '') break;
+    }
+    if (!families.length) return null;
+    // (as Chromium gives it back: italic, bold or the weight, small-caps, the size in pixels, the families)
+    const n = (x) => String(+x.toPrecision(6));
+    // (oblique is drawn and given back as italic, as Chromium does)
+    const css = (style ? 'italic ' : '') + (weight === 700 ? 'bold ' : weight !== 400 ? n(Math.round(weight)) + ' ' : '') +
+      (variant ? 'small-caps ' : '') + n(px) + 'px ' + families.map((f) => (/\s/.test(f) ? '"' + f + '"' : f)).join(', ');
+    return { css, size: px, weight, italic: !!style, families };
+  }
+  // (what em and % are of: a canvas element in the document, the medium size it inherits; else, as Chromium, the
+  // default font's 10px)
+  const fontEm = (s) => (s.element && s.element.isConnected ? 16 : 10);
+  function fontOf(s) {
+    const st = s.state;
+    if (!st.fontInfo || st.fontInfo.css !== st.font) st.fontInfo = parseFont(st.font, fontEm(s)) || parseFont('10px sans-serif', 10);
+    return st.fontInfo;
+  }
+  // __dom.canvasText's answer for the text in the font (the metrics, then the outline when `outline`), or null.
+  const TEXT_OUT_MAX = 1 << 20;
+  let textOut = null;
+  const textMetricsCache = new Map(); // font + NUL + text -> the metrics
+  function canvasText(f, text, outline) {
+    if (typeof N.canvasText !== 'function' || f.size === 0) return null;
+    const spec = f.families.join(',') + '\0' + f.weight + '\0' + (f.italic ? 1 : 0) + '\0' + f.size + '\0' + text;
+    if (!outline) {
+      const known = textMetricsCache.get(spec);
+      if (known) return known;
+    }
+    if (!textOut) textOut = new Float64Array(4096);
+    let n = N.canvasText(spec, outline ? 1 : 0, textOut);
+    if (n < 0 && -n <= TEXT_OUT_MAX) {
+      try { textOut = new Float64Array(-n); } catch { textOut = null; return null; }
+      n = N.canvasText(spec, outline ? 1 : 0, textOut);
+    }
+    if (!(n > 0)) return null;
+    const r = Array.from(textOut.subarray(0, n));
+    if (textOut.length > 65536) textOut = null; // (a big one not kept)
+    if (!outline) {
+      if (textMetricsCache.size >= 1024) textMetricsCache.clear();
+      textMetricsCache.set(spec, r);
+    }
+    return r;
+  }
+  // The text's metrics: [width, ink left, ink right, ink ascent, ink descent, font ascent, font descent, em ascent, em
+  // descent] (canvas_text.rs), estimated where the system gives none.
+  function textMeasures(f, text, outline) {
+    const r = canvasText(f, text, outline);
+    if (r) return r;
+    const size = f.size, width = text.length * size * 0.55;
+    return [width, 0, width, size * 0.7, 0, size * 0.9, size * 0.25, size * 0.8, size * 0.2];
+  }
+  // Where the alphabetic baseline is below the y given, for each textBaseline (Chromium's TextMetrics::GetFontBaseline).
+  function textBaselineOf(b, r) {
+    const fa = r[5], fd = r[6], ta = r[7], td = r[8];
+    switch (b) {
+      case 'top': return ta;
+      case 'hanging': return fa * 0.8;
+      case 'middle': return (ta - td) / 2;
+      case 'ideographic': return -fd;
+      case 'bottom': return -td;
+      default: return 0;
+    }
+  }
+  // The share of the width the text starts left of its x, for textAlign and direction.
+  function textAlignOf(st) {
+    const rtl = st.direction === 'rtl', a = st.textAlign;
+    return a === 'center' ? 0.5 : a === 'right' || (a === 'start' && rtl) || (a === 'end' && !rtl) ? 1 : 0;
+  }
+  const canvasTextOf = (text) => String(text).replace(/[\t\n\f\r]/g, ' ');
+  // fillText and strokeText: the text's outline through the transform, from its x and y as aligned.
+  function drawText(ctx, text, x, y, maxWidth, stroke, args) {
+    const s = ctxSlots(ctx);
+    if (args < 3) throw new TypeError(`Failed to execute '${stroke ? 'strokeText' : 'fillText'}' on 'CanvasRenderingContext2D': 3 arguments required, but only ${args} present.`);
+    text = canvasTextOf(text);
+    x = +x; y = +y;
+    if (!fin(x) || !fin(y) || !text) return;
+    const hasMax = maxWidth !== undefined;
+    if (hasMax) {
+      maxWidth = +maxWidth;
+      if (!fin(maxWidth) || maxWidth <= 0) return;
+    }
+    const f = fontOf(s);
+    const r = canvasText(f, text, true);
+    if (!r || r.length <= 9) return;
+    const width = r[0];
+    const st = s.state;
+    const k = hasMax && maxWidth < width ? maxWidth / width : 1;
+    const local = [k, 0, 0, 1, x - textAlignOf(st) * width * k, y + textBaselineOf(st.textBaseline, r)];
+    const m = multiply(st.m, local);
+    const cmds = [7, m[0], m[1], m[2], m[3], m[4], m[5]].concat(r.slice(9));
+    if (stroke) strokePath(s, cmds);
+    else fillPath(s, cmds, 'nonzero', st.fillStyle);
+    changed(ctx);
+  }
 
   // Whether an image at this address may be read back once drawn: data: URLs and the page's own origin (a site's
   // files: file: to file: is the host's own); another origin taints, with or without CORS (the host does not say
@@ -730,6 +914,9 @@
     throw new TypeError(`${what}: The provided value is not of type ${canvasImageTypes}.`);
   }
 
+  const ATTRIBUTE_ENUMS = { lineCap: ['butt', 'round', 'square'], lineJoin: ['round', 'bevel', 'miter'],
+    textAlign: ['start', 'end', 'left', 'right', 'center'], textBaseline: ['top', 'hanging', 'middle', 'alphabetic', 'ideographic', 'bottom'],
+    direction: ['ltr', 'rtl', 'inherit'], fontKerning: ['auto', 'normal', 'none'] };
   const contextAttribute = (k) => ({
     get() { return ctxSlots(this).state[k]; },
     set(v) {
@@ -745,6 +932,20 @@
         if (!(v in OPS)) return;
       } else if (k === 'imageSmoothingEnabled') {
         v = !!v;
+      } else if (k === 'lineWidth' || k === 'miterLimit') {
+        v = +v;
+        if (!Number.isFinite(v) || v <= 0) return;
+      } else if (k === 'lineDashOffset') {
+        v = +v;
+        if (!Number.isFinite(v)) return;
+      } else if (k in ATTRIBUTE_ENUMS) {
+        v = String(v);
+        if (!ATTRIBUTE_ENUMS[k].includes(v)) return;
+      } else if (k === 'font') {
+        const f = parseFont(v, fontEm(s));
+        if (!f) return;
+        s.state.fontInfo = f;
+        v = f.css;
       }
       s.state[k] = v;
     },
@@ -799,7 +1000,17 @@
       }
       changed(this);
     },
-    strokeRect() {},
+    strokeRect(x, y, w, h) {
+      const s = ctxSlots(this);
+      if (![x, y, w, h].every((v) => Number.isFinite(+v))) return;
+      x = +x; y = +y; w = +w; h = +h;
+      if (!w && !h) return;
+      const m = s.state.m;
+      // (one side 0: a line; else the rectangle, closed)
+      strokePath(s, !w || !h ? [7, m[0], m[1], m[2], m[3], m[4], m[5], 0, x, y, 1, x + w, y + h]
+        : [7, m[0], m[1], m[2], m[3], m[4], m[5], 0, x, y, 1, x + w, y, 1, x + w, y + h, 1, x, y + h, 2]);
+      changed(this);
+    },
     beginPath() { ctxSlots(this).path = null; },
     // The path filled with the fill style, by its rule ('nonzero' or 'evenodd'): the context's, or a Path2D through the
     // transform.
@@ -820,22 +1031,50 @@
       fillPath(s, cmds, rule, s.state.fillStyle);
       changed(this);
     },
-    stroke() {}, clip() {},
+    // The path stroked with the stroke style: the context's, or a Path2D through the transform.
+    stroke(a) {
+      const s = ctxSlots(this);
+      const given = a !== undefined ? path2DSlots.get(a) : undefined;
+      if (a !== undefined && !given) throw new TypeError("Failed to execute 'stroke' on 'CanvasRenderingContext2D': parameter 1 is not of type 'Path2D'.");
+      let cmds;
+      if (given) {
+        const m = s.state.m;
+        cmds = [8, m[0], m[1], m[2], m[3], m[4], m[5]].concat(given.cmds);
+      } else {
+        cmds = s.path ? s.path.cmds : [];
+      }
+      if (!cmds.length) return;
+      strokePath(s, cmds);
+      changed(this);
+    },
+    clip() {},
     isPointInPath() { return false; },
     isPointInStroke() { return false; },
-    fillText() {}, strokeText() {},
+    fillText(text, x, y, maxWidth) { drawText(this, text, x, y, maxWidth, false, arguments.length); },
+    strokeText(text, x, y, maxWidth) { drawText(this, text, x, y, maxWidth, true, arguments.length); },
+    // As Chromium's TextMetrics: from the text's alignment point, the baseline given by textBaseline.
     measureText(text) {
-      // (From the first digit of a run only: from the others the same match fails again.)
-      const m = /(?<!\d)(\d+(?:\.\d+)?)px/.exec(ctxSlots(this).state.font);
-      const size = m ? +m[1] : 10;
+      const s = ctxSlots(this);
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'measureText' on 'CanvasRenderingContext2D': 1 argument required, but only 0 present.");
+      const st = s.state;
+      const r = textMeasures(fontOf(s), canvasTextOf(text), false);
+      const [width, left, right, ascent, descent, fa, fd, ta, td] = r;
+      const dx = textAlignOf(st) * width, base = textBaselineOf(st.textBaseline, r);
       const t = new TextMetrics();
-      const width = String(text).length * size * 0.55;
-      Object.assign(t, { width, actualBoundingBoxLeft: 0, actualBoundingBoxRight: width, actualBoundingBoxAscent: size * 0.8,
-        actualBoundingBoxDescent: size * 0.2, fontBoundingBoxAscent: size * 0.9, fontBoundingBoxDescent: size * 0.25,
-        emHeightAscent: size * 0.8, emHeightDescent: size * 0.2, alphabeticBaseline: 0, hangingBaseline: size * 0.8, ideographicBaseline: -size * 0.2 });
+      Object.assign(t, { width, actualBoundingBoxLeft: left + dx, actualBoundingBoxRight: right - dx, fontBoundingBoxAscent: fa - base,
+        fontBoundingBoxDescent: fd + base, actualBoundingBoxAscent: ascent - base, actualBoundingBoxDescent: descent + base,
+        emHeightAscent: ta - base, emHeightDescent: td + base, hangingBaseline: fa * 0.8 - base, alphabeticBaseline: -base,
+        ideographicBaseline: -fd - base });
       return t;
     },
-    setLineDash(d) { ctxSlots(this).state.dash = Array.from(d || [], Number); },
+    // (a value not finite or below 0: the list ignored; an odd one: repeated, as the specification says)
+    setLineDash(d) {
+      const s = ctxSlots(this);
+      if (d === null || typeof d !== 'object' || !(Symbol.iterator in d)) throw new TypeError("Failed to execute 'setLineDash' on 'CanvasRenderingContext2D': The provided value cannot be converted to a sequence.");
+      const list = Array.from(d, Number);
+      if (list.length > 1024 || list.some((v) => !Number.isFinite(v) || v < 0)) return;
+      s.state.dash = list.length % 2 ? list.concat(list) : list;
+    },
     getLineDash() { return ctxSlots(this).state.dash.slice(); },
     createLinearGradient(x0, y0, x1, y1) {
       ctxSlots(this);

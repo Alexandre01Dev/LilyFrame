@@ -218,6 +218,24 @@ pub(crate) fn shrink<T>(list: &mut Vec<T>) {
     }
 }
 
+/// Node ids hashed by a multiplication: asked for each name a script reads, and no page picks them.
+#[derive(Default)]
+pub struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(b as u32);
+        }
+    }
+    fn write_u32(&mut self, id: u32) {
+        self.0 = (self.0.rotate_left(5) ^ id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
 /// Names and common strings, interned once per world.
 #[derive(Default)]
 pub struct Atoms {
@@ -282,7 +300,7 @@ pub struct Dom {
     /// Parsed selectors, by their text.
     pub selectors: HashMap<String, std::rc::Rc<selectors::Selector>>,
     /// The HTML documents (the others are XML documents: names keep their case).
-    pub html_documents: std::collections::HashSet<Id>,
+    pub html_documents: std::collections::HashSet<Id, std::hash::BuildHasherDefault<IdHasher>>,
     /// A document's mode (treebuilder::NO_QUIRKS, QUIRKS, LIMITED_QUIRKS).
     pub quirks: HashMap<Id, u8>,
     /// The host's ids: the page's own nodes keep theirs; nodes script made get negative ones when the host first sees them.
@@ -367,7 +385,7 @@ impl Dom {
             doctype_ids: HashMap::new(),
             quirks: HashMap::new(),
             selectors: HashMap::new(),
-            html_documents: std::collections::HashSet::new(),
+            html_documents: Default::default(),
             host_ids: Default::default(),
             next_host_id: -1,
             main: NONE,

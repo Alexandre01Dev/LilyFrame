@@ -3151,6 +3151,15 @@ impl View {
         [self.wake, self.frames_wake_at(), self.bars_held_until(), self.pictures_at(), videos].into_iter().flatten().min()
     }
 
+    /// Which of its wake-ups are due (`wake_at`), for FROGLIGHT_TRACE_FRAMES.
+    pub fn wake_why(&self) -> String {
+        let videos = self.videos.values().filter_map(crate::video::Video::wake_at).min();
+        let named = [("wake", self.wake), ("frames", self.frames_wake_at()), ("bars", self.bars_held_until()), ("pictures", self.pictures_at()), ("videos", videos)];
+        let now = Instant::now();
+        let due: Vec<&str> = named.into_iter().filter(|(_, at)| at.is_some_and(|t| now >= t)).map(|(name, _)| name).collect();
+        format!("{due:?}")
+    }
+
     /// Whether an overlay scroll bar changes on screen now: one fading out, hovered or dragged. One shown at rest before
     /// it fades changes nothing until then (`wake_at` has that moment), and one with nothing to scroll is not drawn: a
     /// view counted them as animating, so its host asked for frames that drew the same picture, as fast as it could,

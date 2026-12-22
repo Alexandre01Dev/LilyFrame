@@ -2,26 +2,31 @@
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
   /* global assignedSlotOf:writable */
 
-  // (Cached: tagName and createElement ask for the same few names all the time.)
-  const UPPER = new Map();
   const asciiLower = (s) => (/[A-Z]/.test(s) ? s.replace(/[A-Z]+/g, (m) => m.toLowerCase()) : s);
-  const asciiUpper = (s) => {
-    let u = UPPER.get(s);
-    if (u === undefined) {
-      u = /[a-z]/.test(s) ? s.replace(/[a-z]+/g, (m) => m.toUpperCase()) : s;
-      if (UPPER.size < 4096) UPPER.set(s, u);
-    }
-    return u;
-  };
   const isHtmlDocument = (doc) => (documents.get(doc)?.kind ?? 'html') !== 'xml';
   const htmlInHtml = (id) => N.ns(id) === 1 && isHtmlDocument(N.owner(id));
-  function qualifiedTagName(id) {
-    const local = N.string(id, 0);
-    const prefix = N.string(id, 1);
-    const q = prefix ? prefix + ':' + local : local;
-    return htmlInHtml(id) ? asciiUpper(q) : q;
+  // The names of the elements, by the number the document gives each (N.nameKey: 0 no element, 1 one with a prefix, else
+  // its local name's own number * 4, + 2 where its tagName is in capitals, + 1 for an HTML element): each made once.
+  const localNames = [];
+  const capitalNames = [];
+  function nameKept(names, at, id, which) {
+    while (names.length <= at) names.push(undefined);
+    return names[at] = N.string(id, which);
   }
-  const isHtml = (id, local) => N.kind(id) === 1 && N.ns(id) === 1 && N.string(id, 0) === local;
+  const localNameOf = (id) => {
+    const key = N.nameKey(id);
+    return key > 1 ? localNames[key >> 2] ?? nameKept(localNames, key >> 2, id, 0) : N.string(id, 0);
+  };
+  const qualifiedTagName = (id) => {
+    const key = N.nameKey(id);
+    if (key <= 1) return N.string(id, 9);
+    return key & 2 ? capitalNames[key >> 2] ?? nameKept(capitalNames, key >> 2, id, 9) : localNames[key >> 2] ?? nameKept(localNames, key >> 2, id, 0);
+  };
+  const isHtml = (id, local) => {
+    const key = N.nameKey(id);
+    if (key <= 1) return key === 1 && N.ns(id) === 1 && N.string(id, 0) === local;
+    return (key & 1) === 1 && (localNames[key >> 2] ?? nameKept(localNames, key >> 2, id, 0)) === local;
+  };
 
   // The attribute of this qualified name: its index, or -1.
   function findQualified(e, qn) {
@@ -240,7 +245,7 @@
   class Element extends Node {
     get namespaceURI() { return N.string(this[ID], 2) || null; }
     get prefix() { return N.string(this[ID], 1) || null; }
-    get localName() { return N.string(this[ID], 0); }
+    get localName() { return localNameOf(this[ID]); }
     get tagName() { return qualifiedTagName(this[ID]); }
     get id() { return N.getAttr(this[ID], 'id') ?? ''; }
     set id(v) { setAttributeValue(this[ID], 'id', v); }
@@ -414,8 +419,8 @@
       scrollIntoViewOf(this[ID], o.block || 'start', o.inline || 'nearest');
     }
     get assignedSlot() { return assignedSlotOf(this[ID]); }
-    requestFullscreen() { return Promise.reject(new TypeError('Fullscreen is not available.')); }
-    requestPointerLock() {}
+    // Pointer Lock 2.0: the mouse's movement given to this element (09-host.js).
+    requestPointerLock(options = undefined) { return requestPointerLockOf(this[ID], options); }
     // The mouse's pointer (id 1) captured: its events go to this element until released or the button goes up
     // (09-host.js, the host's pointer input).
     setPointerCapture(pointerId) {

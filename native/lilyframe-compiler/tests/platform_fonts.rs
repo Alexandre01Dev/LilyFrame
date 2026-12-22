@@ -129,8 +129,10 @@ fn a_file_that_is_not_a_font_adds_no_face() {
 
 #[test]
 fn a_sites_truetype_font_is_found_where_the_platform_keeps_the_file() {
-    // Any TrueType face the machine has, copied into the site as VS Code's codicon.ttf is in its media folder.
-    let Some(source) = platform_faces().values().find(|f| f.ends_with(".ttf")).cloned() else { return };
+    // A TrueType face the machine has, copied into the site as VS Code's codicon.ttf is in its media folder. (By name: the
+    // first of a HashMap was at times a variable one, San Francisco's, whose face is named with the weight it is set at.)
+    let known = ["arial", "dejavu sans", "liberation sans"].iter().filter_map(|n| platform_faces().get(*n));
+    let Some(source) = known.filter(|f| f.ends_with(".ttf")).next().cloned() else { return };
     let folder = temporary("site-ttf");
     std::fs::create_dir_all(folder.join("media")).unwrap();
     std::fs::copy(&source, folder.join("media").join("icons.ttf")).unwrap();
