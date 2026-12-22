@@ -521,6 +521,9 @@ static DECODING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 /// host's LilyImagePainter.WorkerPixels).
 const WORKER_PIXELS: u64 = 65536;
 
+/// The most bands of large gradients made at once, each on a worker of its own.
+const BANDS_AT_ONCE: usize = 4;
+
 /// How long a large gradient's new size is asked for, frame after frame, before it is made while another size of it is
 /// drawn in its place (`ImageStore::settling`).
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
@@ -1666,13 +1669,15 @@ impl ImageStore {
     }
 
     /// A gradient drawn at the size its key gives (`address|PWxPH|WxH`: its pixels, and the CSS size it is drawn in; then
-    /// its dither, `|d…`, `dither_of`), uploaded once; its width and height are its pixels' (it has no natural size).
+    /// its dither, `|d…`, `dither_of`; then the rows of it that are wanted, `split_rows`), uploaded once; its width and
+    /// height are its pixels' (it has no natural size).
     fn gradient_image(&mut self, key: &str, upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32, suffix: &str) -> Option<ImageTexture> {
         let cache_key = format!("{key}{suffix}");
         if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
-        let (sized, dither) = split_dither(key);
+        let (whole, rows) = split_rows(key);
+        let (sized, dither) = split_dither(whole);
         let (rest, css) = sized.rsplit_once('|')?;
         let (address, pixels) = rest.rsplit_once('|')?;
         let (pw, ph) = pixels.split_once('x')?;
@@ -1684,9 +1689,16 @@ impl ImageStore {
             Some(d) => Some(dither_of(d, pw as usize, ph as usize)?),
             None => None,
         };
+        let (from, count) = rows.unwrap_or((0, ph));
+        let shown = from.min(ph) as usize..from.saturating_add(count).min(ph) as usize;
+        if shown.is_empty() {
+            return None;
+        }
+        let all = ph as usize;
+        let ph = shown.len() as u32;
         let make = move |gradient: &lilyframe_compiler::gradient::Gradient| match &indices {
-            Some((columns, rows)) => gradient.render_dithered(w as f64, h as f64, pw as usize, ph as usize, columns, rows),
-            None => gradient.render(w as f64, h as f64, pw as usize, ph as usize),
+            Some((columns, rows)) => gradient.render_dithered_rows(w as f64, h as f64, pw as usize, all, columns, rows, shown.clone()),
+            None => gradient.render_rows(w as f64, h as f64, pw as usize, all, shown.clone()),
         };
         let started = std::time::Instant::now();
         let large = pw as u64 * ph as u64 >= WORKER_PIXELS;
@@ -1709,7 +1721,13 @@ impl ImageStore {
                     }
                     // Another size of this gradient on a worker: let go once made (nothing asks for it any more), waited
                     // for while it is (one worker a gradient; the view draws the size it has meanwhile).
-                    let others: Vec<String> = self.rendering.keys().filter(|k| gradient_address(k) == Some(address)).cloned().collect();
+                    // (The bands of one size are made together, a few at a time.)
+                    if rows.is_some() && self.rendering.len() >= BANDS_AT_ONCE {
+                        return None;
+                    }
+                    let of_this_size = |k: &str| rows.is_some() && split_rows(k).0 == whole;
+                    let others: Vec<String> =
+                        self.rendering.keys().filter(|k| gradient_address(k) == Some(address) && !of_this_size(k)).cloned().collect();
                     let mut busy = false;
                     for k in others {
                         if self.rendering.get(&k).is_some_and(|(w, _)| w.is_finished()) {
@@ -1748,7 +1766,10 @@ impl ImageStore {
     fn settled(&mut self, key: &str, address: &str) -> bool {
         let now = std::time::Instant::now();
         self.settling.retain(|_, &mut (_, last)| now.duration_since(last) < SETTLE_GAP * 4);
-        if self.uploaded.keys().any(|k| gradient_address(k) == Some(address)) {
+        // (Another band of a size already drawn: this one stands still.)
+        let of_this_size = |k: &str| matches!((split_rows(k), split_rows(key)), ((a, Some(_)), (b, Some(_))) if a == b);
+        let mut others = self.uploaded.keys().filter(|k| gradient_address(k) == Some(address)).peekable();
+        if others.peek().is_some() && !others.any(|k| of_this_size(k)) && !self.rendering.keys().any(|k| of_this_size(k)) {
             let (first, last) = self.settling.entry(key.to_owned()).or_insert((now, now));
             if now.duration_since(*last) > SETTLE_GAP {
                 *first = now;
@@ -1880,7 +1901,7 @@ pub(crate) fn svg_area(key: &str) -> (&str, Option<[f64; 4]>) {
 
 /// A gradient raster's key's gradient (`address|PWxPH|WxH`, a dither after it or not): its address.
 fn gradient_address(key: &str) -> Option<&str> {
-    let (sized, _) = split_dither(split_copies(key.strip_suffix("|mask").unwrap_or(key)).0);
+    let (sized, _) = split_dither(split_rows(split_copies(key.strip_suffix("|mask").unwrap_or(key)).0).0);
     let (rest, _) = sized.rsplit_once('|')?;
     Some(rest.rsplit_once('|')?.0)
 }
@@ -1910,6 +1931,19 @@ fn copies_of(rgba: &[u8], w: usize, across: usize, down: usize) -> Vec<u8> {
         }
     }
     row.repeat(down)
+}
+
+/// A gradient key without its rows (its last segment, `|r{first}+{count}`), and those: a large gradient is drawn by bands,
+/// each a picture of its own (`View::paint_gradient_bands`).
+fn split_rows(key: &str) -> (&str, Option<(u32, u32)>) {
+    let read = |last: &str| -> Option<(u32, u32)> {
+        let (first, count) = last.strip_prefix('r')?.split_once('+')?;
+        Some((first.parse().ok()?, count.parse().ok()?))
+    };
+    match key.rsplit_once('|').map(|(rest, last)| (rest, read(last))) {
+        Some((rest, Some(rows))) => (rest, Some(rows)),
+        _ => (key, None),
+    }
 }
 
 /// A gradient key without its dither (its last segment when it starts `|d`), and that dither.
@@ -1951,7 +1985,7 @@ fn gradient_of(key: &str) -> Option<lilyframe_compiler::gradient::Gradient> {
     if !lilyframe_compiler::gradient::is_gradient(key) {
         return None;
     }
-    let key = split_dither(key).0;
+    let key = split_dither(split_rows(key).0).0;
     let address = match key.rsplit_once('|').and_then(|(rest, _)| rest.rsplit_once('|')) {
         Some((address, _)) => address,
         None => key,
@@ -2264,6 +2298,41 @@ mod tests {
         assert!(store.pending(&moving));
         store.begin_frame();
         assert!(!store.pending(&moving));
+    }
+
+    /// The bands of a large gradient: made beside one another, each its own rows of the picture, at once for a size that is
+    /// already drawn, after the size has stood still for another.
+    #[test]
+    fn a_large_gradients_bands_are_made_together() {
+        use std::time::{Duration, Instant};
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        let mut heights = Vec::new();
+        let mut upload = |_: &str, w: u32, h: u32, rgba: &[u8]| {
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+            heights.push(h);
+            heights.len() as u32
+        };
+        let gradient = "lily-gradient:conic-gradient(#ff0000ff, #0000ffff)";
+        let band = |w: u32, at: u32, rows: u32| format!("{gradient}|{w}x700|{w}x700|dF0.-1.0,0.-1.0|r{at}+{rows}");
+        let first: Vec<String> = [(0, 256), (256, 256), (512, 188)].map(|(at, rows)| band(600, at, rows)).to_vec();
+        for k in &first {
+            assert!(store.has(k) && store.image(k, None, (600.0, 256.0), &mut upload).is_none() && store.pending(k));
+        }
+        assert_eq!(store.pending_count(), 3, "one worker a band");
+        let started = Instant::now();
+        while first.iter().any(|k| store.image(k, None, (600.0, 256.0), &mut upload).is_none()) {
+            assert!(started.elapsed() < Duration::from_secs(20), "the bands are made");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Another size waits to stand still; a band of the first one let go is made again at once.
+        assert!(store.image(&band(601, 0, 256), None, (601.0, 256.0), &mut upload).is_none());
+        assert_eq!(store.rendering.len(), 0);
+        assert_eq!(store.forget(&first[1]).len(), 1);
+        assert!(store.image(&first[1], None, (600.0, 256.0), &mut upload).is_none());
+        assert_eq!(store.rendering.len(), 1);
+        assert!(store.image(&band(600, 700, 256), None, (600.0, 256.0), &mut upload).is_none(), "past its last row: nothing");
+        heights.sort_unstable();
+        assert_eq!(heights, [188, 256, 256]);
     }
 
     /// The memory budget's releaser lets go of the textures no frame drew since the last began, the largest first and

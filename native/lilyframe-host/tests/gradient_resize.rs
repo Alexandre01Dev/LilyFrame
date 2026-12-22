@@ -203,3 +203,61 @@ fn two_sizes_of_one_gradient_asked_together_are_both_made() {
     assert_eq!(made.len(), 3, "{made:?}");
     assert_eq!(store.pending_count(), 0);
 }
+
+/// A conic gradient far taller than the window: made by bands of its rows, those the window shows, each at its place; the
+/// bands left far behind given back, all of them kept drawn while the page scrolls.
+#[test]
+fn a_gradient_taller_than_the_window_is_made_where_it_shows() {
+    let base = std::env::temp_dir().join(format!("lilyframe-gradient-bands-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(
+        base.join("index.html"),
+        "<!doctype html><html><body style='margin:0'><div style='height:300px'></div>\
+         <div style='height:5000px;background:conic-gradient(from 90deg at -10% 100%, #2b303b 0deg, #2b303b 90deg, #16181d 1turn)'></div></body></html>",
+    )
+    .unwrap();
+    let opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap();
+    let mut images = ImageStore::new(opened.images);
+    images.set_site(opened.site.clone());
+    let mut view = opened.view;
+    let mut host = Recorder { images, uploads: Vec::new(), forgotten: Vec::new() };
+    let mut list = DrawList::new();
+    // The bands drawn in a frame: the row each starts at and the place it is drawn at.
+    let bands = |host: &Recorder, list: &DrawList| -> Vec<(f32, f32, f32)> {
+        let images = list.items.iter().filter(|i| i.kind == ItemKind::Image && i.texture >= 1 && (i.texture as usize) <= host.uploads.len());
+        images
+            .filter_map(|i| {
+                let (_, rows) = host.uploads[i.texture as usize - 1].0.rsplit_once("|r")?;
+                Some((rows.split_once('+')?.0.parse().ok()?, i.rect.y, i.rect.h))
+            })
+            .collect()
+    };
+
+    settle(&mut view, &mut host, &mut list, 800.0, 600.0);
+    // 300 px of it show: two bands of 256 rows.
+    assert_eq!(bands(&host, &list), [(0.0, 300.0, 256.0), (256.0, 556.0, 256.0)], "{:?}", host.uploads);
+    let made: usize = host.uploads.iter().map(|(_, w, h)| (w * h) as usize).sum();
+    assert!(made < 800 * 600, "{made} pixels of 4,000,000: {:?}", host.uploads);
+
+    for top in (0..=3000).step_by(60) {
+        view.set_scroll_y(top as f32);
+        frame(&mut view, &mut host, &mut list, 800.0, 600.0);
+        // Whatever is made, the box is covered from its top edge on screen to the window's end: by bands or by the small one.
+        let mut to = (300.0 - top as f32).max(0.0);
+        let mut drawn: Vec<_> = list.items.iter().filter(|i| i.kind == ItemKind::Image && i.rect.w == 800.0).map(|i| (i.rect.y, i.rect.y + i.rect.h)).collect();
+        drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (from, until) in drawn {
+            assert!(from <= to, "scrolled by {top}: nothing from {to} to {from}");
+            to = to.max(until);
+        }
+        assert!(to >= 600.0, "scrolled by {top}: covered to {to}");
+    }
+    settle(&mut view, &mut host, &mut list, 800.0, 600.0);
+    let now = bands(&host, &list);
+    assert!(now.iter().all(|&(row, y, _)| (row + 300.0 - 3000.0 - y).abs() < 0.01), "each at its place: {now:?}");
+    assert!(now.len() <= 4 && now[0].0 <= 2700.0, "{now:?}");
+    let first = host.uploads.iter().position(|(k, _, _)| k.ends_with("|r0+256")).unwrap() as u32 + 1;
+    assert!(host.forgotten.contains(&first), "the first band given back: {:?}", host.forgotten);
+    let _ = std::fs::remove_dir_all(&base);
+}

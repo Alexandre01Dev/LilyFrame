@@ -387,11 +387,16 @@ impl Gradient {
     /// its centre): straight RGBA, top row first. A strip (`axis_aligned`) has one pixel across. One loop per kind (the
     /// linear one incremental), each pixel's colour from a table worked out once (`Table`), as the C# host's d42c1e0c.
     pub fn render(&self, width: f64, height: f64, pixels_wide: usize, pixels_high: usize) -> Vec<u8> {
+        self.render_rows(width, height, pixels_wide, pixels_high, 0..pixels_high)
+    }
+
+    /// `render`'s rows `shown` alone, the same to a pixel.
+    pub fn render_rows(&self, width: f64, height: f64, pixels_wide: usize, pixels_high: usize, shown: std::ops::Range<usize>) -> Vec<u8> {
         let (width, height) = (width.max(1e-6), height.max(1e-6));
         let line_length = self.line_length(width, height);
         let (positions, colours) = self.resolve(line_length);
         let table = Table::new(self, &positions, &colours, (pixels_wide as u64 * pixels_high as u64) <= 4 * Table::ENTRIES as u64);
-        let mut rgba = vec![0u8; pixels_wide * pixels_high * 4];
+        let mut rgba = vec![0u8; pixels_wide * shown.len() * 4];
         let mut put = |i: usize, c: u32| rgba[i * 4..i * 4 + 4].copy_from_slice(&c.to_be_bytes());
         let (sx, sy) = (width / pixels_wide as f64, height / pixels_high as f64);
         match self.kind {
@@ -401,9 +406,9 @@ impl Gradient {
                 let (dx, dy) = (angle.sin(), -angle.cos());
                 let (line, cx, cy) = (line_length.max(1e-9), width / 2.0, height / 2.0);
                 let step_x = sx * dx / line;
-                for py in 0..pixels_high {
+                for (line_at, py) in shown.enumerate() {
                     let mut at = ((0.5 * sx - cx) * dx + ((py as f64 + 0.5) * sy - cy) * dy) / line + 0.5;
-                    let row = py * pixels_wide;
+                    let row = line_at * pixels_wide;
                     for px in 0..pixels_wide {
                         put(row + px, table.at(at));
                         at += step_x;
@@ -415,15 +420,15 @@ impl Gradient {
                 let (rx, ry) = self.radii(cx, cy, width, height);
                 if rx <= 0.0 || ry <= 0.0 {
                     let c = table.at(f64::INFINITY);
-                    for i in 0..pixels_wide * pixels_high {
+                    for i in 0..pixels_wide * shown.len() {
                         put(i, c);
                     }
                 } else {
                     let ratio = rx / ry;
-                    for py in 0..pixels_high {
+                    for (line_at, py) in shown.enumerate() {
                         let dy = ((py as f64 + 0.5) * sy - cy) * ratio;
                         let dy2 = dy * dy;
-                        let row = py * pixels_wide;
+                        let row = line_at * pixels_wide;
                         for px in 0..pixels_wide {
                             let dx = (px as f64 + 0.5) * sx - cx;
                             put(row + px, table.at((dx * dx + dy2).sqrt() / rx));
@@ -433,9 +438,9 @@ impl Gradient {
             }
             Kind::Conic => {
                 let (cx, cy, from) = (offset(&self.at_x, width), offset(&self.at_y, height), self.from);
-                for py in 0..pixels_high {
+                for (line_at, py) in shown.enumerate() {
                     let y = (py as f64 + 0.5) * sy - cy;
-                    let row = py * pixels_wide;
+                    let row = line_at * pixels_wide;
                     for px in 0..pixels_wide {
                         let a = ((px as f64 + 0.5) * sx - cx).atan2(-y) * 180.0 / std::f64::consts::PI - from;
                         put(row + px, table.at((((a % 360.0) + 360.0) % 360.0) / 360.0));
@@ -666,11 +671,26 @@ impl Gradient {
     /// (`columns`[x], `rows`[y]: its place on the page's tiles, `dither_indices`), clamped to its alpha, cut to a half
     /// float, then to a byte. Straight RGBA, top row first (the C# host's Render(..., Dither), 4baaf022).
     pub fn render_dithered(&self, width: f64, height: f64, pixels_wide: usize, pixels_high: usize, columns: &[u8], rows: &[u8]) -> Vec<u8> {
+        self.render_dithered_rows(width, height, pixels_wide, pixels_high, columns, rows, 0..pixels_high)
+    }
+
+    /// `render_dithered`'s rows `shown` alone, the same to a pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_dithered_rows(
+        &self,
+        width: f64,
+        height: f64,
+        pixels_wide: usize,
+        pixels_high: usize,
+        columns: &[u8],
+        rows: &[u8],
+        shown: std::ops::Range<usize>,
+    ) -> Vec<u8> {
         let (width, height) = (width.max(1e-6), height.max(1e-6));
         let line_length = self.line_length(width, height);
         let (positions, _, exact) = self.resolve_all(line_length);
         let ramp = Ramp::new(positions, exact, self.repeating);
-        let mut rgba = vec![0u8; pixels_wide * pixels_high * 4];
+        let mut rgba = vec![0u8; pixels_wide * shown.len() * 4];
         let column = |px: usize| columns.get(px).copied().unwrap_or((px & 7) as u8);
         let row_of = |py: usize| rows.get(py).copied().unwrap_or((py & 7) as u8);
         let (sx, sy) = (width / pixels_wide as f64, height / pixels_high as f64);
@@ -680,10 +700,10 @@ impl Gradient {
                 let (dx, dy) = (angle.sin(), -angle.cos());
                 let (line, cx, cy) = (line_length.max(1e-9), width / 2.0, height / 2.0);
                 let step_x = sx * dx / line;
-                for py in 0..pixels_high {
+                for (line_at, py) in shown.enumerate() {
                     // Skia's linear layout adds 1e-5 to the position (GrLinearGradientLayout, Graphite's alike).
                     let t0 = ((0.5 * sx - cx) * dx + ((py as f64 + 0.5) * sy - cy) * dy) / line + 0.5 + 1e-5;
-                    let row = py * pixels_wide;
+                    let row = line_at * pixels_wide;
                     for px in 0..pixels_wide {
                         ramp.put(&mut rgba, (row + px) * 4, t0 + px as f64 * step_x, column(px), row_of(py));
                     }
@@ -693,10 +713,10 @@ impl Gradient {
                 let (cx, cy) = (offset(&self.at_x, width), offset(&self.at_y, height));
                 let (rx, ry) = self.radii(cx, cy, width, height);
                 let ratio = if rx > 0.0 && ry > 0.0 { rx / ry } else { 0.0 };
-                for py in 0..pixels_high {
+                for (line_at, py) in shown.enumerate() {
                     let dy = ((py as f64 + 0.5) * sy - cy) * ratio;
                     let dy2 = dy * dy;
-                    let row = py * pixels_wide;
+                    let row = line_at * pixels_wide;
                     for px in 0..pixels_wide {
                         let dx = (px as f64 + 0.5) * sx - cx;
                         let t = if rx > 0.0 && ry > 0.0 { (dx * dx + dy2).sqrt() / rx } else { f64::INFINITY };
@@ -706,9 +726,9 @@ impl Gradient {
             }
             Kind::Conic => {
                 let (cx, cy, from) = (offset(&self.at_x, width), offset(&self.at_y, height), self.from);
-                for py in 0..pixels_high {
+                for (line_at, py) in shown.enumerate() {
                     let y = (py as f64 + 0.5) * sy - cy;
-                    let row = py * pixels_wide;
+                    let row = line_at * pixels_wide;
                     for px in 0..pixels_wide {
                         let a = ((px as f64 + 0.5) * sx - cx).atan2(-y) * 180.0 / std::f64::consts::PI - from;
                         ramp.put(&mut rgba, (row + px) * 4, (((a % 360.0) + 360.0) % 360.0) / 360.0, column(px), row_of(py));
@@ -1123,6 +1143,29 @@ mod tests {
         assert_eq!(w, 500, "32 pixels of the screen: a texel for four");
         // Two stops of one colour are no transition.
         assert_eq!(size("lily-gradient:linear-gradient(45deg, #ff0000ff 50%, #ff0000ff 50%, #0000ffff)"), Some((256, 256)));
+    }
+
+    /// The bands a large gradient is drawn by: put together, the picture drawn whole.
+    #[test]
+    fn some_rows_of_a_gradient_are_those_of_the_whole() {
+        let (w, h) = (300usize, 211usize);
+        let (columns, rows) = (dither_indices(w, (3, 40, 126)), dither_indices(h, (5, 100, 62)));
+        for text in [
+            "lily-gradient:conic-gradient(from 90deg at -10% 100%, #2b303bff 0deg, #2b303bff 90deg, #16181dff 1turn)",
+            "lily-gradient:repeating-linear-gradient(30deg, #ff0000ff, #0000ffff 20px)",
+            "lily-gradient:radial-gradient(circle at 30% 60%, #ffffffff 50%, #20104080 50%)",
+            "lily-gradient:radial-gradient(0px 0px at 30% 60%, #ffffffff, #20104080)",
+        ] {
+            let g = Gradient::parse(text).expect("a gradient");
+            let whole = (g.render(150.0, 105.5, w, h), g.render_dithered(150.0, 105.5, w, h, &columns, &rows));
+            let mut bands = (Vec::new(), Vec::new());
+            for from in (0..h).step_by(64) {
+                let band = from..(from + 64).min(h);
+                bands.0.extend(g.render_rows(150.0, 105.5, w, h, band.clone()));
+                bands.1.extend(g.render_dithered_rows(150.0, 105.5, w, h, &columns, &rows, band));
+            }
+            assert!(whole == bands, "{text}");
+        }
     }
 
     #[test]
