@@ -94,7 +94,8 @@ fn generated_text_keeps_its_line_breaks_as_its_white_space_says() {
     };
     // (The space right after `\A` ends the escape: one space is left.)
     assert_eq!(text("pre"), ["one\n two"]);
-    assert_eq!(text("line"), ["one\ntwo"]);
+    // (The space at its end is the line's to drop: what follows may be on the same line.)
+    assert_eq!(text("line"), ["one\ntwo "]);
     assert_eq!(text("normal"), ["one two"]);
     assert!(text("blank").is_empty());
 }

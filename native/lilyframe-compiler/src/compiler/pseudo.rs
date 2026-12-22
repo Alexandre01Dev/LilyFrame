@@ -298,6 +298,10 @@ impl Compilation {
         }
         let flows = matches!(self.tree[node].style.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::Block | UiDisplay::FlowRoot);
         let shown = if matches!(p.white_space.as_str(), "pre" | "pre-wrap" | "pre-line" | "break-spaces") {
+            // (Spaces alone in pre-line are nothing, as in normal.)
+            if p.white_space == "pre-line" && !text.contains('\n') && collapse(text).is_empty() {
+                return;
+            }
             text_of(text, &p.white_space, flows)
         } else {
             let collapsed = collapse(text);

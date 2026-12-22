@@ -3128,23 +3128,17 @@ impl Scripts {
             let media = crate::app_window::viewport_media(view.bounds.w as f64, view.bounds.h as f64, lilyframe_compiler::site::platform_dark());
             app.theme_color = crate::app_window::theme_color_of(live.dom(), media);
         }
-        // Every change the batch made undone or matched back to what was there (a list built again as it was): the
-        // page's tree is the DOM already, and compiling it again would only cost the whole page's time.
-        if (self.needs_compile > before || props) && compile && changes.is_empty() {
-            if crate::trace::enabled() {
-                eprintln!("trace: batch {} changed nothing once matched back", batch_kinds(records));
-            }
-            self.reclaim(view);
-            return;
-        }
-        if (self.needs_compile > before || props) && compile && self.restructure(view, &changes, records) {
+        if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, records) {
             self.reclaim(view);
             return;
         }
         // Nothing is other than it was once the batch is over (a node replaced by one that is the same, as a framework does
-        // of its placeholders): the page stands. Compiling it again for that took 50 to
+        // of its placeholders; a list built again as it was): the page stands. Compiling it again for that took 50 to
         // 80 ms, eight times, as YouTube starts.
         if compile && changes.is_empty() && self.live.is_some() {
+            if crate::trace::enabled() {
+                eprintln!("trace: batch {} changed nothing once matched back", batch_kinds(records));
+            }
             self.batches_without_effect += 1;
             self.reclaim(view);
             return;

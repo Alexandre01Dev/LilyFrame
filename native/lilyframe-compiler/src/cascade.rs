@@ -4325,7 +4325,7 @@ mod tests {
     #[test]
     fn a_cascade_made_again_from_its_seed_keeps_the_property_starting_and_counter_style_rules() {
         let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
-        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None };
+        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None, sheets: 0 };
         let inputs = vec![
             sheet("a.css", "@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg } .a { color: red }"),
             sheet(
