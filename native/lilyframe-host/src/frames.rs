@@ -950,8 +950,11 @@ impl View {
         let Some((n, mut view, mut scripts)) = self.focused_frame() else { return false };
         view.key(host, key, action, mods);
         if let Some(s) = scripts.as_mut() {
-            let kind = if action == crate::input::keys::RELEASE { "keyup" } else { "keydown" };
-            s.scripts.key(s.world.as_mut(), &mut view, kind, &crate::input::keys::name(key, mods), mods);
+            use crate::input::keys;
+            let kind = if action == keys::RELEASE { "keyup" } else { "keydown" };
+            let (name, key_code) = crate::session::named_key(key, mods, None, true);
+            let k = crate::scripts::KeyInput { kind, key: &name, code: keys::code(key), key_code, repeat: action == keys::REPEAT, mods };
+            s.scripts.key_event(s.world.as_mut(), &mut view, &k);
         }
         self.put_frame(n, view, scripts);
         true

@@ -987,6 +987,8 @@ mod mac {
         }
         let number = msg![isize; window, "windowNumber"];
         let time = msg![f64; msg![Id; class!("NSProcessInfo"), "processInfo"], "systemUptime"];
+        // (Where the character is on the user's keyboard: `code` is a US one's.)
+        let code = chars.chars().next().and_then(crate::keyboard::code_of).unwrap_or(code);
         for kind in [KEY_DOWN, KEY_UP] {
             let event = msg![Id; class!("NSEvent"),
                 "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",

@@ -2197,9 +2197,11 @@ fn scripted_key(
     mods: i32,
     typed: Option<char>,
 ) {
+    // (A scripted key is named by its character; the view takes the keyboard's places.)
+    let place = lilyframe_host::keyboard::place(key, mods);
     if !script_input(world, scripts, view, Input::Key(key, keys::PRESS, mods, typed, false)) {
         if key != 0 {
-            view.key(host, key, keys::PRESS, mods);
+            view.key(host, place, keys::PRESS, mods);
         }
         if let Some(c) = typed
             && !script_input(world, scripts, view, Input::Text(c as u32))
@@ -2209,13 +2211,14 @@ fn scripted_key(
     }
     script_input(world, scripts, view, Input::Key(key, keys::RELEASE, mods, None, false));
     if key != 0 {
-        view.key(host, key, keys::RELEASE, mods);
+        view.key(host, place, keys::RELEASE, mods);
     }
 }
 
 /// A scripted key given to the focused WebContentsView's page as the user's: pressed (typing its character unless the
 /// page cancelled it), then released.
 fn view_page_key(pages: &mut lilyframe_host::view_pages::ViewPages, host: &mut host::EngineHost, key: i32, mods: i32, typed: Option<char>) {
+    let key = lilyframe_host::keyboard::place(key, mods);
     if pages.key(host, key, keys::PRESS, mods, typed) == Some(false)
         && let Some(c) = typed
     {

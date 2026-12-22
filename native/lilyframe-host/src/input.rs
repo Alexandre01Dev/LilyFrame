@@ -1574,6 +1574,8 @@ impl View {
         if self.iframe_key(host, key, action, mods) {
             return;
         }
+        // (A shortcut is its character's on the user's keyboard: Cmd+A is at the US Q on an AZERTY one.)
+        let key = crate::keyboard::shortcut_key(key, mods);
         if action == RELEASE {
             return;
         }

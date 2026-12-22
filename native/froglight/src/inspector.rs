@@ -810,8 +810,10 @@ impl Panel {
     pub fn key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32, typed: Option<char>) -> Option<bool> {
         let command = mods & (keys::MOD_SUPER | keys::MOD_CONTROL) != 0;
         let press = action == keys::PRESS;
+        // (Its shortcuts are their letters' on the user's keyboard; its UI's page is given the key itself.)
+        let named = lilyframe_host::keyboard::shortcut_key(key, mods);
         let toggle = key == KEY_F12 && mods == 0
-            || key == KEY_I && command && (mods & keys::MOD_ALT != 0 || mods & keys::MOD_SHIFT != 0 && cfg!(not(target_os = "macos")));
+            || named == KEY_I && command && (mods & keys::MOD_ALT != 0 || mods & keys::MOD_SHIFT != 0 && cfg!(not(target_os = "macos")));
         // (An application that did not ask for the keys keeps them: F12 is its own, as any other.)
         let ours = self.access == Access::Keys;
         if toggle && ours {
@@ -825,7 +827,7 @@ impl Panel {
         }
         // (Another process's page shown: it is asked over the link, as its UI's own buttons do.)
         let away = self.tabs.away();
-        if key == keys::C && command && mods & keys::MOD_SHIFT != 0 {
+        if named == keys::C && command && mods & keys::MOD_SHIFT != 0 {
             if press {
                 if !self.open {
                     self.set_open(true);
@@ -842,7 +844,7 @@ impl Panel {
             return Some(true);
         }
         // Cmd+Shift+M (Ctrl+Shift+M): device mode, as DevTools' device toolbar.
-        if key == KEY_M && command && mods & keys::MOD_SHIFT != 0 {
+        if named == KEY_M && command && mods & keys::MOD_SHIFT != 0 {
             if press {
                 if !self.open {
                     self.set_open(true);
@@ -1023,6 +1025,7 @@ impl Panel {
 
     /// A scripted key (a step): pressed, its character typed unless taken, released. True when it was the panel's.
     pub fn scripted_key(&mut self, host: &mut dyn Host, key: i32, mods: i32, typed: Option<char>) -> bool {
+        let key = lilyframe_host::keyboard::place(key, mods);
         let Some(taken) = self.key(host, key, keys::PRESS, mods, typed) else { return false };
         if !taken && let Some(c) = typed {
             self.text(host, c as u32);

@@ -9,6 +9,7 @@ use std::time::Instant;
 use crate::bytecode::Bytecode;
 use crate::grants::Grants;
 use crate::input::{Pointer, PointerKind, keys};
+use crate::keyboard::Named;
 use crate::scripts::{Dom, JsWorld, KeyInput, Scripts};
 use crate::view::{Host, View};
 
@@ -145,21 +146,7 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
         }
         Input::Leave(at, mods) => s.pointer_input(w, view, "leave", None, client(at, view), 0, mods, (0.0, 0.0)),
         Input::Key(key, action, mods, typed, keyboard) => {
-            let printable = keys::printable(key);
-            let (key_code, on_layout) =
-                if printable && keyboard { layout_key(key).unwrap_or((keys::key_code(key), None)) } else { (keys::key_code(key), None) };
-            let shift = mods & keys::MOD_SHIFT != 0;
-            let name = match (typed, on_layout) {
-                (Some(c), _) => c.to_string(),
-                (None, Some(c)) => {
-                    if shift {
-                        c.to_uppercase().collect()
-                    } else {
-                        c.to_lowercase().collect()
-                    }
-                }
-                _ => keys::name(key, mods),
-            };
+            let (name, key_code) = named_key(key, mods, typed, keyboard);
             let kind = if action == keys::RELEASE { "keyup" } else { "keydown" };
             let k = KeyInput { kind, key: &name, code: keys::code(key), key_code, repeat: action == keys::REPEAT, mods };
             s.key_event(w, view, &k)
@@ -171,13 +158,29 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
     }
 }
 
-/// A GLFW key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
+/// A GLFW key as the DOM names it: KeyboardEvent.key and keyCode. `typed`: the character it typed, when known;
+/// `keyboard`: the user's keyboard sent it, whose layout names it (a scripted key is named by its character already).
+pub(crate) fn named_key(key: i32, mods: i32, typed: Option<char>, keyboard: bool) -> (String, u32) {
+    let on_layout = if keys::printable(key) && keyboard { layout_key(key, mods) } else { None };
+    let (key_code, on_layout) = on_layout.unwrap_or((keys::key_code(key), None));
+    let name = match (typed, on_layout) {
+        (Some(c), _) => c.to_string(),
+        (None, Some(Named::Dead)) => "Dead".into(),
+        (None, Some(Named::Char(c))) if mods & keys::MOD_SHIFT != 0 => c.to_uppercase().collect(),
+        (None, Some(Named::Char(c))) => c.to_lowercase().collect(),
+        _ => keys::name(key, mods),
+    };
+    (name, key_code)
+}
+
 /// A printable key on the user's keyboard layout: its virtual key (KeyboardEvent.keyCode, as browsers give it on
 /// Windows) and the character it types without Shift (KeyboardEvent.key for Ctrl+A on an AZERTY keyboard is "a",
 /// though GLFW names the key by its US place, Q). GLFW's keys are places: their scan codes (set 1) on the layout.
-pub fn layout_key(key: i32) -> Option<(u32, Option<char>)> {
+/// On macOS, with the modifiers held (`keyboard.rs`).
+pub fn layout_key(key: i32, mods: i32) -> Option<(u32, Option<Named>)> {
     #[cfg(windows)]
     {
+        let _ = mods;
         #[link(name = "user32")]
         unsafe extern "system" {
             fn MapVirtualKeyW(code: u32, map: u32) -> u32;
@@ -212,12 +215,11 @@ pub fn layout_key(key: i32) -> Option<(u32, Option<char>)> {
         let ch = unsafe { MapVirtualKeyW(vk, 2) };
         // (A dead key has its top bit set: it types nothing by itself.)
         let typed = (ch & 0x8000_0000 == 0).then(|| char::from_u32(ch & 0xFFFF)).flatten().filter(|c| !c.is_control());
-        Some((vk, typed))
+        Some((vk, typed.map(Named::Char)))
     }
     #[cfg(not(windows))]
     {
-        let _ = key;
-        None
+        crate::keyboard::named(key, mods)
     }
 }
 

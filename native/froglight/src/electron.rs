@@ -824,7 +824,15 @@ impl ElectronWindow {
                     }
                 }
                 "input" => {
-                    out.inputs.extend(cmd.get("input").and_then(Json::str).and_then(lilyframe_host::view_link::Input::parse).map(|(input, _)| input));
+                    // (`sendInputEvent` names a key by its character: the place that types it on the user's keyboard.)
+                    use lilyframe_host::view_link::Input as Given;
+                    let placed = |(input, _)| match input {
+                        Given::Key { key, action, mods, typed } => {
+                            Given::Key { key: lilyframe_host::keyboard::place(key, mods), action, mods, typed }
+                        }
+                        input => input,
+                    };
+                    out.inputs.extend(cmd.get("input").and_then(Json::str).and_then(Given::parse).map(placed));
                     out.redraw = false;
                 }
                 "stats" => {

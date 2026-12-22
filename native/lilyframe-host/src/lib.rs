@@ -49,6 +49,7 @@ pub mod inflate;
 mod input;
 pub mod json;
 pub mod jsbridge;
+pub mod keyboard;
 pub mod language;
 pub mod live;
 mod mask;

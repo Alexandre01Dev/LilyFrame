@@ -42,3 +42,8 @@ panic = "unwind"
 inherits = "test"
 debug = 0
 incremental = true
+
+# (macOS gives a keyboard's layout on the main thread alone.)
+[[test]]
+name = "keyboard"
+harness = false
