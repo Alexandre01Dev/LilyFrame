@@ -74,3 +74,40 @@ le couloir et l'élément de spec. Le graphe montré est un jeu d'essai tiré du
 un projet : couloir de chaque nœud (front = .fletx et vues, back = .flet hors modèle, données = stores, fichiers,
 tables), appels et lectures, et le lien vers l'élément de spec (lu dans la spec Kassina, `realise`). Puis l'envoi au
 Studio par l'hôte (message ou composant), à la place du jeu d'essai.
+
+## D4 — Un éditeur neuf, sur le texte du projet (2026-12-22, studio-redesign)
+
+**Question.** L'espace de travail de `studio/src` montre des données d'essai. Faut-il le brancher, ou repartir ?
+
+**Choisi.** Un projet neuf, `studio/editor/`, sans dépendance. Le document est le texte du projet lui-même : un nœud est
+un morceau de la source, une opération est une liste de changements de texte, annuler applique l'inverse. L'historique
+est donc celui de l'éditeur (`core/history.flet`), pas l'`OperationLog` C# : aucun C# n'est nécessaire. L'ancien espace de
+travail reste en place, inchangé.
+
+**Reste ailleurs.** Retirer l'ancien espace de travail est une décision du propriétaire.
+
+## D5 — Un flux est une fonction Froglet (2026-12-22, studio-redesign)
+
+**Question.** Où vivent les blocs et les flux façon n8n : dans un format à part, ou dans le code ?
+
+**Choisi.** Dans le code. Un flux est la fonction de `src/flows/<nom>.flet`, déclarée dans `lily.connector.toml`
+(`[flow.<nom>]`, avec ce qui le lance). Blocs, fils et code sont trois vues du même texte. Ce que les blocs ne savent pas
+dire reste un bloc de code. Les places dans la vue en fils viennent du code et ne sont pas gardées.
+
+**Reste ailleurs.** `std.http` ne s'exécute pas avec le `frog` compilé par lui-même : les flux tournent dans un petit
+serveur Node que la publication écrit à côté du site (`dist-server/`).
+
+## D6 — Tadpole et Kassina : leurs idées et leurs formats, pas leurs programmes (2026-12-22, studio-redesign)
+
+**Choisi.** Le cahier lit et écrit le dossier `spec/` au format de Kassina, et le code cite une demande par
+`// spec: <id>`. La vue en fils reprend l'idée de Tadpole. Aucun des deux n'est requis (D1 dit ce qui empêche de les
+embarquer).
+
+**Reste ailleurs.** Les preuves de Kassina, et les appels que Tadpole tire de tout un projet.
+
+## D7 — L'assistant passe par les opérations de l'éditeur (2026-12-22, studio-redesign ; remplace D2 pour l'éditeur)
+
+**Choisi.** Le lanceur parle au modèle, l'éditeur juge la réponse. Une réponse est un lot d'opérations typées, refusé en
+entier s'il contient une faute, construit pour de vrai avant d'être montré. L'appel à Claude est fait en HTTP simple, sans
+le SDK : une dépendance demande l'accord du propriétaire. L'assistant n'écrit pas de logique (spec §5.2) : il relie un
+élément à une fonction ou à un flux qui existe.

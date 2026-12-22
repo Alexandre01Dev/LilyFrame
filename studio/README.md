@@ -1,5 +1,44 @@
 # LilyFrame Studio
 
+There are two programs here. The **editor** (`studio/editor/`, below) opens a real LilyFrame project and edits its
+sources. The earlier workspace (`studio/src/`) is described after it.
+
+## The editor
+
+```bash
+node studio/tools/editor.mjs studio/exemples/alder-mill --frog <path of the Froglet compiler>
+```
+
+It needs Node 22 or later and a self-hosted Froglet compiler, and installs nothing. `--froglight <path>` gives
+LilyFrame's engine for the native pictures. The address it prints holds a token, listens on this computer only, and ends
+with the program. A project is a folder with a `project.pad` and its pages under `src/`.
+
+What it writes in a project: the sources you change, pictures you choose (`src/pictures/`), `lily.connector.toml` for
+services and flows, `spec/` for the brief, and `dist/` with `dist-server/` when you publish. Keys and secrets go to the
+system's keychain, the choices of the Studio to its own settings folder.
+
+- `editor/src/core/`: the project as text, and the operations that change it. No page, no browser.
+- `editor/src/ui/`: the window. `host.js` speaks to the launcher, `bridge.js` runs inside the page being drawn.
+- `tools/editor/`: the launcher: files, builds, flows, services, assistant.
+- `locales/editor.{en,fr}.json`: every word of the window.
+
+What works and what does not: `docs/avancement.md`. The look: `DESIGN.md`.
+
+### Its tests
+
+```bash
+cd studio/editor && <path of frog> test
+```
+
+```bash
+LILY_FROG=<path of frog> LILY_CHROME=<path of a headless Chromium> node --test studio/tools/editor-*.test.mjs
+```
+
+Without `LILY_FROG` or `LILY_CHROME` the tests that need them are skipped, and say so. On macOS some of the older
+`tools/*.test.mjs` fail because the temporary folder is a link: give them its real path, `TMPDIR=/private$TMPDIR`.
+
+## The earlier workspace
+
 ## Open a local LilyFrame application
 
 ### Insert components from a local project
