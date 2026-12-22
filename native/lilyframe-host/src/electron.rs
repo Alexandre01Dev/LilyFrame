@@ -42,17 +42,27 @@ pub const REPLY: u8 = 3;
 /// An answer whose body follows its text as it is (the id, the text's length in 4 bytes, the text, the body): only for a
 /// request that asked for it (`protocol_fetch_raw_later`).
 pub const REPLY_BYTES: u8 = 5;
+/// The same in pieces, as the network brings it: its start (the id, the text's length and the body's as far as it is
+/// known, 0 otherwise, 4 bytes each, the text), its pieces (the id, bytes), its end (the id, 1, or 0 for a body that
+/// failed midway: the whole request then did).
+pub const REPLY_START: u8 = 6;
+pub const REPLY_PIECE: u8 = 7;
+pub const REPLY_END: u8 = 8;
 pub const INIT: u8 = 4;
 /// Frame kinds, window to main process.
 pub const HELLO: u8 = 0;
 pub const FROM_PAGE: u8 = 1;
 pub const EVENT: u8 = 2;
 pub const REQUEST: u8 = 3;
+/// A request that asked for its body as bytes, whose asker went before its answer (its id): the main process stops it.
+pub const FORGET: u8 = 4;
 
 /// The longest frame either side accepts (a message carrying a file's bytes, base64).
 pub const MAX_FRAME: usize = 512 * 1024 * 1024;
 /// How long a synchronous request (sendSync, a custom scheme's file) waits for the main process.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest body an answer may have beside its text (transport.cjs's MAX_BYTES).
+const MAX_BODY: usize = 384 * 1024 * 1024;
 
 /// What the main process said about this window when it connected (`INIT`).
 #[derive(Clone, Debug, Default)]
@@ -89,7 +99,7 @@ struct State {
     commands: VecDeque<String>,
     /// Answers to synchronous requests, by id, and to requests answered later (`Later`) until they are taken.
     replies: HashMap<u64, String>,
-    /// The bodies of the answers that came as `REPLY_BYTES`, by id, beside their texts in `replies`.
+    /// The bodies of the answers that came as bytes, whole, by id, beside their texts in `replies`.
     bodies: HashMap<u64, Vec<u8>>,
     /// The requests sent and not answered yet, by id, and whether each asked for its body beside its text
     /// (`REPLY_BYTES`): an answer to none of them is dropped as it comes.
@@ -313,6 +323,14 @@ pub fn write_frame(out: &mut dyn Write, kind: u8, body: &[u8]) -> std::io::Resul
 
 /// Reads one frame: its kind and body; None at the end of the stream.
 pub fn read_frame(input: &mut dyn Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+    let Some((kind, length)) = read_head(input)? else { return Ok(None) };
+    let mut body = vec![0u8; length];
+    input.read_exact(&mut body)?;
+    Ok(Some((kind, body)))
+}
+
+/// A frame's kind and the length of its body, still to be read; None at the end of the stream.
+fn read_head(input: &mut dyn Read) -> std::io::Result<Option<(u8, usize)>> {
     let mut len = [0u8; 4];
     match input.read_exact(&mut len) {
         Ok(()) => {}
@@ -323,11 +341,9 @@ pub fn read_frame(input: &mut dyn Read) -> std::io::Result<Option<(u8, Vec<u8>)>
     if len == 0 || len > MAX_FRAME {
         return Err(std::io::Error::other(format!("electron: a frame of {len} bytes")));
     }
-    let mut body = vec![0u8; len];
-    input.read_exact(&mut body)?;
-    let kind = body[0];
-    body.remove(0);
-    Ok(Some((kind, body)))
+    let mut kind = [0u8; 1];
+    input.read_exact(&mut kind)?;
+    Ok(Some((kind[0], len - 1)))
 }
 
 /// Connects this window to its main process at `endpoint` (`unix:<path>` or `tcp:<host>:<port>`), says who it is
@@ -899,46 +915,37 @@ pub fn protocol_fetch(request_json: &str) -> Option<String> {
 }
 
 fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
+    let mut coming = HashMap::new();
     loop {
-        let frame = read_frame(&mut *reader);
-        let (kind, body) = match frame {
-            Ok(Some(f)) => f,
+        let read = match read_head(&mut *reader) {
             Ok(None) => break,
+            Ok(Some((kind @ (REPLY_BYTES | REPLY_START | REPLY_PIECE | REPLY_END), length))) => {
+                read_body_frame(&link, &mut *reader, kind, length, &mut coming).map(|()| None)
+            }
+            Ok(Some((kind, length))) => {
+                let mut body = vec![0u8; length];
+                reader.read_exact(&mut body).map(|()| Some((kind, body)))
+            }
+            Err(e) => Err(e),
+        };
+        let (kind, body) = match read {
+            Ok(Some(f)) => f,
+            Ok(None) => continue,
             Err(e) => {
                 eprintln!("{e}");
                 break;
             }
         };
-        let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
         match kind {
-            TO_PAGE => state.to_page.push(String::from_utf8_lossy(&body).into_owned()),
-            COMMAND => state.commands.push_back(String::from_utf8_lossy(&body).into_owned()),
-            REPLY | REPLY_BYTES if body.len() >= 8 => {
+            TO_PAGE => link.state.lock().unwrap_or_else(|e| e.into_inner()).to_page.push(String::from_utf8_lossy(&body).into_owned()),
+            COMMAND => link.state.lock().unwrap_or_else(|e| e.into_inner()).commands.push_back(String::from_utf8_lossy(&body).into_owned()),
+            REPLY if body.len() >= 8 => {
                 let id = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
-                let Some(raw) = state.waiting.remove(&id) else {
-                    eprintln!("electron: an answer to request {id}, which waits for none, ignored");
-                    continue;
-                };
-                if state.pictures.remove(&id) {
-                    PICTURES_COME.fetch_add(1, Ordering::Relaxed);
-                }
-                // (A request answered later whose asker went: its answer is nobody's.)
-                if !state.abandoned.remove(&id) {
-                    if kind == REPLY {
-                        state.replies.insert(id, String::from_utf8_lossy(&body[8..]).into_owned());
-                    } else if !raw {
-                        state.replies.insert(id, "null".into());
-                    } else {
-                        let (text, bytes) = text_and_body(body);
-                        state.replies.insert(id, text);
-                        state.bodies.insert(id, bytes);
-                    }
-                }
-                link.answered.notify_all();
+                answered(&link, id, String::from_utf8_lossy(&body[8..]).into_owned(), None);
+                continue;
             }
             other => eprintln!("electron: frame of kind {other} ignored"),
         }
-        drop(state);
         crate::plugins::wake();
     }
     let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -948,14 +955,105 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
     crate::plugins::wake();
 }
 
-/// The text and the body of a `REPLY_BYTES` frame; `null` (the request failed) for one cut short.
-fn text_and_body(mut frame: Vec<u8>) -> (String, Vec<u8>) {
-    let end = frame.get(8..12).map(|n| 12 + u32::from_le_bytes(n.try_into().unwrap_or_default()) as usize);
-    let Some((end, text)) = end.and_then(|end| Some((end, String::from_utf8_lossy(frame.get(12..end)?).into_owned()))) else {
-        return ("null".into(), Vec::new());
+/// The answer to request `id`, for its asker, which it wakes; one to no request under way is dropped.
+fn answered(link: &Link, id: u64, text: String, body: Option<Vec<u8>>) {
+    let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+    if state.waiting.remove(&id).is_none() {
+        eprintln!("electron: an answer to request {id}, which waits for none, ignored");
+        return;
+    }
+    if state.pictures.remove(&id) {
+        PICTURES_COME.fetch_add(1, Ordering::Relaxed);
+    }
+    // (A request answered later whose asker went: its answer is nobody's.)
+    if !state.abandoned.remove(&id) {
+        state.replies.insert(id, text);
+        if let Some(body) = body {
+            state.bodies.insert(id, body);
+        }
+    }
+    link.answered.notify_all();
+    drop(state);
+    crate::plugins::wake();
+}
+
+/// The answers whose bodies are on their way (`REPLY_START`), the reading thread's own until they are whole: their texts
+/// and what came of their bodies.
+type Coming = HashMap<u64, (String, Vec<u8>)>;
+
+/// Reads a frame of an answer whose body is bytes, `length` bytes after its kind, the body straight to where it stays (a
+/// frame read whole, then its body moved to its start twice, had it copied three times here). Nothing of it is believed:
+/// what comes for a number no request under way has, or one that did not ask for bytes, or with a length past the frame's
+/// end or past what a body may have, is read over, and the request fails (`null`) when there is one. An error is the
+/// connection's.
+fn read_body_frame(link: &Link, input: &mut dyn Read, kind: u8, length: usize, coming: &mut Coming) -> std::io::Result<()> {
+    let mut frame = input.take(length as u64);
+    take_body_frame(link, &mut frame, kind, coming)?;
+    std::io::copy(&mut frame, &mut std::io::sink())?;
+    if frame.limit() > 0 { Err(std::io::ErrorKind::UnexpectedEof.into()) } else { Ok(()) }
+}
+
+fn take_body_frame(link: &Link, frame: &mut std::io::Take<&mut dyn Read>, kind: u8, coming: &mut Coming) -> std::io::Result<()> {
+    let Some(id) = number(frame, 8)? else { return Ok(()) };
+    let (asked, forgotten) = {
+        let state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.waiting.get(&id).copied(), state.abandoned.contains(&id))
     };
-    frame.drain(..end);
-    (text, frame)
+    let failed = |coming: &mut Coming| {
+        coming.remove(&id);
+        answered(link, id, "null".into(), None);
+        Ok(())
+    };
+    if matches!(kind, REPLY_START | REPLY_BYTES) {
+        let length = number(frame, 4)?;
+        let expected = if kind == REPLY_START { number(frame, 4)? } else { Some(0) };
+        let (Some(length), Some(expected)) = (length, expected) else { return failed(coming) };
+        if asked != Some(true) || length > frame.limit() || coming.contains_key(&id) {
+            return failed(coming);
+        }
+        let mut text = vec![0u8; length as usize];
+        frame.read_exact(&mut text)?;
+        let mut bytes = Vec::new();
+        // (Set aside at once when its length is known: grown piece by piece, a long body is moved again and again.)
+        if bytes.try_reserve_exact(expected.min(MAX_BODY as u64).max(frame.limit()) as usize).is_err() {
+            return failed(coming);
+        }
+        coming.insert(id, (String::from_utf8_lossy(&text).into_owned(), bytes));
+    }
+    if forgotten {
+        // (Its asker went: what came of it is let go of now, the rest read over.)
+        coming.remove(&id);
+    }
+    if matches!(kind, REPLY_PIECE | REPLY_BYTES)
+        && let Some((_, bytes)) = coming.get_mut(&id)
+    {
+        let (at, more) = (bytes.len(), frame.limit() as usize);
+        if at + more > MAX_BODY || bytes.try_reserve(more).is_err() {
+            return failed(coming);
+        }
+        bytes.resize(at + more, 0);
+        frame.read_exact(&mut bytes[at..])?;
+    }
+    if matches!(kind, REPLY_END | REPLY_BYTES) {
+        let whole = kind == REPLY_BYTES || number(frame, 1)? == Some(1);
+        match coming.remove(&id).filter(|_| whole) {
+            Some((text, bytes)) => answered(link, id, text, Some(bytes)),
+            // (Nothing more to say of one that failed before its end.)
+            None if asked.is_some() => return failed(coming),
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// The next `size` bytes of a frame (8 at most) as a number, the lowest first; None for a frame that ends before.
+fn number(frame: &mut std::io::Take<&mut dyn Read>, size: usize) -> std::io::Result<Option<u64>> {
+    if frame.limit() < size as u64 {
+        return Ok(None);
+    }
+    let mut bytes = [0u8; 8];
+    frame.read_exact(&mut bytes[..size])?;
+    Ok(Some(u64::from_le_bytes(bytes)))
 }
 
 fn send(kind: u8, body: &[u8]) -> bool {
@@ -1010,6 +1108,8 @@ pub struct Later {
     link: Arc<Link>,
     id: u64,
     taken: bool,
+    /// It asked for its body as bytes (`REPLY_BYTES`).
+    raw: bool,
     /// The address asked, kept when tracing images (`images::trace_images`) for the answer's line.
     pub traced: Option<String>,
 }
@@ -1046,6 +1146,11 @@ impl Drop for Later {
         state.bodies.remove(&self.id);
         if state.replies.remove(&self.id).is_none() && !state.closed {
             state.abandoned.insert(self.id);
+            drop(state);
+            // (Aborted, as a renderer's: the rest of a long download is not asked of the network for nobody.)
+            if self.raw {
+                send_on(&self.link, FORGET, &self.id.to_le_bytes());
+            }
         }
     }
 }
@@ -1069,7 +1174,7 @@ fn later(request_json: &str, raw: bool) -> Option<Later> {
     let link = link()?;
     let how = if raw { "\"raw\":true," } else { "" };
     let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",{how}\"request\":{request_json}{}}}", frame_member()), raw)?;
-    Some(Later { link, id, taken: false, traced: None })
+    Some(Later { link, id, taken: false, raw, traced: None })
 }
 
 /// The main process's commands for the window (or the page `with_page` names) since the last call, in order.
@@ -1630,8 +1735,13 @@ mod tests {
             read_frame(&mut main).unwrap().unwrap();
             write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
             let mut ids = Vec::new();
-            for _ in 0..5 {
-                let (_, body) = read_frame(&mut main).unwrap().unwrap();
+            while ids.len() < 5 {
+                let (kind, body) = read_frame(&mut main).unwrap().unwrap();
+                // (The fourth's asker went: said, before the fifth is asked.)
+                if kind == FORGET {
+                    assert_eq!((ids.len(), &body), (4, &ids[3]));
+                    continue;
+                }
                 assert!(body[8..].starts_with(br#"{"t":"protocol-fetch","raw":true,"request":{"url""#), "{}", String::from_utf8_lossy(&body[8..]));
                 ids.push(body[..8].to_vec());
             }
@@ -1663,12 +1773,83 @@ mod tests {
         }
         assert_eq!(came, Some(Some((r#"{"status":206}"#.to_string(), Some(all)))));
         assert_eq!(asked[1].take(), Some(Some("null".to_string())));
-        assert_eq!(asked[2].take_raw(), Some(Some(("null".to_string(), Some(Vec::new())))));
+        assert_eq!(asked[2].take_raw(), Some(Some(("null".to_string(), None))));
         assert_eq!(empty.take_raw(), Some(Some((r#"{"status":206}"#.to_string(), Some(Vec::new())))));
         let state = link.state.lock().unwrap();
         assert!(state.replies.is_empty() && state.bodies.is_empty() && state.abandoned.is_empty(), "nothing kept");
         drop(state);
         drop_page(9304);
+    }
+
+    /// A body in pieces is whole however they are cut and mixed with another's; what is not as it should be fails its own
+    /// request alone, and leaves nothing: a piece before its start or after its end, two starts, a start cut short, a body
+    /// longer than one may be, an end that says it failed. One its asker left is said to the main process (`FORGET`), its
+    /// pieces read over.
+    #[cfg(unix)]
+    #[test]
+    fn a_body_comes_in_pieces() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let all: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        let sent = all.clone();
+        let (left, was_left) = std::sync::mpsc::channel::<()>();
+        let main = std::thread::spawn(move || {
+            read_frame(&mut main).unwrap().unwrap();
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            let ids: Vec<Vec<u8>> = (0..7).map(|_| read_frame(&mut main).unwrap().unwrap().1[..8].to_vec()).collect();
+            let mut say = |kind: u8, id: &[u8], rest: &[&[u8]]| write_frame(&mut main, kind, &[id, &rest.concat()].concat()).unwrap();
+            let start = |length: u32| [&2u32.to_le_bytes()[..], &length.to_le_bytes(), b"{}"].concat();
+            say(REPLY_START, &ids[0], &[&start(sent.len() as u32)]);
+            say(REPLY_START, &ids[1], &[&start(0)]);
+            // A piece for a request that has no start; its answer comes after all.
+            say(REPLY_PIECE, &ids[2], &[b"early"]);
+            // Two starts; a start whose text ends past it; a length no body may have, said and then reached.
+            say(REPLY_START, &ids[3], &[&start(9)]);
+            say(REPLY_START, &ids[3], &[&start(9)]);
+            say(REPLY_START, &ids[4], &[&u32::MAX.to_le_bytes(), &[0; 6]]);
+            say(REPLY_START, &ids[5], &[&start(u32::MAX)]);
+            for piece in sent.chunks(99_991) {
+                for id in [&ids[0], &ids[3], &ids[1], &u64::MAX.to_le_bytes().to_vec()] {
+                    say(REPLY_PIECE, id, &[piece]);
+                }
+            }
+            say(REPLY_PIECE, &ids[6], &[b"before"]);
+            say(REPLY_START, &ids[6], &[&start(4)]);
+            say(REPLY_PIECE, &ids[6], &[b"half"]);
+            for id in [&ids[1], &ids[0], &ids[0]] {
+                say(REPLY_END, id, &[&[1]]);
+            }
+            say(REPLY_PIECE, &ids[0], &[b"late"]);
+            say(REPLY_END, &ids[2], &[&[1]]);
+            say(REPLY_END, &ids[5], &[]);
+            // The last one's asker goes: said, then what still comes of it is nobody's.
+            left.send(()).unwrap();
+            let (kind, forgotten) = read_frame(&mut main).unwrap().unwrap();
+            assert_eq!((kind, &forgotten), (FORGET, &ids[6]));
+            for (kind, rest) in [(REPLY_PIECE, &b"more"[..]), (REPLY_END, &[0u8][..])] {
+                write_frame(&mut main, kind, &[&ids[6], rest].concat()).unwrap();
+            }
+            write_frame(&mut main, COMMAND, b"{}").unwrap();
+            main
+        });
+        connect_page_streams(9303, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let mut asked: Vec<Later> =
+            (0..7).map(|n| with_page(9303, || protocol_fetch_raw_later(&format!(r#"{{"url":"https://api.test/{n}"}}"#))).expect("sent")).collect();
+        was_left.recv().unwrap();
+        drop(asked.pop());
+        let _main = main.join().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while with_page(9303, take_commands).is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let mut came = asked.iter_mut().map(|a| a.take_raw().flatten());
+        assert!(came.next().unwrap() == Some(("{}".to_string(), Some(all.clone()))) && came.next().unwrap() == Some(("{}".to_string(), Some(all))));
+        assert_eq!(came.collect::<Vec<_>>(), vec![Some(("null".to_string(), None)); 4]);
+        let link = with_page(9303, link).unwrap();
+        let state = link.state.lock().unwrap();
+        assert!(state.replies.is_empty() && state.bodies.is_empty() && state.abandoned.is_empty() && state.waiting.is_empty(), "nothing kept");
+        drop(state);
+        drop_page(9303);
     }
 
     /// The files a page will ask for soon (a module's imports, its modulepreload links) are asked of the main process

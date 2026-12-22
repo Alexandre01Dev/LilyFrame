@@ -1,6 +1,7 @@
-//! A page's `fetch` and `XMLHttpRequest` take a body as the bytes the main process sent (`REPLY_BYTES`, `fetch.body`),
-//! never as base64 in the answer's text: exact whatever the bytes, an empty one, one of several megabytes; an answer
-//! in the older form still read; an aborted fetch's body nobody's. Through the C ABI and the JS bridge `LFH_JSBRIDGE`
+//! A page's `fetch` and `XMLHttpRequest` take a body as the bytes the main process sent (`REPLY_BYTES`, or in pieces,
+//! `REPLY_START`; `fetch.body`), never as base64 in the answer's text: exact whatever the bytes, an empty one, one of
+//! several megabytes, two whose pieces come mixed; one that fails midway a failed fetch; an answer in the older form
+//! still read; an aborted fetch's body nobody's. Through the C ABI and the JS bridge `LFH_JSBRIDGE`
 //! names (skipped without it), the test playing the main process, as `later_fetch.rs`.
 #![cfg(unix)]
 
@@ -10,7 +11,7 @@ mod lfh;
 use std::os::unix::net::UnixStream;
 
 use lfh::*;
-use lilyframe_host::electron::{REPLY_BYTES, connect_streams, read_frame, write_frame};
+use lilyframe_host::electron::{REPLY_BYTES, REPLY_END, REPLY_PIECE, REPLY_START, connect_streams, read_frame, write_frame};
 use lilyframe_host::ffi::*;
 
 const REQUEST: u8 = 3;
@@ -38,6 +39,8 @@ const xhr = (name, type) => new Promise((done) => { const x = new XMLHttpRequest
   said.push('xhrtext:' + (await xhr('text', 'text')).responseText);
   said.push('refused:' + await get('refused').then(() => 'no', (e) => e.name));
   said.push('cut:' + await get('cut').then(() => 'no', (e) => e.name));
+  said.push('pieces:' + (await Promise.all([bytes('pieces1'), bytes('pieces2')])).map((b) => wrong(b, LARGE)));
+  said.push('failed:' + await get('failed').then(() => 'no', (e) => e.name));
   const ac = new AbortController();
   const gone = get('all', { signal: ac.signal }).then(() => 'no', (e) => e.name);
   ac.abort();
@@ -49,6 +52,7 @@ const xhr = (name, type) => new Promise((done) => { const x = new XMLHttpRequest
 fn main_process(mut main: UnixStream) {
     read_frame(&mut main).unwrap().unwrap();
     write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+    let mut first = Vec::new();
     while let Ok(Some((kind, body))) = read_frame(&mut main) {
         if kind != REQUEST || body.len() < 8 {
             continue;
@@ -77,6 +81,28 @@ fn main_process(mut main: UnixStream) {
             // (A text said longer than its frame.)
             write_frame(&mut main, REPLY_BYTES, &[id, &u32::MAX.to_le_bytes(), b"{}"].concat()).unwrap();
             continue;
+        } else if named("pieces1") {
+            // (Sent with the other's, below.)
+            first = id.to_vec();
+            continue;
+        } else if named("pieces2") {
+            let whole = counted(LARGE);
+            // (One's length said, the other's not.)
+            for (id, length) in [(&first[..], LARGE as u32), (id, 0)] {
+                write_frame(&mut main, REPLY_START, &[id, &2u32.to_le_bytes(), &length.to_le_bytes(), b"{}"].concat()).unwrap();
+            }
+            for piece in whole.chunks(700_001) {
+                write_frame(&mut main, REPLY_PIECE, &[id, piece].concat()).unwrap();
+                write_frame(&mut main, REPLY_PIECE, &[&first, piece].concat()).unwrap();
+            }
+            write_frame(&mut main, REPLY_END, &[id, &[1]].concat()).unwrap();
+            write_frame(&mut main, REPLY_END, &[&first[..], &[1]].concat()).unwrap();
+            continue;
+        } else if named("failed") {
+            write_frame(&mut main, REPLY_START, &[id, &2u32.to_le_bytes(), &0u32.to_le_bytes(), b"{}"].concat()).unwrap();
+            write_frame(&mut main, REPLY_PIECE, &[id, b"half"].concat()).unwrap();
+            write_frame(&mut main, REPLY_END, &[id, &[0]].concat()).unwrap();
+            continue;
         } else {
             plain("null");
             continue;
@@ -104,7 +130,7 @@ fn a_page_takes_a_body_as_the_bytes_sent() {
     let dir = site("fetch-bytes", &[("index.html", &PAGE.replace("LARGE", &LARGE.to_string()))]);
     let host = LfhHost::new();
     let view = open(&dir, "index.html", Some(&bridge), "");
-    let want = "all:ok large:ok empty:2000 text:h\u{e9}! twice:6 old:ok blob:256 xhr:ok xhrtext:h\u{e9}! refused:TypeError cut:TypeError aborted:AbortError after:ok";
+    let want = "all:ok large:ok empty:2000 text:h\u{e9}! twice:6 old:ok blob:256 xhr:ok xhrtext:h\u{e9}! refused:TypeError cut:TypeError pieces:ok,ok failed:TypeError aborted:AbortError after:ok";
     let got = until_title(view, &host, want, 4000);
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);

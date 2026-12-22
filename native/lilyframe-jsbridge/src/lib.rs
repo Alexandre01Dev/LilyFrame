@@ -139,6 +139,7 @@ unsafe extern "C" {
     fn lilyjs_error(js: *mut Lfjs, length: *mut usize) -> *const c_char;
     fn lilyjs_result(js: *mut Lfjs, text: *const c_char, length: usize);
     fn lilyjs_result_buffer(js: *mut Lfjs, bytes: *const u8, length: usize);
+    fn lilyjs_result_lent(js: *mut Lfjs, bytes: *mut u8, length: usize, keep: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, usize) -> *mut c_void, owner: *mut c_void) -> c_int;
     fn lilyjs_memory_used(js: *mut Lfjs) -> usize;
     fn lilyjs_source_hash(code: *const c_char, length: usize) -> u64;
     fn lilyjs_compile(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, flags: u32) -> c_int;
@@ -899,8 +900,86 @@ pub unsafe extern "C" fn lfjs_error(js: *mut Lfjs, length: *mut usize) -> *const
 /// # Safety
 /// `js` is a live world inside a host call.
 #[cfg(lfjs_quickjs)]
-pub(crate) unsafe fn lilyjs_result_bytes(js: *mut Lfjs, bytes: Vec<u8>) {
-    unsafe { lilyjs_result_buffer(js, bytes.as_ptr(), bytes.len()) }
+pub(crate) unsafe fn lilyjs_result_bytes(js: *mut Lfjs, bytes: ResultBytes) {
+    if let ResultBytes::Own(bytes) = bytes {
+        return unsafe { lilyjs_result_buffer(js, bytes.as_ptr(), bytes.len()) };
+    }
+    let (at, length) = (bytes.as_slice().as_ptr().cast_mut(), bytes.as_slice().len());
+    let owner = Box::into_raw(Box::new(bytes));
+    // SAFETY: `owner` keeps the bytes until `keep_result_bytes` is told they go; not taken, it is let go here.
+    unsafe {
+        if lilyjs_result_lent(js, at, length, keep_result_bytes, owner.cast()) == 0 {
+            drop(Box::from_raw(owner));
+        }
+    }
+}
+
+/// QuickJS's word on bytes it holds over an owner: they go (`size` 0), or `transfer(size)` wants another length of them,
+/// which only a copy has; null: no memory for it, the script told.
+#[cfg(lfjs_quickjs)]
+unsafe extern "C" fn keep_result_bytes(_runtime: *mut c_void, owner: *mut c_void, _at: *mut c_void, size: usize) -> *mut c_void {
+    let owner = owner.cast::<ResultBytes>();
+    if size == 0 {
+        // SAFETY: the box given with the buffer, told once that it goes.
+        drop(unsafe { Box::from_raw(owner) });
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the same box, still the buffer's.
+    let bytes = unsafe { &mut *owner };
+    let mut other = Vec::new();
+    if other.try_reserve_exact(size).is_err() {
+        return std::ptr::null_mut();
+    }
+    let old = bytes.as_slice();
+    other.extend_from_slice(&old[..old.len().min(size)]);
+    other.resize(size, 0);
+    let at = other.as_mut_ptr();
+    *bytes = ResultBytes::Own(other);
+    at.cast()
+}
+
+/// The bytes a host call gives its script as an ArrayBuffer: this library's own, or the host's.
+pub(crate) enum ResultBytes {
+    Own(Vec<u8>),
+    Lent(Lent),
+}
+
+/// The host's bytes under a script's ArrayBuffer (`lfjs_result_buffer`), the host told once the engine lets it go.
+pub(crate) struct Lent {
+    pub(crate) bytes: *mut u8,
+    pub(crate) length: usize,
+    gone: Option<unsafe extern "C" fn(*mut c_void)>,
+    owner: *mut c_void,
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        if let Some(gone) = self.gone {
+            // SAFETY: the host's function and owner, called once.
+            unsafe { gone(self.owner) };
+        }
+    }
+}
+
+impl ResultBytes {
+    #[cfg_attr(feature = "v8", allow(dead_code))]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            ResultBytes::Own(bytes) => bytes,
+            // SAFETY: the host's until `lent` goes.
+            ResultBytes::Lent(lent) => unsafe { std::slice::from_raw_parts(lent.bytes, lent.length) },
+        }
+    }
+
+    /// The same as this library's own: a copy of the host's, for an engine that takes no other's memory.
+    #[cfg(not(lfjs_quickjs))]
+    #[cfg_attr(feature = "v8", allow(dead_code))]
+    pub(crate) fn into_vec(self) -> Vec<u8> {
+        match self {
+            ResultBytes::Own(bytes) => bytes,
+            lent => lent.as_slice().to_vec(),
+        }
+    }
 }
 
 /// # Safety
@@ -918,17 +997,20 @@ pub unsafe extern "C" fn lfjs_result(js: *mut Lfjs, text: *const c_char, length:
     unsafe { lilyjs_result(js, text, length) }
 }
 
-/// `lfjs_result`, its result an ArrayBuffer of these bytes (copied): a fetch's body.
+/// `lfjs_result`, its result an ArrayBuffer over these bytes themselves, a fetch's body: they are the script's to read and
+/// write until `gone(owner)`, called once, from any thread, when no script has them any more (at once when they are not
+/// taken). Copied, a body of 100 MB stopped its page for the time of the copy.
 ///
 /// # Safety
-/// `js` is a live world inside a host call; `bytes` has `length` bytes.
+/// `js` is a live world inside a host call; `bytes` has `length` bytes, nobody else's until `gone` is called.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfjs_result_bytes(js: *mut Lfjs, bytes: *const u8, length: usize) {
+pub unsafe extern "C" fn lfjs_result_buffer(js: *mut Lfjs, bytes: *mut u8, length: usize, gone: Option<unsafe extern "C" fn(*mut c_void)>, owner: *mut c_void) {
+    let lent = Lent { bytes, length, gone, owner };
     // (A worker's request served has a text for answer: no operation of its answers bytes.)
     if world::World::of(js).is_some_and(|w| w.serving.get().is_some()) {
         return;
     }
-    let bytes = if bytes.is_null() || length == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec() };
+    let bytes = if bytes.is_null() || length == 0 { ResultBytes::Own(Vec::new()) } else { ResultBytes::Lent(lent) };
     unsafe { lilyjs_result_bytes(js, bytes) }
 }
 

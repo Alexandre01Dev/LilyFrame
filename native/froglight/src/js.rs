@@ -72,6 +72,10 @@ pub fn wake() {
         unsafe { PostThreadMessageW(thread, 0, 0, 0) };
         return;
     }
+    #[cfg(target_os = "macos")]
+    if crate::page_wait::wake() {
+        return;
+    }
     if let Some(f) = POST_EMPTY_EVENT.get() {
         // SAFETY: the engine's wake, callable from any thread.
         unsafe { f() };
@@ -86,6 +90,10 @@ unsafe extern "C" fn wake_loop(_: *mut c_void) {
     if let Some(&thread) = LOOP_THREAD.get() {
         // SAFETY: an empty message to a thread id; harmless when the thread is gone.
         unsafe { PostThreadMessageW(thread, 0, 0, 0) };
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if crate::page_wait::wake() {
         return;
     }
     if let Some(f) = POST_EMPTY_EVENT.get() {

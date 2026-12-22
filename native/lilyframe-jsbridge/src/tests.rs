@@ -340,7 +340,13 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         }
         "fetch.body" => {
             if let Some(body) = state.bodies.remove(&arg.parse().unwrap()) {
-                unsafe { lfjs_result_bytes(js, body.as_ptr(), body.len()) };
+                unsafe extern "C" fn gone(owner: *mut c_void) {
+                    BODIES_GONE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    drop(unsafe { Box::from_raw(owner.cast::<Vec<u8>>()) });
+                }
+                let mut body = Box::new(body);
+                let (bytes, length) = (body.as_mut_ptr(), body.len());
+                unsafe { lfjs_result_buffer(js, bytes, length, Some(gone), Box::into_raw(body).cast()) };
             }
             None
         }
@@ -2433,13 +2439,27 @@ fn an_answers_body_is_taken_as_bytes() {
         "true"
     );
     assert!(w.host.bodies.is_empty(), "each body taken");
+    // The buffer given is its reader's alone: a copy of the answer made before has its own, the one that gave it none.
+    let copy = "const r = await fetch('/all'), c = r.clone(); new Uint8Array(await r.arrayBuffer()).fill(9); return exact(new Uint8Array(await c.arrayBuffer()), 70000);";
+    assert_eq!(answered(&mut w, &format!("{check} {copy}")), "true");
+    let twice = "const r = await fetch('/all'), n = (await r.bytes()).length; return [n, r.bodyUsed, r.body !== null, await r.text().catch((e) => e.name)].join();";
+    assert_eq!(answered(&mut w, twice), "70000,true,true,TypeError");
+    // Moved to another length, the buffer is a copy of it, cut or followed by zeros.
+    let moved = "const a = await (await fetch('/all')).arrayBuffer(), l = a.transfer(70002), v = new Uint8Array(l), s = [a.byteLength, exact(v.subarray(0, 70000), 70000), v[70000], v[70001]]; return [...s, exact(new Uint8Array(l.transfer(300)), 300)].join();";
+    assert_eq!(answered(&mut w, &format!("{check} {moved}")), "0,true,0,0,true");
     assert_eq!(answered(&mut w, "return (await fetch('/lost')).status;"), "TypeError");
     // Aborted before its answer: rejected at once, its body never asked for.
     let taken = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "fetch.body").count();
     let before = taken(&w);
     assert_eq!(answered(&mut w, "const c = new AbortController(), f = fetch('/all', { signal: c.signal }); c.abort(); return f;"), "AbortError");
     assert_eq!(taken(&w), before);
+    // (The one the host had lost gave none.)
+    drop(w);
+    assert_eq!(BODIES_GONE.load(std::sync::atomic::Ordering::SeqCst), before - 1, "each given back once");
 }
+
+/// The bodies `fetch.body` gave that their engine let go of (from any thread).
+static BODIES_GONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Another iframe of the page around, of this page's origin: its address and a document that is there are read
 /// (Chromium gives the document itself), and it is the same window each time.

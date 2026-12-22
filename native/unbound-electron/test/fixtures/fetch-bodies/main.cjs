@@ -1,10 +1,11 @@
 // A page from the web taking bodies of every kind from its servers (test/fetch-bodies.test.cjs): each byte's value, none,
 // several megabytes, one the cache gives again, an error's, one of another origin that allows it, does not, or is not
-// asked; by fetch and XMLHttpRequest. One `BODIES {json}` line is printed and the app quits. Only local servers are used.
+// asked; compressed, of no said length, cut midway, left midway; by fetch and XMLHttpRequest. One `BODIES {json}` line is printed and the app quits. Only local servers are used.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const zlib = require('node:zlib');
 const { app, BrowserWindow, ipcMain, session } = require('electron');
 
 const LARGE = 5 * 1024 * 1024 + 3;
@@ -48,6 +49,17 @@ const read = async (url, length) => {
   c.abort();
   seen.aborted = await gone;
   seen.after = (await Promise.all([256, 0, 256].map((n) => got(n ? '/every' : '/empty', n)))).join();
+  seen.zipped = await got('/zipped', ${LARGE});
+  seen.unsaid = await got('/unsaid', ${LARGE});
+  seen.moved = [await got('/moved', 256), await got('/moved', 256)];
+  seen.cut = await got('/cut', 256).catch((e) => e.name);
+  const all = await Promise.all(Array.from({ length: 14 }, () => got('/large', ${LARGE})));
+  seen.together = [...new Set(all)].join();
+  const s = new AbortController(), left = got('/endless', 0, { signal: s.signal }).catch((e) => e.name);
+  await new Promise((r) => setTimeout(r, 300));
+  s.abort();
+  seen.left = await left;
+  seen.leftSoon = await fetch('/left').then((r) => r.text());
   return seen;
 })().then((seen) => window.unboundTest.report(seen), (e) => window.unboundTest.report({ error: String(e) }));
 </script>`;
@@ -55,10 +67,13 @@ const read = async (url, length) => {
 let reported = false;
 let other = '';
 let kept = 0;
+let moved = 0;
+let leaving;
+const left = new Promise((r) => (leaving = r));
 function report(seen) {
   if (reported) return;
   reported = true;
-  process.stdout.write(`BODIES ${JSON.stringify({ ...seen, askedKept: kept })}\n`);
+  process.stdout.write(`BODIES ${JSON.stringify({ ...seen, askedKept: kept, askedMoved: moved })}\n`);
   app.quit();
 }
 
@@ -78,6 +93,28 @@ const serve = (req, res) => {
     kept++;
     return send(counted(256), { 'cache-control': 'max-age=600' });
   }
+  if (name === 'zipped') return send(zlib.gzipSync(counted(LARGE)), { 'content-encoding': 'gzip' });
+  if (name === 'unsaid') {
+    const all = counted(LARGE);
+    res.writeHead(200, { 'cache-control': 'no-store' });
+    for (let i = 0; i < LARGE; i += 1000003) res.write(all.subarray(i, i + 1000003));
+    return res.end();
+  }
+  if (name === 'moved') {
+    moved++;
+    return send('', { location: '/every', 'cache-control': 'max-age=600' }, 301);
+  }
+  if (name === 'cut') {
+    res.writeHead(200, { 'cache-control': 'no-store', 'content-length': '200000' });
+    return res.write(counted(100000), () => setTimeout(() => res.destroy(), 50));
+  }
+  // (Never over: it ends when the page wants no more of it, and `left` says whether it did within two seconds.)
+  if (name === 'endless') {
+    res.writeHead(200, { 'cache-control': 'no-store' });
+    const more = setInterval(() => res.write(counted(100000)), 10);
+    return res.on('close', () => (clearInterval(more), leaving('ended')));
+  }
+  if (name === 'left') return Promise.race([left, new Promise((r) => setTimeout(r, 2000, 'still sent'))]).then((said) => send(said));
   return send('missing', {}, 404);
 };
 const pages = http.createServer(serve);

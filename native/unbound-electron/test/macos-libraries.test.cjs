@@ -20,11 +20,12 @@ test('only explicitly linked addons defer the compatibility libraries', () => {
   const state = install({ target, platform: 'darwin', linked: 'a.node,b.node', libraries: ['lib'] });
   target.dlopen({}, '/app/a.node');
   target.dlopen({}, '/app/b.node');
+  target.dlopen({}, '/package/unbound-cocoa.node'); // (The package's own.)
   assert.equal(state.loaded(), false);
   target.dlopen({}, '/app/other-a.node');
   target.dlopen({}, '/app/other.node');
   assert.equal(state.loaded(), true);
-  assert.deepEqual(calls, ['/app/a.node', '/app/b.node', 'lib', '/app/other-a.node', '/app/other.node']);
+  assert.deepEqual(calls, ['/app/a.node', '/app/b.node', '/package/unbound-cocoa.node', 'lib', '/app/other-a.node', '/app/other.node']);
 });
 
 /** A process.dlopen that fails as dyld does for `missing` until `provider` is loaded, and records what it is asked. */

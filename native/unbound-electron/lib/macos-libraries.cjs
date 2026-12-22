@@ -91,6 +91,9 @@ const LIBRARIES = [
   '/usr/lib/libsandbox.1.dylib',
 ];
 
+/** lib/cocoa.cjs's addon. */
+const OWN = 'unbound-cocoa.node';
+
 const INSTALLED = Symbol.for('unbound-electron.macos-libraries');
 
 /**
@@ -105,7 +108,9 @@ function install({ target = process, platform = process.platform, libraries = LI
   const original = target.dlopen;
   // A packaged app may name addons tested in a bare Node. Defer the full
   // compatibility set until the first other addon, before its initializers run.
-  const selfContained = new Set(linked.split(',').filter(Boolean));
+  // (This package's own Cocoa addon links what it uses: the set, some 50 ms of the main process's thread in the middle
+  // of a page's first request, had nothing for it.)
+  const selfContained = new Set([OWN, ...linked.split(',').filter(Boolean)]);
   let loaded = false;
   const state = { loaded: () => loaded };
   const loadLibraries = () => {

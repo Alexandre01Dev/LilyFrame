@@ -270,7 +270,7 @@ pub unsafe extern "C" fn shim(user: *mut c_void, js: *mut Lfjs, op: *const c_cha
             return match crate::net::take_bytes(world) {
                 // SAFETY: inside the engine's host call.
                 Some(bytes) => unsafe {
-                    crate::lilyjs_result_bytes(js, bytes);
+                    crate::lilyjs_result_bytes(js, crate::ResultBytes::Own(bytes));
                     0
                 },
                 None => answer("InvalidStateError: no bytes wait", 1),

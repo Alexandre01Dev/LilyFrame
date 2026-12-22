@@ -1475,7 +1475,8 @@
   const bodyMixin = {
     get bodyUsed() { return bodyUsed(bodies.get(this)); },
     get body() { return bodyStream(bodies.get(this)); },
-    _consume() {
+    // `mine`: in a buffer nobody else has, for a caller that gives it to the page.
+    _consume(mine = false) {
       const b = bodies.get(this);
       if (b.stream !== undefined) {
         const rs = readableRecordOf(b.stream);
@@ -1485,12 +1486,16 @@
       }
       if (b.used) return Promise.reject(new TypeError('The body was already read.'));
       b.used = true;
-      return Promise.resolve(b.bytes || new Uint8Array(0));
+      const bytes = b.bytes || new Uint8Array(0);
+      if (!b.own) return Promise.resolve(mine ? bytes.slice() : bytes);
+      // (The host's answer's, this body's alone: given as they are, and let go of here.)
+      Object.assign(b, { bytes: new Uint8Array(0), own: false });
+      return Promise.resolve(bytes);
     },
     text() { return this._consume().then((bytes) => new TextDecoderImpl().decode(bytes)); },
     json() { return this.text().then((t) => JSON.parse(t)); },
-    arrayBuffer() { return this._consume().then((bytes) => bytes.slice().buffer); },
-    bytes() { return this._consume().then((bytes) => bytes.slice()); },
+    arrayBuffer() { return this._consume(true).then((bytes) => bytes.buffer); },
+    bytes() { return this._consume(true); },
     blob() { return this._consume().then((bytes) => new Blob([bytes], { type: this.headers.get('content-type') || '' })); },
     formData() {
       return this.text().then((t) => {
@@ -1589,6 +1594,7 @@
       const r = new Response(null);
       responseState.set(r, { ...responseState.get(this), headers: new Headers(this.headers) });
       const copy = { bytes: b.bytes, used: false, stream: undefined };
+      b.own = false;
       if (b.stream !== undefined) [b.stream, copy.stream] = readableTee(readableRecordOf(b.stream));
       bodies.set(r, copy);
       return r;
@@ -1636,7 +1642,7 @@
   function hostAnswer(r, given) {
     if (!r) return null;
     const body = given || (r.body64 !== undefined ? base64ToBytes(r.body64) : new TextEncoderImpl().encode(r.body ?? ''));
-    return { status: r.status ?? 200, statusText: r.statusText ?? '', headers: r.headers || {}, bytes: body, url: r.url, redirected: !!r.redirected, type: r.type };
+    return { status: r.status ?? 200, statusText: r.statusText ?? '', headers: r.headers || {}, bytes: body, own: !!given, url: r.url, redirected: !!r.redirected, type: r.type };
   }
   // A request the host answers later (its fetch.later: a page from the web's request of the web, which an Electron
   // app's main process answers): sent at once, `done` given the host's answer (as its fetch gives it) in a task of its
@@ -1723,7 +1729,7 @@
         rs.url = r.url || s.url;
         rs.type = r.type === 'cors' || r.type === 'opaque' ? r.type : 'basic';
         if (r.redirected) rs.redirected = true;
-        bodies.get(response).bytes = r.bytes;
+        Object.assign(bodies.get(response), { bytes: r.bytes, own: r.own });
         resolve(response);
       };
     });
@@ -1808,7 +1814,7 @@
       let given = null;
       switch (type) {
         case 'json': try { given = JSON.parse(new TextDecoderImpl().decode(bytes)); } catch { /* null */ } break;
-        // (What the network brought, given as it is: nothing else has that memory. A blob: address's bytes are its blob's.)
+        // (What came of the network, given as it is: nothing else has that memory. A blob: address's bytes are its blob's.)
         case 'arraybuffer': given = s.parts && bytes.length === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer; break;
         case 'blob': {
           given = new Blob([], { type: this.getResponseHeader('content-type') || '' });
@@ -1867,7 +1873,7 @@
       };
       const finish = (r) => {
         if (!r) { fault('error'); return; }
-        Object.assign(s, { status: r.status, statusText: r.statusText, responseHeaders: r.headers, response: r.bytes, readyState: 2, url: r.url || s.url });
+        Object.assign(s, { status: r.status, statusText: r.statusText, responseHeaders: r.headers, response: r.bytes, parts: r.own ? [r.bytes] : null, readyState: 2, url: r.url || s.url });
         fireEvent(this, new Event('readystatechange'));
         s.readyState = 3;
         fireEvent(this, new Event('readystatechange'));

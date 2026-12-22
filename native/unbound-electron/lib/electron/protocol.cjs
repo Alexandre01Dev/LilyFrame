@@ -668,6 +668,20 @@ async function respond(url, init = {}, redirects = 0) {
   return answer;
 }
 
+/** A body on its way that nobody reads, read to its end (its connection serves again), and kept when its answer may be
+ *  (http-cache.cjs's `keep`). */
+function readOver({ stream, keep }) {
+  if (!keep) return void stream.resume();
+  let kept = [];
+  let size = 0;
+  stream.on('data', (bytes) => {
+    size += bytes.length;
+    if (size > keep.most) kept = null;
+    else if (kept) kept.push(bytes);
+  });
+  stream.on('end', () => kept && keep.write(Buffer.concat(kept, size)));
+}
+
 /** The value of a header of an object of them, by its name in any case ('' when absent). */
 function headerOf(headers, name) {
   const key = Object.keys(headers || {}).find((k) => k.toLowerCase() === name);
@@ -805,11 +819,16 @@ async function respondOnce(url, init = {}, redirects = 0) {
     ...(wc ? { webContentsId: wc.id, webContents: wc, frame: (context && context.frame) || wc.mainFrame } : {}),
     ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.isBuffer(body) ? body : Buffer.from(String(body)) }] } : {}),
   };
+  let answer = null;
+  // (A body on its way that nobody will read: its request ended.)
+  const unread = () => answer && answer.stream && answer.stream.destroy();
   const fail = () => {
+    unread();
     web._notify('errorOccurred', { ...details, fromCache: false, error: 'net::ERR_BLOCKED_BY_CLIENT' });
     return { blocked: true };
   };
   const failNetwork = (f, message) => {
+    unread();
     web._notify('errorOccurred', { ...details, fromCache: false, error: `net::${f.code}` });
     return message ? { failed: f, console: message } : { failed: f };
   };
@@ -865,7 +884,6 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
   }
 
-  let answer = null;
   for (const p of handlers) {
     answer = await p.respond(url, { method: upper, headers: requestHeaders, body });
     if (answer) break;
@@ -874,7 +892,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   if (!answer) {
     try {
       // (`cache`: a reload's, its Cache-Control the network's to add (http_network_transaction.cc).)
-      // (`stream`: the main process's own request, its body given as it comes (network.send).)
+      // (`stream`: the main process's own request, or a page's ('page'), its body given as it comes (network.send).)
       // (A page loaded again without its cache (reloadIgnoringCache) loads all it names so.)
       const cache = init.cache || (wc && wc._ignoreCache && wc.isLoading() ? 'bypass' : null);
       // (A page's answer, heard as it comes (early.cjs): not where a listener may still change or refuse it. The cookies it
@@ -889,8 +907,10 @@ async function respondOnce(url, init = {}, redirects = 0) {
               body: (chunk) => init.heard.body(chunk),
             }
           : null;
-      const asked = { method: upper, headers: requestHeaders, body, cache, signal: init.signal || null, stream: !!init.stream, heard };
+      const asked = { method: upper, headers: requestHeaders, body, cache, signal: init.signal || null, stream: init.stream || false, heard };
       answer = await ses._http.send(siteOf(url, wc, resourceType, initiator), url, asked, network.send);
+      // (One that fails before it is read is its reader's to hear of, then.)
+      if (answer.stream) answer.stream.on('error', () => {});
     } catch (e) {
       return failNetwork(network.netError(e));
     }
@@ -940,7 +960,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
     // (Credentials meant for one origin do not follow the request to another.)
     if (to.origin !== parsed.origin) nextHeaders = withoutHeader(nextHeaders, 'authorization');
     // (A streamed redirect's body is read to its end and dropped, its connection kept.)
-    if (answer.stream) answer.stream.resume();
+    if (answer.stream) readOver(answer);
     return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders });
   }
   // (A media element's request (destination video or audio, asked by the host's player alone): what its bytes are of the
@@ -958,10 +978,15 @@ async function respondOnce(url, init = {}, redirects = 0) {
     // renderer decodes another origin's image; the page reads nothing of it, and a canvas it is drawn into is tainted.)
     // (A media element's too: its bytes go to the player.)
     const image = (destination === 'image' || media) && Buffer.isBuffer(answer.bytes) ? answer.bytes : Buffer.alloc(0);
-    answer = { status: 0, statusText: '', headers: {}, bytes: image, opaque: true, ...behind };
+    // (A fetch's is read to its end and dropped.)
+    const { stream, length, keep } = answer;
+    if (stream && !media) readOver(answer);
+    answer = { status: 0, statusText: '', headers: {}, bytes: image, opaque: true, ...behind, ...(stream && media ? { stream, length, keep } : {}) };
   }
   web._notify('responseStarted', done);
-  web._notify('completed', done);
+  // (A page's body that comes as it is read: over once it is, or its failure said (`ended`).)
+  if (answer.stream && fromPage) answer.ended = (e) => (e ? web._notify('errorOccurred', { ...details, fromCache: false, error: `net::${network.netError(e).code}` }) : web._notify('completed', done));
+  else web._notify('completed', done);
   answer.url = url;
   return answer;
 }

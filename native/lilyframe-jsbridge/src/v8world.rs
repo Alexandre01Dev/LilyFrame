@@ -60,7 +60,7 @@ pub struct World {
     /// The current host call's result.
     result: Option<String>,
     /// Its result as bytes (lilyjs_result_bytes), an ArrayBuffer to the script.
-    result_bytes: Option<Vec<u8>>,
+    result_bytes: Option<crate::ResultBytes>,
     /// Its third argument's pieces, an array of typed arrays (lilyjs_body): a request's body.
     body: Option<crate::net::Body>,
     in_host: u32,
@@ -763,7 +763,18 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
         return;
     }
     if let Some(bytes) = bytes {
-        let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+        unsafe extern "C" fn gone(_bytes: *mut c_void, _length: usize, owner: *mut c_void) {
+            // SAFETY: the box given with the store, which goes once, on any thread (the host's `gone` may be called so).
+            drop(unsafe { Box::from_raw(owner.cast::<crate::Lent>()) });
+        }
+        let store = match bytes {
+            crate::ResultBytes::Own(bytes) => v8::ArrayBuffer::new_backing_store_from_vec(bytes),
+            // SAFETY: the bytes are its own until `gone`.
+            crate::ResultBytes::Lent(lent) => unsafe {
+                v8::ArrayBuffer::new_backing_store_from_ptr(lent.bytes.cast(), lent.length, gone, Box::into_raw(Box::new(lent)).cast())
+            },
+        }
+        .make_shared();
         rv.set(v8::ArrayBuffer::with_backing_store(scope, &store).into());
     } else if let Some(text) = result {
         rv.set(utf8(scope, text.as_bytes()).into());
@@ -3780,7 +3791,7 @@ pub unsafe fn lilyjs_result(js: *mut Lfjs, text: *const c_char, length: usize) {
 }
 
 /// Inside a host call: `__lily_host` returns an ArrayBuffer of these bytes, taken as they are, not copied.
-pub unsafe fn lilyjs_result_bytes(js: *mut Lfjs, bytes: Vec<u8>) {
+pub unsafe fn lilyjs_result_bytes(js: *mut Lfjs, bytes: crate::ResultBytes) {
     let w = unsafe { &mut *(js as *mut World) };
     if w.in_host > 0 {
         w.result_bytes = Some(bytes);

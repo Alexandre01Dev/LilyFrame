@@ -1227,7 +1227,7 @@ class BrowserWindow extends EventEmitter {
   _attach(link, hello) {
     this._respawning = false;
     this._link = link;
-    link.on('frame', (kind, body) => this._frame(kind, body));
+    link.on('frame', (kind, body) => this._frame(kind, body, link));
     link.on('close', () => {
       if (this._link !== link) return;
       this._link = null;
@@ -1476,7 +1476,7 @@ class BrowserWindow extends EventEmitter {
     if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views, awake });
     if (traced) traceViews(this, views, traced);
   }
-  _frame(kind, body) {
+  _frame(kind, body, link) {
     let msg;
     switch (kind) {
       case FROM_WINDOW.FROM_PAGE:
@@ -1496,9 +1496,11 @@ class BrowserWindow extends EventEmitter {
         this._windowEvent(msg);
         break;
       case FROM_WINDOW.REQUEST: {
+        // (Answered on the link it came by: the next page's, a new process, numbers its requests from the start too, and
+        // had the late answer of the page before for its own.)
         const idBytes = Buffer.from(body.subarray(0, 8));
-        const answer = (text) => this._link && this._link.reply(idBytes, text);
-        answer.bytes = (text, bytes) => this._link && this._link.replyBytes(idBytes, text, bytes);
+        const answer = (text) => link.reply(idBytes, text);
+        answer.raw = new RawAnswer(link, idBytes);
         try {
           msg = JSON.parse(body.subarray(8).toString('utf8'));
         } catch {
@@ -1508,6 +1510,9 @@ class BrowserWindow extends EventEmitter {
         this._request(msg, answer);
         break;
       }
+      case FROM_WINDOW.FORGET:
+        RawAnswer.forget(link, body);
+        break;
     }
   }
   _request(msg, answer) {
@@ -1539,7 +1544,7 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'protocol-fetch':
         // (A page's fetch() of the app's scheme: the handler's answer, its method, headers and body passed on.)
-        protocolFetch(msg.request || {}, { webContents: wc, resourceType: 'xhr', initiator, fromPage: true, ...by }, msg.raw ? answer.bytes : null).then((text) => text === null || answer(text), (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
+        protocolFetch(msg.request || {}, { webContents: wc, resourceType: 'xhr', initiator, fromPage: true, ...by }, msg.raw ? answer.raw : null).then((text) => text === null || answer(text), (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
         break;
       case 'cookie-get':
         // (A page from the web reading document.cookie: its session's cookies for its address, HttpOnly ones left out.
@@ -1690,6 +1695,8 @@ class BrowserWindow extends EventEmitter {
         emitNative(wc, 'did-frame-finish-load', cancelable(), true, wc.mainFrame.processId, wc.mainFrame.routingId);
         emitNative(wc, 'did-finish-load', cancelable());
         emitNative(wc, 'did-stop-loading');
+        // (A page of the web may ask for more: its connection ready for it while nothing waits.)
+        if (this._link && /^https?:/i.test(wc._url)) this._link.widenSoon();
         if (this._navigating) {
           this._navigating.resolve();
           this._navigating = null;
@@ -2619,6 +2626,60 @@ function subframe(wc, parent, name, url) {
   return frame;
 }
 
+/**
+ * The answer to a window's request that takes its body as bytes: whole (`bytes`), or as the network brings it (`body`,
+ * respond's answer with a `stream`). Its `signal` aborts when the window wants it no more (FORGET) or is gone.
+ */
+class RawAnswer {
+  constructor(link, idBytes) {
+    this.link = link;
+    this.idBytes = idBytes;
+  }
+  /** The requests of `link` under way that can be stopped, by their ids. */
+  static under(link) {
+    if (!link.requests) {
+      link.requests = new Map();
+      link.once('close', () => {
+        for (const stop of link.requests.values()) stop.abort();
+      });
+    }
+    return link.requests;
+  }
+  static forget(link, idBytes) {
+    const stop = link.requests && link.requests.get(idBytes.toString('hex'));
+    if (stop) stop.abort();
+  }
+  get signal() {
+    if (!this._stop) RawAnswer.under(this.link).set(this.idBytes.toString('hex'), (this._stop = new AbortController()));
+    return this._stop.signal;
+  }
+  done() {
+    if (this._stop) this.link.requests.delete(this.idBytes.toString('hex'));
+  }
+  bytes(text, bytes) {
+    this.link.replyBytes(this.idBytes, text, bytes);
+  }
+  /** Rejects when the body fails midway, the window told so. */
+  async body(text, { stream, length = 0, keep = null, ended = () => {} }) {
+    let kept = keep ? [] : null;
+    let size = 0;
+    const piece = (bytes) => {
+      if (!kept) return;
+      size += bytes.length;
+      if (size > keep.most) kept = null;
+      else kept.push(bytes);
+    };
+    try {
+      await this.link.replyStream(this.idBytes, text, stream, length, kept && piece);
+    } catch (e) {
+      ended(e);
+      throw e;
+    }
+    ended(null);
+    if (kept && !this.link.closed) keep.write(Buffer.concat(kept, size));
+  }
+}
+
 /** A fetch's cache modes, but for the usual one (http-cache.cjs). */
 const FETCH_CACHE = new Set(['no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached']);
 
@@ -2628,13 +2689,21 @@ const FETCH_CACHE = new Set(['no-store', 'reload', 'no-cache', 'force-cache', 'o
  * `null` (the fetch fails: a TypeError) when a webRequest listener cancelled it, the network failed it or CORS refused
  * it. With `destination` `image`, the JS bridge's img of another origin (never a page's fetch, whose destination is
  * `empty`), an opaque answer keeps its bytes for the bridge's decoder, and a refusal is `{ status: 0, failed: true }`.
- * `context` as resolvePage's. `raw`: called with the answer without its body and the body's bytes (a page's fetch and a
- * media element's request, which take them as they are), `null` returned then.
+ * `context` as resolvePage's. `raw` (a RawAnswer): given the answer without its body and the body, as bytes or as it
+ * comes (a page's fetch and a media element's request, which take them as they are), `null` returned then.
  */
-async function protocolFetch({ url, method, headers, body, body64, credentials, mode, destination, cache }, context = null, raw = null) {
+async function protocolFetch(request, context = null, raw = null) {
+  try {
+    return await fetchForPage(request, context, raw);
+  } finally {
+    if (raw) raw.done();
+  }
+}
+
+async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache }, context, raw) {
   const said = (answer, bytes) => {
     if (!raw) return JSON.stringify({ ...answer, body64: bytes.toString('base64') });
-    raw(JSON.stringify(answer), bytes);
+    raw.bytes(JSON.stringify(answer), bytes);
     return null;
   };
   // (A body that is no ASCII text comes in base64, `body64`: its bytes sent as the page gave them.)
@@ -2643,19 +2712,24 @@ async function protocolFetch({ url, method, headers, body, body64, credentials, 
   // kept for its decoder; any other a page's fetch's own, `empty`.)
   // (video, audio: a media element's, asked piece by piece for its player, answered as an img's is.)
   const image = ['image', 'video', 'audio'].includes(destination) ? { destination } : {};
-  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...image });
+  if (raw) raw.link.widenSoon();
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...image, ...(raw ? { stream: 'page', signal: raw.signal } : {}) });
   const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
   // (An img's request cancelled or failed: an answer that says so, which the bridge tells from a host that does not
   // fetch the web, and fires the img's error event for, as Blink's does on CORS's refusal; a fetch's, none: a TypeError.)
   const refused = image.destination ? JSON.stringify({ status: 0, statusText: '', headers: {}, failed: true }) : 'null';
   if (!r) return notFound;
   if (r.blocked) return refused;
-  if (r.failed) {
-    // (What the console of a browser says: CORS's refusal, the network's error.)
+  // (What the console of a browser says: CORS's refusal, the network's error; nothing of a request its page stopped.)
+  const failed = (failure, why) => {
+    if (raw && raw.signal.aborted) return;
     const wc = context && context.webContents;
-    const said = r.console || `Failed to load resource: net::${r.failed.code}`;
+    const said = why || `Failed to load resource: net::${failure.code}`;
     if (wc && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }), 3, said, 0, String(url));
     process.stderr.write(`unbound-electron: ${said}\n`);
+  };
+  if (r.failed) {
+    failed(r.failed, r.console);
     return refused;
   }
   if (r.file) {
@@ -2669,7 +2743,14 @@ async function protocolFetch({ url, method, headers, body, body64, credentials, 
   }
   const where = r.url && r.url !== String(url) ? { url: r.url } : {};
   const type = r.opaque ? 'opaque' : context && context.initiator && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
-  return said({ status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}) }, r.bytes);
+  const answer = { status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}) };
+  if (!r.stream) return said(answer, r.bytes || Buffer.alloc(0));
+  try {
+    await raw.body(JSON.stringify(answer), r);
+  } catch (e) {
+    failed(require('./network.cjs').netError(e));
+  }
+  return null;
 }
 
 const CONTENT_TYPES = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };

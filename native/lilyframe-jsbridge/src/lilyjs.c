@@ -2207,6 +2207,15 @@ LILYJS_API void lilyjs_result_buffer(lilyjs *js, const uint8_t *bytes, size_t le
     js->result = JS_NewArrayBufferCopy(js->ctx, bytes, length);
 }
 
+LILYJS_API int lilyjs_result_lent(lilyjs *js, uint8_t *bytes, size_t length, void *(*keep)(void *, void *, void *, size_t), void *owner)
+{
+    if (js->in_host == 0)
+        return 0;
+    JS_FreeValue(js->ctx, js->result);
+    js->result = JS_NewArrayBuffer(js->ctx, bytes, length, 0, (JSReallocArrayBufferDataFunc *)keep, owner, false);
+    return !JS_IsException(js->result);
+}
+
 LILYJS_API size_t lilyjs_memory_used(lilyjs *js)
 {
     JSMemoryUsage usage;

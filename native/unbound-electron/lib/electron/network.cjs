@@ -708,12 +708,14 @@ function streamAnswerOf(status, statusText, pairs, source, upper) {
     delete headers['content-length'];
     return { status, statusText: statusText || '', headers, setCookies, stream: null };
   }
+  // (Its length as the reader will have it, where the server said it: `length`.)
+  const length = encodingsOf(headers['content-encoding']).length ? 0 : Number(headers['content-length']) || 0;
   const { stream, decoded } = decodeStream(source, headers['content-encoding']);
   if (decoded) {
     delete headers['content-encoding'];
     delete headers['content-length'];
   }
-  return { status, statusText: statusText || '', headers, setCookies, stream };
+  return { status, statusText: statusText || '', headers, setCookies, stream, length };
 }
 
 /** A failure a request on a connection kept alive or shared may meet when the server closed it meanwhile: sent again. */
@@ -893,7 +895,8 @@ async function send(url, init = {}) {
   if (cache === 'validate' && !has('cache-control')) reload['Cache-Control'] = 'max-age=0';
   const headers = { ...reload, ...own };
   const answer = await cronet.send(chosen.service, url, { ...rest, headers, signal, timeoutMs: stream ? STREAM_HEADERS_TIMEOUT_MS : REQUEST_TIMEOUT_MS });
-  if (!stream) return answer;
+  // (A page's, whole already: given so.)
+  if (!stream || stream === 'page') return answer;
   const { bytes, ...head } = answer;
   const upper = String(rest.method || 'GET').toUpperCase();
   if (upper === 'HEAD' || answer.status === 204 || answer.status === 304) return { ...head, stream: null };

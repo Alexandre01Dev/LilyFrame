@@ -85,6 +85,9 @@ LILYJS_API void lilyjs_result(lilyjs *js, const char *text, size_t length);
 
 /* The same, an ArrayBuffer of these bytes (copied). */
 LILYJS_API void lilyjs_result_buffer(lilyjs *js, const uint8_t *bytes, size_t length);
+/* The same over the bytes themselves; `keep(runtime, owner, bytes, size)` is told when the buffer goes (size 0) or wants
+   another length (the new bytes returned, NULL when it cannot); 0: not taken. */
+LILYJS_API int lilyjs_result_lent(lilyjs *js, uint8_t *bytes, size_t length, void *(*keep)(void *, void *, void *, size_t), void *owner);
 
 /* Bytes QuickJS has allocated for this world. */
 LILYJS_API size_t lilyjs_memory_used(lilyjs *js);

@@ -45,6 +45,29 @@ test('a loaded Cocoa addon reports the same system version and global theme as m
   assert.deepEqual(out, { version, dark: style.stdout.trim() === 'Dark', running: false });
 });
 
+test("a window's socket takes a whole body before its window reads, once one goes to it", { skip }, () => {
+  const out = probe(`
+    const net = require('node:net'), { Server, WindowLink } = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'transport.cjs'))});
+    const server = await new Server(() => {}).listen();
+    const taken = async (link) => {
+      let sent = false;
+      link.socket.write(Buffer.alloc(512 * 1024), () => (sent = true));
+      await new Promise((r) => setTimeout(r, 200));
+      return sent;
+    };
+    // (Its other end reads nothing: what the socket takes is what fits in it.)
+    const pair = () => new Promise((resolve) => {
+      const at = net.createServer((socket) => (resolve(new WindowLink(socket, null)), at.close())).listen(server.endpoint.slice(5) + '.pair', () => new net.Socket().connect(at.address()).pause());
+    });
+    const before = await taken(await pair());
+    const link = await pair();
+    link.replyBytes(Buffer.alloc(8), '{}', Buffer.alloc(1));
+    const after = await taken(link);
+    server.closeSync();
+    return { before, after, running: cocoa.running() };`, { UNBOUND_ELECTRON_COCOA: cocoa.build() });
+  assert.deepEqual(out, { before: false, after: true, running: false });
+});
+
 test('screen uses NSScreen logical points, scale and maximum refresh without starting the run loop', { skip }, () => {
   const out = probe(`
     const { screen } = require('electron');

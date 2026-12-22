@@ -60,6 +60,8 @@ mod memmap;
 mod memory_budget;
 mod moving_rest;
 mod order;
+#[cfg(target_os = "macos")]
+mod page_wait;
 mod webview;
 mod renderer;
 mod resident;
@@ -3349,6 +3351,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     // (UNSEEN: a page host's.)
     let unseen_window = cfg!(target_os = "macos") && args.view_out.is_some() && adopted.is_none() && early_window.is_none();
+    #[cfg(target_os = "macos")]
+    if unseen_window {
+        page_wait::start();
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let window = match (&adopted, early_window.map(|(window, _)| window).or(ready_window)) {
         (Some(kept), _) => kept[0] as i32,
@@ -3707,6 +3713,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut hidden_cursor: Option<*mut std::ffi::c_void> = None;
     let mut settle = 3u32;
     let mut last_frame = Instant::now() - Duration::from_secs(1);
+    // When the last frame began, and when the one that shows what the scripts made of news taken since is due (`news`).
+    let mut frame_begun = last_frame;
+    let mut owed: Option<Instant> = None;
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     // A frame since the trim (a page's timer, the heartbeat): what it built again is given back once it rests too.
@@ -4752,9 +4761,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(not(target_os = "macos"))]
         let out_retry: Option<Instant> = None;
         // (A shell's output wakes the loop itself: its reading thread posts this thread a message.)
-        let woken = view.wake_at().is_some_and(|t| now >= t)
+        let news = scripts.as_ref().is_some_and(|s| s.io_pending());
+        let due = view.wake_at().is_some_and(|t| now >= t)
             || script_wake.is_some_and(|t| now >= t)
-            || scripts.as_ref().is_some_and(|s| s.io_pending())
+            || owed.is_some_and(|t| now >= t)
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
@@ -4763,6 +4773,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || hot.is_some()
             // (The window's buttons hovered, pressed or left: drawn at once, not on the next heartbeat.)
             || app_chrome.buttons_changed(e, window, &view);
+        let woken = news || due;
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -4823,12 +4834,32 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 || woken
                 || step_due
         };
+        // News for the page's scripts (an answer of the network, a worker's message) and nothing else to draw for, before
+        // the screen takes another frame: their turn now, and the frame at the screen's time, as a browser runs its tasks
+        // between two renderings. (A frame for each answer: a page that asks for its files one after the other waited for a
+        // layout and a picture before each.)
+        if news && !due && !dirty && settle == 0 && !step_due && splash.is_none() && !hidden_window && !unseen
+            && now < frame_begun + frame_step
+            && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always
+            && view.scroll_going_on().is_none()
+            && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+        {
+            s.frame(w, &mut view);
+            owed.get_or_insert(frame_begun + frame_step);
+            let took = ms_since(now, Instant::now());
+            times.scripts += took;
+            if took >= BUSY_FRAME_MS {
+                quiet_since = Instant::now();
+                moving_rest.worked(quiet_since);
+            }
+            continue;
+        }
         let want = asked || heartbeat;
         let heartbeat_only = heartbeat && !asked;
         if want && !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
             // (What woke the loop, by name: a wake-up that stays due has it go round without a pause.)
             let due = |t: Option<Instant>| t.is_some_and(|t| now >= t);
-            let by: Vec<&str> = [("view", due(view.wake_at())), ("timer", due(script_wake)), ("io", scripts.as_ref().is_some_and(|s| s.io_pending())), ("surface", due(out_retry))]
+            let by: Vec<&str> = [("view", due(view.wake_at())), ("timer", due(script_wake)), ("io", news), ("owed", due(owed)), ("surface", due(out_retry))]
                 .into_iter()
                 .filter_map(|(name, on)| on.then_some(name))
                 .collect();
@@ -4939,7 +4970,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             let memory_wake = memory.as_ref().and_then(|m| m.next_pass());
             #[cfg(target_os = "macos")]
             let views_wake = [views_wake, window_rest.as_ref().and_then(|r| r.wake_at())].into_iter().flatten().min();
-            let wake = [view.wake_at(), script_wake, step_wake, splash_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
+            let wake = [view.wake_at(), script_wake, owed, step_wake, splash_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
                 startup_release.filter(|_| startup_spares), rest_again.filter(|_| built_since_trim)].into_iter().flatten().min();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let wake = wake.into_iter().chain(android::fling_wake()).min();
@@ -4958,7 +4989,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if let Some(vo) = view_out.as_mut() {
             let moves_only = capture.is_none() && bench.is_none() && !args.self_test && !dirty && settle == 0 && splash.is_none() && !woken && !step_due;
             if let Some(wait) = vo.beat_in(now).filter(|_| moves_only && vo.showing().is_some()) {
-                let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
+                let wake = [view.wake_at(), script_wake, owed, step_wake].into_iter().flatten().min();
                 let wait = wake.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
                 let waiting = Instant::now();
                 wait_for_input_for(e, wait);
@@ -4968,6 +4999,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             vo.beaten(now);
         }
         settle = settle.saturating_sub(1);
+        (frame_begun, owed) = (now, None);
         // (Out of sight, nothing moves: a page with an animation, woken by its timers, never came to rest there.)
         if !unseen && (view.animating() || host.images.moving()) {
             quiet_since = now;
@@ -6411,6 +6443,11 @@ fn screen_step(_e: &Engine, _window: i32) -> Duration {
 
 /// `wait_for_input` for a time finer than a millisecond where the system's wait takes one (a beat of 8.3 ms).
 fn wait_for_input_for(e: &Engine, time: Duration) {
+    // (A page host's: its own wait.)
+    #[cfg(target_os = "macos")]
+    if page_wait::wait(time) {
+        return;
+    }
     match e.optional.window_wait_events_timeout {
         Some(wait) if !cfg!(windows) => unsafe { wait(time.as_secs_f64()) },
         _ => sys::wait_for_input(time.as_millis().max(1) as u32),
@@ -6422,6 +6459,10 @@ fn wait_for_input_for(e: &Engine, time: Duration) {
 /// timeout (glfwWaitEventsTimeout), which glfwPostEmptyEvent wakes from any thread and input wakes at once; without it,
 /// a sleep (input and another thread's news then wait for its end, up to half a second).
 fn wait_for_input(e: &Engine, ms: u32) {
+    #[cfg(target_os = "macos")]
+    if page_wait::wait(Duration::from_millis(ms.into())) {
+        return;
+    }
     match e.optional.window_wait_events_timeout {
         Some(wait) if !cfg!(windows) => unsafe { wait(ms as f64 / 1000.0) },
         _ => sys::wait_for_input(ms),

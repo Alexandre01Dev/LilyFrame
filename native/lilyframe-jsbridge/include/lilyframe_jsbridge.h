@@ -146,8 +146,9 @@ int lfjs_run_jobs(lfjs *js);
 const char *lfjs_text(lfjs *js, size_t *length);
 const char *lfjs_error(lfjs *js, size_t *length);
 void lfjs_result(lfjs *js, const char *text, size_t length);
-/* The same, the result an ArrayBuffer of these bytes (copied): a fetch's body. */
-void lfjs_result_bytes(lfjs *js, const uint8_t *bytes, size_t length);
+/* The same, the result an ArrayBuffer over these bytes themselves (not copied), a fetch's body: the script's until
+ * gone(owner), called once, from any thread, when no script has them any more (at once when they are not taken). */
+void lfjs_result_buffer(lfjs *js, uint8_t *bytes, size_t length, void (*gone)(void *owner), void *owner);
 size_t lfjs_memory_used(lfjs *js);
 
 /* The emulated DOM's source (JavaScript), for a host that wants to read it. */

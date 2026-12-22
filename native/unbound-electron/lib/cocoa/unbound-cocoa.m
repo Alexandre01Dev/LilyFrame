@@ -12,6 +12,7 @@
 // and when a sheet begins on it, and hidden again when the sheet ends.
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <sys/socket.h>
 
 #include "node-api.h"
 
@@ -111,6 +112,18 @@ static napi_value SystemDark(napi_env env, napi_callback_info info) {
     if (!defaults) return nullValue(env);
     return booleanValue(env, [defaults[@"AppleInterfaceStyle"] isEqual:@"Dark"]);
   }
+}
+
+// ---- Sockets ----
+
+/** sendBuffer(fd, bytes): how much the socket `fd` takes before its reader has read any of it; false when it cannot. */
+static napi_value SendBuffer(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+  int fd = (int)number(env, argc, argv, 0, -1);
+  int bytes = (int)number(env, argc, argv, 1, 0);
+  return booleanValue(env, fd >= 0 && bytes > 0 && setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof bytes) == 0);
 }
 
 // ---- Coordinates ----
@@ -493,6 +506,7 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"displays", Displays},
       {"systemVersion", SystemVersion},
       {"systemDark", SystemDark},
+      {"sendBuffer", SendBuffer},
       {"startApp", StartApp},
       {"pump", Pump},
       {"takeEvents", TakeEvents},
