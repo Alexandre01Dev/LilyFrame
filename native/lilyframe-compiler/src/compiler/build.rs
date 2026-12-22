@@ -623,12 +623,9 @@ impl Compilation {
         if !inside && (display == UiDisplay::Math || display == UiDisplay::InlineMath || super::mathml::is_math_table(&tag, display)) {
             return Err(Opened::Math(Box::new(c), node, own));
         }
-        // A template's content is a fragment of its own, not its children in the DOM (nor rendered); a declarative shadow
-        // root is its parent's shadow tree, which the compiler does not build yet.
+        // A template's content is a fragment of its own, not its children in the DOM (nor rendered). (A declarative shadow
+        // root's is its host's shadow tree by now, `html::flat_tree`: one left is a template, as in a browser.)
         if tag == "template" {
-            if self.dom[element].has_attr("shadowrootmode") || self.dom[element].has_attr("shadowroot") {
-                self.unsupported.insert("declarative shadow DOM (template shadowrootmode)".into());
-            }
             return Err(Opened::Done(node));
         }
         // A list box: its options in rows (a group's label in bold, its options 20 px in).

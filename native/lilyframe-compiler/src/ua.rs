@@ -39,6 +39,7 @@ th { font-weight: bold; text-align: center; }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title,
 [hidden]:not([hidden=until-found i]) { display: none; }
 dialog:not([open]), [popover]:not(:popover-open):not(dialog[open]) { display: none; }
+slot { display: contents; }
 dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; padding: 1em;
   border: solid; background-color: Canvas; color: CanvasText; }
 dialog:modal { position: fixed; inset-block: 0; overflow: auto; max-width: calc(100% - 6px - 2em);

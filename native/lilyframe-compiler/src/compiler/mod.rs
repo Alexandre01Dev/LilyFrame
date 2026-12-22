@@ -360,6 +360,13 @@ pub fn mark_platform(dom: &mut Dom, options: &CompileOptions) {
 /// Compiles a document already read (or changed since: scripts change it, and it is compiled again).
 pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
     mark_platform(&mut dom, &options);
+    // An HTML page's declarative shadow roots (`<template shadowrootmode>`): compiled as its flat tree, as its scripts
+    // give it once they attached them (a host that gives the scripts the page's DOM keeps the one it read: `html::flat_tree`).
+    if !options.xhtml
+        && let Some(flat) = html::flat_tree(&dom)
+    {
+        dom = flat;
+    }
     let root = match &options.root_id {
         None => dom.find(DOCUMENT, "html"),
         Some(id) => dom.find_by_id(DOCUMENT, id),

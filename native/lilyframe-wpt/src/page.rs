@@ -4,11 +4,11 @@
 //! then every element child in document order, an svg's, a media element's and a template's content left out; each
 //! element's border box, the body's in the page, the others' relative to the body's.
 
-use lilyframe_compiler::html::{DOCUMENT, Dom, ElementId};
+use lilyframe_compiler::html::{DOCUMENT, Dom, ElementId, declarative_shadow_templates};
 use lilyframe_compiler::site::{decode_text, desktop_options, full_path, os_path, site_options};
 use lilyframe_host::json::quote;
 use lilyframe_host::live::LiveSite;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const VIEWPORT: f64 = 1000.0;
 
@@ -41,15 +41,18 @@ fn is_leaf(dom: &Dom, e: ElementId) -> bool {
         || (el.local_name() == "object" && el.has_attr("data"))
 }
 
-fn walk(dom: &Dom, e: ElementId, parent: i32, out: &mut Vec<(ElementId, i32)>) {
+/// (`attached`: the templates of declarative shadow roots, no elements of the page in a browser, whose parser attaches
+/// the shadow root in their place, HTML §13.2.6.4.7; the host keeps them in the DOM it gives the scripts, which attach
+/// them as they start.)
+fn walk(dom: &Dom, e: ElementId, parent: i32, out: &mut Vec<(ElementId, i32)>, attached: &HashSet<ElementId>) {
     let at = out.len() as i32;
     out.push((e, parent));
     if is_leaf(dom, e) {
         return;
     }
     for &c in &dom[e].children {
-        if !dom[c].is_text() && !dom[c].tag.starts_with('#') {
-            walk(dom, c, at, out);
+        if !dom[c].is_text() && !dom[c].tag.starts_with('#') && !attached.contains(&c) {
+            walk(dom, c, at, out, attached);
         }
     }
 }
@@ -93,7 +96,7 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
         }
     };
 
-    let (_, file) = site_options(&root, page, desktop_options(VIEWPORT, VIEWPORT));
+    let (site, file) = site_options(&root, page, desktop_options(VIEWPORT, VIEWPORT));
     lap("options");
     let html = decode_text(&std::fs::read(&*os_path(&file)).map_err(|e| format!("{page}: {e}"))?);
     // Only for a page that links WPT's /fonts/ahem.css, as Edge's reference had it served.
@@ -140,7 +143,9 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
         return Err("the page has no body".into());
     };
     let mut order = Vec::new();
-    walk(dom, body, -1, &mut order);
+    let attached: HashSet<ElementId> =
+        if site.xhtml { HashSet::new() } else { declarative_shadow_templates(dom).into_iter().map(|(_, t)| t).collect() };
+    walk(dom, body, -1, &mut order, &attached);
     // The box where it is drawn, through the transformations: what the references' getBoundingClientRect gives.
     let mut box_of = |e: ElementId| -> Option<[f64; 4]> {
         let node = *node_of.get(&live.js_id(e)?)?;
