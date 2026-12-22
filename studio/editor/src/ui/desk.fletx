@@ -353,9 +353,13 @@ export fun askBuild(slot: String, from: Project, named: Bool): Int {
 }
 
 var canvasTicket: Int = 0;
+/// The pages of the build asked for, then those of the build shown: a page just made waits for its first build.
+List<String> asked = [];
+List<String> drawable = [];
 
 export fun build(): Void {
     board.setBuilding(true);
+    asked = history.project.pages();
     canvasTicket = askBuild("canvas", history.project, true);
 }
 
@@ -380,6 +384,7 @@ export fun wasBuilt(of: Int, id: String, problems: List<Problem>): Void {
     board.setProblems(problems.filter((p: Problem) -> p.level == "error"));
     if (id == "") { return; }
     board.setBuild(id);
+    drawable = asked;
     grown = Map<String, Int>();
     showFrames();
 }
@@ -453,7 +458,7 @@ export fun showFrames(): Void { setTimeout(placeFrames, 0); }
 
 fun placeFrames(): Void {
     String id = if (board.after() && board.proposalBuild() != "") board.proposalBuild() else board.build();
-    if (id == "" || board.page() == "") { return; }
+    if (id == "" || !drawable.contains(board.page())) { return; }
     String page = pageAddress(board.page());
     for (f in board.frames()) {
         host("frame", [f.id, id, page, str(f.width), str(heightOf(f)), if (f.system == "") "web" else f.system, f.form, ""]);
@@ -494,6 +499,18 @@ export fun fit(): Void {
     Int room = (well as Element).clientWidth - 24 - 32 * board.frames().length;
     if (wide == 0 || room <= 0) { return; }
     setZoom(room * 100 / wide);
+}
+
+/// The device being worked on. The first one sets the look everywhere; on the others a change is for them alone, until
+/// the choice above the settings says otherwise.
+export fun activate(id: String): Void {
+    if (board.active() == id) { return; }
+    board.setActive(id);
+    Frame? f = frameOf(id);
+    if (f == null) { return; }
+    Frame frame = f as Frame;
+    board.setScope(if (board.frames()[0].id == id) "" else if (frame.system != "") frame.system else frame.form);
+    askValues();
 }
 
 export fun setZoom(percent: Int): Void {

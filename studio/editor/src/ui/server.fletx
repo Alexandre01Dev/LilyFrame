@@ -188,7 +188,7 @@ fun act(what: String, name: String, more: String = ""): Void { host("service", [
 fun ServiceView(x: Service): Node {
     return <div class={s.service}>
         <Lamp state_={x.state}/>
-        <div><b>{x.name}</b> {t("server.state." + x.state)}<br/><small>{x.image + (if (x.ports.length > 0) "  " + x.ports.join(", ") else "") + (if (x.gives.length > 0) "\n" + x.gives.join("\n") else "")}</small></div>
+        <div><b class={s.strongly}>{x.name}</b> {t("server.state." + x.state)}<br/><small class={s.fine}>{x.image + (if (x.ports.length > 0) "  " + x.ports.join(", ") else "") + (if (x.gives.length > 0) "\n" + x.gives.join("\n") else "")}</small></div>
         <div class={s.actions}>
             {if (x.state == "running" && x.data != "") <Quiet word="server.reset" boxed={true} small={true} onPress={fun(): Void { act("reset", x.name); }}/>}
             {if (x.state == "running") <Quiet word="server.stop" boxed={true} small={true} onPress={fun(): Void { act("stop", x.name); }}/> else <Quiet word="server.start" icon="play" boxed={true} small={true} onPress={fun(): Void { if (engine != "ready") { refuse("engine-" + engine, ""); return; }; act("start", x.name); }}/>}
@@ -199,7 +199,7 @@ fun ServiceView(x: Service): Node {
 fun SecretField(owner: String, name: String, isSet: Bool): Node {
     String id = "secret-" + owner + "-" + name;
     return <div class={s.row}>
-        <label for={id}>{name}</label>
+        <label class={s.tagged} for={id}>{name}</label>
         <input id={id} class={s.input} type="password" autocomplete="off" placeholder={t(if (isSet) "server.secret-set" else "server.secret-missing")} onKeyDown={fun(e: Event) { e.stopPropagation(); if (e.key == "Enter") { host("secret", [owner, name, id]); } }}/>
         <Quiet word="do.keep" small={true} boxed={true} onPress={fun(): Void { host("secret", [owner, name, id]); }}/>
     </div>;
@@ -208,21 +208,21 @@ fun SecretField(owner: String, name: String, isSet: Bool): Node {
 fun BackendView(b: Backend): Node {
     return <div class={s.service}>
         <Lamp state_={b.state}/>
-        <div><b>{b.name}</b> {t("server.state." + b.state)}{if (b.exit != "" && b.exit != "0") " (" + b.exit + ")"}<br/><small>{b.command + (if (b.folder == "") "" else "  " + b.folder + "/") + (if (b.port > 0) "  127.0.0.1:${b.port}" else "")}</small></div>
+        <div><b class={s.strongly}>{b.name}</b> {t("server.state." + b.state)}{if (b.exit != "" && b.exit != "0") " (" + b.exit + ")"}<br/><small class={s.fine}>{b.command + (if (b.folder == "") "" else "  " + b.folder + "/") + (if (b.port > 0) "  127.0.0.1:${b.port}" else "")}</small></div>
         <div class={s.actions}>
             {if (b.state == "running" || b.state == "starting") <Quiet word="server.stop" boxed={true} small={true} onPress={fun(): Void { host("backend", ["stop", b.name]); }}/> else <Quiet word="server.start" icon="play" boxed={true} small={true} onPress={fun(): Void { host("backend", ["start", b.name]); }}/>}
         </div>
-        <span></span>
+        <span class={s.extra}></span>
         <div>{for (n in b.secrets) key(n) <SecretField owner={b.name} name={n} isSet={b.set.contains(n)}/>}</div>
-        <span></span>
+        <span class={s.extra}></span>
     </div>;
 }
 
 fun OfferView(): Node {
     Offer o = offer as Offer;
     return <div class={s.banner} role="dialog" aria-label={t("server.download")}>
-        <b>{t("server.download")}</b>
-        <p>{tt("server.download-what", o.image, o.from) + (if (o.size == "") " " + t("server.size-unknown") else " " + o.size)}</p>
+        <b class={s.strongly}>{t("server.download")}</b>
+        <p class={s.para}>{tt("server.download-what", o.image, o.from) + (if (o.size == "") " " + t("server.size-unknown") else " " + o.size)}</p>
         <div class={s.actions}>
             <Quiet word="do.cancel" boxed={true} small={true} onPress={fun(): Void { offer = null; board.setServer(board.server() + 1); }}/>
             <Quiet word="server.download-yes" boxed={true} small={true} onPress={fun(): Void { String name = o.name; offer = null; board.setServer(board.server() + 1); act("start", name, "download"); }}/>
@@ -249,18 +249,18 @@ export fun Server(): Node {
     followServer();
     return <section class={s.whole} aria-label={t("section.server")}>
         <div class={s.column}>
-            <h2>{t("server.title")}</h2>
+            <h2 class={s.title}>{t("server.title")}</h2>
             <p class={s.lead}>{t("server.lead")}</p>
             {if (engineWords() != "") <p class={s.note(bad: true)}>{engineWords()}</p>}
             <div class={s.group}>
-                <h3>{t("server.services")}</h3>
+                <h3 class={s.heading}>{t("server.services")}</h3>
                 {for (x in servicesNow()) key(x.name) <ServiceView x={x}/>}
                 {if (servicesNow().length == 0) <p class={s.note}>{t("server.none")}</p>}
                 <div class={s.space}></div>
                 <div class={s.actions}>{for (c in offers()) key(c) <button type="button" class={s.quiet(boxed: true, small: true)} onClick={fun(e: Event) { if (unsaved()) { say("server.wait", "", false); return; }; act("add", c); }}><Icon name="plus" size={14}/>{t("server.kind." + c)}</button>}</div>
             </div>
             <div class={s.group}>
-                <h3>{t("server.backends")}</h3>
+                <h3 class={s.heading}>{t("server.backends")}</h3>
                 {for (b in backendsNow()) key(b.name) <BackendView b={b}/>}
                 {if (backendsNow().length == 0) <p class={s.note}>{t("server.no-backend")}</p>}
                 <p class={s.note}>{t("server.backend-note")}</p>
@@ -271,7 +271,7 @@ export fun Server(): Node {
                 }}/>
             </div>
             <div class={s.group}>
-                <h3>{t("server.log")}</h3>
+                <h3 class={s.heading}>{t("server.log")}</h3>
                 <div class={s.output} tabindex="0">{if (logText() == "") t("server.log-empty") else logText()}</div>
             </div>
         </div>

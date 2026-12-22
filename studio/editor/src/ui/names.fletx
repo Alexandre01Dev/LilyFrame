@@ -160,17 +160,23 @@ export fun parts(scale: Int): List<Part> {
     Layout? found = layoutOf("map");
     List<Part> out = [];
     var last = 0;
+    // Names keep 16 px each, however thin their section is.
+    var free = 0;
     for (name in sections()) {
         Item? item = if (found == null) null else (found as Layout).first(name);
         if (item == null) {
-            out.add(Part(node: name, name: nodeLabel(name), y: last, h: 24, current: name == here));
+            out.add(Part(node: name, name: nodeLabel(name), y: last, h: 24, down: 0, current: name == here));
             last += 26;
             continue;
         }
         Item at = item as Item;
         Int y = at.y * scale / 1000;
-        Int h = at.h * scale / 1000;
-        out.add(Part(node: name, name: nodeLabel(name), y: y, h: if (h < 8) 8 else h, current: name == here));
+        var h = at.h * scale / 1000;
+        if (h < 8) { h = 8; }
+        Int top = y + (h - 16) / 2;
+        Int down = if (top < free) free - top else 0;
+        out.add(Part(node: name, name: nodeLabel(name), y: y, h: h, down: down, current: name == here));
+        free = top + down + 16;
         last = y + h;
     }
     return out;

@@ -54,84 +54,95 @@ page {
     input, textarea { outline: none; user-select: text }
     svg { display: block; shrink: 0 }
     h2, h3, p, ul { margin: 0; padding: 0 }
-    svg {
-        when in tab(active) { color: you; fill: youwash }
-        when in item { color: dim }
-        when in leafrow { color: dim }
-        when in leafrow(active) { color: you }
-        when in line { color: dim }
-        when in line(active) { color: you }
-        when in more { color: dim }
-        when in question { color: ai }
-        when in element { color: dim }
-        when in element:hover { color: you }
-    }
-    span {
-        when in item { margin-left: auto; color: dim; font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums }
-        when in leafrow { margin-left: auto; color: dim; font-size: 12px }
-        when in caption { color: dim; font-weight: 400 }
-        when in line { margin-left: auto; color: dim; font-size: 12px; font-variant-numeric: tabular-nums }
-        when in group { font-weight: 400; color: dim; font-size: 12px }
-        when in more { margin-left: auto; color: dim; margin-right: 8px }
-        when in tokenrow { margin-left: auto; color: dim; font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis }
-    }
-    b {
-        when in part { margin-left: 120px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-        when in part:hover { color: you }
-        when in part(active) { font-weight: 650 }
-        when in leafrow { font-weight: 400; overflow: hidden; text-overflow: ellipsis }
-        when in leafrow(active) { font-weight: 650 }
-        when in leafrow(page) { font-weight: 550 }
-        when in mark { background: you; color: onyou; padding: 0 4px; radius: 3px; line-height: 14px }
-        when in banner { display: block; font-weight: 650 }
-        when in colours { margin-left: auto; font-weight: 500 }
-        when in entry { color: you; font-weight: 600; white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis }
-        when in service { font-weight: 650; font-size: 14px }
-    }
-    button {
-        when in caption { color: dim; :hover { color: ink } }
-        when in context { display: flex; align: center; justify: center; height: 28px; min-width: 32px; padding: 0 8px; radius: 14px; :hover { background: soft } }
-        when in segments { flex: 1; height: 26px; radius: 8px; display: flex; align: center; justify: center; gap: 5px; padding: 0 6px; white-space: nowrap; overflow: hidden }
-        when in beforeafter { padding: 2px 9px; radius: 11px }
-        when in ideas { height: 26px; padding: 0 10px; radius: 13px; background: soft; color: dim; :hover { color: ink; background: aibg } }
-    }
-    h3 {
-        when in panel { padding: 8px 10px 4px; font-size: 12px; font-weight: 400; color: dim }
-        when in group { display: flex; align: center; justify: space-between; margin: 0 0 9px; font-size: 13px; font-weight: 650 }
-    }
-    p {
-        when in panel { margin: 6px 0 0; padding: 10px 10px 6px; border-top: 1px solid line; color: dim; font-size: 12px; line-height: 17px }
-        when in banner { color: dim; user-select: text; white-space: pre-wrap }
-        when in question { flex: 1; min-width: 0; user-select: text }
-        when in review { flex: 1; color: dim }
-    }
-    i {
-        when in paddot { width: 4px; height: 4px; radius: 50%; background: dim; opacity: 0.6 }
-        when in paddot:hover { opacity: 1; background: you }
-        when in paddot(active) { width: 14px; height: 6px; radius: 2px; background: ink; opacity: 1 }
-        when in piece { width: 18px; height: 18px; radius: 6px; display: flex; align: center; justify: center; shadow: inset 0 0 0 1.5px dim; color: transparent }
-        when in piece(active) { background: ai; color: onai; shadow: none }
-        when in tokenrow { width: 18px; height: 18px; radius: 50%; shadow: inset 0 0 0 1px #80808066; shrink: 0 }
-    }
-    label {
-        when in field { color: dim; white-space: nowrap; min-width: 62px; cursor: ew-resize }
-        when in field(still) { cursor: default }
-        when in field(changed) { color: you; font-weight: 600 }
-        when in form { color: dim }
-    }
-    em {
-        when in colours { font-style: normal; color: dim; width: 44px }
-        when in tokenrow { font-style: normal; color: dim; width: 18px; text-align: center; shrink: 0 }
-    }
-    h2 {
-        when in whole { font-size: 22px; line-height: 28px; font-weight: 650; letter-spacing: -0.3px; margin: 0 0 4px }
-    }
-    small {
-        when in service { color: dim; font-size: 12px; user-select: text }
-    }
     ::scrollbar { width: 9px; height: 9px }
     ::scrollbar-thumb { background: line; radius: 5px }
     ::scrollbar-track { background: transparent }
+}
+
+// ==== Plain elements, by where they stand ====
+
+style glyph {
+    when in tab(active) { color: you; fill: youwash }
+    when in item { color: dim }
+    when in leafrow { color: dim }
+    when in leafrow(active) { color: you }
+    when in line { color: dim }
+    when in line(active) { color: you }
+    when in more { color: dim }
+    when in question { color: ai }
+    when in element { color: dim }
+    when in element:hover { color: you }
+}
+
+style extra {
+    when in item { margin-left: auto; color: dim; font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums }
+    when in leafrow { margin-left: auto; color: dim; font-size: 12px }
+    when in caption { color: dim; font-weight: 400 }
+    when in line { margin-left: auto; color: dim; font-size: 12px; font-variant-numeric: tabular-nums }
+    when in group { font-weight: 400; color: dim; font-size: 12px }
+    when in more { margin-left: auto; color: dim; margin-right: 8px }
+    when in tokenrow { margin-left: auto; color: dim; font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis }
+}
+
+style strongly {
+    when in part { margin-left: 120px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+    when in part:hover { color: you }
+    when in part(active) { font-weight: 650 }
+    when in leafrow { font-weight: 400; overflow: hidden; text-overflow: ellipsis }
+    when in leafrow(active) { font-weight: 650 }
+    when in leafrow(page) { font-weight: 550 }
+    when in mark { background: you; color: onyou; padding: 0 4px; radius: 3px; line-height: 14px }
+    when in banner { display: block; font-weight: 650 }
+    when in colours { margin-left: auto; font-weight: 500 }
+    when in entry { color: you; font-weight: 600; white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis }
+    when in service { font-weight: 650; font-size: 14px }
+}
+
+style act {
+    when in caption { color: dim; :hover { color: ink } }
+    when in context { display: flex; align: center; justify: center; height: 28px; min-width: 32px; padding: 0 8px; radius: 14px; :hover { background: soft } }
+    when in ideas { height: 26px; padding: 0 10px; radius: 13px; background: soft; color: dim; :hover { color: ink; background: aibg } }
+}
+
+style heading {
+    when in panel { padding: 8px 10px 4px; font-size: 12px; font-weight: 400; color: dim }
+    when in group { display: flex; align: center; justify: space-between; margin: 0 0 9px; font-size: 13px; font-weight: 650 }
+}
+
+style para {
+    when in panel { margin: 6px 0 0; padding: 10px 10px 6px; border-top: 1px solid line; color: dim; font-size: 12px; line-height: 17px }
+    when in banner { color: dim; user-select: text; white-space: pre-wrap }
+    when in question { flex: 1; min-width: 0; user-select: text }
+    when in review { flex: 1; color: dim }
+}
+
+style spot {
+    when in paddot { width: 4px; height: 4px; radius: 50%; background: dim; opacity: 0.6 }
+    when in paddot:hover { opacity: 1; background: you }
+    when in paddot(active) { width: 14px; height: 6px; radius: 2px; background: ink; opacity: 1 }
+    when in piece { width: 18px; height: 18px; radius: 6px; display: flex; align: center; justify: center; shadow: inset 0 0 0 1.5px dim; color: transparent }
+    when in piece(active) { background: ai; color: onai; shadow: none }
+    when in tokenrow { width: 18px; height: 18px; radius: 50%; shadow: inset 0 0 0 1px #80808066; shrink: 0 }
+}
+
+style tagged {
+    when in field { color: dim; white-space: nowrap; min-width: 74px; cursor: ew-resize }
+    when in field(still) { cursor: default }
+    when in field(changed) { color: you; font-weight: 600 }
+    when in form { color: dim }
+}
+
+style unit {
+    when in colours { font-style: normal; color: dim; width: 74px; shrink: 0 }
+    when in tokenrow { font-style: normal; color: dim; width: 18px; text-align: center; shrink: 0 }
+}
+
+style title {
+    when in whole { font-size: 22px; line-height: 28px; font-weight: 650; letter-spacing: -0.3px; margin: 0 0 4px }
+}
+
+style fine {
+    when in service { color: dim; font-size: 12px; user-select: text }
 }
 
 // ==== The frame: bar, sections, sheet ====
@@ -422,6 +433,7 @@ style well {
     overflow: hidden
     min-width: 0
     variant beside { margin: 8px }
+    variant away { display: none }
 }
 
 style platforms {
@@ -539,7 +551,7 @@ style context {
 
 }
 
-style ask { color: ai; font-weight: 650 }
+style ask { color: ai; font-weight: 650; height: 28px; padding: 0 12px 0 8px }
 
 style plus {
     position: absolute
@@ -654,6 +666,17 @@ style segments {
 }
 
 style segment {
+    flex: 1
+    height: 26px
+    radius: 8px
+    display: flex
+    align: center
+    justify: center
+    gap: 5px
+    padding: 0 6px
+    white-space: nowrap
+    overflow: hidden
+
     variant active { background: raised; font-weight: 650; shadow: 0 1px 3px lift }
 }
 
@@ -718,6 +741,7 @@ style field {
 
     variant still { }
     variant changed { }
+    variant below { margin-top: 8px }
 }
 
 style input {
@@ -852,7 +876,7 @@ style beforeafter {
 
 }
 
-style flip { variant active { background: aibg; color: ink; font-weight: 600 } }
+style flip { padding: 2px 9px; radius: 11px; variant active { background: aibg; color: ink; font-weight: 600 } }
 
 style pieces {
     display: flex
@@ -968,7 +992,7 @@ style lamp {
     }
 }
 
-style actions { display: flex; gap: 6px; align: center }
+style actions { display: flex; wrap: wrap; gap: 6px; align: center }
 
 style output {
     font: 11.5px 18px ui-monospace, Menlo, monospace

@@ -7,7 +7,7 @@ import core.markup.{Screen, Mark, Attribute, StyleUse, styleUse, Component, plai
 import core.operations.{Operation, textOf, splitArguments, parametersOf, Local};
 import core.registry.{Registry, Property};
 import core.sheet.{Sheet, Token, Block, Declaration};
-import core.values.{sides, fromSides, asLength, asTyped, pixels, isColour};
+import core.values.{sides, fromSides, asLength, asTyped, pixels, isColour, rounded};
 import core.scan.{splitOn, leadingInt};
 import core.project.{Definition};
 import ui.words.{t, tt, known};
@@ -31,8 +31,8 @@ fun isOne(): Bool {
 fun LengthField(property: String, word: String, id: String = ""): Node {
     fun(String): Void take = (typed: String) -> { setProperty(property, asLength(typed)); };
     return <div class={s.field(changed: setting(property) != "" && board.scope() != "")}>
-        <label onPointerDown={fun(e: Event) { scrub(e, property); }}>{t(word)}</label>
-        <Typed value={fun(): String { return asTyped(setting(property)); }} hint={fun(): String { return asTyped(if (under(property) != "") under(property) else shown(cssName(property))); }} take={take} label={t(word)}/>
+        <label class={s.tagged} onPointerDown={fun(e: Event) { scrub(e, property); }}>{t(word)}</label>
+        <Typed value={fun(): String { return asTyped(setting(property)); }} hint={fun(): String { return asTyped(if (under(property) != "") under(property) else rounded(shown(cssName(property)))); }} take={take} label={t(word)}/>
     </div>;
 }
 
@@ -65,16 +65,16 @@ fun scrub(e: Event, property: String): Void {
 }
 
 fun WordField(property: String, word: String): Node {
-    return <div class={s.field(still: true)}><label>{t(word)}</label>
+    return <div class={s.field(still: true)}><label class={s.tagged}>{t(word)}</label>
         <Typed value={fun(): String { return setting(property); }} hint={fun(): String { return if (under(property) != "") under(property) else shown(cssName(property)); }} take={fun(v: String): Void { setProperty(property, v.trim()); }} label={t(word)}/></div>;
 }
 
 /// A property whose values are words: those of the registry.
 fun Choice(property: String, word: String): Node {
     Property known_ = project().registry.find(property) as Property;
-    return <div class={s.field(still: true)}><label>{t(word)}</label>
+    return <div class={s.field(still: true)}><label class={s.tagged}>{t(word)}</label>
         <select class={s.pick} aria-label={t(word)} onChange={fun(e: Event) { setProperty(property, (e.currentTarget as Element).value); }}>
-            <option value="" selected={setting(property) == ""}>{"(" + (if (under(property) != "") under(property) else shown(cssName(property))) + ")"}</option>
+            <option value="" selected={setting(property) == ""}>{"(" + (if (under(property) != "") under(property) else rounded(shown(cssName(property)))) + ")"}</option>
             {for (k in known_.keywords) <option value={k} selected={setting(property) == k}>{k}</option>}
         </select></div>;
 }
@@ -86,11 +86,11 @@ fun Head(): Node {
         <div class={s.name}>{if (board.selection().length > 1) tt("canvas.several", str(board.selection().length), "") else nodeLabel(primary())}</div>
         <button type="button" class={s.source} title={t("node.code")} onClick={fun(e: Event) { board.setCodeFile(nodeRef(primary()).path); board.setSection("code"); }}>{placeOf(primary())}</button>
         {if (mark().kind == "element") <Scope/>}
-        {if (shared() > 1) <p class={s.note}>{tt("style.shared", styleName(), str(shared()))} <button type="button" class={s.source} onClick={fun(e: Event) {
+        {if (shared() > 1) <div class={s.group}><p class={s.note}>{tt("style.shared", styleName(), str(shared()))}</p><Quiet word="style.own" boxed={true} small={true} onPress={fun(): Void {
             Operation op = Operation("own-style");
             op.node = primary();
             run([op], "step.own", styleName());
-        }}>{t("style.own")}</button></p>}
+        }}/></div>}
     </div>;
 }
 
@@ -134,7 +134,7 @@ fun states(): List<String> { return ["", ":hover", ":focus-visible", ":active", 
 fun Scope(): Node {
     return <div>
         <div class={s.segments} role="group" aria-label={t("scope.title")}>{for (x in scopes()) <ScopeButton scope={x}/>}</div>
-        {if (["a", "button", "input", "textarea", "select"].contains(mark().name) || board.state() != "") <div class={s.field(still: true)}><label>{t("state.title")}</label>
+        {if (["a", "button", "input", "textarea", "select"].contains(mark().name) || board.state() != "") <div class={s.field(still: true, below: true)}><label class={s.tagged}>{t("state.title")}</label>
             <select class={s.pick} aria-label={t("state.title")} onChange={fun(e: Event) { board.setState((e.currentTarget as Element).value); }}>
                 {for (x in states()) <option value={x} selected={board.state() == x}>{t(if (x == "") "state.none" else "state" + x.replace(":", "."))}</option>}
             </select></div>}
@@ -202,9 +202,9 @@ fun isCode(name: String): Bool {
 
 fun AttributeField(name: String, word: String): Node {
     if (isCode(name)) {
-        return <div class={s.field(still: true)}><label>{t(word)}</label><span>{"{" + attributeOf(name) + "}"}</span></div>;
+        return <div class={s.field(still: true)}><label class={s.tagged}>{t(word)}</label><span class={s.extra}>{"{" + attributeOf(name) + "}"}</span></div>;
     }
-    return <div class={s.field(still: true)}><label>{t(word)}</label><Typed value={fun(): String { return attributeOf(name); }} hint={fun(): String { return ""; }} take={fun(v: String): Void { if (v != attributeOf(name)) { setAttribute(primary(), name, v); } }} label={t(word)}/></div>;
+    return <div class={s.field(still: true)}><label class={s.tagged}>{t(word)}</label><Typed value={fun(): String { return attributeOf(name); }} hint={fun(): String { return ""; }} take={fun(v: String): Void { if (v != attributeOf(name)) { setAttribute(primary(), name, v); } }} label={t(word)}/></div>;
 }
 
 // ==== Layout ====
@@ -244,7 +244,7 @@ fun PadDot(place: Int): Node {
         setProperty("justify", if (row) across else down, "pad");
         setProperty("align", if (row) down else across, "pad");
         settle();
-    }}><i></i></button>;
+    }}><i class={s.spot}></i></button>;
 }
 
 fun padNow(): Int {
@@ -261,7 +261,7 @@ fun spread(): Bool { return effective("justify").startsWith("space"); }
 
 fun Layouts(): Node {
     return <div class={s.group}>
-        <h3>{t("layout.title")}</h3>
+        <h3 class={s.heading}>{t("layout.title")}</h3>
         <div class={s.layouts} role="group" aria-label={t("layout.title")}><FlowButton kind="column" icon="col"/><FlowButton kind="row" icon="row"/><FlowButton kind="grid" icon="grid"/><FlowButton kind="block" icon="box"/></div>
         {if (flow() == "row" || flow() == "column") <div class={s.aligned}>
             <div class={s.pad} role="group" aria-label={t("align.title")}>{for (i in [0, 1, 2, 3, 4, 5, 6, 7, 8]) <PadDot place={i}/>}</div>
@@ -314,14 +314,14 @@ fun SpaceBox(property: String): Node {
 fun Space(): Node {
     state outside: Bool = false;
     return <div class={s.group}>
-        <h3>{t(if (outside) "margin.title" else "padding.title")}<button type="button" class={s.source} onClick={fun(e: Event) { outside = !outside; }}>{t(if (outside) "padding.title" else "margin.title")}</button></h3>
+        <h3 class={s.heading}>{t(if (outside) "margin.title" else "padding.title")}<button type="button" class={s.source} onClick={fun(e: Event) { outside = !outside; }}>{t(if (outside) "padding.title" else "margin.title")}</button></h3>
         {if (outside) <SpaceBox property="margin"/> else <SpaceBox property="padding"/>}
     </div>;
 }
 
 fun Size(): Node {
     return <div class={s.group}>
-        <h3>{t("size.title")}</h3>
+        <h3 class={s.heading}>{t("size.title")}</h3>
         <LengthField property="width" word="size.width"/>
         <LengthField property="height" word="size.height"/>
         <LengthField property="max-width" word="size.max"/>
@@ -338,10 +338,17 @@ export fun colourTokens(): List<Token> {
 
 fun ColourLine(property: String, word: String): Node {
     return <div class={s.colours}>
-        <em>{t(word)}</em>
+        <em class={s.unit}>{t(word)}</em>
         {for (x in colourTokens()) key(x.name) <Swatch property={property} name={x.name} value={x.value}/>}
-        <b>{if (effective(property) != "") effective(property) else shown(cssName(property))}</b>
+        <b class={s.strongly}>{if (isToken(effective(property))) "" else effective(property)}</b>
     </div>;
+}
+
+fun isToken(value: String): Bool {
+    for (x in themeTokens()) {
+        if (x.name == value || value == "var(lf-${x.name.replace(".", "-")})") { return true; }
+    }
+    return false;
 }
 
 fun Swatch(property: String, name: String, value: String): Node {
@@ -354,19 +361,19 @@ fun Swatch(property: String, name: String, value: String): Node {
     return el;
 }
 
-fun contrastWords(): String {
+fun contrastWords(key: String): String {
     Int c = contrast();
-    return if (c == 0) "" else tt("colour.contrast", "${c / 10}" + (if (c % 10 == 0 || c >= 100) "" else ",${c % 10}"), "");
+    return if (c == 0) "" else tt(key, "${c / 10}" + (if (c % 10 == 0 || c >= 100) "" else ",${c % 10}"), "");
 }
 
 fun Colours(): Node {
     return <div class={s.group}>
-        <h3>{t("colour.title")}<span>{contrastWords()}</span></h3>
+        <h3 class={s.heading}>{t("colour.title")}<span class={s.extra}>{contrastWords("colour.contrast")}</span></h3>
         {if (colourTokens().length == 0) <p class={s.note}>{t("colour.none")}</p>}
         <ColourLine property="background" word="colour.background"/>
         <ColourLine property="color" word="colour.text"/>
         <WordField property="background" word="colour.other"/>
-        {if (contrast() > 0 && contrast() < 45 && hasWords()) <p class={s.note(bad: true)}>{t("colour.low")}</p>}
+        {if (contrast() > 0 && contrast() < 45 && hasWords()) <p class={s.note(bad: true)}>{contrastWords("colour.low")}</p>}
     </div>;
 }
 
@@ -374,9 +381,14 @@ fun hasWords(): Bool { return isOne() && textOf(screen(), mark()) != null; }
 
 // ==== Text, surface ====
 
+fun firstFont(): String {
+    List<String> all = splitOn(shown("font-family"), ",");
+    return if (all.length == 0) "" else all[0].replace("\"", "");
+}
+
 fun Letters(): Node {
     return <div class={s.group}>
-        <h3>{t("text.title")}<span>{splitOn(shown("font-family"), ",")[0].replace("\"", "")}</span></h3>
+        <h3 class={s.heading}>{t("text.title")}<span class={s.extra}>{firstFont()}</span></h3>
         <LengthField property="font-size" word="text.size"/>
         <WordField property="font-weight" word="text.weight"/>
         <WordField property="line-height" word="text.line"/>
@@ -388,7 +400,7 @@ fun Letters(): Node {
 
 fun Surface(): Node {
     return <div class={s.group}>
-        <h3>{t("surface.title")}</h3>
+        <h3 class={s.heading}>{t("surface.title")}</h3>
         <LengthField property="radius" word="surface.radius"/>
         <WordField property="border" word="surface.border"/>
         <WordField property="shadow" word="surface.shadow"/>
@@ -409,7 +421,7 @@ fun declarations(): List<Declaration> {
 }
 
 fun DeclarationLine(name: String): Node {
-    return <div class={s.field(still: true)}><label title={name}>{name}</label>
+    return <div class={s.field(still: true)}><label class={s.tagged} title={name}>{name}</label>
         <Typed value={fun(): String { return setting(name); }} hint={fun(): String { return ""; }} take={fun(v: String): Void { setProperty(name, v.trim()); }} label={name}/>
         <Round icon="x" word="do.remove" small={true} onPress={fun(): Void { setProperty(name, ""); }}/></div>;
 }
@@ -435,7 +447,7 @@ fun matching(): List<String> {
 
 fun Everything(): Node {
     return <div class={s.group}>
-        <h3>{t("all.title")}<span>{conditions().join(" ")}</span></h3>
+        <h3 class={s.heading}>{t("all.title")}<span class={s.extra}>{conditions().join(" ")}</span></h3>
         {for (d in declarations()) key(d.name) <DeclarationLine name={d.name}/>}
         <input class={s.input} placeholder={t("all.search")} aria-label={t("all.search")} value={board.search()} spellcheck="false" onInput={fun(e: Event) { board.setSearch((e.currentTarget as Element).value); }} onKeyDown={fun(e: Event) { e.stopPropagation(); }}/>
         {for (n in matching()) key(n) <PropertyLine name={n}/>}
@@ -453,9 +465,9 @@ fun parameters(): List<Local> {
 
 fun ParameterField(one: Local): Node {
     if (one.type == "String" && !isCode(one.name)) {
-        return <div class={s.field(still: true)}><label>{one.name}</label><Typed value={fun(): String { return attributeOf(one.name); }} hint={fun(): String { return ""; }} take={fun(v: String): Void { setAttribute(primary(), one.name, v); }} label={one.name}/></div>;
+        return <div class={s.field(still: true)}><label class={s.tagged}>{one.name}</label><Typed value={fun(): String { return attributeOf(one.name); }} hint={fun(): String { return ""; }} take={fun(v: String): Void { setAttribute(primary(), one.name, v); }} label={one.name}/></div>;
     }
-    return <div class={s.field(still: true)}><label>{one.name}</label><Typed value={fun(): String { return attributeOf(one.name); }} hint={fun(): String { return one.type; }} take={fun(v: String): Void {
+    return <div class={s.field(still: true)}><label class={s.tagged}>{one.name}</label><Typed value={fun(): String { return attributeOf(one.name); }} hint={fun(): String { return one.type; }} take={fun(v: String): Void {
         if (v.trim() == attributeOf(one.name)) { return; }
         Operation op = Operation("attribute");
         op.node = primary();
@@ -468,7 +480,7 @@ fun ParameterField(one: Local): Node {
 
 fun ComponentSettings(): Node {
     return <div class={s.group}>
-        <h3>{t("component.title")}</h3>
+        <h3 class={s.heading}>{t("component.title")}</h3>
         {for (x in parameters()) key(x.name) <ParameterField one={x}/>}
         <Quiet word="component.open" icon="comp" boxed={true} small={true} onPress={fun(): Void { enter(primary()); }}/>
         <p class={s.note}>{t("component.note")}</p>
@@ -498,7 +510,7 @@ fun VariantLine(name: String): Node {
     Int colon = name.indexOf(":");
     String word = if (colon < 0) name else name.substring(0, colon).trim();
     List<String> choices = if (colon < 0) ["", "true"] else splitOn(name.substring(colon + 1), "|").map((c: String) -> c.trim());
-    return <div class={s.field(still: true)}><label>{word}</label>
+    return <div class={s.field(still: true)}><label class={s.tagged}>{word}</label>
         <select class={s.pick} aria-label={word} onChange={fun(e: Event) {
             String v = (e.currentTarget as Element).value;
             Operation op = Operation("variant");
@@ -514,7 +526,7 @@ fun VariantLine(name: String): Node {
 }
 
 fun Variants(): Node {
-    return <div class={s.group}><h3>{t("variant.title")}</h3>{for (v in variantNames()) key(v) <VariantLine name={v}/>}</div>;
+    return <div class={s.group}><h3 class={s.heading}>{t("variant.title")}</h3>{for (v in variantNames()) key(v) <VariantLine name={v}/>}</div>;
 }
 
 // ==== The column ====
@@ -526,7 +538,7 @@ fun Nothing(): Node {
 
 fun Structure(): Node {
     return <div class={s.group}>
-        <h3>{t("structure.title")}</h3>
+        <h3 class={s.heading}>{t("structure.title")}</h3>
         <div class={s.actions}>
             <Quiet word="do.wrap" icon="box" boxed={true} small={true} onPress={fun(): Void { wrapSelection(); }}/>
             {if (board.selection().length == 1 && primary() != pageRoot()) <Quiet word="do.component" icon="comp" boxed={true} small={true} onPress={fun(): Void { board.setMenu("extract"); host("focus", ["component-name", ""]); }}/>}
@@ -545,13 +557,27 @@ fun Structure(): Node {
     </div>;
 }
 
+/// The new box lays its elements out as their box did: nothing moves on the page.
+fun boxLike(first: String): String {
+    Mark at = project().mark(first);
+    String above = if (at.parent < 0) "" else nodeName(nodeRef(first).path, at.parent);
+    List<String> whole = [];
+    if (above == "" || !written(above, "display", whole).contains("flex")) { return "    display: block\n"; }
+    var out = "    display: flex\n";
+    for (property in ["direction", "align", "gap"]) {
+        String value = written(above, property, whole);
+        if (value != "") { out += "    ${property}: ${value}\n"; }
+    }
+    return out;
+}
+
 export fun wrapSelection(): Void {
     List<String> names = board.selection();
     if (names.length == 0) { return; }
     Operation op = Operation("wrap");
     op.nodes = names;
     op.name = "div";
-    op.moss = "style group {\n    display: flex\n    direction: column\n    gap: 12px\n}";
+    op.moss = "style group {\n${boxLike(names[0])}}";
     run([op], "step.wrap", nodeLabel(names[0]));
 }
 

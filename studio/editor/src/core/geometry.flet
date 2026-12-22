@@ -141,6 +141,19 @@ export fun dropAt(layout: Layout, px: Int, py: Int, accepts: fun(Int): Bool, mov
         at = item.parent;
     }
     if (at < 0) { return null; }
+    // Above or below a column that stands in a row, the free room belongs to the column.
+    if (layout.items[at].flow == "r") {
+        for (c in layout.childrenOf(at)) {
+            Item column = layout.items[c];
+            Bool within = px >= column.x && px < column.x + column.w && (py < column.y || py >= column.y + column.h);
+            if (!within || column.flow != "c" || !accepts(c) || layout.childrenOf(c).length == 0) { continue; }
+            var carried = false;
+            for (m in moved) {
+                if (layout.inside(c, m)) { carried = true; }
+            }
+            if (!carried) { at = c; }
+        }
+    }
     Item into = layout.items[at];
     List<Int> children = [];
     for (c in layout.childrenOf(at)) {

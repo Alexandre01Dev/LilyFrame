@@ -46,7 +46,7 @@ fun hear(text: String): Void {
     else if (kind == "built") { built(wire); }
     else if (kind == "published") { published(wire); }
     else if (kind == "native") { String frame = wire.next(); if (board.native() != "") { board.setNative(wire.next()); } }
-    else if (kind == "tested") { board.setTesting(if (wire.flag()) "passed" else "failed"); board.setTests(wire.next()); }
+    else if (kind == "tested") { Bool good = wire.flag(); String said = wire.next(); board.setTests(if (said.startsWith("No *_test.flet")) "" else said); board.setTesting(if (said.startsWith("No *_test.flet")) "none" else if (good) "passed" else "failed"); }
     else if (kind == "services") { learnServices(wire); }
     else if (kind == "log") { learnLines(wire); }
     else if (kind == "download") { learnOffer(wire); }
@@ -291,7 +291,7 @@ export fun App(): Node {
             {if (board.section() == "library") <Library/>}
             {if (board.section() == "code") <Files/>}
             {if (board.section() == "code") <Code/>}
-            {if (hasCanvas()) <Canvas/>}
+            <Canvas/>
             {if (board.section() == "page" || board.section() == "library") <Settings/>}
             {if (board.section() == "theme") <TokenSettings/>}
             {if (board.section() == "server") <Server/>}

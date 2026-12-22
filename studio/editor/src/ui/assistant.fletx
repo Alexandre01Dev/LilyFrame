@@ -321,7 +321,7 @@ fun PieceTick(index: Int): Node {
     return <button type="button" role="checkbox" class={s.piece(active: ticked())} aria-checked={ticked()} title={piece.why} onClick={fun(e: Event) {
         piece.kept = !piece.kept;
         if (keptCount() > 0) { tryIt(); } else { board.setProposal(board.proposal() + 1); }
-    }}><i><Icon name="check" size={12}/></i>{str(index + 1) + ". " + piece.title}</button>;
+    }}><i class={s.spot}><Icon name="check" size={12}/></i>{str(index + 1) + ". " + piece.title}</button>;
 }
 
 fun indexes(): List<Int> {
@@ -332,7 +332,7 @@ fun indexes(): List<Int> {
 
 fun Answer(): Node {
     return <div>
-        <div class={s.question}><Drop/><p>{(proposal as Proposal).summary}</p>
+        <div class={s.question}><Drop/><p class={s.para}>{(proposal as Proposal).summary}</p>
             {if (pieceCount() > 0 && board.proposalBuild() != "") <div class={s.beforeafter}>
                 <button type="button" class={s.flip(active: !board.after())} aria-pressed={!board.after()} onClick={fun(e: Event) { board.setAfter(false); showFrames(); }}>{t("assistant.before")}</button>
                 <button type="button" class={s.flip(active: board.after())} aria-pressed={board.after()} onClick={fun(e: Event) { board.setAfter(true); showFrames(); }}>{t("assistant.after")}</button>
@@ -352,9 +352,9 @@ fun Answer(): Node {
 fun Review(): Node {
     state open: Bool = false;
     return <div>
-        <div class={s.question}><Drop/><p>{question}</p></div>
+        <div class={s.question}><Drop/><p class={s.para}>{question}</p></div>
         <div class={s.review}>
-            <p>{tt("assistant.sends", asked.to, sizeWords())}{if (asked.pictures.length > 0) " + " + asked.pictures.join(", ")}</p>
+            <p class={s.para}>{tt("assistant.sends", asked.to, sizeWords())}{if (asked.pictures.length > 0) " + " + asked.pictures.join(", ")}</p>
             <button type="button" class={s.source} aria-expanded={open} onClick={fun(e: Event) { open = !open; }}>{t(if (open) "assistant.hide" else "assistant.see")}</button>
             <Quiet word="do.cancel" onPress={fun(): Void { board.setAsking(""); }}/>
             <Strong word="assistant.send" teal={true} onPress={fun(): Void { sendIt(); }}/>
@@ -375,7 +375,7 @@ fun ideas(): List<String> {
 
 /// The ideas are askeds written for the user: they go in the entry, to be read and changed before they are asked.
 fun Ideas(): Node {
-    return <div class={s.ideas}>{for (i in ideas()) <button type="button" onPointerDown={fun(e: Event) { e.preventDefault(); }} onClick={fun(e: Event) {
+    return <div class={s.ideas}>{for (i in ideas()) <button class={s.act} type="button" onPointerDown={fun(e: Event) { e.preventDefault(); }} onClick={fun(e: Event) {
         Element field = document.getElementById("ask") as Element;
         field.value = t("idea." + i + ".ask");
         if (i == "sketch") { host("picture", ["ask"]); }
@@ -387,7 +387,7 @@ export fun AssistantPanel(): Node {
     state focused: Bool = false;
     return <section class={s.assistant} aria-label={t("assistant.title")} onPointerDown={fun(e: Event) { e.stopPropagation(); }}>
         {if (board.asking() == "review") <Review/>}
-        {if (board.asking() == "waiting" || board.asking() == "preparing") <div class={s.question}><Drop/><p>{question}</p><span class={s.saved}>{if (board.heard() > 0) tt("assistant.heard", str(board.heard()), "") else t("assistant.thinking")}</span><Quiet word="do.stop" icon="stop" small={true} boxed={true} onPress={fun(): Void { host("stop", [asked.id]); }}/></div>}
+        {if (board.asking() == "waiting" || board.asking() == "preparing") <div class={s.question}><Drop/><p class={s.para}>{question}</p><span class={s.saved}>{if (board.heard() > 0) tt("assistant.heard", str(board.heard()), "") else t("assistant.thinking")}</span><Quiet word="do.stop" icon="stop" small={true} boxed={true} onPress={fun(): Void { host("stop", [asked.id]); }}/></div>}
         {if (board.asking() == "answer" && proposalNow() != null) <Answer/>}
         {if (focused && board.asking() == "") <Ideas/>}
         <div class={s.entry}>
@@ -399,7 +399,7 @@ export fun AssistantPanel(): Node {
                     if (e.key == "Escape") { field.blur(); }
                     if (e.key == "Enter") { ask(field.value, "medium"); field.value = ""; }
                 }}/>
-            {if (primary() != "") <b>{selectionWords()}</b>}
+            {if (primary() != "") <b class={s.strongly}>{selectionWords()}</b>}
             {if (picturesNow().length > 0) <button type="button" class={s.source} title={t("assistant.no-picture")} onClick={fun(e: Event) { host("drop-pictures", []); }}>{picturesNow().join(", ")}</button>}
             <Round icon="image" word="assistant.picture" onPress={fun(): Void { host("picture", ["ask"]); }}/>
             <button type="button" class={s.go} title={t("do.ask")} aria-label={t("do.ask")} onClick={fun(e: Event) {

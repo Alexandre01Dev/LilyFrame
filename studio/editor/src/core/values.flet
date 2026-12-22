@@ -62,6 +62,12 @@ export fun asTyped(value: String): String {
     return number;
 }
 
+/// A computed length as a person reads it: `179.203px` is `179px`; small ones keep their digits.
+export fun rounded(value: String): String {
+    Int whole = pixels(value);
+    return if (value.endsWith("px") && whole >= 20) str(whole) + "px" else value;
+}
+
 /// The whole number of pixels of a computed length: `23.5px` is 23.
 export fun pixels(value: String): Int {
     return leadingInt(value) ?? 0;

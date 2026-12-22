@@ -204,6 +204,14 @@
         if (e.data.kind === "layout" || from === kept.shown || e.data.kind === "error") { tell(`frame-${e.data.kind}`, e.data.frame, ...e.data.parts); }
     });
 
+    /// An element that a change has just asked for is drawn some frames later.
+    function drawn(id, act, tries = 20) {
+        requestAnimationFrame(() => {
+            const e = document.getElementById(id);
+            if (e) { act(e); } else if (tries > 0) { drawn(id, act, tries - 1); }
+        });
+    }
+
     const now = {
         frame(r) { show(...r.rest()); },
         "frame-size"(r) {
@@ -215,8 +223,8 @@
         window(r) { const [build, page] = r.rest(); open(`${preview}/${build}/${page}`, "_blank", "noopener"); },
         remember(r) { const [name, value] = r.rest(); localStorage.setItem(`studio.${name}`, value); if (name === "theme") { theme(); } if (name === "language") { words(); } },
         copy(r) { navigator.clipboard.writeText(r.next()); },
-        focus(r) { const [id, all] = r.rest(); requestAnimationFrame(() => { const e = document.getElementById(id); e?.focus(); if (all) { e?.select?.(); } }); },
-        reveal(r) { const [id] = r.rest(); requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "nearest", inline: "nearest" })); },
+        focus(r) { const [id, all] = r.rest(); drawn(id, (e) => { e.focus(); if (all) { e.select?.(); } }); },
+        reveal(r) { const [id] = r.rest(); drawn(id, (e) => e.scrollIntoView({ block: "nearest", inline: "nearest" })); },
         caret(r) {
             const [id, from, to] = r.rest(), area = document.getElementById(id);
             if (!area) { return; }

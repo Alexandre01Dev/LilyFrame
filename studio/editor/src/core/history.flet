@@ -16,6 +16,15 @@ export class Step {
     var key: String = "";
 }
 
+/// Whether two states of a project hold the same files with the same texts: a node dropped where it was changes nothing.
+fun sameTexts(a: Project, b: Project): Bool {
+    if (a.files.length != b.files.length) { return false; }
+    for (path in b.files) {
+        if (!a.has(path) || a.text(path) != b.text(path)) { return false; }
+    }
+    return true;
+}
+
 export class History {
     var project: Project;
     var steps: List<Step> = [];
@@ -59,7 +68,7 @@ export class History {
 
     /// Makes what an attempt did part of the project, as one step. Answers whether anything changed.
     fun accept(draft: Draft, label: String, detail: String, author: String, key: String): Bool {
-        if (draft.project.log.length == 0) {
+        if (draft.project.log.length == 0 || sameTexts(this.project, draft.project)) {
             if (draft.selected.length > 0) { this.select(draft.selected); }
             return false;
         }

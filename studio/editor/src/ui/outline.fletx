@@ -8,7 +8,7 @@ import core.operations.{Operation};
 import ui.types.{Leaf, Part};
 import ui.words.{t, tt};
 import ui.kit.{Icon, Round, placed};
-import ui.desk.{project, followed, selectNames, setPage, run, exists, mapHeight, host};
+import ui.desk.{project, followed, selectNames, setPage, run, exists, mapHeight, host, showFrames};
 import ui.names.{spoken, parts, leaves, currentSection, nodeLabel, pageRoot, sections};
 import ui.canvas.{enter};
 import ui.library.{SectionMenu};
@@ -24,7 +24,7 @@ fun PageLine(path: String): Node {
 
 /// The name of a new page is asked for in place.
 fun NewPage(): Node {
-    return <input id="new-page" class={s.input} placeholder={t("pages.name")} aria-label={t("pages.name")} spellcheck="false" onKeyDown={fun(e: Event) {
+    return <div class={s.row}><input id="new-page" class={s.input} placeholder={t("pages.name")} aria-label={t("pages.name")} spellcheck="false" onKeyDown={fun(e: Event) {
         e.stopPropagation();
         Element field = e.currentTarget as Element;
         if (e.key == "Escape") { board.setMenu(""); }
@@ -34,7 +34,15 @@ fun NewPage(): Node {
             op.value = field.value.trim();
             if (run([op], "step.page", field.value.trim())) { board.setMenu(""); }
         }
-    }}/>;
+    }}/></div>;
+}
+
+/// A letter without its accent: files and names are plain letters.
+fun plain(c: String): String {
+    String with = "àâäáãåçéèêëîïíìôöóòõûüúùñÿÀÂÄÁÇÉÈÊËÎÏÔÖÛÜÙÑ";
+    String without = "aaaaaaceeeeiiiiooooouuuunyAAAACEEEEIIOOUUUN";
+    Int at = with.indexOf(c);
+    return if (at < 0 || c == "") c else without.substring(at, 1);
 }
 
 /// « Our bread » is the file `ourBread.fletx`.
@@ -42,7 +50,7 @@ fun moduleName(words: String): String {
     List<String> out = [];
     var up = false;
     for (i in 0..words.length) {
-        String c = words.substring(i, 1);
+        String c = plain(words.substring(i, 1));
         if ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)) {
             out.add(if (out.length == 0) c.toLower() else if (up) c.toUpper() else c);
             up = false;
@@ -59,8 +67,10 @@ fun mapScale(): Int { return 90; }
 
 fun PartView(p: Part): Node {
     Element el = <button type="button" class={s.part(active: p.current)} onClick={fun(e: Event) { selectNames([p.node]); host("reveal", ["selection"]); }} onDblClick={fun(e: Event) { enter(p.node); }}>
-        {if (p.current) <i class={s.ring}></i>}<b>{p.name}</b>
+        {if (p.current) <i class={s.ring}></i>}<b class={s.strongly} data-name="1">{p.name}</b>
     </button> as Element;
+    Element? name = el.querySelector("[data-name]");
+    if (name != null && p.down > 0) { (name as Element).style.setProperty("transform", "translateY(${p.down}px)"); }
     el.style.setProperty("top", "${p.y}px");
     el.style.setProperty("height", "${p.h}px");
     return el;
@@ -102,7 +112,7 @@ fun LeafRow(leaf: Leaf): Node {
         }}
         onDblClick={fun(e: Event) { enter(leaf.node); }}
         onPointerEnter={fun(e: Event) { if (dragged == "") { board.setHover(leaf.node); } }} onPointerLeave={fun(e: Event) { board.setHover(""); }}>
-        <Icon name={leaf.icon} size={15}/><b>{leaf.name}</b>{if (leaf.note != "") <span>{leaf.note}</span>}
+        <Icon name={leaf.icon} size={15}/><b class={s.strongly}>{leaf.name}</b>{if (leaf.note != "") <span class={s.extra}>{leaf.note}</span>}
     </button> as Element;
     el.style.setProperty("padding-left", "${6 + leaf.depth * 18}px");
     return el;
@@ -172,6 +182,7 @@ fun treeRoot(): String {
 }
 
 export fun Outline(): Node {
+    showFrames();
     return <section class={s.side} aria-label={t("section.page")}>
         <div class={s.head}>{t("pages.title")}<Round icon="plus" word="pages.new" small={true} onPress={fun(): Void {
             board.setMenu(if (board.menu() == "page") "" else "page");

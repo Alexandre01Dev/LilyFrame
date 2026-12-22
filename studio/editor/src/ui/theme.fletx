@@ -15,7 +15,7 @@ fun others(): List<Token> { return themeTokens().filter((x: Token) -> !isColour(
 
 fun TokenRow(token: Token): Node {
     Element el = <button type="button" class={s.tokenrow(active: board.token() == token.name)} onClick={fun(e: Event) { board.setToken(token.name); }}>
-        {if (isColour(token.value)) <i data-swatch="1"></i> else <em>#</em>}{token.name}<span>{token.value}</span>
+        {if (isColour(token.value)) <i class={s.spot} data-swatch="1"></i> else <em class={s.unit}>#</em>}{token.name}<span class={s.extra}>{token.value}</span>
     </button> as Element;
     Element? swatch = el.querySelector("[data-swatch]");
     if (swatch != null) { (swatch as Element).style.setProperty("background", token.value); }
@@ -26,7 +26,7 @@ export fun ThemeList(): Node {
     return <section class={s.side} aria-label={t("section.theme")}>
         <div class={s.scroll}>
             <div class={s.head}>{t("theme.colours")}<Round icon="plus" word="theme.new" small={true} onPress={fun(): Void { board.setMenu("token"); host("focus", ["new-token", ""]); }}/></div>
-            {if (board.menu() == "token") <input id="new-token" class={s.input} placeholder={t("theme.name")} aria-label={t("theme.name")} spellcheck="false" onKeyDown={fun(e: Event) {
+            {if (board.menu() == "token") <div class={s.row}><input id="new-token" class={s.input} placeholder={t("theme.name")} aria-label={t("theme.name")} spellcheck="false" onKeyDown={fun(e: Event) {
                 e.stopPropagation();
                 if (e.key == "Escape") { board.setMenu(""); }
                 if (e.key == "Enter") {
@@ -37,7 +37,7 @@ export fun ThemeList(): Node {
                     if (project().themePath() == "" || name == "") { refuse("no-sheet", name); return; }
                     if (run([op], "step.token", name)) { board.setToken(name); board.setMenu(""); }
                 }
-            }}/>}
+            }}/></div>}
             {for (x in colours()) key(x.name) <TokenRow token={x}/>}
             <div class={s.space}></div>
             <div class={s.head}>{t("theme.sizes")}</div>
@@ -77,7 +77,7 @@ fun uses(): Int {
 }
 
 fun ValueField(theme: String, word: String): Node {
-    return <div class={s.field(still: true)}><label>{t(word)}</label>
+    return <div class={s.field(still: true)}><label class={s.tagged}>{t(word)}</label>
         <Typed value={fun(): String { return valueOf(theme); }} hint={fun(): String { return valueOf(""); }} take={fun(v: String): Void { setValue(theme, v); }} label={t(word)}/>
         {if (isColour(valueOf(theme) + valueOf(""))) <input type="color" aria-label={t(word)} value={picked(theme)} onChange={fun(e: Event) { setValue(theme, (e.currentTarget as Element).value); }}/>}
     </div>;
@@ -95,15 +95,15 @@ export fun TokenSettings(): Node {
         {if (board.token() == "" || valueOf("") == "") <div class={s.group}><div class={s.name}>{t("theme.title")}</div><p class={s.note}>{t("theme.note")}</p></div> else <div>
             <div class={s.group}>
                 <div class={s.name}>{board.token()}</div>
-                <p class={s.note}>{tt("theme.uses", str(uses()), "")}</p>
+                <p class={s.note}>{tt(if (uses() == 1) "theme.use" else "theme.uses", str(uses()), "")}</p>
             </div>
             <div class={s.group}>
-                <h3>{t("theme.values")}</h3>
+                <h3 class={s.heading}>{t("theme.values")}</h3>
                 <ValueField theme="" word="theme.light"/>
                 <ValueField theme="dark" word="theme.dark"/>
             </div>
             <div class={s.group}>
-                <h3>{t("theme.rename")}</h3>
+                <h3 class={s.heading}>{t("theme.rename")}</h3>
                 <Typed value={fun(): String { return board.token(); }} hint={fun(): String { return ""; }} label={t("theme.rename")} take={fun(v: String): Void {
                     if (v.trim() == board.token() || v.trim() == "") { return; }
                     Operation op = Operation("rename-token");

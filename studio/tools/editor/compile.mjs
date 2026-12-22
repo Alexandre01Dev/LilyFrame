@@ -5,7 +5,7 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fail } from "./files.mjs";
@@ -81,7 +81,7 @@ export class Compiler {
     constructor(files, frog) {
         this.files = files;
         this.frog = frog;
-        this.work = mkdtempSync(join(tmpdir(), "lily-editor-"));
+        this.work = mkdtempSync(join(realpathSync(tmpdir()), "lily-editor-"));
         this.builds = new Map();
         this.last = Promise.resolve();
         this.wanted = new Map();

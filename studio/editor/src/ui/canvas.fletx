@@ -11,7 +11,7 @@ import core.history.{Draft};
 import ui.types.{Frame, Shape, platforms, Problem};
 import ui.words.{t, tt};
 import ui.kit.{Icon, Round, Quiet, Strong, placed, move};
-import ui.desk.{project, followed, layoutOf, host, run, refuse, selectNames, primary, setZoom, fit, heightOf, frameOf, toggleFrame, showFrames, live, setProperty, effective, shown, written, conditions, reaches, stylePlace, askValues, settle, exists, undo};
+import ui.desk.{activate, project, followed, layoutOf, host, run, refuse, selectNames, primary, setZoom, fit, heightOf, frameOf, toggleFrame, showFrames, live, setProperty, effective, shown, written, conditions, reaches, stylePlace, askValues, settle, exists, undo, setting};
 import ui.names.{nodeLabel, pageRoot, rootOfUse, isEditable, isBox};
 import ui.assistant.{AssistantPanel, pins, focusAssistant};
 import ui.library.{InsertMenu};
@@ -113,7 +113,7 @@ fun ShapeView(m: Shape): Node {
         else if (m.kind == "measure") s.MarkKind.measure else if (m.kind == "marquee") s.MarkKind.marquee else if (m.kind == "ai") s.MarkKind.ai
         else if (m.kind == "tag") s.MarkKind.tag else if (m.kind == "teal") s.MarkKind.teal else if (m.kind == "pin") s.MarkKind.pin
         else if (m.kind == "pinoff") s.MarkKind.pinoff else s.MarkKind.ghost;
-    Element el = <div class={s.mark(kind: kind)} data-act={if (m.act == "") null else m.act}>{if (m.kind == "measure") <b>{m.text}</b> else <span>{m.text}</span>}</div> as Element;
+    Element el = <div class={s.mark(kind: kind)} data-act={if (m.act == "") null else m.act}>{if (m.kind == "measure") <b class={s.strongly}>{m.text}</b> else <span class={s.extra}>{m.text}</span>}</div> as Element;
     move(el, m.x, m.y, m.w, m.h);
     if (m.act == "size-e") { el.style.setProperty("cursor", "ew-resize"); }
     if (m.act == "size-s" || m.act == "pad-top" || m.act == "pad-bottom") { el.style.setProperty("cursor", "ns-resize"); }
@@ -176,10 +176,7 @@ fun press(frame: String, e: Event): Void {
     Element over = e.currentTarget as Element;
     surface = over;
     List<Int> at = pointOn(over, e);
-    if (board.active() != frame) {
-        board.setActive(frame);
-        askValues();
-    }
+    activate(frame);
     Gesture g = Gesture();
     g.frame = frame;
     g.startX = at[0];
@@ -195,7 +192,8 @@ fun press(frame: String, e: Event): Void {
             g.left = (item as Item).w;
             g.top = (item as Item).h;
         }
-        g.values = ["padding-top", "padding-right", "padding-bottom", "padding-left"].map((p: String) -> shown(p));
+        g.label = widthProperty();
+        g.values = if (g.kind == "size") ["", ""] else ["padding-top", "padding-right", "padding-bottom", "padding-left"].map((p: String) -> shown(p));
         gesture = g;
         return;
     }
@@ -260,6 +258,8 @@ fun drag(e: Event): Void {
     }
     Int dx = at[0] - g.startX;
     Int dy = at[1] - g.startY;
+    // A page that is being drawn again has no measures yet: the gesture waits for them.
+    if (layoutOf(g.frame) == null) { return; }
     if (!g.begun) {
         if (onScreen(dx) * onScreen(dx) + onScreen(dy) * onScreen(dy) < 16) { return; }
         g.begun = true;
@@ -407,6 +407,14 @@ fun dragFree(g: Gesture, dx: Int, dy: Int): Void {
     live("top", g.values[1], g.nodes);
 }
 
+/// What the right edge changes. A text, or a box that fills its column, gets a widest width: it still shrinks on a
+/// phone. What has a width of its own keeps it.
+fun widthProperty(): String {
+    if (setting("max-width") != "") { return "max-width"; }
+    if (setting("width") != "" || !project().mark(primary()).isTag()) { return "width"; }
+    return if (isEditable(primary()) || isBox(primary())) "max-width" else "width";
+}
+
 fun dragSize(g: Gesture, dx: Int, dy: Int): Void {
     Layout l = layoutOf(g.frame) as Layout;
     Int item = l.places(primary())[0];
@@ -420,7 +428,7 @@ fun dragSize(g: Gesture, dx: Int, dy: Int): Void {
         w = edge.value - at.x;
         if (w < 1) { w = 1; }
         if (edge.line >= 0) { marks.add(Shape(kind: "guide", x: onScreen(edge.line), y: 0, w: 1, h: onScreen(l.height), text: "", act: "")); }
-        live("width", str(w) + "px", g.nodes);
+        live(g.label, str(w) + "px", g.nodes);
     }
     if (g.act != "size-e") {
         Snap edge = snapped(at.y + g.top + dy, linesFor(l, item, false), reach);
@@ -505,7 +513,7 @@ fun release(e: Event): Void {
         settle();
     }
     if (g.kind == "size") {
-        if (g.values[0] != "") { setProperty("width", g.values[0], "size"); }
+        if (g.values[0] != "") { setProperty(g.label, g.values[0], "size"); }
         if (g.values[1] != "") { setProperty("height", g.values[1], "size"); }
         settle();
     }
@@ -598,7 +606,7 @@ fun frameLeft(id: String): Int {
 
 fun FrameView(f: Frame): Node {
     return <div>
-        {placed(<div class={s.caption}><b>{if (f.system == "" && f.name.contains(".")) t(f.name) else f.name}</b><span>{f.width}</span></div>, fun(e: Element): Void { e.style.setProperty("left", "${frameLeft(f.id)}px"); })}
+        {placed(<div class={s.caption}><b class={s.strongly}>{if (f.system == "" && f.name.contains(".")) t(f.name) else f.name}</b><span class={s.extra}>{f.width}</span></div>, fun(e: Element): Void { e.style.setProperty("left", "${frameLeft(f.id)}px"); })}
         {placed(<div class={s.holder}>
             {placed(<div class={s.page} data-frame={f.id}></div>, fun(e: Element): Void {
                 Int drawn = board.drawn();
@@ -620,23 +628,22 @@ fun FrameView(f: Frame): Node {
 
 fun PlatformTab(f: Frame): Node {
     return <button type="button" class={s.platform(active: board.active() == f.id)} onClick={fun(e: Event) {
-        board.setActive(f.id);
-        askValues();
+        activate(f.id);
         host("reveal", ["frame-" + f.id]);
     }}><Icon name={f.icon} size={15}/>{if (f.name.contains(".")) t(f.name) else f.name}</button>;
 }
 
 fun PlatformLine(f: Frame): Node {
     return <button type="button" class={s.line(active: board.frames().any((x: Frame) -> x.id == f.id))} onClick={fun(e: Event) { toggleFrame(f); }}>
-        <Icon name={f.icon} size={15}/>{if (f.name.contains(".")) t(f.name) else f.name}<span>{"${f.width} × ${f.height}"}</span>
+        <Icon name={f.icon} size={15}/>{if (f.name.contains(".")) t(f.name) else f.name}<span class={s.extra}>{"${f.width} × ${f.height}"}</span>
     </button>;
 }
 
 fun PlatformMenu(): Node {
     Element panel = <div class={s.panel} data-menu="platforms">
-        <h3>{t("canvas.platforms")}</h3>
+        <h3 class={s.heading}>{t("canvas.platforms")}</h3>
         {for (f in platforms()) key(f.id) <PlatformLine f={f}/>}
-        <p>{t("canvas.platforms.note")}</p>
+        <p class={s.para}>{t("canvas.platforms.note")}</p>
     </div> as Element;
     panel.style.setProperty("left", "260px");
     panel.style.setProperty("top", "46px");
@@ -648,9 +655,9 @@ fun PlatformMenu(): Node {
 fun Context(): Node {
     fun(): String flow = () -> { return if (shown("flex-direction").startsWith("row") && shown("display").contains("flex")) "row" else "col"; };
     return <div class={s.context} data-context="1">
-        {if (isBox(primary())) <button type="button" title={t("layout.turn")} aria-label={t("layout.turn")} onClick={fun(e: Event) { turn(); }}>{if (flow() == "row") <Icon name="row"/> else <Icon name="col"/>}</button>}
-        <button type="button" title={t("do.duplicate")} aria-label={t("do.duplicate")} onClick={fun(e: Event) { duplicateSelection(); }}><Icon name="copy"/></button>
-        <button type="button" title={t("do.remove")} aria-label={t("do.remove")} onClick={fun(e: Event) { removeSelection(); }}><Icon name="trash"/></button>
+        {if (isBox(primary())) <button class={s.act} type="button" title={t("layout.turn")} aria-label={t("layout.turn")} onClick={fun(e: Event) { turn(); }}>{if (flow() == "row") <Icon name="row"/> else <Icon name="col"/>}</button>}
+        <button class={s.act} type="button" title={t("do.duplicate")} aria-label={t("do.duplicate")} onClick={fun(e: Event) { duplicateSelection(); }}><Icon name="copy"/></button>
+        <button class={s.act} type="button" title={t("do.remove")} aria-label={t("do.remove")} onClick={fun(e: Event) { removeSelection(); }}><Icon name="trash"/></button>
         <button type="button" class={s.ask} onClick={fun(e: Event) { focusAssistant(); }}>{t("do.ask")}</button>
     </div>;
 }
@@ -691,8 +698,8 @@ fun around(): Shape? {
 
 fun ProblemsBanner(): Node {
     return <div class={s.banner} role="alert">
-        <b>{t("problem.title")}</b>
-        {for (p in board.problems().take(3).collect()) <p>{(if (p.path == "") "" else "${p.path}, ${tt("problem.line", str(p.line), "")} ") + p.message + (if (p.help == "") "" else "\n" + p.help)}</p>}
+        <b class={s.strongly}>{t("problem.title")}</b>
+        {for (p in board.problems().take(3).collect()) <p class={s.para}>{(if (p.path == "") "" else "${p.path}, ${tt("problem.line", str(p.line), "")} ") + p.message + (if (p.help == "") "" else "\n" + p.help)}</p>}
         <div class={s.actions}>
             <Quiet word="do.undo" onPress={fun(): Void { undo(); }} small={true} boxed={true}/>
             <Quiet word="problem.code" onPress={fun(): Void {
@@ -706,7 +713,7 @@ fun ProblemsBanner(): Node {
 export fun Canvas(): Node {
     document.addEventListener("pointermove", fun(e: Event) { drag(e); });
     document.addEventListener("pointerup", fun(e: Event) { release(e); });
-    return <section class={s.well(beside: board.section() == "code")} data-well="1" aria-label={t("canvas.title")}>
+    return <section class={s.well(beside: board.section() == "code", away: !["page", "theme", "library", "code"].contains(board.section()))} data-well="1" aria-label={t("canvas.title")}>
         <div class={s.platforms}>
             {for (f in board.frames()) key(f.id) <PlatformTab f={f}/>}
             <Round icon="plus" word="canvas.add-platform" onPress={fun(): Void { board.setMenu(if (board.menu() == "platforms") "" else "platforms"); }}/>
@@ -729,13 +736,14 @@ export fun Canvas(): Node {
                     if (a == null) { return; }
                     Shape at = a as Shape;
                     e.style.setProperty("top", "${if (at.y - 46 < 0) at.y + 8 else at.y - 46}px");
-                    e.style.setProperty("left", "${if (at.w > 260) at.x + at.w - 214 else at.x + 140}px");
+                    e.style.setProperty("left", "${if (at.w > 330) at.x + at.w else at.x + 330}px");
+                    e.style.setProperty("transform", "translateX(-100%)");
                 })}
                 {if (around() != null && board.selection().length == 1) placed(<button type="button" class={s.plus} title={t("canvas.insert")} aria-label={t("canvas.insert")} onClick={fun(e: Event) { board.setMenu(if (board.menu() == "insert") "" else "insert"); }}><Icon name="plus" size={14}/></button>, fun(e: Element): Void {
                     Shape? a = around();
                     if (a == null) { return; }
                     Shape at = a as Shape;
-                    e.style.setProperty("top", "${at.y + at.h - 13}px");
+                    e.style.setProperty("top", "${at.y + at.h - 8}px");
                     e.style.setProperty("left", "${at.x + at.w / 2 + 24}px");
                 })}
                 {if (board.menu() == "insert" && around() != null) placed(<InsertMenu/>, fun(e: Element): Void {
@@ -780,9 +788,9 @@ fun askNative(): Void {
 
 fun NativePicture(): Node {
     return <div class={s.banner}>
-        <b>{t("native.title")}</b>
-        {if (board.native() == "…") <p>{t("native.drawing")}</p> else <img src={board.native()} alt={t("native.title")} width="360"/>}
-        <p>{t("native.note")}</p>
+        <b class={s.strongly}>{t("native.title")}</b>
+        {if (board.native() == "…") <p class={s.para}>{t("native.drawing")}</p> else <img src={board.native()} alt={t("native.title")} width="360"/>}
+        <p class={s.para}>{t("native.note")}</p>
         <Quiet word="do.close" onPress={fun(): Void { board.setNative(""); }} small={true} boxed={true}/>
     </div>;
 }

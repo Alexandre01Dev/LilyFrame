@@ -19,7 +19,7 @@ export record Notice { key: String, detail: String, bad: Bool }
 export record Past { at: Int, label: String, detail: String, author: String, done: Bool }
 
 /// A section of the page in its small plan.
-export record Part { node: String, name: String, y: Int, h: Int, current: Bool }
+export record Part { node: String, name: String, y: Int, h: Int, down: Int, current: Bool }
 
 export class FileEntry {
     var path: String = "";

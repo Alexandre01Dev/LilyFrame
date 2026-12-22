@@ -14,11 +14,11 @@ import ui.assistant.{helperNow, canAsk, Helper};
 export fun Tests(): Node {
     return <section class={s.whole} aria-label={t("section.tests")}>
         <div class={s.column}>
-            <h2>{t("tests.title")}</h2>
+            <h2 class={s.title}>{t("tests.title")}</h2>
             <p class={s.lead}>{t("tests.lead")}</p>
             <div class={s.actions}>
                 <button type="button" class={s.strong} disabled={board.testing() == "running"} onClick={fun(e: Event) { board.setTesting("running"); host("test", []); }}>{t(if (board.testing() == "running") "tests.running" else "tests.run")}</button>
-                {if (board.testing() == "passed" || board.testing() == "failed") <b>{t("tests." + board.testing())}</b>}
+                {if (["passed", "failed", "none"].contains(board.testing())) <b class={s.strongly}>{t("tests." + board.testing())}</b>}
             </div>
             <div class={s.space}></div>
             {if (board.tests() != "") <div class={s.output} tabindex="0">{board.tests()}</div>}
@@ -41,41 +41,41 @@ fun isLocal(): Bool { return helperNow().provider == "local"; }
 export fun Preferences(): Node {
     return <section class={s.whole} aria-label={t("section.settings")}>
         <div class={s.column}>
-            <h2>{t("prefs.title")}</h2>
+            <h2 class={s.title}>{t("prefs.title")}</h2>
             <p class={s.lead}>{board.compiler()}</p>
             <div class={s.form}>
-                <label for="language">{t("prefs.language")}</label>
+                <label class={s.tagged} for="language">{t("prefs.language")}</label>
                 <select id="language" class={s.pick} onChange={fun(e: Event) { host("remember", ["language", (e.currentTarget as Element).value]); }}>
                     <option value="fr" selected={board.language() == "fr"}>Français</option>
                     <option value="en" selected={board.language() == "en"}>English</option>
                 </select>
-                <label for="theme">{t("prefs.theme")}</label>
+                <label class={s.tagged} for="theme">{t("prefs.theme")}</label>
                 <select id="theme" class={s.pick} onChange={fun(e: Event) { host("remember", ["theme", (e.currentTarget as Element).value]); }}>
                     <option value="" selected={board.theme() == ""}>{t("prefs.theme-system")}</option>
                     <option value="light" selected={board.theme() == "light"}>{t("prefs.theme-light")}</option>
                     <option value="dark" selected={board.theme() == "dark"}>{t("prefs.theme-dark")}</option>
                 </select>
             </div>
-            <h2>{t("assistant.title")}</h2>
+            <h2 class={s.title}>{t("assistant.title")}</h2>
             <p class={s.lead}>{t("prefs.assistant-lead")}</p>
             <div class={s.form}>
-                <label for="provider">{t("prefs.provider")}</label>
+                <label class={s.tagged} for="provider">{t("prefs.provider")}</label>
                 <select id="provider" class={s.pick} onChange={fun(e: Event) { choose("provider", (e.currentTarget as Element).value); }}>
                     <option value="anthropic" selected={!isLocal()}>Claude (Anthropic)</option>
                     <option value="local" selected={isLocal()}>{t("prefs.local")}</option>
                 </select>
-                {if (!isLocal()) <label for="model">{t("prefs.model")}</label>}
+                {if (!isLocal()) <label class={s.tagged} for="model">{t("prefs.model")}</label>}
                 {if (!isLocal()) <select id="model" class={s.pick} onChange={fun(e: Event) { choose("model", (e.currentTarget as Element).value); }}>
                     {for (i in models()) <option value={helperNow().models[i]} selected={helperNow().models[i] == helperNow().model}>{helperNow().names[i]}</option>}
                 </select>}
-                {if (!isLocal()) <label for="assistant-key">{t("prefs.key")}</label>}
+                {if (!isLocal()) <label class={s.tagged} for="assistant-key">{t("prefs.key")}</label>}
                 {if (!isLocal()) <div class={s.row}>
                     <input id="assistant-key" class={s.input} type="password" autocomplete="off" placeholder={t(if (helperNow().hasKey) "prefs.key-set" else "prefs.key-missing")} onKeyDown={fun(e: Event) { e.stopPropagation(); if (e.key == "Enter") { host("secret", ["assistant", "key", "assistant-key"]); } }}/>
                     <Quiet word="do.keep" boxed={true} small={true} onPress={fun(): Void { host("secret", ["assistant", "key", "assistant-key"]); }}/>
                 </div>}
-                {if (isLocal()) <label for="local-address">{t("prefs.address")}</label>}
+                {if (isLocal()) <label class={s.tagged} for="local-address">{t("prefs.address")}</label>}
                 {if (isLocal()) <Typed id="local-address" value={fun(): String { return helperNow().address; }} hint={fun(): String { return "http://127.0.0.1:11434/v1"; }} take={fun(v: String): Void { choose("address", v.trim()); }}/>}
-                {if (isLocal()) <label for="local-model">{t("prefs.local-model")}</label>}
+                {if (isLocal()) <label class={s.tagged} for="local-model">{t("prefs.local-model")}</label>}
                 {if (isLocal()) <Typed id="local-model" value={fun(): String { return helperNow().localModel; }} hint={fun(): String { return ""; }} take={fun(v: String): Void { choose("localModel", v.trim()); }}/>}
             </div>
             <p class={s.note}>{t(if (isLocal()) "prefs.local-note" else if (helperNow().lasting) "prefs.key-note" else "prefs.key-memory")}</p>
@@ -100,10 +100,10 @@ fun steps(): List<Past> {
 
 export fun HistoryMenu(): Node {
     Element panel = <div class={s.panel} data-menu="history">
-        <h3>{t("history.title")}</h3>
-        {for (x in steps()) <button type="button" class={s.line(active: past().done == x.at)} onClick={fun(e: Event) { travel(x.at); }}><Icon name={if (x.done) "check" else "redo"} size={14}/>{tt(x.label, x.detail, "")}<span>{if (x.author == "you") "" else x.author}</span></button>}
+        <h3 class={s.heading}>{t("history.title")}</h3>
+        {for (x in steps()) <button type="button" class={s.line(active: past().done == x.at)} onClick={fun(e: Event) { travel(x.at); }}><Icon name={if (x.done) "check" else "redo"} size={14}/>{tt(x.label, x.detail, "")}<span class={s.extra}>{if (x.author == "you") "" else x.author}</span></button>}
         <button type="button" class={s.line(active: past().done == 0)} onClick={fun(e: Event) { travel(0); }}><Icon name="page" size={14}/>{t("history.start")}</button>
-        <p>{t("history.note")}</p>
+        <p class={s.para}>{t("history.note")}</p>
     </div> as Element;
     panel.style.setProperty("right", "150px");
     panel.style.setProperty("top", "48px");
@@ -116,10 +116,10 @@ export fun HistoryMenu(): Node {
 
 export fun Published(): Node {
     Element panel = <div class={s.panel} data-menu="published" role="dialog" aria-label={t("publish.title")}>
-        <h3>{t("publish.title")}</h3>
-        {if (board.publishing()) <p>{t("publish.running")}</p>}
+        <h3 class={s.heading}>{t("publish.title")}</h3>
+        {if (board.publishing()) <p class={s.para}>{t("publish.running")}</p>}
         {for (x in board.published()) <div class={s.item}>{x}</div>}
-        <p>{t("publish.note")}</p>
+        <p class={s.para}>{t("publish.note")}</p>
     </div> as Element;
     panel.style.setProperty("right", "10px");
     panel.style.setProperty("top", "48px");
