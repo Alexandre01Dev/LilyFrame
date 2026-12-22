@@ -40,6 +40,8 @@ pub(super) struct Exclusion {
     pub bottom: f64,
     /// A right float (else a left one).
     pub right_side: bool,
+    /// An `initial-letter`, which the next one goes below.
+    pub letter: bool,
     /// The top of the line a float of a run went on beside content before it there, NaN for other floats.
     /// Chromium places such a float while it breaks that line, whose place is already chosen: the line stays there
     /// even where its content does not fit beside the float (Edge 158, WPT CSS2 `float-nowrap-7`: a nowrap line
@@ -393,6 +395,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 top,
                 bottom: top + height,
                 right_side,
+                letter: false,
                 pinned: f64::NAN,
                 shape: NO_SHAPE,
             },
@@ -448,6 +451,32 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         top: f64,
     ) -> Result<u32, PassError> {
         self.lay_out_float_after(child, depth, sizes, content_left, top, (None, Clear::None))
+    }
+
+    /// Lay out an `initial-letter`, a float before `container`'s first line, as [`Self::lay_out_float`]: below the letters
+    /// of the blocks before it, indented as its line (CSS Inline 3 §7.4). Its record, and how much lower than `top` the
+    /// line starts (Chromium 152, WPT css-inline `initial-letter-short-para-initial-letter-clears`).
+    pub(super) fn lay_out_letter(
+        &mut self,
+        (container, child): (u32, u32),
+        depth: usize,
+        (inner_width, inner_height): (f64, Option<f64>),
+        content_left: f64,
+        top: f64,
+    ) -> Result<(u32, f64), PassError> {
+        let style = self.style(child);
+        let strut = self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
+        let line = strut.and_then(|strut| strut.metrics).map_or(0.0, |metrics| metrics.height);
+        let raised = style.initial_letter.map_or(0.0, |letter| (f64::from(letter.size_64ths) / 64.0).ceil() - f64::from(letter.sink));
+        let from = self.floats.y + top;
+        let below = self.exclusions().iter().filter(|exclusion| exclusion.letter).map(|exclusion| exclusion.bottom).fold(from, f64::max) - from;
+        let indent = strut.map_or(0.0, |strut| strut.indent.resolve(inner_width));
+        let left = if style.float == Float::Right { content_left } else { content_left + indent };
+        let placed = self.lay_out_float(child, depth, ((inner_width - indent).max(0.0), inner_height), left, top + below)?;
+        if let Some(exclusion) = self.ws.exclusions.last_mut() {
+            exclusion.letter = true;
+        }
+        Ok((placed, below + raised.max(0.0) * line))
     }
 
     /// A float of a run at `run_top` (in the container), after content that ends at `anchor` (its line's top and

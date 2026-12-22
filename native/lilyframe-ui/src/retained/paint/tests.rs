@@ -12460,6 +12460,71 @@ fn clamped_lines(
     (document, breaks.into_iter().map(|index| rects[index]).collect())
 }
 
+/// An `initial-letter` (document ABI 52): lines beside it, the white space after it kept, `text-indent` before it; the
+/// first line lower by the lines it is raised, and it goes below the letter of the block before (Chromium 152, WPT
+/// css-inline `initial-letter-raise-initial`, `-indentation` and `-short-para-initial-letter-clears`). The font's lines
+/// are 18 px high.
+#[test]
+fn an_initial_letter_lowers_and_indents_its_lines() {
+    use crate::flex::{Float, InitialLetter, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let paragraph = |indent: f64| {
+        let mut block = static_block(200.0, 0.0);
+        block.layout.height = Length::Auto;
+        let indent = crate::text::TextIndent { value: indent, percent: false };
+        block.strut = Some(Strut { font, style: TextStyle { indent, ..SET } });
+        block
+    };
+    let letter = |sink: u8, float: Float| {
+        let mut letter = sized(40.0, 40.0);
+        letter.layout.display = Display::FlowRoot;
+        letter.layout.position = Position::Static;
+        letter.layout.margin.top = Length::Points(2.0);
+        letter.layout.float = float;
+        letter.layout.initial_letter = Some(InitialLetter { size_64ths: 192, sink });
+        letter
+    };
+    let mut br = inline_level(Style::default());
+    br.line_break = true;
+    let mut text = String::new();
+    let mut word = |string: &str| inline_level(text_leaf(Style::default(), font, &mut text, string));
+    let ops = vec![
+        insert(None, static_block(400.0, 200.0)),
+        insert(Some(0), paragraph(10.0)),
+        insert(Some(1), letter(3, Float::Left)),
+        insert(Some(1), word(" ab")),
+        insert(Some(1), br),
+        insert(Some(1), word(" cd")),
+        insert(Some(0), paragraph(0.0)),
+        insert(Some(6), letter(1, Float::Left)),
+        insert(Some(6), word("ef")),
+        insert(Some(6), br),
+        insert(Some(6), word("gh")),
+        insert(Some(6), br),
+        insert(Some(6), word("ij")),
+        insert(Some(0), paragraph(10.0)),
+        insert(Some(13), letter(3, Float::Right)),
+        insert(Some(13), word("kl")),
+    ];
+    let ids = apply(&mut document, &ops, &text);
+    let rects = rects_of(&document, &ids);
+    let at = |index: usize| (rects[index].0, rects[index].1);
+    assert_eq!((rects[1].1, rects[1].3), (0.0, 36.0));
+    // (A text's box is its words', without the space before them.)
+    assert_eq!((at(2), at(3), rects[3].2, at(5)), ((10.0, 2.0), (54.0, 1.0), 16.0, (50.0, 19.0)));
+    // The letter from the bottom of the first one, 42; its line two lines lower.
+    assert_eq!((at(7), at(8), at(10), at(12)), ((0.0, 44.0), (40.0, 79.0), (0.0, 97.0), (0.0, 115.0)));
+    assert_eq!(rects[6].3, 6.0 + 36.0 + 3.0 * 18.0);
+    // On the right its indent is from there.
+    assert_eq!((at(14), at(15)), ((150.0, 134.0), (0.0, 133.0)));
+    // The painter's lines are the layout's.
+    let list = document.display_list();
+    assert_eq!(list, document.display_list());
+    let first = |character: char| list.glyphs.iter().find(|glyph| glyph.character == character).unwrap().x;
+    assert_eq!((first('a'), first('c'), first('e'), first('k')), (54.0, 50.0, 40.0, 0.0));
+}
+
 /// The break that ends a clamp's last line is the box of the ellipsis, when more follows and the line has room for both
 /// (Chromium 152, WPT css-overflow `line-clamp/webkit-line-clamp-034` and `-051`).
 #[test]

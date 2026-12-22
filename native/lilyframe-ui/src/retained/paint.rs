@@ -1572,7 +1572,7 @@ impl UiDocument {
         let mirror = (self.styles[slot as usize].layout.text_direction == crate::flex::Direction::Rtl)
             .then_some(inline_size);
         let em = self.em_of(slot);
-        let source = PaintSource {
+        let mut source = PaintSource {
             document: self,
             containing: inline_size,
             annotated: self.annotated(),
@@ -1580,12 +1580,15 @@ impl UiDocument {
                 && boxes.parent(slot).is_some_and(|column| self.styles[column as usize].layout.contain & crate::flex::contain::RUBY_COLUMN != 0),
             central: matches!(self.styles[slot as usize].layout.writing_mode, crate::flex::WritingMode::VerticalRl | crate::flex::WritingMode::VerticalLr),
             flipped: self.styles[slot as usize].layout.writing_mode == crate::flex::WritingMode::VerticalLr,
+            lettered: false,
         };
         // A definite block size disables the line clamp, as in Pass::enter_clamp.
         let layout = &self.styles[slot as usize].layout;
         let mut remaining = if layout.height.is_auto() { layout.line_clamp as usize } else { 0 };
         let mut child = boxes.first_child(slot);
-        // The container's first child that is shown, in flow and not a float: its first line's (`text-indent`).
+        // The container's first child that is shown, in flow and not a float: its first line's (`text-indent`); and whether
+        // an `initial-letter` comes before it.
+        let mut lettered = false;
         let starts = {
             let mut current = child;
             let mut steps = self.live_count;
@@ -1594,6 +1597,7 @@ impl UiDocument {
                     && self.styles[node as usize].layout.float == crate::flex::Float::None)
                 && steps > 0
             {
+                lettered |= self.styles[node as usize].layout.initial_letter.is_some();
                 current = next(node);
                 steps -= 1;
             }
@@ -1633,6 +1637,7 @@ impl UiDocument {
                     width: inline_size,
                     next: std::cell::Cell::new(0),
                 });
+            source.lettered = lettered && starts == Some(first);
             let breaker = Breaker {
                 source: &source,
                 run: Run {
@@ -1654,7 +1659,7 @@ impl UiDocument {
                 bidi: strut.map_or(Default::default(), |strut| strut.style.bidi),
                 // As the layout indents it: the run that starts the container's content.
                 indent: match strut {
-                    Some(strut) if starts == Some(first) => {
+                    Some(strut) if starts == Some(first) && !lettered => {
                         strut.style.indent.resolve(inline_size)
                     }
                     _ => 0.0,
@@ -1852,9 +1857,15 @@ struct PaintSource<'d> {
     flipped: bool,
     /// The container's content box width, which inline-level margins refer to.
     containing: f64,
+    /// Whether the run goes on from an `initial-letter`.
+    lettered: bool,
 }
 
 impl inline::Source for PaintSource<'_> {
+    fn lettered(&self) -> bool {
+        self.lettered
+    }
+
     fn annotated(&self) -> bool {
         self.annotated
     }

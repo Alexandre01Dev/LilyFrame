@@ -253,6 +253,10 @@ fn em_edges(size: f64, em_ascent: f64, (ascent, descent): (f64, f64), central: b
 /// The tree of a run, as the line breaker reads it.
 pub(crate) trait Source {
     fn item(&self, node: u32) -> Item<'_>;
+    /// Whether the run goes on from an `initial-letter`: the white space it starts with is between two words.
+    fn lettered(&self) -> bool {
+        false
+    }
     /// An inline box's `unicode-bidi` when it opens something for the bidi algorithm, and whether it is right to left.
     fn embedding(&self, _node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
         None
@@ -3170,7 +3174,10 @@ impl<'s, S: Source> Breaker<'s, S> {
         // the run's start) indent it.
         loop {
             let mark = cursor.mark();
-            let piece = cursor.next()?;
+            let mut piece = cursor.next()?;
+            if let Piece::Space { kept, .. } = &mut piece {
+                *kept |= mark.given == 0 && self.source.lettered();
+            }
             let kept = forced_start && matches!(piece, Piece::Space { kept: true, .. });
             if kept || !matches!(piece, Piece::Space { .. } | Piece::Opportunity { .. }) {
                 cursor.unread(piece, mark);

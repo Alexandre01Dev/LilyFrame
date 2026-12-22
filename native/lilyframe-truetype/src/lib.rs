@@ -290,9 +290,9 @@ fn os_path(path: &str) -> std::borrow::Cow<'_, str> {
     if cfg!(windows) { std::borrow::Cow::Borrowed(path) } else { std::borrow::Cow::Owned(path.replace('\\', "/")) }
 }
 
-/// The top of the box of `glyph` in face `face`, from the TrueType outlines (`head`, `loca`, `glyf`): None for a font of
-/// other outlines, or an empty glyph.
-fn glyph_top(face: usize, glyph: u32, read: &mut dyn FnMut(u64, &mut [u8]) -> Option<()>) -> Option<i16> {
+/// The box of `glyph` in face `face` (its left, bottom, right and top), from the TrueType outlines (`head`, `loca`,
+/// `glyf`): None for a font of other outlines, or an empty glyph.
+fn glyph_box(face: usize, glyph: u32, read: &mut dyn FnMut(u64, &mut [u8]) -> Option<()>) -> Option<[i16; 4]> {
     let mut word = |at: u64| -> Option<u32> {
         let mut bytes = [0; 4];
         read(at, &mut bytes)?;
@@ -324,7 +324,11 @@ fn glyph_top(face: usize, glyph: u32, read: &mut dyn FnMut(u64, &mut [u8]) -> Op
         (u64::from(word(loca + 4 * glyph)?), u64::from(word(loca + 4 * glyph + 4)?))
     };
     // (Its header: the number of contours, then xMin, yMin, xMax and yMax.)
-    (from + 10 <= to && to <= glyf_length).then(|| word(glyf + from + 6))?.map(|sides| sides as u16 as i16)
+    if from + 10 > to || to > glyf_length {
+        return None;
+    }
+    let (low, high) = (word(glyf + from + 2)?, word(glyf + from + 6)?);
+    Some([(low >> 16) as u16 as i16, low as u16 as i16, (high >> 16) as u16 as i16, high as u16 as i16])
 }
 
 /// Of the font file `file`, `length` bytes long, what `TrueType::parse_face` reads of its face `face`: a font of that
@@ -408,11 +412,37 @@ impl<M: Measure> TrueType<M> {
     /// `x_height` from the glyph of `x`, where it is what counts: `read` fills bytes from an offset of the whole font.
     fn measure_x(&mut self, face: usize, read: &mut dyn FnMut(u64, &mut [u8]) -> Option<()>) {
         if (cfg!(target_os = "macos") || self.x_height == 0)
-            && let Some(top) = self.glyphs.get('x' as u32).filter(|&glyph| glyph != 0).and_then(|glyph| glyph_top(face, glyph, read))
+            && let Some([.., top]) = self.glyphs.get('x' as u32).filter(|&glyph| glyph != 0).and_then(|glyph| glyph_box(face, glyph, read))
             && top > 0
         {
             self.x_height = top;
         }
+    }
+
+    /// How far from the start of `text`, on one line at `size` pixels in this font (loaded from `path`), its outlines are
+    /// on the left and on the right. None for a font of other outlines, a character without a glyph, or a text that draws
+    /// nothing.
+    pub fn ink(&self, path: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+        use std::io::{Read, Seek};
+        let (file, face) = split_face(path);
+        let mut file = std::fs::File::open(&*os_path(&file)).ok()?;
+        let mut read = |at: u64, bytes: &mut [u8]| -> Option<()> {
+            file.seek(std::io::SeekFrom::Start(at)).ok()?;
+            file.read_exact(bytes).ok()
+        };
+        let unit = size / f64::from(self.units_per_em);
+        let (mut at, mut before, mut sides) = (0.0, None, None::<(f64, f64)>);
+        for c in text.chars() {
+            let glyph = self.glyph(c as u32)?;
+            at += before.map_or(0.0, |before| self.glyph_kerning(before, glyph, size));
+            if let Some([left, _, right, _]) = glyph_box(face, glyph, &mut read) {
+                let (left, right) = (at + f64::from(left) * unit, at + f64::from(right) * unit);
+                sides = Some(sides.map_or((left, right), |(least, most)| (least.min(left), most.max(right))));
+            }
+            at += self.advance(c as u32, size)?;
+            before = Some(glyph);
+        }
+        sides
     }
 
     pub fn parse(font: &[u8]) -> Option<Self> {
@@ -1509,7 +1539,7 @@ mod tests {
         // 'A' and 'x' are glyphs 1 and 2 of three: an empty one, then boxes of 700 and 480 units above the baseline.
         let mut glyf = Vec::new();
         for top in [700i16, 480] {
-            glyf.extend([1i16, 0, -20, 500, top].iter().flat_map(|v| v.to_be_bytes()));
+            glyf.extend([1i16, -30, -20, 500, top].iter().flat_map(|v| v.to_be_bytes()));
         }
         let long: Vec<u8> = [0u32, 0, 10, 20].iter().flat_map(|v| v.to_be_bytes()).collect();
         let short: Vec<u8> = [0u16, 0, 5, 10].iter().flat_map(|v| v.to_be_bytes()).collect();
@@ -1525,13 +1555,14 @@ mod tests {
                 at += bytes.len();
             }
             tables.iter().for_each(|(_, bytes)| font.extend_from_slice(bytes));
-            let top = |glyph| {
-                glyph_top(0, glyph, &mut |at, bytes: &mut [u8]| {
+            let sides = |glyph| {
+                glyph_box(0, glyph, &mut |at, bytes: &mut [u8]| {
                     bytes.copy_from_slice(font.get(at as usize..at as usize + bytes.len())?);
                     Some(())
                 })
             };
-            assert_eq!([top(0), top(1), top(2), top(3), top(u32::MAX)], [None, Some(700), Some(480), None, None], "{format}");
+            let boxes = [None, Some([-30, -20, 500, 700]), Some([-30, -20, 500, 480]), None, None];
+            assert_eq!([0, 1, 2, 3, u32::MAX].map(sides), boxes, "{format}");
         }
     }
 

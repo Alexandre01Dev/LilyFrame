@@ -1936,6 +1936,17 @@ pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
 }
 
+/// The ascent and the descent (positive) of a face at a size, as its lines have them.
+pub fn content_area(face: &str, size: f64) -> Option<(f64, f64)> {
+    let (ascent, descent, _) = face_font(face)?.line_metrics(size);
+    Some((ascent, descent))
+}
+
+/// How far the outlines of a text in a face at a size are from its start, on the left and on the right (None: not known).
+pub fn ink(face: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+    face_font(face)?.ink(&face_file(face)?, text, size)
+}
+
 /// The x-height of a face, in ems: None for a face the host does not have or whose file does not say it.
 pub fn x_height(face: &str) -> Option<f64> {
     let font = face_font(face)?;

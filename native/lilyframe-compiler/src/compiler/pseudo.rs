@@ -1271,14 +1271,23 @@ impl Compilation {
         self.tree[n].name.as_deref() == Some("::first-letter")
     }
 
-    /// A `::first-letter` box holding `letter`, styled by its `declarations` over what it inherits from `c` (a float makes
-    /// it a drop cap, else it is inline); whether it floats. Its reasons go to `sink` and `not_drawn`.
-    fn first_letter_box(&mut self, c: &Computed, declarations: Vec<Declaration>, letter: &str, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> (NodeId, bool) {
+    /// A `::first-letter` box holding `letter`, styled by its `declarations` over what it inherits from `c` (a float or
+    /// an `initial-letter` makes it a drop cap, else it is inline); whether it floats. `block`: the values of the block
+    /// whose line it starts. Its reasons go to `sink` and `not_drawn`.
+    fn first_letter_box(&mut self, c: &Computed, block: &Computed, declarations: Vec<Declaration>, letter: &str, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> (NodeId, bool) {
         let mut p = Computed::inherit(c);
         let expanded = expand(declarations.into_iter().map(Rc::new), sink, &mut self.warnings);
         self.apply_declarations(&mut p, c, &expanded, sink, not_drawn, false);
+        // initial-letter: on a letter that does not float, which is laid out as a float all the same.
+        let initial = p.initial_letter.filter(|_| p.style.float == UiFloat::None);
+        if initial.is_some() {
+            p.style.float = if block.direction == "rtl" { UiFloat::Right } else { UiFloat::Left };
+        }
         let best_effort = self.options.best_effort;
         let mut style = self.finish(&mut p, c, false, "::first-letter", sink, best_effort);
+        if let Some((size, sink_by)) = initial {
+            self.set_initial_letter(&mut p, &mut style, block, (size, sink_by), letter);
+        }
         style.line_height_unit = super::build::line_height_unit(p.line_height_kind);
         // Not floated, it is an inline box of the line (its display is not its own to choose).
         if style.float == UiFloat::None {
@@ -1288,12 +1297,6 @@ impl Compilation {
         let backdrop = self.backdrop(&p, not_drawn);
         self.finish_paint(&mut style, &p, not_drawn, backdrop.is_some());
         let floated = style.float != UiFloat::None;
-        // initial-letter (document ABI 48, float_side's bits 8 to 31): on a letter that does not float.
-        if let (Some((size, sink_by)), false) = (p.initial_letter, floated) {
-            style.float = UiFloat(
-                style.float.0 | u32::from(size) << lot48::INITIAL_LETTER_SIZE_SHIFT | u32::from(sink_by) << lot48::INITIAL_LETTER_SINK_SHIFT,
-            );
-        }
         // A stacking context the core does not see, as an element's (document ABI 45).
         let below_one = p.opacity * p.filter.as_ref().map_or(1.0, |f| f.opacity) < 1.0;
         if super::finish::stacking_context(&p, &style, below_one) {
@@ -1309,6 +1312,61 @@ impl Compilation {
         let letter = self.text_leaf(letter, &p);
         self.tree.add(boxed, &[letter]);
         (boxed, floated)
+    }
+
+    /// The initial letter `letter` (CSS Inline 3 §7), `p` computed and `style` finished, of `size` lines (in 64ths) sunk by `sink`
+    /// at the start of a line of `block`: the font size that makes its capitals as tall as from the cap height of its first
+    /// line to the baseline of its last, its box its font's content area whatever its line height, and as its top margin
+    /// how far that box is below the block's first line. Its capitals start at that line's cap height, its padding and its
+    /// border above it; one sunk by more lines than it is on ends with the last of them, padding and border in (Chromium
+    /// 152). It is as wide as its outlines, without the room its font leaves beside them. The core lowers the line itself
+    /// (document ABI 52, float_side's bits 8 to 31).
+    fn set_initial_letter(&mut self, p: &mut Computed, style: &mut UiStyle, block: &Computed, (size, sink): (u16, u8), letter: &str) {
+        let face = self.face_of(block);
+        let em = |face: &str, size: f64| crate::site::content_area(face, size).unwrap_or((size * 0.8, size * 0.2));
+        let (ascent, descent) = em(&face, block.font_size);
+        let line = match block.line_height_kind {
+            LineHeightKind::Normal => self.options.font_metrics.clone().and_then(|m| m(&face, block.font_size)).map_or(ascent + descent, |f| f.1),
+            LineHeightKind::Number => block.line_height * block.font_size,
+            LineHeightKind::Length => block.line_height,
+        };
+        let capitals = |face: &str| crate::site::cap_height(face).filter(|&cap| cap > 0.0).unwrap_or(0.8);
+        let rows = f64::from(size) / 64.0;
+        let tall = (rows - 1.0) * line + capitals(&face) * block.font_size;
+        let own = self.face_of(p);
+        p.font_size = tall / capitals(&own);
+        let (over, under) = em(&own, p.font_size);
+        (p.line_height_kind, p.line_height) = (LineHeightKind::Length, over + under);
+        // (Half the leading as the core rounds it, `text::line_metrics`.)
+        let scale = lilyframe_truetype::screen_scale();
+        let baseline = ((line - ascent - descent) / 2.0 * scale).floor() / scale + ascent;
+        let points = |length: UiLength| if length.unit == UiLengthUnit::Points { f64::from(length.value) } else { 0.0 };
+        let (padding, border) = (style.padding, style.border);
+        let (edge, start, end) = match super::finish::writing_mode_of(&block.writing_mode) {
+            UiWritingMode::HorizontalTb => (&mut style.margin.top, points(padding.top) + border.top, points(padding.bottom) + border.bottom),
+            UiWritingMode::VerticalLr | UiWritingMode::SidewaysLr => (&mut style.margin.left, points(padding.left) + border.left, points(padding.right) + border.right),
+            _ => (&mut style.margin.right, points(padding.right) + border.right, points(padding.left) + border.left),
+        };
+        let below = if f64::from(sink) > rows.ceil() {
+            f64::from(sink) * line - (over + under) - end
+        } else {
+            (rows - 1.0) * line + baseline - over
+        };
+        *edge = UiLength::Points(points(*edge) + below - start);
+        // Its text starts where its outlines do (not after what they have before its start), in a box that ends with them.
+        // (Upright characters of vertical lines go by their heights, left as they are.)
+        let shown = super::build::text_transformed(letter, p, || None);
+        let upright = super::apply::vertical_text(p) && (super::apply::upright_text(p) || shown.chars().any(|c| c >= '\u{1100}'));
+        style.text_indent = UiLength::Zero;
+        if !upright && let Some((left, right)) = crate::site::ink(&own, &shown, p.font_size) {
+            let left = left.max(0.0);
+            let wide = UiLength::Points(((right - left).max(0.0) * 64.0).ceil() / 64.0);
+            *if super::build::is_turned(style) { &mut style.height } else { &mut style.width } = wide;
+            style.box_sizing = UiBoxSizing::ContentBox;
+            style.text_indent = UiLength::Points(-left);
+            p.white_space = "nowrap".into();
+        }
+        style.float = UiFloat(style.float.0 | u32::from(size) << lot48::INITIAL_LETTER_SIZE_SHIFT | u32::from(sink) << lot48::INITIAL_LETTER_SINK_SHIFT);
     }
 
     /// The first text of an element's first line in the boxes `list` (`owner`'s, None: the element's own), its marker, the
@@ -1393,7 +1451,13 @@ impl Compilation {
             o => o,
         };
         let around = holder.and_then(|n| built.iter().find(|e| e.node == n)).and_then(|e| self.computed.get(&e.element).cloned());
-        let (boxed, floated) = self.first_letter_box(around.as_deref().unwrap_or(c), declarations, &text[..end], &mut sink, &mut not_drawn);
+        let line_of = match block {
+            Some((outer, _)) => outer,
+            None => owner,
+        };
+        let line_of = line_of.and_then(|n| built.iter().find(|e| e.node == n)).and_then(|e| self.computed.get(&e.element).cloned());
+        let (boxed, floated) =
+            self.first_letter_box(around.as_deref().unwrap_or(c), line_of.as_deref().unwrap_or(c), declarations, &text[..end], &mut sink, &mut not_drawn);
         let mut taken = whole.len() - text.len() + end;
         for run in runs {
             let own = self.tree[run].text.as_deref().unwrap_or("");

@@ -1902,8 +1902,8 @@ pub(crate) fn text_box_of(value: &str, trims: bool, edges: bool) -> Option<u8> {
 }
 
 /// `initial-letter` other than normal (Blink 158: css_parsing_utils.cc ConsumeInitialLetter, style_initial_letter.cc):
-/// a size (a number from 1) and a sink, `drop` or omitted the size's whole lines, `raise` 1, or an integer from 1, in
-/// either order with the keyword. The size in 64ths of a line (from 64, at most 65 535), the sink at most 255.
+/// a size (a number from 1) and a sink, `drop` or omitted the lines it is on (Chromium 152: 2.5 sinks 3), `raise` 1, or an
+/// integer from 1, in either order with the keyword. The size in 64ths of a line (from 64, at most 65 535), the sink at most 255.
 fn initial_letter(value: &str) -> Option<(u16, u8)> {
     let number = |t: &str| -> Option<f64> {
         let end = crate::validity::scan_number(t.as_bytes(), 0, true)?;
@@ -1917,7 +1917,7 @@ fn initial_letter(value: &str) -> Option<(u16, u8)> {
         _ => return None,
     };
     let sink = match sink {
-        None | Some("drop") => size.floor().min(255.0) as u8,
+        None | Some("drop") => size.ceil().min(255.0) as u8,
         Some("raise") => 1,
         Some(integer) => positive_integer(integer)?.min(255) as u8,
     };

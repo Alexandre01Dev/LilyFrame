@@ -2557,7 +2557,7 @@ fn line_height_ratio(c: &Computed) -> f64 {
 }
 
 /// A text as its text-transform writes it.
-fn text_transformed(text: &str, c: &Computed, before: impl FnOnce() -> Option<char>) -> String {
+pub(super) fn text_transformed(text: &str, c: &Computed, before: impl FnOnce() -> Option<char>) -> String {
     match c.text_other.get("text-transform").map(String::as_str) {
         Some("uppercase") => super::text_case::upper(text, c.lang.as_deref()),
         Some("lowercase") => super::text_case::lower(text, c.lang.as_deref()),

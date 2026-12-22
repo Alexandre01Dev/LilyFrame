@@ -756,9 +756,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* CSS unsafe, written, or-ed into align_self and justify_self (document ABI 52): an absolute box that overflows between
  * its insets stays where it is aligned, instead of being moved back into its containing block. */
 #define LF_UI_ALIGN_UNSAFE 0x200u
-/* Lot 48. float_side above its low byte: CSS initial-letter on an inline-level box (a ::first-letter's), its size in
- * 64ths of a line in bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines
- * of the size, raise is 1). With LF_UI_FLOAT_NONE only. Decoded and kept: no layout reads it yet. */
+/* Lot 48. float_side above its low byte: CSS initial-letter on a ::first-letter's box, its size in 64ths of a line in
+ * bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines of the size, raise is
+ * 1). Laid out from document ABI 52 on, on a float before the first line of a block: the box goes below the initial
+ * letters before it, indented by the block's text-indent in the place of the line, and the line starts as many lines
+ * lower as the size, rounded up, is more than the sink. The host gives the letter its font size, and as its top margin
+ * how far below the block's first line it is. */
 #define LF_UI_INITIAL_LETTER_SIZE_SHIFT 8u
 #define LF_UI_INITIAL_LETTER_SINK_SHIFT 24u
 #define LF_UI_JUSTIFY_BASELINE 7u

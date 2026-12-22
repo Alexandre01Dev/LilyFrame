@@ -221,6 +221,7 @@ struct RunSource<'a, S: LayoutSource> {
     entries: &'a [InlineEntry],
     slot: &'a [u32],
     mode: LineMode,
+    lettered: bool,
     /// It holds annotations (`Pass::annotated_run`).
     annotated: bool,
     /// The container's lines take nothing of its font where they hold none of its text.
@@ -247,6 +248,10 @@ impl<S: LayoutSource> RunSource<'_, S> {
 }
 
 impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
+    fn lettered(&self) -> bool {
+        self.lettered
+    }
+
     fn text_area(&self, font: &crate::text::Font, style: &crate::text::TextStyle) -> (f64, f64) {
         self.mode.area(crate::text::content_area(font, style))
     }
@@ -779,7 +784,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Whether the run that starts at `first` holds its container's first line: the container's first child that is
     /// shown, in flow and not a float is the run's first that is not a float (`text-indent` indents that line only).
-    pub(super) fn starts_content(&self, container: u32, first: u32) -> bool {
+    /// And whether an `initial-letter` comes before it, which was indented for it.
+    pub(super) fn starts_content(&self, container: u32, first: u32) -> (bool, bool) {
+        let mut lettered = false;
         let real = |pass: &Self, child: u32| {
             let style = pass.own_style(child);
             style.display != Display::None
@@ -793,6 +800,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if real(self, current) || budget == 0 {
                 break;
             }
+            lettered |= self.own_style(current).initial_letter.is_some();
             child = self.source.next_sibling(current);
         }
         let mut run = Some(first);
@@ -803,7 +811,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             run = self.source.next_sibling(current);
         }
-        child.is_some() && child == run
+        (child.is_some() && child == run, lettered)
     }
 
     /// Where an inline-level absolute box (before the entry `after` of a run that ends at `len`) has its static position on
@@ -1320,8 +1328,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut em = em_of(strut);
         (em.ascent, em.descent) = mode.area((em.ascent, em.descent));
         // `text-indent`: the container's first line's, so only for the run its content starts with.
+        let (starts, lettered) = if strut.is_some() { self.starts_content(container, run.first) } else { (false, false) };
+        let lettered = starts && lettered;
         let indent = match strut {
-            Some(strut) if self.starts_content(container, run.first) => strut.indent.resolve(width),
+            // (An initial letter before it was indented in its place, but in a max-content size.)
+            Some(strut) if starts && (!lettered || width == INFINITY) => strut.indent.resolve(width),
             _ => 0.0,
         };
         let rtl = self.style(container).text_direction == crate::flex::Direction::Rtl;
@@ -1340,6 +1351,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .parent(run.container)
                 .is_some_and(|column| self.source.style(column).contain & crate::flex::contain::RUBY_COLUMN != 0),
             places: true,
+            lettered,
         };
         let shape = floats.map(|(left, top)| super::float::RecordingShape {
             inner: super::float::FloatShape {
@@ -1455,7 +1467,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .as_deref()
                 .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
             {
-                Some(strut) if self.starts_content(container, run.first) => {
+                Some(strut) if self.starts_content(container, run.first).0 => {
                     strut.indent.resolve(f64::INFINITY)
                 }
                 _ => 0.0,
@@ -1478,6 +1490,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         .is_some_and(|strut| strut.bidi.overrides()),
                 columned: false,
                 places: false,
+                lettered: false,
             };
             Breaker {
                 source: &source,

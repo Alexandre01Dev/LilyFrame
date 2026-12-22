@@ -7651,6 +7651,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let inline_block = style.inline && style.display == Display::FlowRoot && style.inline_baseline.source == BaselineSource::Auto;
         // Children before this index were laid out with a run of inline-level boxes.
         let mut run_end = 0usize;
+        // How much lower the run after an `initial-letter` starts.
+        let mut lowered = 0.0;
         // The layout root's first block-level child in its flow is the root element.
         let mut root_element_seen = false;
         // The room its body fills (`Pass::filled`): its own less its margins, border, padding and scrollbar.
@@ -7673,13 +7675,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     } else {
                         active.resolve()
                     };
-                self.ws.results[result_base + index] = self.lay_out_float(
-                    child,
-                    depth,
-                    (inner_width, inner_height),
-                    content_left,
-                    top,
-                )?;
+                let sizes = (inner_width, inner_height);
+                self.ws.results[result_base + index] = if self.own_style(child).initial_letter.is_some() {
+                    let (letter, below) = self.lay_out_letter((node, child), depth, sizes, content_left, top)?;
+                    lowered = below;
+                    letter
+                } else {
+                    self.lay_out_float(child, depth, sizes, content_left, top)?
+                };
                 continue;
             }
             if self.inline_level(child) {
@@ -7692,7 +7695,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     active.resolve()
                 };
-                let mut run_top = committed + offset;
+                let lowered = std::mem::take(&mut lowered);
+                let mut run_top = committed + offset + lowered;
                 // The run's floats go where they come: at the top of the line the content before them ends on when
                 // they fit beside it, else below it (at the run's top before any content); then its lines are
                 // broken around them (CSS 2.1 §9.5.1).
@@ -7715,11 +7719,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     active,
                     collapsing_first && own_top,
                     collapsing_first && style.margin_trim & margin_trim::BLOCK_START != 0,
-                ) && (top - run_top).abs() > 1e-9
+                ) && (top + lowered - run_top).abs() > 1e-9
                 {
                     self.ws.float_anchors.truncate(anchors);
                     self.ws.run_statics.truncate(statics_mark);
-                    run_top = top;
+                    run_top = top + lowered;
                     lines = self.lay_out_run(
                         node,
                         depth,

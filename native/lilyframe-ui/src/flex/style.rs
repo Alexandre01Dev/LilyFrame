@@ -753,7 +753,8 @@ pub enum AlignContent {
 /// CSS `initial-letter` (CSS Inline 3 §7; Blink 158: `StyleInitialLetter`, core/style/style_initial_letter.cc): a
 /// drop cap `size` lines tall (in 64ths of a line, from 64: one line) whose baseline is on the line number `size`,
 /// the text beside it starting `size - sink` lines lower (`sink` from 1: `drop` is the whole lines of `size`,
-/// `raise` is 1).
+/// `raise` is 1). It is laid out on a float before its container's first line, whose font and top margin the host
+/// gives for that size and sink (document ABI 52); the layout lowers the line, and indents both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InitialLetter {
     pub size_64ths: u16,

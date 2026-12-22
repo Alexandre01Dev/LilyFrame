@@ -2264,10 +2264,11 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.position = position(raw.position)?;
             layout.float = tag(raw.float_side & 0xff, &[Float::None, Float::Left, Float::Right])?;
             // Bits 8 to 23: `initial-letter`'s size in 64ths of a line, 0 for none; bits 24 to 31: its sink. A size
-            // under a line, a size without a sink or a sink without a size, or a float too, is malformed.
+            // under a line, a size without a sink or a sink without a size is malformed. (Document ABI 52: a letter
+            // that floats too is laid out as one.)
             layout.initial_letter = match ((raw.float_side >> 8) as u16, (raw.float_side >> 24) as u8) {
                 (0, 0) => None,
-                (size_64ths, sink) if size_64ths >= 64 && sink >= 1 && layout.float == Float::None => {
+                (size_64ths, sink) if size_64ths >= 64 && sink >= 1 => {
                     Some(crate::flex::InitialLetter { size_64ths, sink })
                 }
                 _ => return None,
