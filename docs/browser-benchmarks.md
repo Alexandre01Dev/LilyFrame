@@ -301,22 +301,27 @@ read two clocks that differ by 9 seconds on this machine (`CLOCK_MONOTONIC` goes
 `mach_absolute_time` does not).
 
 A fourth surface between a page's process and the window (`644d9c49`, 2026-12-22). The page drew into one of three and
-waited when the window still held two of them. The two builds in turn, on mains, frames a second, the median [least to
-greatest]:
+waited when the window still held two of them. The builds of `5a06d1ec` and of its change alone in turn, on mains, three
+runs each, a new profile each time. Frames a second, the median [least to greatest] of three passes a run for the wheel
+(375 events of 21 px, one every 8 ms, then 1.5 s of rest), of one measure of 8.2 s a run for the movements without end:
 
 | What moves | Three surfaces | Four |
 |---|---|---|
-| A YouTube film's page, scrolled | 47 [43 to 63] | **97** [89 to 109] |
-| A long list, scrolled | 70 | **107** |
-| A CSS animation without end | 75 | **118** |
-| An element moved by `requestAnimationFrame` | 75 | **120** |
-| A page scrolled by its script | 69 | **121** |
+| A YouTube film's page, scrolled, **its waits over 60 ms left out** | 47 [43 to 63] | **97** [89 to 109] |
+| A long list, scrolled, the same way | 70 [63 to 71] | **107** [104 to 110] |
+| A CSS animation without end, every wait counted | 75 [72 to 77] | **118** [117 to 119] |
+| An element moved by `requestAnimationFrame`, every wait counted | 75 [70 to 77] | **120** |
+| A page scrolled by its script, every wait counted | 69 [69 to 70] | **121** [120 to 121] |
+
+The waits left out of the first two rows are the page's long scripts, which a surface does not change, and which the user
+does feel: with them counted, an earlier test of YouTube gave about 40 then 49 frames a second. Never quote 97 without
+that. One run of YouTube with three surfaces was made again, its pair having been cut in two.
 
 It costs 16 MB of surfaces while something moves (45 to 61 MB), none at rest: 30 MB on YouTube and 15 on the list, as
 before. The whole process of YouTube's page was larger with it in three runs (531 then 588 MB at the end of the scroll,
 416 then 445 at rest), and nearly all of the difference is in V8's heap (179 to 189 MB, then 192 to 207), which a surface
-does not touch: more of the page was scrolled through, or chance. Three runs do not say which. Quote: the frames, **with
-their date**; the memory, **no**.
+does not touch: more of the page was scrolled through, or chance. Three runs do not say which. Quote: the movements
+without end, **yes**; the two scrolls, **no**; the memory, **no**.
 
 A page nothing moves in, in five tabs open at once (Wikipedia, react.dev, GitHub, Hacker News, Apple), each page's
 process in per cent of one core over 20 s, 2026-12-22: three of the five took 12.8 to 13.1 % each in the build of
