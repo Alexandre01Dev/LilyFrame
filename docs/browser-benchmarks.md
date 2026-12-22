@@ -10,7 +10,7 @@ whether it can be quoted. Bad results are kept beside the good ones. The tests (
 | System | macOS 27.0 (26A428), on mains unless said |
 | Ours | Unbound Browser: LilyFrame (Rust), V8, one process for the window, one for each page, one Node process |
 | "0.3.10" | the version installed on 2026-12-22 |
-| "main" | LilyFrame `fef0355d`, 2026-12-22 (not installed yet) |
+| "main" | LilyFrame `fef0355d`, 2026-12-22 (not installed yet); later builds are named where they are measured |
 | Brave | 158.1.100.58 |
 | Chromium | 152.0.7977.30, headless |
 
@@ -59,21 +59,51 @@ News.
 
 ## The first picture of a page
 
-Milliseconds from the press on a link to the first frame of the new page on the screen. A first visit has nothing kept
-from the page; the network is the real one, so a figure moves by tens of milliseconds from one run to the next.
+Against Brave, on real pages and the real network, 2026-12-22, 20:19 to 20:29. Both browsers start with a new profile
+and open the pages one after the other in one tab (first visit), then all of them again (second visit); three rounds,
+the two browsers in turn, windows of 1280 x 800. Ours is the build of `5a06d1ec`. Milliseconds, median of the three
+[least to greatest]:
 
-| Page (ms) | Ours, first | Brave, first | Ours, again | Brave, again |
+| Page | Ours, HTML come | Ours, first picture | Brave, HTML come | Brave, first paint |
 |---|---|---|---|---|
-| en.wikipedia.org/wiki/Frog | 842 to 934 | 197 | 71 | 58 |
-| react.dev | 384 to 387 | 197 | 330 | 75 |
-| github.com/facebook/react | 710 to 1801 | 949 | 99 | 109 |
-| apple.com | 478 to 489 | 193 | 77 | 70 |
-| developer.mozilla.org | 338 to 365 | 153 | 24 | 45 |
-| news.ycombinator.com | 784 to 785 | 583 | 689 | 200 |
+| **First visit** | | | | |
+| en.wikipedia.org/wiki/Frog | 298 | **471** [428 to 480] | 662 | 847 [783 to 1660] |
+| github.com/facebook/react | 437 | **728** [693 to 791] | 860 | 1183 [846 to 1411] |
+| developer.mozilla.org | 169 | 378 [362 to 413] | 171 | **343** [323 to 351] |
+| www.lemonde.fr | 220 | 472 [449 to 480] | 229 | **423** [407 to 446] |
+| www.apple.com | 170 | 378 [374 to 422] | 191 | **323** [283 to 335] |
+| react.dev | 186 | 481 [413 to 491] | 142 | **371** [347 to 439] |
+| news.ycombinator.com | 694 | 900 [818 to 921] | 561 | **795** [783 to 810] |
+| **Second visit** | | | | |
+| en.wikipedia.org/wiki/Frog | 56 | **79** [63 to 83] | 52 | 224 [211 to 387] |
+| github.com/facebook/react | 78 | 260 [240 to 266] | 82 | 276 [227 to 291] |
+| developer.mozilla.org | 2 | **23** [21 to 26] | 6 | 139 [135 to 159] |
+| www.lemonde.fr | 68 | **78** [76 to 88] | 70 | 207 [206 to 220] |
+| www.apple.com | 46 | **98** [51 to 135] | 13 | 158 [119 to 179] |
+| react.dev | 45 | **124** [106 to 230] | 49 | 147 [143 to 159] |
+| news.ycombinator.com | 167 | **174** [170 to 180] | 172 | 255 [243 to 258] |
 
-Quote: **no**. Brave was measured on a busy machine with another probe (the page's own paint times) than ours (the
-frame's presentation). Brave is ahead on first visits, by 1.3 to 5 times. "Ours, again" is a picture kept from the last
-visit; the page that answers the user comes 130 to 560 ms after the press.
+How to read it:
+
+- Both are counted from the address being asked. Ours ends at the frame given to the window, Brave's at its own
+  `first-contentful-paint`. Neither counts the time the screen takes. Brave has its ad blocker, as it is installed.
+- The network is most of a first visit, and differs from one visit to the next: Wikipedia and GitHub answered Brave
+  later. From the HTML to the first picture, the part each browser is answerable for: Wikipedia 173 (ours) and 185
+  (Brave), GitHub 291 and 323, Hacker News 206 and 234, MDN 209 and 172, Le Monde 252 and 194, react.dev 295 and 229,
+  Apple 208 and 132.
+- Wikipedia's first picture is the top of the article; the whole of it is laid out at 784.
+- Our second visit first shows the picture kept from the last one, when the HTML and its files are the same. The page
+  that answers the user takes its place at 440 (Wikipedia), 260 (GitHub), 112 (MDN), 250 (Le Monde), 163 (Apple), 191
+  (react.dev) and 234 (Hacker News).
+- Brave's largest paint, when it is later than its first: MDN 703 then 515, Apple 459 then 255, Le Monde 507, GitHub 1315.
+
+Quote: **with its date**. On a first visit neither browser is ahead everywhere: we are on two pages of seven, Brave on
+five, by 10 to 30 %. On a second visit our picture is there first on the seven pages. Three rounds are few: a
+difference under 50 ms says nothing.
+
+The figures this table replaces (0.3.10 and the builds of that afternoon, Brave measured on a busy machine) had Brave
+ahead by 1.3 to 5 times on first visits: Wikipedia 842 to 934 against 197, react.dev 384 against 197, Apple 478 against
+193, MDN 338 against 153, Hacker News 784 against 583, GitHub 710 to 1801 against 949. Quote: **no**.
 
 What was changed since, each measured alone before and after:
 
@@ -115,6 +145,45 @@ picture, median of 3 first visits in new profiles [least to greatest], the two b
 
 A long article shown by its top is whole later than when it is laid out at once: Wikipedia's Frog 969 against 820, France
 2033 against 1804.
+
+The same again with a page's styles shared by the elements that have the same ones, its text measured by pairs of
+letters read once, and the process of a page made ahead having drawn a frame before the page comes (builds of
+`fef0355d` and `5a06d1ec`). From the HTML come whole to the first picture, median of 3 first visits in new profiles
+[least to greatest], the two builds in turn, on a busy machine (load 14 to 18), 2026-12-22:
+
+| Page (ms) | Before | After |
+|---|---|---|
+| developer.mozilla.org, CSS | 213 | **146** [137 to 160] |
+| react.dev | 252 | **206** |
+| lemonde.fr | 263 | **232** |
+| fr.wikipedia.org/wiki/France (its top) | 397 | **356** |
+| apple.com | 254 | 252 [189 to 347] |
+| en.wikipedia.org/wiki/Frog (its top) | 170 | 173 |
+
+The whole of a long article is there sooner too, from the press: France 1570 then 1208, Frog 767 then 675.
+
+What the change gives alone, without the network nor the scripts: a saved page read, matched with its style sheets and
+made into boxes ("made"), then laid out ("laid out"), median of 8 processes with the two builds in turn, in
+milliseconds and in millions of instructions (the instructions move by less than 1 % from one run to the next, whatever
+else the machine does; load 8 to 16):
+
+| Page | Made, ms | Laid out, ms | Made, M instructions | Laid out, M instructions |
+|---|---|---|---|---|
+| fr.wikipedia.org/wiki/France | 469 → **331** | 225 → **190** | 4417 → 3042 | 2717 → 2343 |
+| en.wikipedia.org/wiki/Frog | 207 → **166** | 117 → **99** | 1936 → 1547 | 1293 → 1126 |
+| lemonde.fr | 93 → **68** | 46 → **40** | 918 → 668 | 608 → 545 |
+| github.com/facebook/react | 28 → **22** | 15 → **13** | 262 → 208 | 151 → 135 |
+| react.dev | 27 → **22** | 20 → **19** | 268 → 223 | 436 → 425 |
+| apple.com | 22 → **18** | 12 → **11** | 219 → 179 | 117 → 106 |
+| developer.mozilla.org, CSS | 13 → **11** | 17 → 17 | 126 → 111 | 210 → 204 |
+| news.ycombinator.com | 11 → **9** | 14 → **13** | 101 → 80 | 146 → 132 |
+| youtube.com, home | 7.9 → 7.3 | 1.1 → 1.0 | 88 → 83 | 8 → 8 |
+
+(YouTube's HTML is nearly empty: its scripts make the page.) The pictures of these nine pages, each at two places of its
+length, are the same to the pixel with both builds; Hacker News's differed by its scroll bar fading, as one build differs
+from itself. Command: `FROGLIGHT_BENCH=6
+froglight --batch <plan> --size 1280x800`, the plan naming the saved pages; the figures are each process's first opening. Quote: **yes** for this table, **with its
+date** for the one above.
 
 Tried and not kept: not waiting for the fonts at all while a page is compiled (it waits for them 40 ms at most, all
 together). From the HTML to the first picture, median of 4 each: lemonde.fr 245 against 300, apple.com 236 against 263,
