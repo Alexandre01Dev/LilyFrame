@@ -33,6 +33,20 @@ impl Cold {
         self.id == other.id
     }
 
+    /// What `same` compares.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The bytes themselves, not copied when they are on the heap and nobody else has them.
+    pub fn take(self: Arc<Cold>) -> Vec<u8> {
+        match Arc::try_unwrap(self) {
+            Ok(Cold { place: Place::Heap(bytes), .. }) => bytes.into_vec(),
+            Ok(cold) => cold.to_vec(),
+            Err(shared) => shared.to_vec(),
+        }
+    }
+
     pub fn on_heap(&self) -> bool {
         matches!(self.place, Place::Heap(_))
     }

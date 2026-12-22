@@ -704,6 +704,11 @@ fn write_media(b: &mut Writer, video: &crate::node::Media) {
             | (video.no_picture_in_picture as u8) << 4
             | (video.on_play as u8) << 5,
     );
+    // Then its object-fit and object-position, when they are not a video's own (read only when there).
+    if let Some((size, position)) = &video.fit {
+        b.str(Some(size));
+        b.str(Some(position));
+    }
 }
 
 /// GAUGE's body: value, range and optimum, indeterminate, colour.

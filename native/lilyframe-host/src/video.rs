@@ -99,6 +99,11 @@ pub fn playable(address: &str, root: &str) -> Result<PathBuf, &'static str> {
     Ok(plain(file))
 }
 
+/// A file the media core reads (macOS): one of the site's, by the same rules; what it holds is found by its bytes.
+pub(crate) fn readable(address: &str, root: &str) -> Result<PathBuf, &'static str> {
+    Ok(plain(site_file(address, root)?))
+}
+
 pub(crate) fn playable_audio(address: &str, root: &str) -> Result<PathBuf, &'static str> {
     let file = site_file(address, root)?;
     audio_container(&file)?;
@@ -149,6 +154,11 @@ pub fn local_file(address: &str) -> Result<PathBuf, &'static str> {
 /// Repeat the container and local path checks before opening the platform audio player.
 pub fn local_audio_file(address: &str) -> Result<PathBuf, &'static str> {
     checked_file(address, audio_container)
+}
+
+/// The same for a host whose player finds by itself what a file holds (the media core).
+pub fn local_readable(address: &str) -> Result<PathBuf, &'static str> {
+    checked_file(address, |_| Ok(()))
 }
 
 fn checked_file(address: &str, check: fn(&Path) -> Result<(), &'static str>) -> Result<PathBuf, &'static str> {
@@ -313,6 +323,8 @@ pub enum AudioCommand {
     Muted(bool),
     Volume(f64),
     Rate(f64),
+    /// Its picture over the whole screen, or back in its page.
+    FullScreen,
 }
 
 /// A media player, opened by the host. Times in seconds.
@@ -333,6 +345,20 @@ pub trait VideoPlayer {
     /// The picture to show now, into `rgba` (straight RGBA, opaque, top row first, grown as needed): its size when it is
     /// a new one since the last call.
     fn read_frame(&mut self, rgba: &mut Vec<u8>) -> Option<(u32, u32)>;
+    /// The picture to show now as its decoder keeps it, with its number and the size it is shown at (the media core's
+    /// players, media/film.rs): `read_frame` is then not asked.
+    fn picture(&mut self) -> Option<(u64, std::sync::Arc<dyn crate::media::player::Picture>, (u32, u32))> {
+        None
+    }
+    /// Whether it says itself when there is something to draw (`due`, and the host's loop woken): the window is then
+    /// not drawn at each beat of the screen while it plays.
+    fn wakes(&self) -> bool {
+        false
+    }
+    /// How long until there is another picture than the one numbered `drawn`.
+    fn due(&self, _drawn: u64) -> Option<Duration> {
+        None
+    }
 }
 
 /// The largest picture a video is drawn from (Chromium's media limits: 16384 a side; 8K's pixels): a player that
@@ -364,6 +390,25 @@ pub(crate) struct Video {
     /// The controls' opacity, and when they were last drawn.
     opacity: f32,
     painted_at: Option<Instant>,
+    /// The page's element that owns its player (the player's number: `media::element`). None: the view's own.
+    pub(crate) element: Option<u32>,
+    /// The number of the picture drawn, and whether it is near enough the view for its pictures to be asked for.
+    drawn: u64,
+    natural: (u32, u32),
+    pub(crate) near: bool,
+    /// Where its controls were last drawn, and when the pointer last moved over them.
+    buttons: Buttons,
+    pointed_at: Option<Instant>,
+}
+
+/// A video's controls as they were last drawn: the middle of each button, the time line.
+#[derive(Clone, Copy, Default)]
+struct Buttons {
+    bounds: Rect,
+    row: f32,
+    volume: f32,
+    fullscreen: Option<f32>,
+    line: Rect,
 }
 
 // The controls' geometry, from Edge's: offsets of each part's centre from the side and from the bottom.
@@ -392,6 +437,8 @@ const TIME_FACE: &str = "segoe ui semibold";
 const TIME_SIZE: f32 = 14.0;
 const FADE_IN: f32 = 0.15;
 const FADE_OUT: f32 = 0.3;
+/// How long the controls stay over a video that plays once the pointer stopped (Chromium's 3 s).
+const CONTROLS_STAY: Duration = Duration::from_secs(3);
 
 // Material icons (Apache 2.0), as Chromium's media controls draw them: 24 by 24.
 const PLAY_ICON: &str = "M8 5v14l11-7z";
@@ -432,22 +479,33 @@ impl Video {
             played: false,
             opacity: 0.0,
             painted_at: None,
+            element: None,
+            drawn: 0,
+            natural: (0, 0),
+            near: true,
+            buttons: Buttons::default(),
+            pointed_at: None,
         }
     }
 
     /// Its size once its metadata is in, the first time (then None).
     pub(crate) fn metadata(&mut self) -> Option<(u32, u32)> {
-        if self.sized {
+        if self.sized && !self.player.as_ref().is_some_and(|p| p.wakes()) {
             return None;
         }
         let size = self.player.as_ref()?.video_size().filter(|&(w, h)| fits(w, h))?;
-        self.sized = true;
-        Some(size)
+        // (Again when it changes: a stream that goes to another definition.)
+        let first = !std::mem::replace(&mut self.sized, true) || self.natural != size;
+        self.natural = size;
+        first.then_some(size)
     }
 
     /// Its new picture, if any, uploaded; true when it started playing (its poster then gives way).
     pub(crate) fn take_frame(&mut self, host: &mut dyn Host) -> bool {
         let Some(player) = self.player.as_mut() else { return false };
+        if player.wakes() {
+            return self.take_picture(host);
+        }
         let Some((w, h)) = player.read_frame(&mut self.rgba) else { return false };
         // A picture its size does not describe (a player that lied) is not drawn.
         if !fits(w, h) || self.rgba.len() < w as usize * h as usize * 4 {
@@ -467,6 +525,41 @@ impl Video {
         false
     }
 
+    /// `take_frame`, of a player whose pictures stay in their decoder's surfaces.
+    fn take_picture(&mut self, host: &mut dyn Host) -> bool {
+        let Some(player) = self.player.as_mut() else { return false };
+        let Some((serial, picture, (w, h))) = player.picture() else { return false };
+        let playing = !player.paused() && !self.played;
+        self.played |= playing;
+        if serial == self.drawn && self.texture != 0 || !fits(w, h) {
+            return playing;
+        }
+        if (w, h) != (self.width, self.height) && !self.slot.as_mut().is_some_and(|s| s.reserve(u64::from(w) * u64::from(h) * 4)) {
+            self.close();
+            return false;
+        }
+        self.texture = host.picture_texture(&self.key, &*picture);
+        (self.width, self.height, self.drawn) = (w, h, serial);
+        playing
+    }
+
+    /// When there is something of it to draw, when its player says so.
+    pub(crate) fn wake_at(&self) -> Option<Instant> {
+        let player = self.player.as_ref().filter(|p| self.near && p.wakes())?;
+        let now = Instant::now();
+        // (Already due: a moment before the one the host's loop compares it to, which it took earlier than this one. An
+        // instant of now was always just ahead of the loop's: it waited, and drew six pictures a second out of thirty.)
+        let past = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+        if !self.audio && player.video_size().is_some_and(|size| size != self.natural) {
+            return Some(past);
+        }
+        // (Its time line goes on, four times a second, while its controls are seen.)
+        let line = (!player.paused() && (self.audio || self.opacity > 0.0)).then_some(self.painted_at).flatten();
+        let hide = self.pointed_at.filter(|_| !self.audio && !player.paused()).map(|at| at + CONTROLS_STAY);
+        let next = if self.audio { None } else { player.due(self.drawn) };
+        let next = next.map(|d| if d.is_zero() { past } else { now + d });
+        [next, line.map(|at| at + Duration::from_millis(250)), hide.filter(|at| *at > now)].into_iter().flatten().min()
+    }
 }
 
 /// The view's videos after its tree changed (`View::rebase`): each kept at its node's new place, those whose node went
@@ -522,7 +615,17 @@ impl Video {
 
     /// Whether it keeps the window drawing: playing, or loading.
     pub(crate) fn animating(&self) -> bool {
-        self.loading() || self.player.as_ref().is_some_and(|p| !p.paused())
+        match &self.player {
+            Some(p) if p.wakes() => self.near && self.painted_at.is_some() && self.opacity != self.shown_target(),
+            _ => self.loading() || self.player.as_ref().is_some_and(|p| !p.paused()),
+        }
+    }
+
+    /// The controls' opacity once they stand: seen while it is paused, and for three seconds after the pointer moved
+    /// over it.
+    fn shown_target(&self) -> f32 {
+        let paused = self.player.as_ref().is_some_and(|p| p.paused());
+        if paused || self.pointed_at.is_some_and(|at| at.elapsed() < CONTROLS_STAY) { 1.0 } else { 0.0 }
     }
 
     /// Its picture (in `content`, as `object-fit: contain`) unless its poster stands for it, and its controls when it has
@@ -530,10 +633,12 @@ impl Video {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint(&mut self, host: &mut dyn Host, list: &mut DrawList, media: &MediaSpec, has_poster: bool, content: Rect, scale: f32, time_font: Option<(&str, &crate::truetype::TrueType)>) {
         if self.texture != 0 && (self.played || !has_poster) && self.width > 0 && self.height > 0 {
-            let fit = (content.w / self.width as f32).min(content.h / self.height as f32);
-            let (w, h) = (self.width as f32 * fit, self.height as f32 * fit);
-            let r = Rect::new(content.x + (content.w - w) / 2.0, content.y + (content.h - h) / 2.0, w, h);
-            list.image(self.texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
+            let (size, position) = media.fit.as_ref().map_or(("contain", "50% 50%"), |f| (&f.0, &f.1));
+            // (Its size as shown, which its pixels' shape may make another than its picture's.)
+            let shown = if self.natural.0 > 0 && self.natural.1 > 0 { self.natural } else { (self.width, self.height) };
+            if let Some((r, uv)) = placed(size, position, content, shown) {
+                list.image(self.texture, r, uv, 0xFFFF_FFFF);
+            }
         }
         if !media.controls || self.player.is_none() {
             return;
@@ -544,13 +649,12 @@ impl Video {
         }
     }
 
-    // The controls' opacity eased toward its target since the last frame: shown while paused (and, playing, for three
-    // seconds after the pointer moves over it: not followed here yet).
+    // The controls' opacity eased toward its target since the last frame.
     fn fade(&mut self) {
         let now = Instant::now();
         let elapsed = self.painted_at.map_or(1.0, |at| now.duration_since(at).as_secs_f32());
         self.painted_at = Some(now);
-        let target = if self.player.as_ref().is_some_and(|p| p.paused()) { 1.0 } else { 0.0 };
+        let target = self.shown_target();
         let duration = if target > self.opacity { FADE_IN } else { FADE_OUT };
         let step = if duration > 0.0 { elapsed / duration } else { 1.0 };
         self.opacity = if target > self.opacity { (self.opacity + step).min(target) } else { (self.opacity - step).max(target) };
@@ -585,6 +689,7 @@ impl Video {
             at
         });
         let volume_x = right - x;
+        self.buttons = Buttons { bounds: r, row, volume: volume_x, fullscreen: fullscreen.map(|f| right - f), line };
         let icon_rgba = faded(FOREGROUND_RGBA, o);
         let (paused, muted, volume) = (player.paused(), player.muted(), player.volume());
         icon(host, list, if paused { PLAY_ICON } else { PAUSE_ICON }, r.x + PLAY_X, row, scale, icon_rgba);
@@ -638,8 +743,40 @@ impl AudioPanel {
 }
 
 impl Video {
+    /// The pointer moved over it: its controls are seen again.
+    pub(crate) fn pointed(&mut self) {
+        self.pointed_at = Some(Instant::now());
+    }
+
+    /// A press on a video that has controls: on one of them, or on its picture, which plays or pauses it (Chromium's).
+    fn video_click(&mut self, x: f32, y: f32) {
+        self.pointed();
+        let b = self.buttons;
+        let Some(player) = self.player.as_deref().filter(|p| !p.failed()) else { return };
+        if !b.bounds.contains(x, y) {
+            return;
+        }
+        let on = |cx: f32| (x - cx).abs() <= BUTTON_STEP / 2.0 && (y - b.row).abs() <= BUTTON_STEP / 2.0;
+        let command = if (y - (b.line.y + b.line.h / 2.0)).abs() <= 8.0 && b.line.w > 0.0 {
+            let duration = player.duration();
+            if !duration.is_finite() {
+                return;
+            }
+            AudioCommand::Seek(duration * f64::from(((x - b.line.x) / b.line.w).clamp(0.0, 1.0)))
+        } else if on(b.volume) {
+            AudioCommand::Muted(!player.muted())
+        } else if b.fullscreen.is_some_and(on) {
+            AudioCommand::FullScreen
+        } else if player.paused() {
+            AudioCommand::Play
+        } else {
+            AudioCommand::Pause
+        };
+        self.send_audio(command);
+    }
+
     fn ready_audio(&self) -> Option<&dyn VideoPlayer> {
-        self.player.as_deref().filter(|p| self.audio && !p.failed() && p.duration().is_finite() && p.duration() > 0.0)
+        self.player.as_deref().filter(|p| (self.audio || p.wakes()) && !p.failed() && p.duration().is_finite() && p.duration() > 0.0)
     }
 
     fn send_audio(&mut self, command: AudioCommand) {
@@ -649,6 +786,9 @@ impl Video {
     }
 
     pub(crate) fn audio_click(&mut self, x: f32, y: f32) {
+        if !self.audio {
+            return self.video_click(x, y);
+        }
         let panel = self.panel;
         let Some(player) = self.ready_audio() else { return };
         if !panel.bounds.contains(x, y) {
@@ -867,9 +1007,28 @@ pub(crate) fn size_by_metadata(style: &mut crate::style::Style, media: &MediaSpe
     field::WIDTH | field::HEIGHT | field::ASPECT_RATIO
 }
 
+/// Where a picture of this size goes in its box (`object-fit`, `object-position`), and what of it shows there: what is
+/// past the box is not drawn.
+fn placed(size: &str, position: &str, content: Rect, (w, h): (u32, u32)) -> Option<(Rect, Rect)> {
+    let (w, h) = crate::paint::image_size(size, content, w as f32, h as f32);
+    let (x, y) = crate::paint::image_position(position, content, w, h);
+    let (x0, y0, x1, y1) = (x.max(content.x), y.max(content.y), (x + w).min(content.x + content.w), (y + h).min(content.y + content.h));
+    (x1 > x0 && y1 > y0).then(|| (Rect::new(x0, y0, x1 - x0, y1 - y0), Rect::new((x0 - x) / w, (y0 - y) / h, (x1 - x0) / w, (y1 - y0) / h)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_keeps_to_its_box() {
+        let all = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let content = Rect::new(20.0, 80.0, 400.0, 200.0);
+        assert_eq!(placed("contain", "50% 50%", content, (640, 320)), Some((content, all)));
+        assert_eq!(placed("contain", "50% 50%", content, (320, 320)), Some((Rect::new(120.0, 80.0, 200.0, 200.0), all)));
+        assert_eq!(placed("cover", "50% 50%", content, (320, 320)), Some((content, Rect::new(0.0, 0.25, 1.0, 0.5))));
+        assert_eq!(placed("contain", "50% 50%", Rect::new(0.0, 0.0, 0.0, 0.0), (320, 320)), None);
+    }
 
     #[test]
     fn a_clock_reads_as_chromium_writes_it() {

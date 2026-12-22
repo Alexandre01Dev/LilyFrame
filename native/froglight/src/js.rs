@@ -342,6 +342,12 @@ impl JsBridge {
         }
     }
 
+    pub fn collect_soon(&mut self) {
+        if let Inner::Js(w) = &mut self.0 {
+            w.collect_soon();
+        }
+    }
+
     /// The bridge's heaps (`lfjs_heap_stats`): the page's world and its workers', as JSON. None from an older bridge
     /// (and for a Froglet page).
     pub fn heap_stats(&mut self) -> Option<String> {

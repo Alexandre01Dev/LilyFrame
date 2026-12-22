@@ -154,7 +154,7 @@ impl ClipRound {
 
     /// Whether `b`, cut to its rectangle, lies wholly inside its curves, a device pixel clear of them (`Rounded::holds`):
     /// it cuts nothing of `b`.
-    fn holds(&self, b: &Rect, scale: f32) -> bool {
+    pub fn holds(&self, b: &Rect, scale: f32) -> bool {
         inside_curves(self.rect, self.radii, self.radii, scale, b)
     }
 }

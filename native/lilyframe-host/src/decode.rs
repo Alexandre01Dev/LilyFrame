@@ -120,7 +120,7 @@ pub fn decode_here(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     platform::decode_here(bytes, format(bytes)?)
 }
 
-// ---- Animated GIF and WebP: every frame composed onto the image's canvas, as Chromium plays them (Blink's
+// ---- Animated GIF, WebP and PNG: every frame composed onto the image's canvas, as Chromium plays them (Blink's
 // BitmapImage over its ImageDecoder: each frame's delay, disposal and blending, its loop count). ----
 
 /// The most pixels the composed frames of one animated image may hold together (2^24: 64 MB of RGBA, a 400 px square's
@@ -134,21 +134,18 @@ pub const MAX_ANIMATION_TIME: std::time::Duration = std::time::Duration::from_se
 
 /// An image's frames, each a full canvas (`width` by `height`, straight RGBA, top row first) with how long it shows.
 /// A still image is one frame. `plays`: how many times the frames run (None: for ever), the last frame kept after.
+/// `F`: a frame as its caller keeps it (`decode_frames_to`), its pixels unless told.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Animation {
+pub struct Animation<F = Vec<u8>> {
     pub width: u32,
     pub height: u32,
-    pub frames: Vec<Vec<u8>>,
+    pub frames: Vec<F>,
     /// Each frame's delay in ms, Blink's clamp applied (`frame_delay`).
     pub delays: Vec<u32>,
     pub plays: Option<u32>,
 }
 
-impl Animation {
-    fn still(width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        Animation { width, height, frames: vec![rgba], delays: vec![0], plays: Some(1) }
-    }
-
+impl<F> Animation<F> {
     /// Whether it has more than one frame to show.
     pub fn is_animated(&self) -> bool {
         self.frames.len() > 1
@@ -158,7 +155,9 @@ impl Animation {
     /// None once the last play has ended: its last frame stays).
     pub fn frame_at(&self, elapsed: f64) -> (usize, Option<f64>) {
         let total: f64 = self.delays.iter().map(|&d| f64::from(d)).sum();
-        if self.frames.len() < 2 || total <= 0.0 {
+        // (By its delays, one a frame: its frames may be kept elsewhere, `images::Animated`.)
+        let count = self.delays.len();
+        if count < 2 || total <= 0.0 {
             return (0, None);
         }
         let elapsed = elapsed.max(0.0);
@@ -166,7 +165,7 @@ impl Animation {
         if let Some(plays) = self.plays
             && cycle >= f64::from(plays)
         {
-            return (self.frames.len() - 1, None);
+            return (count - 1, None);
         }
         let mut at = cycle * total;
         for (i, &d) in self.delays.iter().enumerate() {
@@ -175,7 +174,7 @@ impl Animation {
                 return (i, Some(at));
             }
         }
-        (self.frames.len() - 1, Some(at))
+        (count - 1, Some(at))
     }
 }
 
@@ -185,21 +184,29 @@ pub fn frame_delay(ms: u32) -> u32 {
     if ms <= 10 { 100 } else { ms }
 }
 
-/// An image's frames: `decode_here` for a still one (its only frame); every frame of an animated GIF or WebP composed
-/// (within `MAX_ANIMATION_PIXELS`). None as `decode_here`. On the calling thread (a worker made to decode).
+/// An image's frames: `decode_here` for a still one (its only frame); every frame of an animated GIF, WebP or PNG
+/// composed (within `MAX_ANIMATION_PIXELS`). None as `decode_here`. On the calling thread (a worker made to decode).
 pub fn decode_frames_here(bytes: &[u8]) -> Option<Animation> {
+    decode_frames_to(bytes, &|_, _, rgba| rgba)
+}
+
+/// `decode_frames_here`, each frame given to `keep` with its size as soon as it is composed: made smaller or put out of
+/// memory before the next one is made, where all of them together would be tens of megabytes at once.
+pub fn decode_frames_to<F>(bytes: &[u8], keep: &dyn Fn(u32, u32, Vec<u8>) -> F) -> Option<Animation<F>> {
     size(bytes)?;
     let format = format(bytes)?;
+    let several = |l: &Layout| l.frames.len() > 1;
     let animated = match format {
-        Format::Gif => gif_layout(bytes).filter(|g| g.frames.len() > 1).and_then(|g| gif_animation(bytes, &g)),
-        Format::WebP => webp_layout(bytes).filter(|w| w.frames.len() > 1).and_then(|w| webp_animation(bytes, &w)),
+        Format::Gif => gif_layout(bytes).filter(several).and_then(|l| gif_animation(bytes, &l, keep)),
+        Format::WebP => webp_layout(bytes).filter(several).and_then(|l| webp_animation(bytes, &l, keep)),
+        Format::Png => png_layout(bytes).filter(several).and_then(|l| png_animation(bytes, &l, keep)),
         _ => None,
     };
     if let Some(animation) = animated {
         return Some(animation);
     }
-    let (w, h, rgba) = platform::decode_here(bytes, format)?;
-    Some(Animation::still(w, h, rgba))
+    let (width, height, rgba) = platform::decode_here(bytes, format)?;
+    Some(Animation { width, height, frames: vec![keep(width, height, rgba)], delays: vec![0], plays: Some(1) })
 }
 
 /// What is done with a frame's area once its time is over.
@@ -223,9 +230,13 @@ pub struct Placement {
     /// As the file says (ms), before `frame_delay`.
     pub delay: u32,
     pub disposal: Disposal,
-    /// Drawn over what is there (its alpha blended); else its pixels replace the area's (WebP's "do not blend").
+    /// Drawn over what is there (its alpha blended); else its pixels replace the area's (WebP's "do not blend", a PNG's
+    /// "source").
     pub blend: bool,
-    /// A WebP frame's bitstream (its ALPH, VP8 or VP8L chunks); a GIF's frames are the codec's by index.
+    /// The palette's colour that draws nothing (a GIF's).
+    pub transparent: Option<u8>,
+    /// A WebP frame's bitstream (its ALPH, VP8 or VP8L chunks); a GIF's from its image descriptor to its data's end; the
+    /// chunks between a PNG frame's control chunk and the next.
     pub data: std::ops::Range<usize>,
 }
 
@@ -239,16 +250,18 @@ pub struct Layout {
 }
 
 /// Frames composed onto a canvas one after another, each kept whole.
-struct Composer {
+struct Composer<'a, F> {
+    keep: &'a dyn Fn(u32, u32, Vec<u8>) -> F,
     width: u32,
     height: u32,
     canvas: Vec<u8>,
-    animation: Animation,
+    animation: Animation<F>,
     started: std::time::Instant,
 }
 
-impl Composer {
-    fn new(width: u32, height: u32, plays: Option<u32>) -> Option<Self> {
+impl<'a, F> Composer<'a, F> {
+    fn new(layout: &Layout, keep: &'a dyn Fn(u32, u32, Vec<u8>) -> F) -> Option<Self> {
+        let Layout { width, height, plays, .. } = *layout;
         if !allowed(width, height) || u64::from(width) * u64::from(height) * 2 > MAX_ANIMATION_PIXELS {
             return None;
         }
@@ -256,7 +269,8 @@ impl Composer {
         let mut canvas = Vec::new();
         canvas.try_reserve_exact(length).ok()?;
         canvas.resize(length, 0);
-        Some(Composer { width, height, canvas, animation: Animation { width, height, frames: Vec::new(), delays: Vec::new(), plays }, started: std::time::Instant::now() })
+        let animation = Animation { width, height, frames: Vec::new(), delays: Vec::new(), plays };
+        Some(Composer { keep, width, height, canvas, animation, started: std::time::Instant::now() })
     }
 
     /// Whether one more frame stays within `MAX_ANIMATION_PIXELS` and `MAX_ANIMATION_TIME`.
@@ -292,7 +306,7 @@ impl Composer {
         let mut frame = Vec::new();
         frame.try_reserve_exact(self.canvas.len()).ok()?;
         frame.extend_from_slice(&self.canvas);
-        self.animation.frames.push(frame);
+        self.animation.frames.push((self.keep)(self.width, self.height, frame));
         self.animation.delays.push(frame_delay(place.delay));
         match (place.disposal, before) {
             (Disposal::Previous, Some(before)) => self.canvas = before,
@@ -308,7 +322,7 @@ impl Composer {
         Some(())
     }
 
-    fn finish(self) -> Option<Animation> {
+    fn finish(self) -> Option<Animation<F>> {
         (self.animation.frames.len() > 1).then_some(self.animation)
     }
 }
@@ -351,7 +365,7 @@ pub fn gif_layout(d: &[u8]) -> Option<Layout> {
     let mut at = 13 + if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 };
     let mut frames = Vec::new();
     let mut plays = Some(1);
-    let mut control: Option<(u32, Disposal)> = None;
+    let mut control: Option<(u32, Disposal, Option<u8>)> = None;
     while let Some(&block) = d.get(at) {
         match block {
             0x21 => {
@@ -364,7 +378,8 @@ pub fn gif_layout(d: &[u8]) -> Option<Layout> {
                         3 => Disposal::Previous,
                         _ => Disposal::Keep,
                     };
-                    control = Some((delay, disposal));
+                    let transparent = if packed & 1 != 0 { Some(*d.get(at + 6)?) } else { None };
+                    control = Some((delay, disposal, transparent));
                 } else if label == 0xFF
                     && *d.get(at + 2)? == 11
                     && matches!(d.get(at + 3..at + 14), Some(b"NETSCAPE2.0" | b"ANIMEXTS1.0"))
@@ -382,8 +397,8 @@ pub fn gif_layout(d: &[u8]) -> Option<Layout> {
                 let local = if packed & 0x80 != 0 { 3 << ((packed & 7) + 1) } else { 0 };
                 // (The LZW minimum code size, then the image's data.)
                 let Some(end) = gif_sub_blocks(d, at + 10 + local + 1) else { break };
-                let (delay, disposal) = control.take().unwrap_or((0, Disposal::Keep));
-                frames.push(Placement { left, top, width: w, height: h, delay, disposal, blend: true, data: at..end });
+                let (delay, disposal, transparent) = control.take().unwrap_or((0, Disposal::Keep, None));
+                frames.push(Placement { left, top, width: w, height: h, delay, disposal, blend: true, transparent, data: at..end });
                 at = end;
             }
             _ => break,
@@ -392,10 +407,130 @@ pub fn gif_layout(d: &[u8]) -> Option<Layout> {
     Some(Layout { width, height, frames, plays })
 }
 
-/// An animated GIF composed: each frame's pixels from the system's decoder (its own area, transparent where its
-/// palette says), drawn over the canvas. None where the system cannot give them (the caller shows the first frame).
-fn gif_animation(bytes: &[u8], layout: &Layout) -> Option<Animation> {
-    let mut composer = Composer::new(layout.width, layout.height, layout.plays)?;
+/// A GIF frame's pixels: its own area, transparent where its control extension says and where its data stops short.
+/// None for an area past what an animation may hold. (ImageIO gives a file's frames already composed, by rules of its
+/// own, and the other systems none at all: read here, as the layout is.)
+#[cfg(any(not(windows), test))]
+fn gif_frame(d: &[u8], place: &Placement) -> Option<Vec<u8>> {
+    let (w, h) = (place.width as usize, place.height as usize);
+    if !allowed(place.width, place.height) || (w * h) as u64 > MAX_ANIMATION_PIXELS {
+        return None;
+    }
+    let palette = |flags: u8, from: usize| if flags & 0x80 != 0 { d.get(from..from + (3 << ((flags & 7) + 1))) } else { Some(&[][..]) };
+    let descriptor = place.data.start;
+    let flags = *d.get(descriptor + 9)?;
+    let own = palette(flags, descriptor + 10)?;
+    let colours = if own.is_empty() { palette(*d.get(10)?, 13)? } else { own };
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(w * h * 4).ok()?;
+    rgba.resize(w * h * 4, 0);
+    // Its rows in order, or every eighth, then those between, in four passes.
+    let passes: &[(usize, usize)] = if flags & 0x40 != 0 { &[(0, 8), (4, 8), (2, 4), (1, 2)] } else { &[(0, 1)] };
+    let mut rows = passes.iter().flat_map(|&(from, step)| (from..h).step_by(step));
+    let mut row = rows.next()?;
+    let mut x = 0;
+    gif_indices(d, descriptor + 10 + own.len(), &mut |index| {
+        if x == w {
+            let Some(next) = rows.next() else { return false };
+            (row, x) = (next, 0);
+        }
+        if place.transparent != Some(index)
+            && let Some(c) = colours.get(usize::from(index) * 3..usize::from(index) * 3 + 3)
+        {
+            let at = (row * w + x) * 4;
+            rgba[at..at + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+        x += 1;
+        true
+    });
+    Some(rgba)
+}
+
+/// The palette indices of a GIF's image data (its LZW code size at `at`, then its sub-blocks) given to `put`, until it
+/// wants no more, the data ends, or a code means nothing.
+#[cfg(any(not(windows), test))]
+fn gif_indices(d: &[u8], at: usize, put: &mut dyn FnMut(u8) -> bool) {
+    const CODES: usize = 1 << 12;
+    let Some(least) = d.get(at).copied().map(u32::from).filter(|n| (1..=8).contains(n)) else { return };
+    let clear = 1usize << least;
+    let (mut before, mut last) = (vec![0u16; CODES], vec![0u8; CODES]);
+    let (mut next, mut width) = (clear + 2, least + 1);
+    let mut previous: Option<usize> = None;
+    let mut text = Vec::with_capacity(CODES);
+    let (mut held, mut bits) = (0u32, 0u32);
+    let mut block = at + 1;
+    while let Some(&n) = d.get(block).filter(|n| **n > 0) {
+        let end = (block + 1 + usize::from(n)).min(d.len());
+        for &byte in &d[block + 1..end] {
+            held |= u32::from(byte) << bits;
+            bits += 8;
+            while bits >= width {
+                let code = (held & ((1 << width) - 1)) as usize;
+                held >>= width;
+                bits -= width;
+                if code == clear {
+                    (next, width, previous) = (clear + 2, least + 1, None);
+                    continue;
+                }
+                // (The end's code; one not made yet, but for the next one to be: a file that is wrong.)
+                if code == clear + 1 || code > next || (previous.is_none() || next == CODES) && code >= next {
+                    return;
+                }
+                // The code's text from its end: one being made is the text before it, then that text's first index.
+                text.clear();
+                let mut c = code;
+                if code == next {
+                    text.push(0);
+                    let Some(p) = previous else { return };
+                    c = p;
+                }
+                while c >= clear {
+                    text.push(last[c]);
+                    c = usize::from(before[c]);
+                }
+                let first = c as u8;
+                text.push(first);
+                if code == next {
+                    text[0] = first;
+                }
+                if let Some(p) = previous
+                    && next < CODES
+                {
+                    (before[next], last[next]) = (p as u16, first);
+                    next += 1;
+                    if next == 1 << width && width < 12 {
+                        width += 1;
+                    }
+                }
+                previous = Some(code);
+                if !text.iter().rev().all(|&index| put(index)) {
+                    return;
+                }
+            }
+        }
+        block = end;
+    }
+}
+
+/// An animated GIF composed: each frame's pixels (its own area, transparent where its palette says) drawn over the
+/// canvas. None when no frame could be read (the caller shows the first as a still image's).
+#[cfg(not(windows))]
+fn gif_animation<F>(bytes: &[u8], layout: &Layout, keep: &dyn Fn(u32, u32, Vec<u8>) -> F) -> Option<Animation<F>> {
+    let mut composer = Composer::new(layout, keep)?;
+    for place in &layout.frames {
+        if !composer.has_room() {
+            break;
+        }
+        let Some(rgba) = gif_frame(bytes, place) else { break };
+        composer.add(place, place.width, place.height, &rgba)?;
+    }
+    composer.finish()
+}
+
+/// The same by Windows' decoder.
+#[cfg(windows)]
+fn gif_animation<F>(bytes: &[u8], layout: &Layout, keep: &dyn Fn(u32, u32, Vec<u8>) -> F) -> Option<Animation<F>> {
+    let mut composer = Composer::new(layout, keep)?;
     let mut failed = false;
     let decoded = platform::frames_here(bytes, Format::Gif, layout.frames.len(), &mut |i, w, h, rgba| {
         if !composer.has_room() {
@@ -445,6 +580,7 @@ pub fn webp_layout(d: &[u8]) -> Option<Layout> {
                     delay: le24(d, body + 12)?,
                     disposal: if flags & 1 != 0 { Disposal::Background } else { Disposal::Keep },
                     blend: flags & 2 == 0,
+                    transparent: None,
                     data: body + 16..next,
                 });
             }
@@ -479,14 +615,145 @@ pub fn webp_still(data: &[u8], width: u32, height: u32) -> Vec<u8> {
 /// An animated WebP composed: each frame's bitstream decoded as a still WebP by the system's decoder (Windows' WebP
 /// codec gives an animated file's frames already composed, by rules of its own: each is decoded here instead, and
 /// composed by the format's), then drawn by its blending and disposed of by its disposal.
-fn webp_animation(bytes: &[u8], layout: &Layout) -> Option<Animation> {
-    let mut composer = Composer::new(layout.width, layout.height, layout.plays)?;
+fn webp_animation<F>(bytes: &[u8], layout: &Layout, keep: &dyn Fn(u32, u32, Vec<u8>) -> F) -> Option<Animation<F>> {
+    let mut composer = Composer::new(layout, keep)?;
     for place in &layout.frames {
         if !composer.has_room() {
             break;
         }
         let still = webp_still(bytes.get(place.data.clone())?, place.width, place.height);
         let Some((w, h, rgba)) = platform::decode_here(&still, Format::WebP) else { break };
+        if (w, h) != (place.width, place.height) || composer.add(place, w, h, &rgba).is_none() {
+            break;
+        }
+    }
+    composer.finish()
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// A PNG's chunks from `at`, each its name and its data's place; until one is cut short.
+fn png_chunks(d: &[u8], mut at: usize) -> impl Iterator<Item = ([u8; 4], std::ops::Range<usize>)> + '_ {
+    std::iter::from_fn(move || {
+        let from = at + 8;
+        let to = from.checked_add(be32(d, at)? as usize)?;
+        let name = d.get(at + 4..from)?.try_into().ok()?;
+        // (Its checksum after it.)
+        at = to.checked_add(4)?;
+        (at <= d.len()).then_some((name, from..to))
+    })
+}
+
+/// An animated PNG's frames read from its chunks (nothing decoded): acTL's plays (0: for ever), each fcTL's place,
+/// delay, disposal and blending. The picture before the first fcTL is for readers that play none: not a frame.
+pub fn png_layout(d: &[u8]) -> Option<Layout> {
+    if !d.starts_with(PNG) {
+        return None;
+    }
+    let mut chunks = png_chunks(d, PNG.len());
+    let (_, header) = chunks.next().filter(|(name, data)| name == b"IHDR" && data.len() == 13)?;
+    let (width, height) = (be32(d, header.start)?, be32(d, header.start + 4)?);
+    let mut plays = None;
+    let mut animated = false;
+    let mut frames: Vec<Placement> = Vec::new();
+    for (name, data) in chunks {
+        let at = data.start;
+        match &name {
+            b"acTL" if data.len() == 8 && frames.is_empty() => {
+                animated = true;
+                plays = be32(d, at + 4).filter(|&n| n > 0);
+            }
+            // (A still one is left at its picture, however large it is.)
+            b"IDAT" if !animated => return None,
+            b"fcTL" if data.len() == 26 => {
+                let word = |from: usize| u32::from(d[at + from]) << 8 | u32::from(d[at + from + 1]);
+                let (w, h, left, top) = (be32(d, at + 4)?, be32(d, at + 8)?, be32(d, at + 12)?, be32(d, at + 16)?);
+                if left.checked_add(w)? > width || top.checked_add(h)? > height {
+                    break;
+                }
+                let parts = if word(22) == 0 { 100 } else { word(22) };
+                let disposal = match d[at + 24] {
+                    1 => Disposal::Background,
+                    2 => Disposal::Previous,
+                    _ => Disposal::Keep,
+                };
+                let data = data.end + 4..data.end + 4;
+                let blend = d[at + 25] == 1;
+                frames.push(Placement { left, top, width: w, height: h, delay: word(20) * 1000 / parts, disposal, blend, transparent: None, data });
+            }
+            b"IDAT" | b"fdAT" => {
+                if let Some(frame) = frames.last_mut() {
+                    frame.data.end = data.end + 4;
+                }
+            }
+            _ => {}
+        }
+    }
+    // (One whose data never came.)
+    frames.retain(|f| !f.data.is_empty());
+    animated.then_some(Layout { width, height, frames, plays })
+}
+
+/// One frame of an animated PNG as a still PNG of its own: the file's header at the frame's size, what the file says of
+/// its colours, the frame's data.
+fn png_still(d: &[u8], place: &Placement) -> Option<Vec<u8>> {
+    const CRC: [u32; 256] = {
+        let mut table = [0u32; 256];
+        let mut i = 0;
+        while i < 256 {
+            let (mut c, mut bit) = (i as u32, 0);
+            while bit < 8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                bit += 1;
+            }
+            table[i] = c;
+            i += 1;
+        }
+        table
+    };
+    let mut out = Vec::with_capacity(place.data.len() + 1024);
+    out.extend_from_slice(PNG);
+    let mut chunk = |name: &[u8; 4], data: &[u8]| {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let from = out.len();
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+        let crc = !out[from..].iter().fold(!0u32, |c, &b| CRC[((c ^ u32::from(b)) & 255) as usize] ^ (c >> 8));
+        out.extend_from_slice(&crc.to_be_bytes());
+    };
+    for (name, data) in png_chunks(d, PNG.len()) {
+        match &name {
+            b"IHDR" => {
+                let mut header = d[data].to_vec();
+                header.get_mut(..4)?.copy_from_slice(&place.width.to_be_bytes());
+                header.get_mut(4..8)?.copy_from_slice(&place.height.to_be_bytes());
+                chunk(&name, &header);
+            }
+            b"PLTE" | b"tRNS" | b"gAMA" | b"cHRM" | b"sRGB" | b"iCCP" | b"sBIT" | b"cICP" => chunk(&name, &d[data]),
+            b"IDAT" => break,
+            _ => {}
+        }
+    }
+    for (name, data) in png_chunks(d.get(..place.data.end)?, place.data.start) {
+        match &name {
+            b"IDAT" => chunk(&name, &d[data]),
+            // (Its place among the frames' chunks first.)
+            b"fdAT" => chunk(b"IDAT", d[data].get(4..)?),
+            _ => {}
+        }
+    }
+    chunk(b"IEND", &[]);
+    Some(out)
+}
+
+/// An animated PNG composed: each frame decoded as a still PNG by the system's decoder, as an animated WebP's.
+fn png_animation<F>(bytes: &[u8], layout: &Layout, keep: &dyn Fn(u32, u32, Vec<u8>) -> F) -> Option<Animation<F>> {
+    let mut composer = Composer::new(layout, keep)?;
+    for place in &layout.frames {
+        if !composer.has_room() || !allowed(place.width, place.height) {
+            break;
+        }
+        let Some((w, h, rgba)) = platform::decode_here(&png_still(bytes, place)?, Format::Png) else { break };
         if (w, h) != (place.width, place.height) || composer.add(place, w, h, &rgba).is_none() {
             break;
         }
@@ -1149,10 +1416,6 @@ mod platform {
     }
 
     /// A GIF's frames one by one: not read yet on macOS (ImageIO's frames would be; the GIF shows its first).
-    pub fn frames_here(_: &[u8], _: super::Format, _: usize, _: &mut dyn FnMut(usize, u32, u32, Vec<u8>) -> bool) -> bool {
-        false
-    }
-
     pub fn decode_here(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
         let (dw, dh) = super::declared(bytes)?;
         if !super::allowed(dw, dh) {
@@ -1250,10 +1513,6 @@ mod platform {
 
     pub fn decode_here(_: &[u8], _: super::Format) -> Option<(u32, u32, Vec<u8>)> {
         None
-    }
-
-    pub fn frames_here(_: &[u8], _: super::Format, _: usize, _: &mut dyn FnMut(usize, u32, u32, Vec<u8>) -> bool) -> bool {
-        false
     }
 
     #[cfg(test)]
@@ -1897,9 +2156,6 @@ mod tests {
 
     #[test]
     fn an_animated_gif_is_composed_frame_by_frame_as_chromium_plays_it() {
-        if !cfg!(windows) {
-            return;
-        }
         let a = decode_frames_here(&animated_gif()).expect("decoded");
         assert_eq!((a.width, a.height, a.plays), (2, 2, Some(3)));
         assert_eq!(a.delays, [100, 200, 30, 40], "no delay is Blink's 100 ms");
@@ -1918,6 +2174,241 @@ mod tests {
         // The still path still gives the first frame.
         let (_, _, first) = decode_here(&animated_gif()).expect("decoded");
         assert_eq!(first, pixels(&[R, R, R, R]));
+    }
+
+    /// `png()`'s own chunks, of `w` by `h` pixels: stored zlib blocks, no compression.
+    fn animated_png() -> Vec<u8> {
+        let picture = |w: usize, rows: &[&[[u8; 4]]]| {
+            let raw: Vec<u8> = rows.iter().flat_map(|r| std::iter::once(0).chain(r.concat())).collect();
+            assert_eq!(raw.len(), rows.len() * (1 + w * 4));
+            let (mut a, mut b) = (1u32, 0u32);
+            for &x in &raw {
+                a = (a + u32::from(x)) % 65521;
+                b = (b + a) % 65521;
+            }
+            let mut z = vec![0x78, 0x01, 1];
+            z.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+            z.extend_from_slice(&(!(raw.len() as u16)).to_le_bytes());
+            z.extend_from_slice(&raw);
+            z.extend_from_slice(&(b << 16 | a).to_be_bytes());
+            z
+        };
+        let mut out = PNG.to_vec();
+        let mut chunk = |name: &[u8; 4], data: &[u8]| {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(name);
+            out.extend_from_slice(data);
+            // (No reader here asks for it: `png_still` writes its own.)
+            out.extend_from_slice(&[0; 4]);
+        };
+        let control = |n: u32, (x, y, w, h): (u32, u32, u32, u32), delay: (u16, u16), disposal: u8, blend: u8| {
+            let mut c: Vec<u8> = [n, w, h, x, y].iter().flat_map(|v| v.to_be_bytes()).collect();
+            c.extend_from_slice(&delay.0.to_be_bytes());
+            c.extend_from_slice(&delay.1.to_be_bytes());
+            c.extend_from_slice(&[disposal, blend]);
+            c
+        };
+        let numbered = |n: u32, data: Vec<u8>| [n.to_be_bytes().to_vec(), data].concat();
+        chunk(b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+        chunk(b"acTL", &[0, 0, 0, 4, 0, 0, 0, 2]);
+        // The picture itself is the first frame: all red, half a second.
+        chunk(b"fcTL", &control(0, (0, 0, 2, 2), (1, 2), 0, 0));
+        chunk(b"IDAT", &picture(2, &[&[R, R], &[R, R]]));
+        // Green at the top right for 0.2 s (no parts: hundredths), then cleared.
+        chunk(b"fcTL", &control(1, (1, 0, 1, 1), (20, 0), 1, 1));
+        chunk(b"fdAT", &numbered(2, picture(1, &[&[G]])));
+        // The bottom row, transparent then blue, over what is there; put back after.
+        chunk(b"fcTL", &control(3, (0, 1, 2, 1), (30, 1000), 2, 1));
+        chunk(b"fdAT", &numbered(4, picture(2, &[&[T, B]])));
+        // The left column replaced, its transparent pixel too.
+        chunk(b"fcTL", &control(5, (0, 0, 1, 2), (0, 100), 0, 0));
+        chunk(b"fdAT", &numbered(6, picture(1, &[&[T], &[G]])));
+        chunk(b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn an_animated_png_is_composed_frame_by_frame() {
+        let png = animated_png();
+        let layout = png_layout(&png).expect("animated");
+        assert_eq!((layout.width, layout.height, layout.plays, layout.frames.len()), (2, 2, Some(2), 4));
+        assert!(png_layout(&super::tests::png()).is_none(), "a still one");
+        if !platform::has_decoder(Format::Png) {
+            return;
+        }
+        let a = decode_frames_here(&png).expect("decoded");
+        assert_eq!((a.delays, a.plays), (vec![500, 200, 30, 100], Some(2)));
+        let frames: Vec<Vec<u8>> = a.frames.into_iter().map(cleared).collect();
+        assert_eq!(frames, [pixels(&[R, R, R, R]), pixels(&[R, G, R, R]), pixels(&[R, T, R, B]), pixels(&[T, T, G, R])]);
+    }
+
+    #[test]
+    fn a_broken_animated_png_is_read_without_harm() {
+        let whole = animated_png();
+        let mut seed = 5u32;
+        let mut random = move || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize
+        };
+        for turn in 0..20_000 {
+            let mut png = whole.clone();
+            for _ in 0..1 + turn % 4 {
+                let at = random() % png.len();
+                png[at] = [0, 0xFF, 0x7F, random() as u8][random() % 4];
+            }
+            png.truncate(1 + random() % png.len());
+            if let Some(layout) = png_layout(&png) {
+                for place in &layout.frames {
+                    let _ = png_still(&png, place);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_frame_is_given_as_it_is_made() {
+        let made = std::cell::Cell::new(0);
+        let a = decode_frames_to(&animated_gif(), &|w, h, rgba| {
+            assert_eq!(rgba.len() as u32, w * h * 4);
+            made.set(made.get() + 1);
+            made.get()
+        });
+        assert_eq!(a.map(|a| a.frames), Some(vec![1, 2, 3, 4]));
+    }
+
+    /// Indices as a GIF's encoder writes them: codes made as they are read, their width growing with them.
+    fn compressed(least: u8, indices: &[u8]) -> Vec<u8> {
+        let clear = 1u32 << least;
+        let (mut out, mut held, mut bits) = (Vec::new(), 0u64, 0u32);
+        let mut write = |code: u32, width: u32, out: &mut Vec<u8>| {
+            held |= u64::from(code) << bits;
+            bits += width;
+            while bits >= 8 {
+                out.push(held as u8);
+                held >>= 8;
+                bits -= 8;
+            }
+        };
+        let mut codes: std::collections::HashMap<Vec<u8>, u32> = Default::default();
+        let (mut next, mut width) = (clear + 2, u32::from(least) + 1);
+        write(clear, width, &mut out);
+        let mut text: Vec<u8> = Vec::new();
+        let code_of = |codes: &std::collections::HashMap<Vec<u8>, u32>, t: &[u8]| if t.len() == 1 { u32::from(t[0]) } else { codes[t] };
+        for &i in indices {
+            let mut longer = text.clone();
+            longer.push(i);
+            if longer.len() == 1 || codes.contains_key(&longer) {
+                text = longer;
+                continue;
+            }
+            write(code_of(&codes, &text), width, &mut out);
+            if next < 4096 {
+                codes.insert(longer, next);
+                // (The reader makes it one code later.)
+                if next == 1 << width && width < 12 {
+                    width += 1;
+                }
+                next += 1;
+            } else {
+                write(clear, width, &mut out);
+                codes.clear();
+                (next, width) = (clear + 2, u32::from(least) + 1);
+            }
+            text = vec![i];
+        }
+        write(code_of(&codes, &text), width, &mut out);
+        if next == 1 << width && width < 12 {
+            width += 1;
+        }
+        write(clear + 1, width, &mut out);
+        write(0, 7, &mut out);
+        let mut data = vec![least];
+        for block in out.chunks(255) {
+            data.push(block.len() as u8);
+            data.extend_from_slice(block);
+        }
+        data.push(0);
+        data
+    }
+
+    fn some_indices(n: usize, of: u32) -> Vec<u8> {
+        let mut seed = 7u32;
+        (0..n)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                // (Runs and noise: codes that grow long, and a table that fills.)
+                if i % 700 < 400 { (i / 90) as u32 % of } else { (seed >> 16) % of }
+            } as u8)
+            .collect()
+    }
+
+    #[test]
+    fn a_gifs_data_is_read_as_it_was_written() {
+        for (least, of) in [(2, 4), (4, 16), (7, 128), (8, 256)] {
+            for n in [1, 2, 3, 40, 5000, 120_000] {
+                let indices = some_indices(n, of);
+                let mut read = Vec::new();
+                gif_indices(&compressed(least, &indices), 0, &mut |i| {
+                    read.push(i);
+                    true
+                });
+                assert!(read == indices, "{least} bits, {n} indices: {} read", read.len());
+            }
+        }
+        // A run: the code being made, read before it is.
+        let mut read = Vec::new();
+        gif_indices(&compressed(2, &[1; 100]), 0, &mut |i| {
+            read.push(i);
+            read.len() < 60
+        });
+        assert_eq!(read, [1; 60], "no more than what is wanted");
+    }
+
+    #[test]
+    fn an_interlaced_gifs_rows_are_put_in_their_places() {
+        // Eleven rows of one pixel, each of its own colour: as written, 0 8, 4, 2 6 10, 1 3 5 7 9.
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[1, 0, 11, 0, 0x83, 0, 0]);
+        gif.extend((0..16u8).flat_map(|i| [i * 10, 0, 0]));
+        gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 11, 0, 0x40]);
+        gif.extend_from_slice(&compressed(4, &[0, 8, 4, 2, 6, 10, 1, 3, 5, 7, 9]));
+        gif.push(0x3B);
+        let layout = gif_layout(&gif).unwrap();
+        let rgba = gif_frame(&gif, &layout.frames[0]).unwrap();
+        assert_eq!(rgba.chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>(), (0..11).map(|i| i * 10).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn a_broken_gif_is_read_without_harm() {
+        let whole = animated_gif();
+        let mut seed = 99u32;
+        let mut random = move || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize
+        };
+        for turn in 0..20_000 {
+            let mut gif = whole.clone();
+            for _ in 0..1 + turn % 4 {
+                let at = random() % gif.len();
+                gif[at] = [0, 0xFF, 0x80, random() as u8][random() % 4];
+            }
+            gif.truncate(1 + random() % gif.len());
+            if let Some(layout) = gif_layout(&gif) {
+                for place in layout.frames.iter().filter(|p| p.width * p.height <= 1 << 16) {
+                    let _ = gif_frame(&gif, place);
+                }
+            }
+            // Any bytes for its data.
+            let noise: Vec<u8> = std::iter::once((turn % 10) as u8).chain((0..random() % 300).map(|_| random() as u8)).collect();
+            let mut n = 0;
+            gif_indices(&noise, 0, &mut |_| {
+                n += 1;
+                n < 100_000
+            });
+        }
+        // An area no canvas could be.
+        let place = Placement { left: 0, top: 0, width: 65_535, height: 65_535, delay: 0, disposal: Disposal::Keep, blend: true, transparent: None, data: 0..0 };
+        assert!(gif_frame(&whole, &place).is_none());
     }
 
     #[test]
@@ -1940,7 +2431,7 @@ mod tests {
 
     #[test]
     fn an_animated_lossless_webp_is_composed_to_the_frames_it_was_made_of() {
-        if !(cfg!(windows) && platform::has_decoder(Format::WebP)) {
+        if !platform::has_decoder(Format::WebP) {
             return;
         }
         let a = decode_frames_here(include_bytes!("../tests/images/animated-lossless.webp")).expect("decoded");
@@ -1962,7 +2453,7 @@ mod tests {
 
     #[test]
     fn an_animated_lossy_webps_alpha_is_kept_from_its_alph_chunk() {
-        if !(cfg!(windows) && platform::has_decoder(Format::WebP)) {
+        if !platform::has_decoder(Format::WebP) {
             return;
         }
         let a = decode_frames_here(include_bytes!("../tests/images/animated-lossy.webp")).expect("decoded");

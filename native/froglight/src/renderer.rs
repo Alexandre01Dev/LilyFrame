@@ -232,6 +232,8 @@ pub struct Renderer {
     ibo: u32,
     capacity: usize,
     vertices: Vec<f32>,
+    /// The order the items are drawn in (`order`), its room kept from frame to frame.
+    order: crate::order::Order,
     last_projection: (i32, i32),
     /// Layers' targets kept from frame to frame (a few), and whether the engine has none.
     targets: Vec<LayerTarget>,
@@ -304,6 +306,7 @@ impl Renderer {
                 ibo,
                 capacity: 0,
                 vertices: Vec::new(),
+            order: Default::default(),
                 last_projection: (-1, -1),
                 targets: Vec::new(),
                 without_targets,
@@ -947,7 +950,10 @@ impl Renderer {
             batches.push(Batch::Push(root));
             drawn_into.push(root);
         }
-        for (i, item) in items.iter().enumerate() {
+        let mut ordering = std::mem::take(&mut self.order);
+        for &(i, cut) in ordering.of(list, count, scale) {
+            let i = i as usize;
+            let item = &Item { clip: cut, ..items[i] };
             if item.kind == ItemKind::Backdrop {
                 let index = layer_at[i];
                 if skipped > 0 || index < 0 || layers[index as usize].mode != LayerMode::Target || drawn_into.is_empty() {
@@ -1155,6 +1161,22 @@ impl Renderer {
             cursor += 1;
         }
         let _ = cursor;
+        self.order = ordering;
+        if trace_calls() && self.frame % 120 == 0 {
+            let of = |f: &dyn Fn(&Item) -> u32| items.iter().map(f).collect::<std::collections::HashSet<_>>().len();
+            let round = |i: &Item| run_round(list, i.clip, i.matrix).is_some();
+            eprintln!(
+                "calls: {} for {count} items: {} textures, {} clips ({} rounded), {} matrices, {} layers; {} pictures, {} glyphs",
+                batches.len(),
+                of(&|i| i.texture * u32::from(i.kind != ItemKind::Shape)),
+                of(&|i| i.clip as u32),
+                items.iter().filter(|i| round(i)).map(|i| i.clip).collect::<std::collections::HashSet<_>>().len(),
+                of(&|i| i.matrix),
+                layers.len(),
+                items.iter().filter(|i| i.kind == ItemKind::Image).count(),
+                items.iter().filter(|i| i.kind == ItemKind::Glyph).count(),
+            );
+        }
         if batches.is_empty() {
             self.evict_stale_targets(e);
             return;
@@ -1452,6 +1474,12 @@ fn on_surface_clipped(list: &DrawList, item: &Item, scale: f32, clipped: bool) -
         return Rect::default();
     }
     Rect::new(r.x * scale - 2.0, r.y * scale - 2.0, r.w * scale + 4.0, r.h * scale + 4.0)
+}
+
+/// Whether the draw calls of a frame in two seconds are told (`FROGLIGHT_TRACE_CALLS`).
+fn trace_calls() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("FROGLIGHT_TRACE_CALLS").is_some())
 }
 
 /// An image drawn through a matrix: no distance field antialiases its edges.

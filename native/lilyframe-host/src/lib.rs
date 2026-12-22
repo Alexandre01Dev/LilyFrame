@@ -53,6 +53,7 @@ pub mod keyboard;
 pub mod language;
 pub mod live;
 mod mask;
+pub mod media;
 pub mod memory;
 pub mod motion;
 pub mod node;

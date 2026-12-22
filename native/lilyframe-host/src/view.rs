@@ -248,6 +248,11 @@ pub trait Host: Textures {
     fn plays_media(&self) -> bool {
         true
     }
+    /// A decoded picture under `key`, in place of the one there: a host whose GPU reads its surface copies nothing.
+    fn picture_texture(&mut self, key: &str, picture: &dyn crate::media::player::Picture) -> u32 {
+        let (w, h) = picture.size();
+        picture.rgba().map_or(0, |rgba| self.replace_texture(key, w, h, &rgba))
+    }
     /// The pointer over an iframe's node (window coordinates, as the content box `frame_texture` was given): true when
     /// the host's iframe took it.
     fn frame_pointer(&mut self, node: usize, pointer: &crate::Pointer) -> bool {
@@ -454,6 +459,8 @@ pub struct View {
     /// The canvases a page's scripts drew into, by their element's id (`set_canvas`), and the node each is now.
     pub canvases: HashMap<i32, CanvasPicture>,
     pub canvas_at: HashMap<usize, i32>,
+    /// The players of its scripts' media elements (`media::element`).
+    pub media: crate::media::element::Elements,
     /// What the page rested at when its elements far from the screen were last looked at (`sleep_offscreen`): its
     /// geometry, scroll, boxes' scrolls and nodes.
     dormant_key: Option<(u64, u32, u64, usize)>,
@@ -923,6 +930,9 @@ impl View {
         // remaps `canvas_at` to the new page's nodes right after).
         std::mem::swap(&mut self.shadow_textures, &mut old.shadow_textures);
         std::mem::swap(&mut self.canvases, &mut old.canvases);
+        std::mem::swap(&mut self.media, &mut old.media);
+        self.media.at.clear();
+        self.retired_videos.extend(std::mem::take(&mut old.videos).into_values().chain(std::mem::take(&mut old.retired_videos)));
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
             (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
@@ -1158,6 +1168,7 @@ impl View {
             quad_buf: Vec::new(),
             canvases: HashMap::new(),
             canvas_at: HashMap::new(),
+            media: Default::default(),
             dormant_key: None,
             dormant_scrolls: Vec::new(),
             pictures_seen: 0,
@@ -2865,6 +2876,7 @@ impl View {
         remap_in_place(&mut self.clicks, &place);
         remap_in_place(&mut self.motion_stale, &place);
         remap_in_place(&mut self.canvas_at, &place);
+        remap_in_place(&mut self.media.at, &place);
         // The scripts' elements follow their nodes at their next call (`Scripts::sync_view_rebase`); several changes by
         // then, and they are found again whole.
         self.pending_element_places = Some(match self.pending_element_places.take() {
@@ -3135,7 +3147,8 @@ impl View {
 
     /// When the next frame is wanted at the latest (a caret's next blink).
     pub fn wake_at(&self) -> Option<Instant> {
-        [self.wake, self.frames_wake_at(), self.bars_held_until(), self.pictures_at()].into_iter().flatten().min()
+        let videos = self.videos.values().filter_map(crate::video::Video::wake_at).min();
+        [self.wake, self.frames_wake_at(), self.bars_held_until(), self.pictures_at(), videos].into_iter().flatten().min()
     }
 
     /// Whether an overlay scroll bar changes on screen now: one fading out, hovered or dragged. One shown at rest before
@@ -3393,6 +3406,17 @@ impl View {
         self.page.trim_styles();
         self.doc.trim_idle();
         crate::images::put_web_images_away();
+    }
+
+    /// `trim_idle`'s part for a page that moves without rest: only what no frame makes again (the fetched pictures' files
+    /// are the caller's, `images::put_web_images_away`, for a thread of its own).
+    pub fn trim_styles(&mut self) {
+        self.page.trim_styles();
+    }
+
+    /// The same of the layout core's: the room its last batches and layouts worked in.
+    pub fn trim_layout(&mut self) {
+        self.doc.trim_idle();
     }
 
     /// The memory budget's releaser: the shadow textures the last frame did not draw given back (made again when
@@ -4709,8 +4733,8 @@ impl View {
             .videos
             .iter()
             .filter(|(n, v)| self.page.nodes.get(**n).is_none_or(|node| {
-                (node.tag.as_deref() == Some("audio")) != v.audio || node.media.as_deref().is_none_or(|m| m.address != v.address)
-            }))
+                (node.tag.as_deref() == Some("audio")) != v.audio || node.media.as_deref().is_none_or(|m| v.element.is_none() && m.address != v.address)
+            }) || v.element != self.media.shown_at(**n) && (v.element.is_some() || self.media.scripted))
             .map(|(n, _)| *n)
             .collect();
         for n in gone {
@@ -4724,10 +4748,19 @@ impl View {
             let n = self.media_nodes[i];
             let Some(media) = self.page.nodes.get(n).and_then(|node| node.media.as_deref()) else { continue };
             let audio = self.page.nodes[n].tag.as_deref() == Some("audio");
-            if media.address.is_empty() {
+            let element = self.media.shown_at(n);
+            if element.is_none() && (media.address.is_empty() || self.media.scripted) {
                 continue;
             }
-            if !self.videos.contains_key(&n) {
+            if let Some(id) = element.filter(|_| !self.videos.contains_key(&n)) {
+                if !self.near_view(n, crate::video::OPEN_DISTANCE) {
+                    continue;
+                }
+                let (Some(film), Some(slot)) = (self.media.film(id), crate::video::Slot::acquire()) else { continue };
+                let mut video = crate::video::Video::new(Some(Box::new(film)), "", Some(slot));
+                (video.audio, video.element) = (audio, element);
+                self.videos.insert(n, video);
+            } else if !self.videos.contains_key(&n) {
                 // Near the view only, and a place in the process's cap (E3, N2: the views and their iframes together).
                 if !self.near_view(n, crate::video::OPEN_DISTANCE) {
                     continue;
@@ -4748,7 +4781,11 @@ impl View {
                         lilyframe_compiler::site::PictureAnswer::Known(file) => address = std::borrow::Cow::Owned(file.unwrap_or_default()),
                     }
                 }
-                let validate = if audio { crate::video::playable_audio } else { crate::video::playable };
+                let validate = match (crate::media::element::platform().is_some(), audio) {
+                    (true, _) => crate::video::readable,
+                    (false, true) => crate::video::playable_audio,
+                    (false, false) => crate::video::playable,
+                };
                 let player = match root.as_deref().map(|r| validate(&address, r)) {
                     Some(Ok(file)) => {
                         let Some(slot) = crate::video::Slot::acquire() else { continue };
@@ -4771,8 +4808,10 @@ impl View {
                 video.audio = audio;
                 self.videos.insert(n, video);
             }
+            let near = self.near_view(n, 64.0);
             let Some(video) = self.videos.get_mut(&n) else { continue };
-            if video.stalled() {
+            video.near = near;
+            if video.element.is_none() && video.stalled() {
                 eprintln!("video: {} gave nothing in the time waited: let go", media.address);
                 video.close();
                 continue;
@@ -4793,7 +4832,7 @@ impl View {
                     self.doc.restyle(&self.page, n, fields, 0);
                 }
             }
-            if video.take_frame(host) {
+            if near && video.take_frame(host) {
                 // Playing: the poster gives way to the pictures.
                 self.page.nodes[n].image = None;
             }
@@ -4818,10 +4857,21 @@ impl View {
         self.media_wanted.insert(media.address.clone())
     }
 
+    /// The pointer moved over node `over`: a video's controls are seen again.
+    pub(crate) fn video_pointed(&mut self, over: Option<usize>) {
+        if !self.videos.is_empty()
+            && let Some(video) = over.and_then(|n| self.audio_player(n))
+        {
+            video.pointed();
+            self.wake = Some(Instant::now());
+        }
+    }
+
     pub(crate) fn audio_player(&mut self, n: usize) -> Option<&mut crate::video::Video> {
         let node = self.page.nodes.get(n)?;
         let player = self.videos.get_mut(&n)?;
-        (node.audio_controls() && player.audio && node.media.as_ref()?.address == player.address).then_some(player)
+        let controls = node.audio_controls() && player.audio || node.video_controls() && !player.audio;
+        (controls && (player.element.is_some() || node.media.as_ref()?.address == player.address)).then_some(player)
     }
 
     /// A video's picture and controls in its content box (its border and padding in pixels left out, as the C#

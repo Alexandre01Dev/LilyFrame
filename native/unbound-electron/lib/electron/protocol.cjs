@@ -897,16 +897,22 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (answer.stream) answer.stream.resume();
     return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders });
   }
+  // (A media element's request (destination video or audio, asked by the host's player alone): what its bytes are of the
+  // file (`behind`), which tells the player where they go and the page nothing.)
+  const media = destination === 'video' || destination === 'audio';
+  const behind = media && !answer.file ? { behind: { status: answer.status, range: String(headerOf(answer.headers, 'content-range') || '') } } : {};
   if (cors) {
     const refused = network.corsCheck(url, pageOrigin, credentials, answer.status, answer.headers || {});
     if (refused) return failNetwork(network.failure('FAILED'), refused);
     answer.headers = network.exposedHeaders(answer.headers || {}, credentials);
+    Object.assign(answer, behind);
   } else if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'no-cors') {
     // (Another origin's answer to a no-cors request: opaque, nothing of it the page's to read. An image's (destination
     // image: only the JS bridge's img asks so, never a page's fetch) keeps its bytes for the bridge's decoder, as Blink's
     // renderer decodes another origin's image; the page reads nothing of it, and a canvas it is drawn into is tainted.)
-    const image = destination === 'image' && Buffer.isBuffer(answer.bytes) ? answer.bytes : Buffer.alloc(0);
-    answer = { status: 0, statusText: '', headers: {}, bytes: image, opaque: true };
+    // (A media element's too: its bytes go to the player.)
+    const image = (destination === 'image' || media) && Buffer.isBuffer(answer.bytes) ? answer.bytes : Buffer.alloc(0);
+    answer = { status: 0, statusText: '', headers: {}, bytes: image, opaque: true, ...behind };
   }
   web._notify('responseStarted', done);
   web._notify('completed', done);

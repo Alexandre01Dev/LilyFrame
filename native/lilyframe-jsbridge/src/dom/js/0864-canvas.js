@@ -686,6 +686,8 @@
         return { px: pixels ? pixels.px : null, w: rec.w, h: rec.h, clean, opaque: false };
       }
       if (isHtml(id, 'video')) {
+        const shown = mediaApi ? mediaApi.picture(image) : null;
+        if (shown) return shown;
         const urls = [getA(id, 'src'), ...N.elements(id, 1, 'source').map((sid) => getA(sid, 'src'))].filter((u) => u !== null && u !== '');
         if (urls.length === 0) return null;
         return { px: null, w: 0, h: 0, clean: urls.every((u) => urlOriginClean(u, id)) };

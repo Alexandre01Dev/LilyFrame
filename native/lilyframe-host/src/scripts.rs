@@ -373,7 +373,7 @@ pub fn in_call() -> bool {
 /// Whether an operation's argument ends with bytes as they are (`__lily_host(op, head, bytes)`), for `host_op_bytes`
 /// and never read as text.
 pub fn takes_bytes(op: &str) -> bool {
-    op == "canvas.rgba"
+    matches!(op, "canvas.rgba" | "media.data" | "media.append")
 }
 
 /// A host operation whose argument ends with bytes as they are (`takes_bytes`), answered from the view being run; None:
@@ -381,7 +381,7 @@ pub fn takes_bytes(op: &str) -> bool {
 /// width and height, a line break, then its RGBA pixels, which 'canvas' gives in base64 (09-host.js): the base64 made,
 /// its text copied twice and read back took most of each frame for a canvas the size of a sign-in challenge's.
 pub fn host_op_bytes(op: &str, arg: &[u8]) -> Option<String> {
-    if op != "canvas.rgba" {
+    if !takes_bytes(op) {
         return None;
     }
     let (data, view, _) = HOST.with(|h| h.borrow().clone())?;
@@ -391,6 +391,9 @@ pub fn host_op_bytes(op: &str, arg: &[u8]) -> Option<String> {
         return None;
     }
     let line = arg.iter().position(|&b| b == b'\n')?;
+    if op != "canvas.rgba" {
+        return view.media.bytes(op, std::str::from_utf8(&arg[..line]).ok()?, &arg[line + 1..]);
+    }
     let mut parts = std::str::from_utf8(&arg[..line]).ok()?.split(' ');
     let id = parts.next()?.parse::<i32>().ok()?;
     let (w, h) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
@@ -588,6 +591,15 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     } else {
         Vec::new()
     };
+    if op.starts_with("media.") {
+        // Its media elements' players (`media::element`), and the files they may read: those `fetch` reads (the site's,
+        // the folders granted), never a share's or a device's.
+        let file = |url: &str| {
+            let path = crate::files::within_site_granted(data.site_root.as_ref()?, url, &granted_fs)?;
+            crate::video::local_readable(&lilyframe_compiler::site::os_path(&path)).ok()
+        };
+        return view.media.op(op, arg, file, |id| data.element_node.get(&id).copied());
+    }
     match op {
         // The main document's title (the window's): an iframe's says nothing of the window.
         "title" => {
@@ -1602,6 +1614,8 @@ impl Scripts {
         preload: Option<(&str, &str)>,
         web_frame: Option<crate::electron::WebFrame>,
     ) -> Scripts {
+        // (Where a platform has the media core: elsewhere the view plays them as it does a page without scripts.)
+        view.media.scripted = crate::media::element::platform().is_some();
         let trusted_bytecode = grants.trusted_bytecode;
         let mut text_parent = HashMap::new();
         let mut styles = std::collections::HashSet::new();
@@ -2613,6 +2627,10 @@ impl Scripts {
 
     /// The canvases' nodes after the page's tree changed (their elements' ids stay).
     fn remap_canvases(&self, view: &mut View) {
+        if !view.media.is_empty() {
+            let data = self.data.borrow();
+            view.media.place(|id| data.element_node.get(&id).copied());
+        }
         if view.canvases.is_empty() {
             return;
         }

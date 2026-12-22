@@ -560,6 +560,8 @@ pub struct MediaSpec {
     pub no_picture_in_picture: bool,
     /// An address of the web asked for only once it is to play (`preload="none"`): pressing it starts it.
     pub on_play: bool,
+    /// Its picture's `object-fit` and `object-position`, when they are not contain and the middle.
+    pub fit: Option<(String, String)>,
 }
 
 /// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
@@ -907,6 +909,7 @@ impl Node {
                     no_playback_rate: more & 8 != 0,
                     no_picture_in_picture: more & 16 != 0,
                     on_play: more & 32 != 0,
+                    fit: r.str().zip(r.str()),
                 }));
             }
             prop::NATURAL => self.natural = Some(Box::new((r.f64()?, r.f64()?))),
@@ -1544,9 +1547,14 @@ impl Node {
         self.tag.as_deref() == Some("audio") && self.media.as_deref().is_some_and(|m| m.controls)
     }
 
+    pub(crate) fn video_controls(&self) -> bool {
+        self.tag.as_deref() == Some("video") && self.media.as_deref().is_some_and(|m| m.controls)
+    }
+
     pub fn is_focusable(&self) -> bool {
         self.is_clickable()
             || self.audio_controls()
+            || self.video_controls()
             || self.field.as_ref().is_some_and(|f| !f.disabled)
             || self.control == Control::Button
             || self.tab_index.is_some()
@@ -1555,6 +1563,7 @@ impl Node {
     pub fn is_interactive(&self) -> bool {
         self.hover_rgba != 0
             || self.audio_controls()
+            || self.video_controls()
             || self.media.as_deref().is_some_and(|m| m.on_play)
             || self.pressed_rgba != 0
             || self.is_clickable()

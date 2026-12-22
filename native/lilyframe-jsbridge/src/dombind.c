@@ -109,6 +109,7 @@ uint32_t lfcrypto_output_kind(size_t index);
 typedef struct { int32_t tag, kind; double num; uint8_t *ptr; size_t len; } lfwebgl_arg;
 const uint8_t *lfwebgl_call(DomWorld *w, const lfwebgl_arg *args, size_t n, size_t *length);
 const uint8_t *lfwebgl_source(size_t *length);
+const uint8_t *lfmedia_source(size_t *length); /* src/media.rs, ends with a NUL */
 
 #define W lilyjs_dom_of(ctx)
 #define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -1243,6 +1244,17 @@ FN(webgl)
     return result;
 }
 
+/* __dom.mediaSetup(): the media elements' script (src/media.js) evaluated in the calling realm, its setup function. */
+FN(mediaSetup)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    size_t n = 0;
+    const uint8_t *source = lfmedia_source(&n);
+    return JS_Eval(ctx, (const char *)source, n, "lilyframe:media.js", JS_EVAL_TYPE_GLOBAL);
+}
+
 /* __dom.webglSetup(): WebGL's Web IDL surface (src/webgl.js) evaluated in the calling realm, its setup function; null
  * without the feature, and with Bellard's QuickJS, whose API tells no typed array's type (getContext then gives null). */
 FN(webglSetup)
@@ -1343,6 +1355,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("canvasImage", 5, js_canvasImage),
     JS_CFUNC_DEF("webgl", 2, js_webgl),
     JS_CFUNC_DEF("webglSetup", 0, js_webglSetup),
+    JS_CFUNC_DEF("mediaSetup", 0, js_mediaSetup),
 };
 
 /* Puts __dom on the global object (the DOM's script takes it and deletes it). */

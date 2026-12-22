@@ -8,11 +8,28 @@
 
 use lilyframe_host::video::VideoPlayer;
 
+#[cfg(target_os = "macos")]
+mod apple;
+#[cfg(target_os = "macos")]
+pub mod gl;
+
+/// Gives the views this system's decoders (macOS: the media core of `lilyframe_host::media`, over VideoToolbox and
+/// AudioToolbox). None of them is loaded before a page plays something.
+pub fn start() {
+    #[cfg(target_os = "macos")]
+    lilyframe_host::media::element::set_platform(std::sync::Arc::new(apple::Apple));
+}
+
+/// Whether this host has a player at all.
+pub const PLAYS: bool = cfg!(any(windows, target_os = "macos"));
+
 /// Audio never requests a GPU or a frame texture.
 pub fn open_audio(address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn VideoPlayer>> {
     #[cfg(windows)]
     return Some(Box::new(windows::MediaEngineVideo::open(address, muted, looping, autoplay, false)?));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return Some(Box::new(lilyframe_host::media::film::Film::open(address, false, muted, looping, autoplay)?));
+    #[cfg(not(any(windows, target_os = "macos")))]
     open(address, muted, looping, autoplay)
 }
 
@@ -81,7 +98,12 @@ impl VideoPlayer for Player {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn open(address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn VideoPlayer>> {
+    Some(Box::new(lilyframe_host::media::film::Film::open(address, true, muted, looping, autoplay)?))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn open(_: &str, _: bool, _: bool, _: bool) -> Option<Box<dyn VideoPlayer>> {
     None
 }

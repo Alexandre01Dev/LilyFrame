@@ -2112,36 +2112,65 @@
   const addedTo = (id) => perNode(addedTracks, id, () => []);
   const tracksOf = (id) => childElementIds(id).filter((c) => isHtml(c, 'track')).map(trackOf).concat(addedTo(id));
 
-  const HTMLMediaElement = htmlInterface('HTMLMediaElement', '', class extends HTMLElement {
-    get paused() { return control(this[ID]).paused !== false; }
-    play() {
-      control(this[ID]).paused = false;
-      fireSimple(this[ID], 'play');
-      return Promise.resolve();
+  // ---- The media elements: their members, Media Source Extensions and Media Capabilities are src/media.js's, compiled
+  // natively (__dom.mediaSetup) the first time one is reached or an element has something to play. ----
+  let mediaApi = null;
+  const MEDIA_GLOBALS = ['MediaError', 'TimeRanges', 'VideoPlaybackQuality', 'MediaSource', 'SourceBuffer', 'SourceBufferList', 'MediaCapabilities'];
+  const mediaLazy = new Map();
+  function media() {
+    if (mediaApi) return mediaApi;
+    mediaApi = N.mediaSetup()({
+      G, N, ID, wrap, isHtml, getA, fail, constants, hostCall, hostCallBytes, hostRequest, hostFetch,
+      netRoute, netRequest, netAbort, queueTask, fireEvent, Event, EventTarget, defineHandlers, isConnected, childIds,
+      addTimer: addInternalTimer, dropTimer: (id) => timers.delete(id), requestFrame: requestAnimationFrame, parse: hostParse, stringify: hostStringify,
+      indexed: (proto, items) => indexed(proto, items),
+      urlOf: (id, src) => { try { return new URL(src, documentBaseURL(N.owner(id))).href; } catch { return null; } },
+      // A blob: or data: address's bytes: null when there are none, undefined for another address.
+      blobOf: (url) => {
+        if (url.startsWith('blob:')) { const b = blobURLs.get(url); return b ? blobData.get(b) || null : null; }
+        if (!url.startsWith('data:')) return undefined;
+        const r = hostFetch(url);
+        return r && { length: r.bytes.length, cut: (from, to) => [r.bytes.subarray(from, to)] };
+      },
+      hostOf: (id) => (inDocument(id) === mainDocument ? N.hostId(id) : 0),
+      newObjectURL: () => 'blob:' + G.location.origin + '/' + systemUUID(),
+      matches: (query) => matchMedia(query).matches,
+      bytesOf: (base64) => (typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(base64) : Uint8Array.from(atobImpl(base64), (c) => c.charCodeAt(0))),
+      networkPage: () => networkPage, activated: () => hasBeenActive, activate: noteActivation,
+      fullscreen: (el) => { el.requestFullscreen().catch(() => {}); },
+    });
+    for (const name of MEDIA_GLOBALS) {
+      const d = Object.getOwnPropertyDescriptor(G, name);
+      if (d && d.get === mediaLazy.get(name)) Object.defineProperty(G, name, { value: mediaApi.globals[name], writable: true, configurable: true, enumerable: false });
     }
-    pause() {
-      if (control(this[ID]).paused === false) {
-        control(this[ID]).paused = true;
-        fireSimple(this[ID], 'pause');
+    return mediaApi;
+  }
+  for (const name of MEDIA_GLOBALS) {
+    const get = () => { media(); return G[name]; };
+    mediaLazy.set(name, get);
+    Object.defineProperty(G, name, {
+      get, set(value) { Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false }); },
+      configurable: true, enumerable: false,
+    });
+  }
+  // An interface's members of media.js: `name` read only, `name=` written too, `name()` a method.
+  function mediaMembers(C, names) {
+    for (const spec of names.split(' ')) {
+      const name = /^\w+/.exec(spec)[0];
+      let d;
+      const own = () => (d ??= Object.getOwnPropertyDescriptor(media().element, name));
+      if (spec.endsWith('()')) {
+        const f = { [name](...args) { return own().value.apply(this, args); } }[name];
+        Object.defineProperty(C.prototype, name, { value: f, writable: true, enumerable: true, configurable: true });
+      } else {
+        const accessor = spec.endsWith('=')
+          ? { get [name]() { return own().get.call(this); }, set [name](v) { own().set.call(this, v); } }
+          : { get [name]() { return own().get.call(this); } };
+        Object.defineProperty(C.prototype, name, Object.getOwnPropertyDescriptor(accessor, name));
       }
     }
-    load() {}
-    canPlayType() { return ''; }
-    get currentTime() { return control(this[ID]).time || 0; }
-    set currentTime(v) { control(this[ID]).time = +v || 0; }
-    get duration() { return Number.NaN; }
-    get ended() { return false; }
-    get readyState() { return 0; }
-    get networkState() { return 0; }
-    get volume() { return control(this[ID]).volume ?? 1; }
-    set volume(v) { control(this[ID]).volume = +v; }
-    get muted() { return control(this[ID]).muted ?? getA(this[ID], 'muted') !== null; }
-    set muted(v) { control(this[ID]).muted = !!v; }
-    get playbackRate() { return 1; }
-    set playbackRate(v) { void v; }
-    get buffered() { return { length: 0, start() { return 0; }, end() { return 0; } }; }
-    get seekable() { return this.buffered; }
-    get played() { return this.buffered; }
+  }
+  const HTMLMediaElement = htmlInterface('HTMLMediaElement', '', class extends HTMLElement {
     get textTracks() { const id = this[ID]; return perNode(trackLists, id, () => indexed(TextTrackList.prototype, () => tracksOf(id))); }
     addTextTrack(kind, label = '', language = '') {
       if (!TRACK_KINDS.includes(String(kind))) throw new TypeError(`Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value '${kind}' is not a valid enum value of type TextTrackKind.`);
@@ -2149,18 +2178,39 @@
       addedTo(this[ID]).push(track);
       return track;
     }
-    get currentSrc() { return this.src; }
   });
-  reflect(HTMLMediaElement, 'src:u autoplay:b loop:b controls:b defaultMuted:b:muted preload');
+  mediaMembers(HTMLMediaElement, 'error currentSrc networkState readyState seeking paused ended duration currentTime= volume= muted= playbackRate= ' +
+    'defaultPlaybackRate= preservesPitch= buffered played seekable srcObject= mediaKeys play() pause() load() fastSeek() canPlayType() setMediaKeys()');
+  reflect(HTMLMediaElement, 'src:u autoplay:b loop:b controls:b defaultMuted:b:muted');
+  enumerated(HTMLMediaElement, 'preload', 'preload', ['none', 'metadata', 'auto'], 'metadata', 'metadata');
   enumerated(HTMLMediaElement, 'crossOrigin', 'crossorigin', ['anonymous', 'use-credentials'], null, 'anonymous');
   constants(HTMLMediaElement, { NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3, HAVE_NOTHING: 0,
     HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 });
-  htmlInterface('HTMLVideoElement', 'video', class extends HTMLMediaElement {
-    get videoWidth() { return 0; }
-    get videoHeight() { return 0; }
-  });
-  reflect(G.HTMLVideoElement, 'width:n height:n poster:u playsInline:b:playsinline');
+  htmlInterface('HTMLVideoElement', 'video', class extends HTMLMediaElement {});
+  mediaMembers(G.HTMLVideoElement, 'videoWidth videoHeight webkitDecodedFrameCount webkitDroppedFrameCount getVideoPlaybackQuality() requestVideoFrameCallback() cancelVideoFrameCallback()');
+  reflect(G.HTMLVideoElement, 'width:n height:n poster:u playsInline:b:playsinline disablePictureInPicture:b:disablepictureinpicture');
   htmlInterface('HTMLAudioElement', 'audio', class extends HTMLMediaElement {});
+  // A media element, or a source of one, put into the page: it has something to play, or nothing is done.
+  function mediaInserted(id) {
+    const tag = N.string(id, 0);
+    if (tag !== 'video' && tag !== 'audio' && tag !== 'source' || N.ns(id) !== 1) return;
+    const e = tag === 'source' ? N.parent(id) : id;
+    if (tag === 'source' ? !(isHtml(e, 'video') || isHtml(e, 'audio')) || N.getAttr(e, 'src') !== null
+      : N.getAttr(id, 'src') === null && !childIds(id).some((c) => isHtml(c, 'source'))) return;
+    media().inserted(e);
+  }
+  const MEDIA_ATTRIBUTES = new Set(['src', 'crossorigin', 'preload', 'autoplay', 'loop']);
+  function mediaAttribute(e, local, value) {
+    if (MEDIA_ATTRIBUTES.has(local) && (mediaApi || local === 'src' && value !== null) && (isHtml(e, 'video') || isHtml(e, 'audio'))) media().attribute(e, local, value);
+  }
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => { previousConnected(id); if (N.kind(id) === 1) mediaInserted(id); };
+    const previousDisconnected = disconnectedSteps;
+    disconnectedSteps = (id) => { previousDisconnected(id); if (mediaApi && (isHtml(id, 'video') || isHtml(id, 'audio'))) mediaApi.removed(id); };
+    const previousAttribute = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => { previousAttribute(e, local, ns, old, value); if (ns === null) mediaAttribute(e, local, value); };
+  }
   iface('HTMLTrackElement', 'track', (c) => {
     reflect(c, 'src:u srclang label default:b');
     enumerated(c, 'kind', 'kind', TRACK_KINDS, 'subtitles', 'metadata');

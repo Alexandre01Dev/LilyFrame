@@ -1,0 +1,132 @@
+//! The memory a page that moves without rest gives back. The at-rest trim waits for two seconds without a frame of an
+//! animation: a chat with a spinner, an animated face or a playing video never gave anything back, and Discord's page
+//! held 500 MB after two hours. What no frame makes again is given back here instead, a part a turn of the loop, once
+//! nobody has touched the page for a while.
+
+use std::time::{Duration, Instant};
+
+/// One part of what is given back: each short enough to fit between two frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The scripts' garbage, collected in small steps (`lfjs_collect_soon`).
+    Scripts,
+    /// The styles nothing shows any more.
+    Styles,
+    /// The room the last batches and layouts worked in.
+    Layout,
+    /// The pixels already on the GPU.
+    Pictures,
+    /// The textures and targets the last frame did not draw.
+    Textures,
+    /// The fetched files and the allocator's free pages, on a thread of their own.
+    Process,
+}
+
+const PARTS: [Part; 6] = [Part::Scripts, Part::Styles, Part::Layout, Part::Pictures, Part::Textures, Part::Process];
+/// Without an input for this long, nor a frame that worked.
+const UNTOUCHED: Duration = Duration::from_secs(3);
+/// A page whose frames never stop working is waited for this long past its time, not for ever.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// Between two parts: the frames between them are drawn on time.
+const APART: Duration = Duration::from_millis(120);
+/// Between two passes.
+const EVERY: Duration = Duration::from_secs(45);
+
+pub struct MovingRest {
+    /// The last input, and the last frame that worked.
+    touched: Instant,
+    worked: Instant,
+    /// The next part of the pass, and when it may come.
+    next: usize,
+    at: Instant,
+    /// This pass was waited for long enough: its other parts wait for the user only.
+    late: bool,
+}
+
+impl MovingRest {
+    pub fn new(now: Instant) -> Self {
+        MovingRest { touched: now, worked: now, next: 0, at: now, late: false }
+    }
+
+    /// The user did something: the page is in use.
+    pub fn touched(&mut self, now: Instant) {
+        self.touched = now;
+    }
+
+    /// A frame took long: the page has something to do.
+    pub fn worked(&mut self, now: Instant) {
+        self.worked = now;
+    }
+
+    /// The page came to rest and gave everything back: the next pass is counted from there.
+    pub fn rested(&mut self, now: Instant) {
+        self.next = 0;
+        self.at = now + EVERY;
+    }
+
+    /// The part to give back now, if one is due.
+    pub fn due(&mut self, now: Instant) -> Option<Part> {
+        let long_since = |t: Instant| now.saturating_duration_since(t) >= UNTOUCHED;
+        if now < self.at || !long_since(self.touched) {
+            return None;
+        }
+        self.late |= now >= self.at + PATIENCE;
+        if !self.late && !long_since(self.worked) {
+            return None;
+        }
+        let part = PARTS[self.next];
+        self.next = (self.next + 1) % PARTS.len();
+        self.late &= self.next != 0;
+        self.at = now + if self.next == 0 { EVERY } else { APART };
+        Some(part)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page animated for two minutes, a frame every 8 ms: what it gave back, and when.
+    fn run(mut each: impl FnMut(u64, &mut MovingRest, Instant)) -> Vec<(u64, Part)> {
+        let start = Instant::now();
+        let mut rest = MovingRest::new(start);
+        let mut given = Vec::new();
+        for ms in (0..120_000).step_by(8) {
+            let now = start + Duration::from_millis(ms);
+            each(ms, &mut rest, now);
+            given.extend(rest.due(now).map(|p| (ms, p)));
+        }
+        given
+    }
+
+    #[test]
+    fn every_part_comes_once_a_pass_and_never_two_in_a_frame() {
+        let given = run(|_, _, _| {});
+        assert_eq!(given.iter().map(|g| g.1).collect::<Vec<_>>(), [PARTS, PARTS, PARTS].concat());
+        assert_eq!(given[0].0, 3000, "three seconds after the start");
+        assert!(given.windows(2).all(|w| w[1].0 - w[0].0 >= 120), "{given:?}");
+        assert!(given[6].0 - given[5].0 >= 45_000);
+    }
+
+    #[test]
+    fn a_page_in_use_gives_nothing_back() {
+        assert_eq!(run(|ms, rest, now| if ms % 2000 == 0 { rest.touched(now) }), []);
+        // Touched in the middle of a pass: the rest of it waits, and is not started over.
+        let given = run(|ms, rest, now| if ms == 3200 { rest.worked(now) });
+        assert_eq!(given[1].1, Part::Styles);
+        assert_eq!(given[2], (6200, Part::Layout));
+    }
+
+    #[test]
+    fn a_page_that_works_without_end_gives_back_all_the_same() {
+        let given = run(|ms, rest, now| if ms % 1000 == 0 { rest.worked(now) });
+        assert_eq!(given[0], (20_000, Part::Scripts));
+        assert!(given.len() >= PARTS.len(), "{given:?}");
+    }
+
+    #[test]
+    fn a_page_that_rested_waits_for_the_next_pass() {
+        let given = run(|ms, rest, now| if ms == 2000 { rest.rested(now) });
+        assert_eq!(given[0], (47_000, Part::Scripts));
+    }
+}

@@ -2859,7 +2859,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
         "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
         "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room,
-        "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call, "webgl" => webgl_call, "webglSetup" => webgl_setup);
+        "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call, "webgl" => webgl_call, "webglSetup" => webgl_setup, "mediaSetup" => media_setup);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());
@@ -2979,6 +2979,16 @@ fn webgl_value<'s>(scope: &mut v8::PinScope<'s, '_>, r: &lilyframe_webgl::Ret) -
             let items: Vec<v8::Local<v8::Value>> = v.iter().map(|x| webgl_value(scope, x)).collect();
             v8::Array::new_with_elements(scope, &items).into()
         }
+    }
+}
+
+/// __dom.mediaSetup(), as dombind.c's: the media elements' script (src/media.js) compiled in the calling realm.
+fn media_setup(scope: &mut v8::PinScope, _args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let code = utf8(scope, crate::media::source().as_bytes());
+    let origin = origin(scope, "lilyframe:media.js", false);
+    let Some(script) = v8::Script::compile(scope, code, Some(&origin)) else { return };
+    if let Some(f) = script.run(scope) {
+        rv.set(f);
     }
 }
 
@@ -3199,6 +3209,17 @@ pub unsafe fn lilyjs_set_memory_limit(js: *mut Lfjs, memory_limit: usize) {
 
 pub unsafe fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
     unsafe { (*(js as *mut World)).budget = milliseconds };
+}
+
+/// A collection for a page that moves without rest (`lfjs_collect_soon`): moderate memory pressure starts an incremental
+/// marking that shrinks the heap, done on V8's threads and in small steps, not `lilyjs_trim`'s two full pauses.
+pub unsafe fn lilyjs_collect_soon(js: *mut Lfjs) {
+    let w = unsafe { &mut *(js as *mut World) };
+    if w.dead || w.depth > 0 {
+        return;
+    }
+    isolate_of(w).memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    w.locker = None;
 }
 
 pub unsafe fn lilyjs_trim(js: *mut Lfjs) {

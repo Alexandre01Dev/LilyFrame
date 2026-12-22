@@ -63,6 +63,12 @@ pub struct EngineHost<'a> {
     /// The size of each image's texture, and the textures let go of that the next pictures of their size take.
     sizes: HashMap<u32, (u32, u32)>,
     spares: Vec<Spare>,
+    /// The videos' textures by key, with their size, and the pass that draws a decoder's picture into them (made at the
+    /// first one; None inside where it cannot be: Metal).
+    #[cfg(target_os = "macos")]
+    films: HashMap<String, (u32, (u32, u32))>,
+    #[cfg(target_os = "macos")]
+    planes: Option<Option<crate::media::gl::Planes>>,
 }
 
 /// A texture no image shows any more, since when, and in which frame.
@@ -249,6 +255,10 @@ impl<'a> EngineHost<'a> {
             frame: 0,
             sizes: HashMap::new(),
             spares: Vec::new(),
+            #[cfg(target_os = "macos")]
+            films: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            planes: None,
         }
     }
 
@@ -616,6 +626,10 @@ impl Textures for EngineHost<'_> {
     }
 
     fn forget_texture(&mut self, key: &str) {
+        #[cfg(target_os = "macos")]
+        if let Some((texture, _)) = self.films.remove(key) {
+            crate::media::gl::delete(texture);
+        }
         if let Some(old) = self.textures.remove(key)
             && old != 0
         {
@@ -958,16 +972,32 @@ impl Host for EngineHost<'_> {
     fn open_video(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn lilyframe_host::video::VideoPlayer>> {
         // The view gives a file it checked against its page's folder (`video::playable`); its form, its share and its
         // container checked again here, the last step before the platform's player (the video audit's E2, M3).
+        #[cfg(target_os = "macos")]
+        return crate::media::open(&lilyframe_host::video::local_readable(address).ok()?.to_string_lossy(), muted, looping, autoplay);
+        #[cfg(not(target_os = "macos"))]
         open_checked(address, |file| crate::media::open(file, muted, looping, autoplay))
     }
 
     fn open_audio(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn lilyframe_host::video::VideoPlayer>> {
-        let file = lilyframe_host::video::local_audio_file(address).ok()?;
+        let check = if cfg!(target_os = "macos") { lilyframe_host::video::local_readable } else { lilyframe_host::video::local_audio_file };
+        let file = check(address).ok()?;
         crate::media::open_audio(&file.to_string_lossy(), muted, looping, autoplay)
     }
 
     fn plays_media(&self) -> bool {
-        cfg!(windows)
+        crate::media::PLAYS
+    }
+
+    #[cfg(target_os = "macos")]
+    fn picture_texture(&mut self, key: &str, picture: &dyn lilyframe_host::media::player::Picture) -> u32 {
+        let size = picture.size();
+        let (texture, was) = self.films.get(key).copied().unwrap_or_default();
+        if let Some(texture) = self.planes.get_or_insert_with(crate::media::gl::Planes::new).as_ref().and_then(|p| p.draw(picture, texture, was == size)) {
+            self.films.insert(key.to_owned(), (texture, size));
+            self.rewrites += 1;
+            return texture;
+        }
+        picture.rgba().map_or(0, |rgba| self.replace_texture(key, size.0, size.1, &rgba))
     }
 
     fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {

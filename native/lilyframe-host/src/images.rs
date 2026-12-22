@@ -199,7 +199,20 @@ pub fn web_images_bytes() -> u64 {
 /// At rest: the fetched rasters' files put out of the process's memory (`cold`), read from there when one is decoded
 /// again; the bytes given back.
 pub fn put_web_images_away() -> usize {
-    web_images().lock().map_or(0, |mut s| crate::cold::put_away(s.entries.values_mut().filter_map(|e| e.bytes.as_mut())))
+    // (Written without the store's lock, which a frame being drawn may want.)
+    let Ok(mut held) = web_images().lock().map(|s| s.entries.values().filter(|e| !e.put_away()).filter_map(|e| e.bytes.clone()).collect::<Vec<_>>()) else { return 0 };
+    let freed = crate::cold::put_away(held.iter_mut());
+    if freed > 0
+        && let Ok(mut store) = web_images().lock()
+    {
+        let away: HashMap<u64, &Arc<Cold>> = held.iter().map(|b| (b.id(), b)).collect();
+        for bytes in store.entries.values_mut().filter_map(|e| e.bytes.as_mut()) {
+            if let Some(&b) = away.get(&bytes.id()) {
+                *bytes = b.clone();
+            }
+        }
+    }
+    freed
 }
 
 /// Lets go of the oldest fetched images until about `max` bytes are given back (the memory budget's releaser, pressed
@@ -424,8 +437,40 @@ pub struct ImageStore {
 
 /// An animated raster image's frames (at the size decoded) and when it started.
 struct Animated {
-    animation: crate::decode::Animation,
+    motion: Motion,
     start: f64,
+}
+
+/// An animated image's size and delays (`timing`, its own `frames` empty) and its frames, out of the process's memory
+/// when they are worth a file (`cold`): each is read once a turn of its loop, to be uploaded. On the heap, Discord's
+/// animated pictures held some 20 MB for good.
+struct Motion {
+    timing: crate::decode::Animation<()>,
+    frames: Vec<Arc<Cold>>,
+}
+
+impl Motion {
+    fn new(animation: crate::decode::Animation<Arc<Cold>>) -> Self {
+        let crate::decode::Animation { width, height, mut frames, delays, plays } = animation;
+        // (The small ones together: a large one was as it was made, `kept`.)
+        crate::cold::put_away(frames.iter_mut());
+        Motion { timing: crate::decode::Animation { width, height, frames: Vec::new(), delays, plays }, frames }
+    }
+
+    /// A frame just composed, out of memory at once when it is worth a file of its own (but the first, which is all a
+    /// still image has).
+    fn kept(rgba: Vec<u8>, first: bool) -> Arc<Cold> {
+        let mut frame = Cold::new(rgba);
+        if !first {
+            crate::cold::put_away(std::iter::once(&mut frame));
+        }
+        frame
+    }
+
+    /// How many pixels its frames hold in all.
+    fn pixels(&self) -> u64 {
+        self.frames.len() as u64 * u64::from(self.timing.width) * u64::from(self.timing.height)
+    }
 }
 
 /// A texture of a raster image: its key among the uploaded ones, its pixels in the page's budget, when it was last
@@ -446,7 +491,7 @@ struct Decoded {
     height: u32,
     rgba: Vec<u8>,
     /// An animated image's frames at that size (`rgba` the first), None for a still one.
-    motion: Option<crate::decode::Animation>,
+    motion: Option<Motion>,
 }
 
 /// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, an image is not
@@ -837,6 +882,14 @@ impl ImageStore {
         std::mem::take(&mut self.dropped)
     }
 
+    /// What the store keeps of pixels already on the GPU given back: the pictures decoded for svgs' `image`s (decoded
+    /// again for the next raster that names one: tens of µs for a face of Discord's), and the small animated images'
+    /// frames, put together out of the process's memory. No texture is touched: nothing to draw again.
+    pub fn trim(&mut self) {
+        self.decoded.borrow_mut().clear();
+        crate::cold::put_away(self.animations.values_mut().flat_map(|a| &mut a.motion.frames));
+    }
+
     /// A new frame of the host's (the page's: an iframe's frames happen within it, and do not begin one): what is drawn
     /// from now on is in its list, and no texture drawn in it is let go (`take_dropped`). A host that never calls it
     /// keeps every texture an image is drawn at until the page goes (none is let go: always safe, but N2's bound gone).
@@ -950,19 +1003,25 @@ impl ImageStore {
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> ImageTexture {
         let Some(a) = self.animations.get(key) else { return t };
-        let (index, next) = a.animation.frame_at(self.motion_time - a.start);
+        let (index, next) = a.motion.timing.frame_at(self.motion_time - a.start);
         let next = next.map(|n| a.start + n);
-        let size = (a.animation.width, a.animation.height);
+        let size = (a.motion.timing.width, a.motion.timing.height);
+        let Some(frame) = a.motion.frames.get(index).cloned() else { return t };
         self.note_next(next);
         let Some(&(shown, at_size)) = self.showing.get(cache_key) else { return t };
         if shown == index || at_size != size || self.held.get(&t.texture).is_some_and(|h| h.1 == self.frame) {
             return t;
         }
-        let Some(mut rgba) = self.animations.get(key).and_then(|a| a.animation.frames.get(index)).cloned() else { return t };
-        if let Some((bw, bh, r)) = rounded {
-            crate::paint::round_corners(&mut rgba, size.0 as usize, size.1 as usize, bw, bh, r);
-        }
-        let texture = upload(upload_key, size.0, size.1, &rgba);
+        let mut cut = Vec::new();
+        let rgba: &[u8] = match rounded {
+            Some((bw, bh, r)) => {
+                cut.extend_from_slice(&frame);
+                crate::paint::round_corners(&mut cut, size.0 as usize, size.1 as usize, bw, bh, r);
+                &cut
+            }
+            None => &frame,
+        };
+        let texture = upload(upload_key, size.0, size.1, rgba);
         if texture == 0 {
             return t;
         }
@@ -1132,37 +1191,30 @@ impl ImageStore {
                 }
             }
             let _place = Place;
-            let decoded = if let Some(bytes) = from.as_deref().and_then(web_image_bytes) {
-                crate::decode::decode_frames_here(&bytes)
-            } else {
+            let bytes = from.as_deref().and_then(web_image_bytes).or_else(|| {
                 let still = |a: &String| {
                     a.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"))
                         || site.as_deref().is_some_and(|s| lilyframe_compiler::site::within_root(s, a))
                         || within_granted_image_roots(a)
                         || lilyframe_compiler::site::scheme_answer(a)
                 };
-                from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).and_then(|bytes| crate::decode::decode_frames_here(&bytes))
-            };
+                from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).map(Cold::new)
+            });
             // Made smaller here, not by the paint's thread, when it is drawn smaller than it is (each frame of an
-            // animated one).
-            let decoded = decoded.and_then(|mut a| {
-                let (w, h) = (a.width, a.height);
-                let (kw, kh) = match shrunk {
-                    Some((tw, th)) if tw < w && th < h => {
-                        for f in &mut a.frames {
-                            *f = downscale(f, w as usize, h as usize, tw as usize, th as usize);
-                        }
-                        (tw, th)
-                    }
-                    _ => (w, h),
-                };
-                (a.width, a.height) = (kw, kh);
-                if a.is_animated() {
-                    let rgba = a.frames.first()?.clone();
-                    Some(Decoded { natural: (w, h), width: kw, height: kh, rgba, motion: Some(a) })
-                } else {
-                    Some(Decoded { natural: (w, h), width: kw, height: kh, rgba: a.frames.into_iter().next()?, motion: None })
-                }
+            // animated one, as soon as it is composed).
+            let size_kept = |w: u32, h: u32| shrunk.filter(|&(tw, th)| tw < w && th < h).unwrap_or((w, h));
+            let first = std::cell::Cell::new(true);
+            let keep = |w: u32, h: u32, rgba: Vec<u8>| {
+                let (kw, kh) = size_kept(w, h);
+                let rgba = if (kw, kh) == (w, h) { rgba } else { downscale(&rgba, w as usize, h as usize, kw as usize, kh as usize) };
+                Motion::kept(rgba, first.replace(false))
+            };
+            let decoded = bytes.and_then(|bytes| crate::decode::decode_frames_to(&bytes, &keep)).and_then(|mut a| {
+                let natural = (a.width, a.height);
+                let (width, height) = size_kept(a.width, a.height);
+                (a.width, a.height) = (width, height);
+                let (rgba, motion) = if a.is_animated() { (a.frames.first()?.to_vec(), Some(Motion::new(a))) } else { (a.frames.pop()?.take(), None) };
+                Some(Decoded { natural, width, height, rgba, motion })
             });
             let _ = send.send(decoded);
         });
@@ -1440,18 +1492,18 @@ impl ImageStore {
         // An animated one: its frames kept for its loops (within the page's `PAGE_ANIMATION_PIXELS`), started when
         // first shown, the frame of this moment uploaded.
         let mut shown_frame = None;
-        if let Some(animation) = decoded.motion {
-            let pixels = animation.frames.len() as u64 * u64::from(tw) * u64::from(th);
-            let before = self.animations.get(key).map_or(0, |a| a.animation.frames.len() as u64 * u64::from(a.animation.width) * u64::from(a.animation.height));
+        if let Some(motion) = decoded.motion {
+            let pixels = motion.pixels();
+            let before = self.animations.get(key).map_or(0, |a| a.motion.pixels());
             if self.animation_pixels - before + pixels <= PAGE_ANIMATION_PIXELS {
                 let start = self.animations.get(key).map_or(self.motion_time, |a| a.start);
-                let (index, next) = animation.frame_at(self.motion_time - start);
-                if let Some(frame) = animation.frames.get(index) {
-                    rgba.clone_from(frame);
+                let (index, next) = motion.timing.frame_at(self.motion_time - start);
+                if let Some(frame) = motion.frames.get(index).filter(|_| index != 0) {
+                    rgba.copy_from_slice(frame);
                 }
                 self.note_next(next.map(|n| start + n));
                 self.animation_pixels = self.animation_pixels - before + pixels;
-                self.animations.insert(key.to_owned(), Animated { animation, start });
+                self.animations.insert(key.to_owned(), Animated { motion, start });
                 shown_frame = Some(index);
             } else {
                 trace_image!("animation", key, "{}: shown still, the page's animations hold {} pixels already", traced(key), self.animation_pixels);

@@ -886,6 +886,9 @@ pub struct Media {
     pub no_picture_in_picture: bool,
     /// An address of the web asked for only once it is to play (`preload="none"`, without autoplay).
     pub on_play: bool,
+    /// Its picture's size and position in its box (`object-fit`, `object-position`), when not a video's own (contain,
+    /// in the middle).
+    pub fit: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

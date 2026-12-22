@@ -359,7 +359,7 @@ impl Compilation {
         let field = if inside { None } else { self.field_of(element, &mut style, &c, parent) };
         // Audio and video share the same local-only media resolver.
         let media = if !inside && matches!(tag.as_str(), "video" | "audio") {
-            Some(self.media_of(element, &mut style))
+            Some(self.media_of(element, &c, &mut style))
         } else {
             None
         };
@@ -1654,7 +1654,7 @@ impl Compilation {
             .and_then(|(s, _)| s)
     }
 
-    fn media_of(&mut self, element: ElementId, s: &mut UiStyle) -> Media {
+    fn media_of(&mut self, element: ElementId, c: &Computed, s: &mut UiStyle) -> Media {
         let e = &self.dom[element];
         let mut src = e.attr("src").map(|v| v.trim().to_string());
         if src.as_deref().is_none_or(str::is_empty) {
@@ -1721,13 +1721,15 @@ impl Compilation {
         } else if auto_width || auto_height {
             s.aspect_ratio = 2.0;
         }
+        let fit = super::compute::object_fit(c);
         Media {
             address,
             controls: e.has_attr("controls"),
             autoplay: e.has_attr("autoplay"),
             looping: e.has_attr("loop"),
             muted: e.has_attr("muted"),
-            poster: poster.map(|p| Image::new(&p)),
+            poster: poster.map(|p| Image { size: fit.0.clone(), position: fit.1.clone(), ..Image::new(&p) }),
+            fit: Some(fit).filter(|(size, position)| size != "contain" || position != "50% 50%"),
             auto_width,
             auto_height,
             controls_list,

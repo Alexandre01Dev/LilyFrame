@@ -474,11 +474,13 @@ impl GpuWaiter {
             // SAFETY: the context made for this thread, released when the last frame was waited for.
             unsafe { CGLSetCurrentContext(own.0) };
             for (fence, done) in given {
+                // Asked, then slept a little: given a time to wait, macOS's OpenGL spins until the fence is passed (3 ms a
+                // frame: 8 % of a core for a film of 30 pictures a second).
+                let since = Instant::now();
                 // SAFETY: a fence of the share group, deleted once. (A second at most: a GPU stuck longer is not waited for.)
                 unsafe {
-                    let mut tries = 0;
-                    while glClientWaitSync(fence.0, 0, 100_000_000) == GL_TIMEOUT_EXPIRED && tries < 10 {
-                        tries += 1;
+                    while glClientWaitSync(fence.0, 0, 0) == GL_TIMEOUT_EXPIRED && since.elapsed() < Duration::from_secs(1) {
+                        std::thread::sleep(Duration::from_micros(300));
                     }
                     glDeleteSync(fence.0);
                 }
@@ -585,7 +587,7 @@ impl Drop for Slot {
     }
 }
 
-/// A page host's surfaces: up to four (one on screen, one the window shows next, one the GPU draws, one being prepared).
+/// A page host's surfaces: up to three (one on screen, one the window shows next, one the GPU draws).
 #[derive(Default)]
 pub struct Pool {
     slots: Vec<Slot>,
@@ -595,7 +597,9 @@ pub struct Pool {
     drawing: Option<usize>,
 }
 
-pub const MAX_SURFACES: usize = 4;
+/// (A fourth, one being prepared while the GPU draws another, held 16 MB of a common window and showed no frame more at
+/// 120 a second.)
+pub const MAX_SURFACES: usize = 3;
 
 impl Pool {
     /// A framebuffer `w` by `h` to draw the next frame into (None: every surface is on screen or on its way).

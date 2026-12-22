@@ -58,6 +58,8 @@ mod kept_pages;
 mod media;
 mod memmap;
 mod memory_budget;
+mod moving_rest;
+mod order;
 mod webview;
 mod renderer;
 mod resident;
@@ -1772,6 +1774,7 @@ fn hot_dll() -> Option<String> {
 fn froglight_main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
+    media::start();
     trace("main entered");
     let raw: Vec<String> = process_args();
     // scalpel's process reader on Windows (proc_server.rs): nothing of a window, the engine or the page is loaded.
@@ -3407,6 +3410,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut trimmed = false;
     // A frame since the trim (a page's timer, the heartbeat): what it built again is given back once it rests too.
     let mut built_since_trim = false;
+    // What a page that never rests gives back all the same.
+    let mut moving_rest = moving_rest::MovingRest::new(Instant::now());
     // Whether its view was in no window at the last turn, and when a page out of sight last collected its scripts' heap.
     let mut was_unseen = false;
     let mut collected_unseen = Instant::now();
@@ -3842,6 +3847,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         android::after_poll();
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty() || electron_redraw;
+        // (Right after the last frame: the longest wait before the next one.)
+        let turn = Instant::now();
+        if !events.is_empty() {
+            moving_rest.touched(turn);
+        }
+        if trimmed {
+            moving_rest.rested(turn);
+        } else if args.trim && capture.is_none() && bench.is_none() && !args.self_test
+            && let Some(part) = moving_rest.due(turn)
+        {
+            give_back(part, e, window, &mut view, &mut host, &mut renderer, world.as_mut());
+            if std::env::var_os("FROG_TRACE_MEMORY").is_some() {
+                eprintln!("moving: {part:?} given back in {:.2} ms at {:.1}s", ms_since(turn, Instant::now()), started.elapsed().as_secs_f64());
+            }
+        }
         // (The zoom keys zoom the page: its main process told, which zooms the pages of the same origin with it.)
         let zoom_before = view.zoom();
         let input_started = Instant::now();
@@ -5160,6 +5180,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // the middle of VsCompiled's start. A frame of little work (a clock's, a caret's) does not put it back.
         if ms_since(frame_started, Instant::now()) >= BUSY_FRAME_MS {
             quiet_since = Instant::now();
+            moving_rest.worked(quiet_since);
         }
         let nodes = view.page.nodes.len();
         if nodes != structure.0 {
@@ -6009,6 +6030,40 @@ fn steps_finished(steps_done: usize, steps: usize, now: Instant, wait_until: Ins
 /// A frame's scripts and view at least this long (ms) are work that puts the trim back (two seconds without such a
 /// frame): a caret's or a clock's frame takes a millisecond or two.
 const BUSY_FRAME_MS: f64 = 10.0;
+
+/// One part of what a page always moving gives back (`moving_rest`): nothing of it is made again by its next frame.
+fn give_back(
+    part: moving_rest::Part,
+    e: &engine::Engine,
+    window: i32,
+    view: &mut lilyframe_host::view::View,
+    host: &mut host::EngineHost,
+    renderer: &mut renderer::Renderer,
+    world: Option<&mut js::JsBridge>,
+) {
+    use moving_rest::Part;
+    match part {
+        Part::Scripts => {
+            if let Some(w) = world {
+                w.collect_soon();
+            }
+        }
+        Part::Styles => view.trim_styles(),
+        Part::Layout => view.trim_layout(),
+        Part::Pictures => host.images.trim(),
+        Part::Textures => {
+            renderer.release_unused_targets(e);
+            host.release_undrawn_images(u64::MAX);
+            trim_gpu(e, window);
+        }
+        Part::Process => {
+            let _ = std::thread::Builder::new().name("lilyframe-give-back".into()).spawn(|| {
+                lilyframe_host::images::put_web_images_away();
+                sys::trim();
+            });
+        }
+    }
+}
 
 fn ms_since(from: Instant, to: Instant) -> f64 {
     to.saturating_duration_since(from).as_secs_f64() * 1000.0

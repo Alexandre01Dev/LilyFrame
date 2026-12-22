@@ -1529,6 +1529,7 @@
         const more = BUILT_WITH_MORE.has(tag), custom = tag.includes('-') || (asks & 8) !== 0;
         if (more || custom) quieten(false);
         if (more && isHtml(id, 'img')) updateImageData(id);
+        if (more) mediaInserted(id);
         if (asks & 2) loadStyleImages(id);
         if (custom && (definitions.size || validCustomElementName(N.string(id, 0)))) tryUpgrade(id);
         if (!more) {
@@ -1567,7 +1568,7 @@
   }
   const namespaceOf = (id) => (N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS);
   // The tags whose elements do more than take their place as the page is read.
-  const BUILT_WITH_MORE = new Set(['img', 'image', 'iframe', 'link', 'script', 'template']);
+  const BUILT_WITH_MORE = new Set(['img', 'image', 'iframe', 'link', 'script', 'template', 'video', 'audio', 'source']);
   // The page as HTML source: the native parser builds it apart, then each node moves in as a parser would put it in
   // (its children after it), scripts running as they are reached.
   function moveChildren(nodes, parent, later) {
@@ -1591,6 +1592,7 @@
       materializeHandlersOf(c);
       trackNamed(c);
       if (isHtml(c, 'img')) updateImageData(c);
+      mediaInserted(c);
       loadStyleImages(c);
       loadSvgImage(c);
       if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
@@ -2389,6 +2391,7 @@
       flushNative();
       flushAnimationRecords();
       flushCanvases();
+      if (mediaApi) mediaApi.place();
       if (hostRecords.length) layoutChanged();
       // (After: where the caret is lays nothing out.)
       flushSelection();

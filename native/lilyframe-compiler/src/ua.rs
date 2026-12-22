@@ -63,6 +63,7 @@ thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output,
 bdo, bdo[dir] { unicode-bidi: isolate-override; }
 textarea[dir="auto" i], pre[dir="auto" i] { unicode-bidi: plaintext; }
 body { margin: 8px; }
+video { object-fit: contain; }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-block-start: 1em; margin-block-end: 1em; }
 blockquote, figure { margin-inline-start: 40px; margin-inline-end: 40px; }
 dd { margin-inline-start: 40px; }

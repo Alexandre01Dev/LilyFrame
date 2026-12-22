@@ -222,6 +222,7 @@
     laterFetchPoll();
     if (comingScripts.length) comingScriptsPoll();
     portPoll();
+    if (mediaApi) mediaApi.poll();
     const last = nextTimer;
     const started = Date.now();
     const stats = tracePump ? { tasks: 0, messages: 0, timers: 0, idle: 0, frames: 0, longest: 0, what: '' } : null;
@@ -867,13 +868,15 @@
     static canParse(url, base) { try { new URL(url, base); return true; } catch { return false; } }
     static parse(url, base) { try { return new URL(url, base); } catch { return null; } }
     static createObjectURL(blob) {
+      const media = mediaApi ? mediaApi.objectURL(blob) : undefined;
+      if (media) return media;
       const id = 'blob:' + G.location.origin + '/' + systemUUID();
       blobURLs.set(id, blob);
       // (An image's bytes go to the host at once, for a style that names the URL: 03-html.js's putBlobImage.)
       putBlobImage(id, blobData.get(blob));
       return id;
     }
-    static revokeObjectURL(url) { blobURLs.delete(String(url)); }
+    static revokeObjectURL(url) { url = String(url); blobURLs.delete(url); if (mediaApi) mediaApi.revoke(url); }
     get href() { return serializeURL(urlRecords.get(this)); }
     set href(v) {
       const r = parseURL(String(v), null);
@@ -3488,6 +3491,9 @@
     userActivation,
     mediaSession,
     mediaDevices,
+    get mediaCapabilities() { return media().capabilities; },
+    // (No content decryption module: none is ever found.)
+    requestMediaKeySystemAccess: () => Promise.reject(new DOMException('Unsupported keySystem or supportedConfigurations.', 'NotSupportedError')),
     // (No gamepad is connected: four empty slots, as Chromium's.)
     getGamepads: () => [null, null, null, null],
     plugins: noneOf('PluginArray', { refresh() {} }),
@@ -3541,7 +3547,7 @@
     if (!new.target) throw new TypeError("Constructor Audio requires 'new'");
     const a = N.createElement(currentDocumentId(), HTML_NS, 'audio');
     N.setAttr(a, 'preload', 'auto');
-    if (src !== undefined) N.setAttr(a, 'src', String(src));
+    if (src !== undefined) { N.setAttr(a, 'src', String(src)); mediaAttribute(a, 'src', String(src)); }
     return wrap(a);
   }
   Audio.prototype = G.HTMLAudioElement.prototype;

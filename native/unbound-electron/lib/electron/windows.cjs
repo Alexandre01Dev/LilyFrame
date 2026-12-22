@@ -2420,7 +2420,8 @@ async function protocolFetch({ url, method, headers, body, body64, credentials, 
   const sent = typeof body64 === 'string' ? Buffer.from(body64, 'base64') : body == null ? null : String(body);
   // (`destination` image: the JS bridge's img of another origin, asked as Blink's img asks it, its opaque answer's bytes
   // kept for its decoder; any other a page's fetch's own, `empty`.)
-  const image = destination === 'image' ? { destination: 'image' } : {};
+  // (video, audio: a media element's, asked piece by piece for its player, answered as an img's is.)
+  const image = ['image', 'video', 'audio'].includes(destination) ? { destination } : {};
   const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, ...image });
   const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
   // (An img's request cancelled or failed: an answer that says so, which the bridge tells from a host that does not
@@ -2447,7 +2448,7 @@ async function protocolFetch({ url, method, headers, body, body64, credentials, 
   }
   const where = r.url && r.url !== String(url) ? { url: r.url } : {};
   const type = r.opaque ? 'opaque' : context && context.initiator && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
-  return JSON.stringify({ status: r.status, statusText: r.statusText, headers: r.headers, body64: r.bytes.toString('base64'), ...where, ...(r.redirected ? { redirected: true } : {}), type });
+  return JSON.stringify({ status: r.status, statusText: r.statusText, headers: r.headers, body64: r.bytes.toString('base64'), ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}) });
 }
 
 const CONTENT_TYPES = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };

@@ -433,7 +433,10 @@ impl View {
             return true;
         }
         match e.kind {
-            PointerKind::Move => self.hover(over),
+            PointerKind::Move => {
+                self.hover(over);
+                self.video_pointed(over);
+            }
             PointerKind::Down if e.button == 0 => {
                 self.hover(over);
                 self.pressed = over;

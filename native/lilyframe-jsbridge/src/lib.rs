@@ -28,6 +28,7 @@ mod trust;
 mod workers;
 /// WebGL's binding (the feature `webgl`): a world's contexts (native/lilyframe-webgl) and the bridges' one call to them.
 pub mod webgl;
+mod media;
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -255,6 +256,21 @@ pub unsafe extern "C" fn lfjs_trim(js: *mut Lfjs) {
     if !js.is_null() {
         unsafe { lilyjs_trim(js) };
     }
+}
+
+/// Asks for a collection of the world's heap that does not stop its page (a page always moving, which `lfjs_trim` waits
+/// for in vain): done in the next calls, under V8; nothing under the other engines, whose collections stop it.
+///
+/// # Safety
+/// `js` is a live world (or null), called on its owning thread outside a nested host callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_collect_soon(js: *mut Lfjs) {
+    #[cfg(feature = "v8")]
+    if !js.is_null() {
+        unsafe { v8world::lilyjs_collect_soon(js) };
+    }
+    #[cfg(not(feature = "v8"))]
+    let _ = js;
 }
 
 /// What the world's JS engine holds, and its workers' (each on its thread, a JS engine of its own), as one JSON object
