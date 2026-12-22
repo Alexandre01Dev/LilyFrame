@@ -214,7 +214,8 @@ test('the scheme trace says a streamed answer is streamed, not 0 bytes', () => {
     }
     return { trace: lines.filter((l) => l.includes('/echo')).map((l) => l.trim().replace(base, 'BASE')) };`);
   assert.equal(out.error, undefined, out.error);
-  assert.deepEqual(out.trace, ['unbound-electron: GET BASE/echo (other) → 200 streamed']);
+  assert.equal(out.trace.length, 1);
+  assert.match(out.trace[0], /^unbound-electron: GET BASE\/echo \(other\) → 200 streamed in \d+ ms, clock \d+$/);
 });
 
 test('a response comes as its body comes: net.fetch and net.request stream it, decoded', () => {

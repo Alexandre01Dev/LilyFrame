@@ -647,8 +647,10 @@ const SUBRESOURCE = {
  * then CORS's to let through.
  */
 async function respond(url, init = {}, redirects = 0) {
+  const asked = Date.now();
   const answer = await respondOnce(url, init, redirects);
-  // (UNBOUND_ELECTRON_TRACE_SCHEMES=1: each request of an app's scheme or of the network and its answer, on stderr.)
+  // (UNBOUND_ELECTRON_TRACE_SCHEMES=1: each request of an app's scheme or of the network and its answer, on stderr, how
+  // long it took and when it came.)
   if (process.env.UNBOUND_ELECTRON_TRACE_SCHEMES === '1') {
     const what = !answer
       ? 'no handler'
@@ -663,7 +665,7 @@ async function respond(url, init = {}, redirects = 0) {
               : answer.stream
                 ? `${answer.status} streamed`
                 : `${answer.status} ${answer.bytes ? answer.bytes.length : 0} bytes`;
-    process.stderr.write(`unbound-electron: ${String(init.method || 'GET').toUpperCase()} ${url} (${(init.context && init.context.resourceType) || 'other'}) → ${what}\n`);
+    process.stderr.write(`unbound-electron: ${String(init.method || 'GET').toUpperCase()} ${url} (${(init.context && init.context.resourceType) || 'other'}) → ${what} in ${Date.now() - asked} ms, clock ${Date.now()}\n`);
   }
   return answer;
 }
