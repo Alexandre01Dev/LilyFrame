@@ -6456,7 +6456,7 @@ fn screen_step(_e: &Engine, _window: i32) -> Duration {
     }
     #[cfg(target_os = "macos")]
     if no_window::here()
-        && let Some(hz) = window_motion::mac::primary_refresh_rate()
+        && let Some(hz) = no_window::refresh_rate()
     {
         return Duration::from_secs_f32(1.0 / hz);
     }

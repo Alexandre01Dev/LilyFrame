@@ -140,6 +140,33 @@ pub fn take_over(e: &mut Engine, memory_profile: bool) -> bool {
     true
 }
 
+/// What the page asks of the screen at each of its turns. Each answer is a round trip to the window server, some
+/// milliseconds: asked anew every time, they took more than half of a film's page (85 frames a second for 120).
+struct Screen {
+    scale: f64,
+    /// Its rectangle and its work area's.
+    areas: Option<([i32; 4], [i32; 4])>,
+    hz: Option<f32>,
+}
+
+static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
+
+fn screen_said<T>(of: impl FnOnce(&Screen) -> T) -> T {
+    let mut screen = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+    of(screen.get_or_insert_with(|| Screen { scale: mac::primary_scale(), areas: mac::primary_screen(), hz: mac::primary_refresh_rate() }))
+}
+
+/// The screen is asked again at the next turn: its window came to the front, was shown, or is on another one (a screen's
+/// size, its rate or its Dock is changed from another application's window).
+pub fn screen_may_differ() {
+    *SCREEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The frames a second the screen shows; None when it does not say.
+pub fn refresh_rate() -> Option<f32> {
+    screen_said(|s| s.hz)
+}
+
 /// Whether this process has no window (`take_over`).
 pub fn here() -> bool {
     !CONTEXT.load(Ordering::Relaxed).is_null()
@@ -165,7 +192,7 @@ unsafe extern "C" fn size(_: i32, width: *mut i32, height: *mut i32) {
     unsafe { (*width, *height) = (SIDE, SIDE) };
 }
 unsafe extern "C" fn pixels(_: i32, width: *mut i32, height: *mut i32) {
-    let side = (f64::from(SIDE) * mac::primary_scale()).round() as i32;
+    let side = (f64::from(SIDE) * screen_said(|s| s.scale)).round() as i32;
     // SAFETY: the caller's two numbers.
     unsafe { (*width, *height) = (side, side) };
 }
@@ -179,7 +206,7 @@ unsafe extern "C" fn wake() {
     crate::page_wait::wake();
 }
 unsafe extern "C" fn screen(_: i32, monitor: *mut i32, work: *mut i32) -> i32 {
-    let Some((whole, free)) = mac::primary_screen() else { return 0 };
+    let Some((whole, free)) = screen_said(|s| s.areas) else { return 0 };
     // SAFETY: four numbers each, as the engine's export writes.
     unsafe {
         std::ptr::copy_nonoverlapping(whole.as_ptr(), monitor, 4);
