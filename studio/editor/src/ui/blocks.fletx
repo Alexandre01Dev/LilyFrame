@@ -1,0 +1,321 @@
+/// The steps of a piece of logic as blocks: each one a sentence whose pieces are changed in place. Between two blocks, a
+/// place to add one; a block is moved by dragging it.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.logic.{Logic, Routine, Body, Step, Slot, wordsOf, wordsCode, comparison, Comparison, namesAt};
+import ui.words.{t, tt, known};
+import ui.kit.{Icon, placed};
+import ui.desk.{say};
+import ui.flowdesk.{logicNow, routineNow, stepNow, offers, Offer, addOffer, setPiece, moveStepTo, removeStepNow, toldStep, Told, lastStep, endTroubleNow, stepIcon, openLogic, Leafy, parameterNames, giveOtherwise};
+
+// ==== A piece that can be typed ====
+
+/// Where a value picked elsewhere goes: the field used last.
+fun(String): Void takeInto = nowhere;
+
+fun nowhere(code: String): Void { say("logic.pick-field", "", false); }
+
+export fun giveCode(code: String): Void { takeInto(code); }
+
+/// A value: a text is shown without its quotes, its `${…}` standing for values; anything else as the code it is. The mark
+/// at its left says which, and changes it.
+export fun Value(code: fun(): String, take: fun(String): Void, label: String, only: String = "", long: Bool = false): Node {
+    state words = only != "code" && wordsOf(code()) != null;
+    fun shown(): String { return if (words) wordsOf(code()) ?? code() else code(); }
+    fun give(typed: String): Void {
+        String made = if (words) wordsCode(typed) else typed.trim();
+        if (made != code()) { take(made); }
+    }
+    fun focused(e: Event): Void {
+        Element field = e.currentTarget as Element;
+        takeInto = (given: String) -> {
+            if (!words) { take(given); return; }
+            Bool isText = !given.endsWith(".int") && !given.endsWith(".float") && !given.endsWith(".bool");
+            if (field.value == "" && isText) { words = false; take(given); return; }
+            take(wordsCode(field.value + "\${" + given + "}"));
+        };
+    }
+    fun typing(e: Event): Void {
+        Element field = e.currentTarget as Element;
+        if (e.key == "Enter" && (!long || e.metaKey || e.ctrlKey)) { field.blur(); }
+        if (e.key == "Escape") { field.value = shown(); field.blur(); }
+        e.stopPropagation();
+    }
+    derived shownNow: String = shown();
+    return <span class={s.value(words: words, tall: long)} data-field="1">
+        {if (only == "") <button type="button" class={s.sort} title={t(if (words) "value.words" else "value.code")} aria-label={t(if (words) "value.words" else "value.code")} onClick={fun(e: Event) {
+            words = !words;
+            if (words && wordsOf(code()) == null) { take("\"\""); }
+        }}>{if (words) "ab" else "="}</button>}
+        {if (long) <textarea class={s.typed(tall: true)} rows={if (only == "code") "3" else "5"} spellcheck="false" aria-label={label} value={shownNow} onFocus={fun(e: Event) { focused(e); }} onChange={fun(e: Event) { give((e.currentTarget as Element).value); }} onKeyDown={fun(e: Event) { typing(e); }}></textarea>}
+        {if (!long) placed(<input class={s.typed} list={if (words) null else "names"} spellcheck="false" autocomplete="off" aria-label={label} value={shownNow} placeholder={if (words) t("value.empty") else ""}
+            onFocus={fun(e: Event) { focused(e); }} onInput={fun(e: Event) { fitted(e.currentTarget as Element); }}
+            onChange={fun(e: Event) { give((e.currentTarget as Element).value); }} onKeyDown={fun(e: Event) { typing(e); }}/>, fun(e: Element): Void { String now = shown(); fitted(e); })}
+    </span>;
+}
+
+/// A field as wide as what it holds.
+fun fitted(field: Element): Void {
+    Int letters = if (field.value.length > 0) field.value.length else (field.getAttribute("placeholder") ?? "").length;
+    field.style.setProperty("width", "calc(${if (letters < 3) 3 else if (letters > 46) 46 else letters}ch + ${if (field.hasAttribute("list")) 34 else 14}px)");
+}
+
+fun Piece(step: Step, name: String, label: String, only: String = ""): Node {
+    Slot? slot = step.slot(name);
+    String code = if (slot == null) "" else (slot as Slot).text;
+    return <Value code={fun(): String { return code; }} take={fun(v: String): Void { setPiece(step.id, name, v); }} label={label} only={only}/>;
+}
+
+fun signs(): List<String> { return ["==", "!=", ">", "<", ">=", "<="]; }
+
+/// `a > b` as two values and what is between them; any other condition as its code.
+export fun Condition(step: Step): Node {
+    String code = (step.slot("condition") as Slot).text;
+    Comparison? parts = comparison(code);
+    if (parts == null) { return <Piece step={step} name="condition" label={t("piece.condition")} only="code"/>; }
+    Comparison c = parts as Comparison;
+    fun put(left: String, sign: String, right: String): Void { setPiece(step.id, "condition", left + " " + sign + " " + right); }
+    return <span class={s.compare}>
+        <Value code={fun(): String { return c.left; }} take={fun(v: String): Void { put(v, c.sign, c.right); }} label={t("piece.condition")}/>
+        <select class={s.sign} aria-label={t("piece.sign")} onChange={fun(e: Event) { put(c.left, (e.currentTarget as Element).value, c.right); }}>
+            {for (x in signs()) <option value={x} selected={x == c.sign}>{t("sign." + x)}</option>}
+        </select>
+        <Value code={fun(): String { return c.right; }} take={fun(v: String): Void { put(c.left, c.sign, v); }} label={t("piece.value")}/>
+    </span>;
+}
+
+// ==== What a step says ====
+
+export fun iconOf(step: Step): String {
+    if (step.calls == "json.parse") { return "list"; }
+    if (step.calls == "send") { return "wire"; }
+    if ((step.kind == "call" || step.kind == "make") && step.calls != "" && !step.calls.contains(".")) { return stepIcon(step.calls); }
+    Map<String, String> all = {"make": "box", "set": "edit", "state": "box", "derived": "link", "if": "row", "each": "repeat", "while": "repeat", "answer": "out", "show": "layout", "effect": "eye", "try": "warn", "function": "code", "note": "edit"};
+    return all.get(step.kind, "code");
+}
+
+fun choiceSort(group: String): s.ChoiceSort {
+    return if (group == "outside") s.ChoiceSort.outside else if (group == "memory") s.ChoiceSort.memory else if (group == "ways") s.ChoiceSort.ways else s.ChoiceSort.mine;
+}
+
+fun faceSort(step: Step): s.FaceSort {
+    String of = sortOf(step);
+    return if (of == "way") s.FaceSort.way else if (of == "outside") s.FaceSort.outside else s.FaceSort.other;
+}
+
+fun blockSort(step: Step): s.BlockSort {
+    String of = sortOf(step);
+    return if (of == "way") s.BlockSort.way else if (of == "memory") s.BlockSort.memory else if (of == "outside") s.BlockSort.outside else if (of == "note") s.BlockSort.note else s.BlockSort.plain;
+}
+
+/// way, memory, outside, plain, note.
+export fun sortOf(step: Step): String {
+    if (["if", "each", "while", "try", "answer"].contains(step.kind)) { return "way"; }
+    if (step.kind == "note") { return "note"; }
+    if (step.calls != "" && (known("offer." + step.calls) || step.calls == "send" || step.calls == "onMessage")) { return "outside"; }
+    return if (["make", "set", "state", "derived"].contains(step.kind)) "memory" else "plain";
+}
+
+export fun titleOf(step: Step): String {
+    if (step.calls == "json.parse") { return t("offer.read"); }
+    if (step.calls == "send") { return t("step.send"); }
+    if (step.calls == "setTimeout") { return t("offer.later"); }
+    if (step.calls == "onMessage") { return t("offer.heard"); }
+    if ((step.kind == "call" || step.kind == "make") && known("offer." + step.calls)) { return t("offer." + step.calls); }
+    if (step.kind == "call") { return step.calls; }
+    if (step.kind == "function") { return step.name; }
+    return t("step." + step.kind);
+}
+
+/// What the values a step is given are called: a word of the interface, or the function's own name for it.
+export fun givenLabel(step: Step, a: Slot): String {
+    List<String> names = parameterNames(step.calls);
+    Int i = step.arguments().map((x: Slot) -> x.name).collect().indexOf(a.name);
+    if (i < 0 || i >= names.length) { return ""; }
+    return if (known("given." + names[i])) t("given." + names[i]) else names[i];
+}
+
+/// The values a sentence shows; the actions a step holds are drawn under it.
+export fun givenOf(step: Step): List<Slot> {
+    return step.arguments().filter((a: Slot) -> !a.text.startsWith("fun(")).collect();
+}
+
+fun Given(step: Step): Node {
+    return <span class={s.sentence}>{for (a in givenOf(step)) <span class={s.given}><span class={s.small}>{givenLabel(step, a)}</span><Piece step={step} name={a.name} label={givenLabel(step, a)}/></span>}</span>;
+}
+
+fun Sentence(step: Step): Node {
+    if (step.kind == "if") { return <span class={s.sentence}><b class={s.verb}>{t("step.if")}</b><Condition step={step}/></span>; }
+    if (step.kind == "while") { return <span class={s.sentence}><b class={s.verb}>{t("step.while")}</b><Condition step={step}/></span>; }
+    if (step.kind == "each" && step.slots.length > 1) { return <span class={s.sentence}><b class={s.verb}>{t("step.each")}</b><Piece step={step} name="item" label={t("piece.item")} only="code"/>{t("step.of")}<Piece step={step} name="list" label={t("piece.list")} only="code"/></span>; }
+    if (step.kind == "note") { return <span class={s.noteline}>{(step.slots[0].text).replace("// ", "").replace("//", "")}</span>; }
+    if (step.kind == "answer") { return <span class={s.sentence}><b class={s.verb}>{t(if (step.slots.length > 0 && step.slots[0].text != "") "step.answer" else "step.stop")}</b>{if (step.slots.length > 0 && step.slots[0].text != "") <Piece step={step} name="value" label={t("piece.value")}/>}</span>; }
+    if (step.kind == "code") { return <span class={s.sentence}><Piece step={step} name="code" label={t("step.code")} only="code"/></span>; }
+    if (step.calls != "" && (step.kind == "call" || step.kind == "make") && (step.kind == "call" || titleOf(step) != t("step.make"))) {
+        return <span class={s.sentence}><b class={s.verb}>{titleOf(step)}</b><Given step={step}/>{if (step.kind == "make") <span class={s.given}><span class={s.small}>{t("step.into")}</span><Piece step={step} name="name" label={t("piece.name")} only="code"/></span>}</span>;
+    }
+    if (step.slot("name") != null && step.slot("value") != null) {
+        String joint = if (step.kind == "set" && step.type != "") step.type else "=";
+        return <span class={s.sentence}><b class={s.verb}>{t("step." + step.kind)}</b><Piece step={step} name="name" label={t("piece.name")} only="code"/><span class={s.small}>{joint}</span><Piece step={step} name="value" label={t("piece.value")}/></span>;
+    }
+    if (step.kind == "function") { return <span class={s.sentence}><b class={s.verb}>{step.name}</b><button type="button" class={s.act} onClick={fun(e: Event) { openLogic(board.logicFile(), "function " + step.name); }}>{t("logic.open")}</button></span>; }
+    return <span class={s.sentence}><b class={s.verb}>{titleOf(step)}</b></span>;
+}
+
+// ==== What the last run says ====
+
+export fun Mark(step: Int): Node {
+    return <span class={s.fine}>{if (toldStep(step) != null) <span class={s.ran(bad: hasTrouble(step))} title={if (hasTrouble(step)) (toldStep(step) as Told).trouble else ""}>{ranWords(step)}</span>}</span>;
+}
+
+fun hasTrouble(step: Int): Bool {
+    Told? of = toldStep(step);
+    return of != null && (of as Told).trouble != "";
+}
+
+fun ranWords(step: Int): String {
+    Told of = toldStep(step) as Told;
+    if (of.trouble != "") { return t("ran.failed"); }
+    if (of.time > 0) { return "${of.time} ms"; }
+    return if (of.times > 1) "× ${of.times}" else "✓";
+}
+
+// ==== Places ====
+
+/// The place a step can be added at or dropped on.
+fun Gap(body: Int, place: Int, empty: Bool): Node {
+    String here = "${body} ${place}";
+    return <div class={s.gapline(empty: empty)} data-gap={here}>
+        {if (board.logicAdd() != here) <button type="button" class={s.between(empty: empty)} title={t("logic.add")} aria-label={t("logic.add")} onClick={fun(e: Event) { board.setLogicAdd(here); }}><Icon name="plus" size={13}/>{if (empty) t("logic.first") else ""}</button>}
+        {if (board.logicAdd() == here) <Palette body={body} place={place}/>}
+    </div>;
+}
+
+fun groups(): List<String> { return ["outside", "memory", "ways", "mine"]; }
+
+export fun Palette(body: Int, place: Int): Node {
+    List<Offer> all = offers(body, place);
+    return <div class={s.palette} role="dialog" aria-label={t("logic.add")}>
+        {for (g in groups().filter((g: String) -> all.any((o: Offer) -> o.group == g)).collect()) <div class={s.family}>
+            <span class={s.small}>{t("offers." + g)}</span>
+            <div class={s.choices}>{for (o in all.filter((o: Offer) -> o.group == g).collect()) <button type="button" class={s.choice(sort: choiceSort(g))} title={o.note} onClick={fun(e: Event) { addOffer(o, body, place); }}><Icon name={o.icon} size={14}/>{o.name}</button>}</div>
+        </div>}
+        <button type="button" class={s.closing} title={t("do.close")} aria-label={t("do.close")} onClick={fun(e: Event) { board.setLogicAdd(""); }}><Icon name="x" size={13}/></button>
+    </div>;
+}
+
+// ==== Dragging a step ====
+
+var held: Int = -1;
+var heldX: Int = 0;
+var heldY: Int = 0;
+var moving: Bool = false;
+var target: String = "";
+
+export fun hold(e: Event, step: Int): Void {
+    if (e.button != 0) { return; }
+    Bool typing = (e.target as Element).closest("[data-field], select") != null;
+    if (!typing && (e.target as Element).closest("button") != null) { return; }
+    e.stopPropagation();
+    board.setLogicStep(step);
+    if (typing) { return; }
+    held = step;
+    heldX = e.clientX;
+    heldY = e.clientY;
+    moving = false;
+}
+
+fun far(a: Int): Int { return if (a < 0) 0 - a else a; }
+
+/// The nearest place to the pointer, in blocks and on wires alike.
+export fun dragOver(e: Event, area: Element, line: Element): Void {
+    if (held < 0) { return; }
+    if (!moving && far(e.clientX - heldX) + far(e.clientY - heldY) < 6) { return; }
+    moving = true;
+    Element? self = area.querySelector("[data-step=\"${held}\"]");
+    var best = 1000000;
+    Element? found = null;
+    for (gap in area.querySelectorAll("[data-gap]")) {
+        Element? inside = gap.closest("[data-step=\"${held}\"]");
+        if (inside != null) { continue; }
+        DOMRect r = gap.getBoundingClientRect();
+        Int x = if (e.clientX < r.left) r.left - e.clientX else if (e.clientX > r.right) e.clientX - r.right else 0;
+        Int y = far((r.top + r.bottom) / 2 - e.clientY);
+        // A place further in is preferred at the same height: it is the one the pointer is over.
+        Int away = y * 3 + x - r.left / 40;
+        if (away < best) {
+            best = away;
+            found = gap;
+        }
+    }
+    if (found == null) { return; }
+    Element gap = found as Element;
+    target = gap.getAttribute("data-gap") ?? "";
+    DOMRect r = gap.getBoundingClientRect();
+    DOMRect all = area.getBoundingClientRect();
+    line.hidden = false;
+    line.style.setProperty("left", "${r.left - all.left + area.scrollLeft}px");
+    line.style.setProperty("top", "${(r.top + r.bottom) / 2 - all.top + area.scrollTop - 1}px");
+    line.style.setProperty("width", "${if (r.width < 24) 24 else r.width}px");
+}
+
+export fun drop(line: Element): Void {
+    Int step = held;
+    held = -1;
+    line.hidden = true;
+    if (step < 0 || !moving || target == "") { return; }
+    moving = false;
+    Int split = target.indexOf(" ");
+    moveStepTo(step, whole(target.substring(0, split)), whole(target.substring(split + 1)));
+    target = "";
+}
+
+fun whole(text: String): Int {
+    var out = 0;
+    for (i in 0..text.length) { out = out * 10 + "0123456789".indexOf(text.substring(i, 1)); }
+    return out;
+}
+
+// ==== The blocks ====
+
+fun BlockView(logic: Logic, step: Step): Node {
+    return <div class={s.block(active: board.logicStep() == step.id, sort: blockSort(step), failed: hasTrouble(step.id))} data-step={step.id} onPointerDown={fun(e: Event) { hold(e, step.id); }}>
+        <div class={s.face(sort: faceSort(step))}><Icon name={iconOf(step)} size={15}/><Sentence step={step}/><Mark step={step.id}/></div>
+        {for (b in step.bodies) <div class={s.way}>
+            {if (step.bodies.length > 1 || logic.bodies[b].name == "failed") <span class={s.small}>{t("way." + logic.bodies[b].name)}</span>}
+            <BlockList logic={logic} body={b}/>
+        </div>}
+        {if (step.kind == "if" && step.bodies.length == 1) <button type="button" class={s.otherwise} onClick={fun(e: Event) { giveOtherwise(step); }}>{t("logic.otherwise")}</button>}
+    </div>;
+}
+
+export fun BlockList(logic: Logic, body: Int): Node {
+    Body now = logic.bodies[body];
+    if (now.bare) { return <div class={s.blocks}>{for (id in now.steps) <BlockView logic={logic} step={logic.steps[id]}/>}</div>; }
+    return <div class={s.blocks}>
+        <Gap body={body} place={0} empty={now.steps.length == 0}/>
+        {for (id in now.steps) <div>
+            <BlockView logic={logic} step={logic.steps[id]}/>
+            {if (logic.steps[id].kind != "show") <Gap body={body} place={logic.steps[id].place + 1} empty={false}/>}
+        </div>}
+    </div>;
+}
+
+export fun Blocks(): Node {
+    Element line = <div class={s.landing} hidden={true}></div> as Element;
+    Element area = <div class={s.stack} onPointerDown={fun(e: Event) { if ((e.target as Element).closest("[data-step], [data-gap]") == null) { board.setLogicStep(-1); board.setLogicAdd(""); } }}>
+        {for (r in opened()) <BlockList logic={logicNow() as Logic} body={r.body}/>}
+        {line}
+    </div> as Element;
+    area.addEventListener("pointermove", fun(e: Event) { dragOver(e, area, line); });
+    document.addEventListener("pointerup", fun(e: Event) { if (held >= 0) { drop(line); } });
+    return area;
+}
+
+export fun opened(): List<Routine> {
+    List<Routine> out = [];
+    Routine? r = routineNow();
+    if (r != null && (r as Routine).body >= 0) { out.add(r as Routine); }
+    return out;
+}

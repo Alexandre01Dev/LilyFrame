@@ -38,6 +38,27 @@
         return answer;
     }
 
+    /// The values a JSON text holds, each with the Froglet that reads it (studio/tools/editor/data.flet).
+    function leaves(text) {
+        const out = [];
+        const walk = (value, code, depth) => {
+            if (out.length >= 80) { return; }
+            if (Array.isArray(value)) {
+                out.push([`${code}.items()`, `(${value.length})`]);
+                if (value.length > 0 && depth < 6) { walk(value[0], `${code}.at(0)`, depth + 1); }
+            } else if (value && typeof value === "object") {
+                if (depth < 6) { for (const [k, v] of Object.entries(value)) { walk(v, `${code}.get(${JSON.stringify(k).replaceAll("$", "\\$")})`, depth + 1); } }
+            } else {
+                const kind = typeof value === "number" ? (Number.isInteger(value) ? "int" : "float") : typeof value === "boolean" ? "bool" : "text";
+                out.push([`${code}.${kind}`, String(value).slice(0, 80)]);
+            }
+        };
+        let value;
+        try { value = JSON.parse(text); } catch { return list([]); }
+        if (value && typeof value === "object") { walk(value, "", 0); }
+        return list(out, (x) => x);
+    }
+
     let preview = "";
     const problems = (found) => list(found, (p) => [p.level, p.code, p.message, p.path, p.line, p.column, p.help]);
     const service = (s) => [s.name, s.image, s.kind, s.state, s.line, s.data, ...list(s.ports, (p) => [p.here, p.inside]), ...list(s.env), ...list(Object.entries(s.gives), (g) => g)];
@@ -105,6 +126,33 @@
             const [action, name] = r.rest();
             await ask("POST", `backend/${action}`, { name });
             await requests.services();
+        },
+        async flows() {
+            const f = await ask("GET", "flows");
+            const secrets = new Map(f.flows.flatMap((x) => x.secrets.map((s) => [s.name, s.set])));
+            tell("flows", f.steps, f.data, ...list([...secrets], ([name, set]) => [name, flag(set)]));
+        },
+        async "flow-run"(r) {
+            const name = r.next(), input = r.next();
+            const texts = Object.fromEntries(r.many(() => [r.next(), r.next()]));
+            const { run, problems: found } = await ask("POST", "flow/run", { name, input, texts, removed: r.many() });
+            tell("run", "started", run, ...problems(found), ...leaves(input));
+            for (let since = 0; run;) {
+                const { seen, end } = await ask("GET", `flow/seen?run=${run}&since=${since}`);
+                since += seen.length;
+                // `studio-saw` is a step's number, a blank, and what the step made.
+                if (seen.length > 0) { tell("run", "seen", ...list(seen, (m) => [m.step, m.text, m.answer ?? "", m.trouble ?? "", m.time ?? 0, ...leaves(m.step === "studio-saw" ? m.text.slice(m.text.indexOf(" ") + 1) : "")])); }
+                if (end) { tell("run", "end", end.answer, end.trouble, end.time); return; }
+                await new Promise((done) => setTimeout(done, 200));
+            }
+        },
+        async "flow-stop"(r) { const run = r.next(); if (run !== "building") { await ask("POST", "flow/stop", { run }); } },
+        async "flow-secret"(r) {
+            const [name, field] = r.rest();
+            const input = document.getElementById(field), secret = input.value;
+            input.value = "";
+            await ask("POST", "flow/secret", { name, secret });
+            await requests.flows();
         },
         // The value of a secret goes from its field to the launcher without passing through the page's state.
         async secret(r) {

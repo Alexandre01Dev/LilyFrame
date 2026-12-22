@@ -1,0 +1,120 @@
+/// The same steps as nodes and wires. A plus on each wire adds a step there; a node is moved by dragging it to a wire.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.logic.{Logic, Routine, Body, Step, Slot, wordsOf};
+import core.wiring.{Wiring, Spot, Thread, wiringOf, threadPath, NODE_W, NODE_H};
+import ui.words.{t, tt};
+import ui.kit.{Icon, placed, move};
+import ui.flowdesk.{logicNow, routineNow, toldStep, Told, isFlow, flowNow, whenFlow, whenWords, routineTitle};
+import ui.blocks.{Mark, Palette, hold, dragOver, drop, iconOf, sortOf, titleOf, opened};
+
+/// What a node says under its title: its first value, short.
+fun gist(step: Step): String {
+    if (step.kind == "if" || step.kind == "while") { return (step.slot("condition") as Slot).text; }
+    if (step.kind == "each" && step.slots.length > 1) { return step.slots[0].text + " " + t("step.of") + " " + step.slots[1].text; }
+    if (step.kind == "note") { return step.slots[0].text.replace("// ", ""); }
+    List<Slot> given = step.arguments();
+    String first = if (given.length > 0 && !given[0].text.startsWith("fun(")) wordsOf(given[0].text) ?? given[0].text else "";
+    if (step.kind == "make" && step.calls != "") { return first; }
+    if (step.kind == "call") { return first; }
+    Slot? value = step.slot("value");
+    String text = if (value == null) "" else (value as Slot).text;
+    return if (step.name == "") text else step.name + " = " + text;
+}
+
+fun SpotView(logic: Logic, spot: Spot): Node {
+    if (spot.step == -1) { return at(<div class={s.node(sort: s.NodeSort.start, active: board.logicStep() == -1)} onPointerDown={fun(e: Event) { board.setLogicStep(-1); }}><span class={s.nodeicon}><Icon name={if (isFlow()) "clock" else "hand"} size={16}/></span><span class={s.nodetext}><b class={s.nodetitle}>{t("logic.start")}</b><span class={s.small}>{startWords()}</span></span></div>, spot); }
+    if (spot.step == -2) {
+        String here = "${spot.body} ${logic.bodies[spot.body].steps.length}";
+        return at(<div class={s.node(sort: s.NodeSort.empty)} data-gap={here}><button type="button" class={s.between(empty: true)} onClick={fun(e: Event) { board.setLogicAdd(if (board.logicAdd() == here) "" else here); }}><Icon name="plus" size={13}/>{t("logic.add")}</button>{if (board.logicAdd() == here) <div class={s.floating}><Palette body={spot.body} place={logic.bodies[spot.body].steps.length}/></div>}</div>, spot);
+    }
+    Step step = logic.steps[spot.step];
+    return at(<div class={s.node(sort: nodeSort(step), active: board.logicStep() == step.id, failed: trouble(step.id))} data-step={step.id} tabindex="0" onPointerDown={fun(e: Event) { hold(e, step.id); }} onFocus={fun(e: Event) { board.setLogicStep(step.id); }}>
+        <span class={s.nodeicon}><Icon name={iconOf(step)} size={16}/></span>
+        <span class={s.nodetext}><b class={s.nodetitle}>{titleOf(step)}</b><span class={s.small}>{gist(step)}</span></span>
+        <Mark step={step.id}/>
+    </div>, spot);
+}
+
+fun nodeSort(step: Step): s.NodeSort {
+    String of = sortOf(step);
+    return if (of == "way") s.NodeSort.way else if (of == "memory") s.NodeSort.memory else if (of == "outside") s.NodeSort.outside else if (of == "note") s.NodeSort.note else s.NodeSort.plain;
+}
+
+fun trouble(id: Int): Bool {
+    Told? of = toldStep(id);
+    return of != null && (of as Told).trouble != "";
+}
+
+fun startWords(): String {
+    if (isFlow()) { return whenWords(whenFlow(flowNow())); }
+    Routine? r = routineNow();
+    return if (r == null) "" else routineTitle(board.logicFile(), r as Routine);
+}
+
+fun at(node: Node, spot: Spot): Node {
+    Element el = node as Element;
+    move(el, spot.x, spot.y, NODE_W, NODE_H);
+    return el;
+}
+
+/// Whether the last run went along a wire that leaves a condition.
+fun taken(logic: Logic, thread: Thread): Bool {
+    if (thread.body < 0 || thread.label == "") { return false; }
+    Int owner = logic.bodies[thread.body].owner;
+    if (owner < 0) { return false; }
+    Told? of = toldStep(owner);
+    return of != null && (of as Told).way == thread.label;
+}
+
+fun ThreadView(logic: Logic, thread: Thread): Node {
+    return <g><path class={s.thread(lit: taken(logic, thread))} d={threadPath(thread)} fill="none" marker-end="url(#tip)"/></g>;
+}
+
+/// The label of a wire and the place it offers.
+fun JointView(thread: Thread): Node {
+    String here = "${thread.body} ${thread.place}";
+    Bool offers = thread.body >= 0 && !thread.back;
+    Element el = <div class={s.joint} data-gap={if (offers) here else null}>
+        {if (thread.label != "" && !thread.back) <span class={s.waylabel}>{t("way." + thread.label)}</span>}
+        {if (offers) <button type="button" class={s.between} title={t("logic.add")} aria-label={t("logic.add")} onClick={fun(e: Event) { board.setLogicAdd(if (board.logicAdd() == here) "" else here); }}><Icon name="plus" size={11}/></button>}
+        {if (offers && board.logicAdd() == here) <div class={s.floating}><Palette body={thread.body} place={thread.place}/></div>}
+    </div> as Element;
+    Int y = if (thread.down) (if (thread.y2 > thread.y1) thread.y2 else thread.y1 + 30) else if (thread.y1 != thread.y2) thread.y2 else thread.y1;
+    el.style.setProperty("left", "${thread.x2 - 33}px");
+    el.style.setProperty("top", "${y}px");
+    return el;
+}
+
+fun Picture(logic: Logic, body: Int): Node {
+    Wiring w = wiringOf(logic, body);
+    Element all = <div class={s.wiring}>
+        <svg class={s.threads} width={w.width + 80} height={w.height + 80} aria-hidden="true"><defs><marker id="tip" viewBox="0 0 8 8" refX="5" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class={s.tip} d="M1 1l4 3-4 3" fill="none"/></marker></defs>{for (x in w.threads) <ThreadView logic={logic} thread={x}/>}</svg>
+        {for (x in w.threads) <JointView thread={x}/>}
+        {for (x in w.spots) <SpotView logic={logic} spot={x}/>}
+    </div> as Element;
+    all.style.setProperty("width", "${w.width + 80}px");
+    all.style.setProperty("height", "${w.height + 80}px");
+    setTimeout(fun() { fitWires(all, w.width); }, 0);
+    return all;
+}
+
+/// A long flow is drawn smaller, so that it is seen whole; never so small that it cannot be read.
+fun fitWires(all: Element, width: Int): Void {
+    Element? room = all.closest("[data-room]");
+    if (room == null || width == 0) { return; }
+    Int percent = ((room as Element).clientWidth - 110) * 100 / width;
+    all.style.setProperty("zoom", "${if (percent > 100) 100 else if (percent < 74) 74 else percent}%");
+}
+
+export fun Wires(): Node {
+    Element line = <div class={s.landing} hidden={true}></div> as Element;
+    Element area = <div class={s.wirefield} onPointerDown={fun(e: Event) { if ((e.target as Element).closest("[data-step], [data-gap]") == null) { board.setLogicStep(-1); board.setLogicAdd(""); } }}>
+        {for (r in opened()) <Picture logic={logicNow() as Logic} body={r.body}/>}
+        {line}
+    </div> as Element;
+    area.addEventListener("pointermove", fun(e: Event) { dragOver(e, area, line); });
+    document.addEventListener("pointerup", fun(e: Event) { drop(line); });
+    return area;
+}

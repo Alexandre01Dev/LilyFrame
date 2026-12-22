@@ -18,6 +18,8 @@ import ui.library.{Library, putAfter};
 import ui.theme.{ThemeList, TokenSettings};
 import ui.code.{Files, Code, cursorAt, showSelection};
 import ui.assistant.{learnHelper, prepared, answered, tookPictures, proposalBuilt, failed, focusAssistant, checkStale};
+import ui.logic.{LogicList, LogicDesk, LogicSettings};
+import ui.flowdesk.{learnFlows, learnRun, removeStepNow, repeatStep};
 import ui.server.{Server, learnServices, learnLines, learnOffer, wasReset, wasDeclared};
 import ui.others.{Tests, Preferences, HistoryMenu, Published};
 
@@ -49,6 +51,8 @@ fun hear(text: String): Void {
     else if (kind == "tested") { Bool good = wire.flag(); String said = wire.next(); board.setTests(if (said.startsWith("No *_test.flet")) "" else said); board.setTesting(if (said.startsWith("No *_test.flet")) "none" else if (good) "passed" else "failed"); }
     else if (kind == "services") { learnServices(wire); }
     else if (kind == "log") { learnLines(wire); }
+    else if (kind == "flows") { learnFlows(wire); }
+    else if (kind == "run") { learnRun(wire); }
     else if (kind == "download") { learnOffer(wire); }
     else if (kind == "declared") { wasDeclared(wire); }
     else if (kind == "reset") { wasReset(wire); }
@@ -127,6 +131,7 @@ fun hostFailed(wire: Wire): Void {
     if (channel == "open" || code == "open-from-the-launcher") { board.setFailure(code); }
     else if (channel == "save") { notSaved(code, detail); }
     else if (channel == "prepare" || channel == "send") { failed(code, detail); }
+    else if (channel == "flow-run") { board.setRunning(""); refuse(code, detail); }
     else if (channel == "test") { board.setTesting(""); refuse(code, detail); }
     else if (channel == "publish") { board.setPublishing(false); board.setMenu(""); refuse(code, detail); }
     else if (channel == "native") { board.setNative(""); refuse(code, detail); }
@@ -153,7 +158,13 @@ fun keys(e: Event): Void {
     if (writes(e)) { return; }
     if (e.key == "Escape") {
         if (board.menu() != "") { board.setMenu(""); return; }
+        if (board.section() == "logic") { if (board.logicAdd() != "") { board.setLogicAdd(""); } else { board.setLogicStep(-1); }; return; }
         parent();
+        return;
+    }
+    if (board.section() == "logic") {
+        if (command && e.key == "d") { e.preventDefault(); repeatStep(); }
+        if (e.key == "Delete" || e.key == "Backspace") { e.preventDefault(); removeStepNow(); }
         return;
     }
     if (!["page", "theme", "library"].contains(board.section())) { return; }
@@ -279,13 +290,13 @@ export fun App(): Node {
     return <div class={s.app}>
         <Bar/>
         <nav class={s.nav} aria-label={t("nav.title")}>
-            <SectionTab id="page" icon="layout"/><SectionTab id="theme" icon="theme"/><SectionTab id="library" icon="lib"/>
+            <SectionTab id="page" icon="layout"/><SectionTab id="theme" icon="theme"/><SectionTab id="library" icon="lib"/><SectionTab id="logic" icon="wire"/>
             <div class={s.gap16}></div>
             <SectionTab id="code" icon="code"/><SectionTab id="server" icon="server"/><SectionTab id="tests" icon="test"/>
             <div class={s.spring}></div>
             <SectionTab id="settings" icon="gear"/>
         </nav>
-        <main class={s.sheet(first: board.section() == "page", code: board.section() == "code", whole: !hasCanvas())}>
+        <main class={s.sheet(first: board.section() == "page", code: board.section() == "code", whole: !hasCanvas() && board.section() != "logic")}>
             {if (board.section() == "page") <Outline/>}
             {if (board.section() == "theme") <ThemeList/>}
             {if (board.section() == "library") <Library/>}
@@ -294,6 +305,9 @@ export fun App(): Node {
             <Canvas/>
             {if (board.section() == "page" || board.section() == "library") <Settings/>}
             {if (board.section() == "theme") <TokenSettings/>}
+            {if (board.section() == "logic") <LogicList/>}
+            {if (board.section() == "logic") <LogicDesk/>}
+            {if (board.section() == "logic") <LogicSettings/>}
             {if (board.section() == "server") <Server/>}
             {if (board.section() == "tests") <Tests/>}
             {if (board.section() == "settings") <Preferences/>}

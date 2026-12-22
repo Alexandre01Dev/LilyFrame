@@ -1,0 +1,646 @@
+/// The logic on the screen: which function is open, what can be added to it, and what its last run told.
+include std.dom;
+include ui.board as board;
+import core.project.{Project, nodeRef, nodeName};
+import core.logic.{Logic, Routine, Body, Step, Slot, parseLogic, traced, namesAt, plainText};
+import core.operations.{Operation};
+import core.scan.{splitOn, reindent, indentAt};
+import core.markup.{Mark, Link};
+import core.wire.{Wire};
+import core.declared.{DECLARED, whenOf, withWhen};
+import ui.words.{t, tt, known};
+import ui.desk.{project, followed, run, host, sourcesOf, say, refuse, readProblems, exists};
+import ui.types.{Problem};
+import ui.names.{nodeLabel};
+
+/// A line of the list at the left.
+export record Entry { file: String, key: String, icon: String, name: String, note: String }
+
+/// Something that can be added. `needs` says where: flow, page, or an empty text for both.
+export record Offer { id: String, group: String, icon: String, name: String, note: String, code: String }
+
+/// What a run told of one step.
+export class Told {
+    var times: Int = 0;
+    var made: String = "";
+    var way: String = "";
+    var asked: String = "";
+    var answer: String = "";
+    var trouble: String = "";
+    var time: Int = 0;
+    /// The values its answer holds, each with the code that reads it.
+    var paths: List<Leafy> = [];
+}
+
+export record Leafy { code: String, shown: String }
+
+String stepsText = "";
+String dataText = "";
+Map<String, Bool> secretsSet = {};
+Map<Int, Told> told = {};
+List<Leafy> inputPaths = [];
+var toldOf: String = "";
+var atStep: Int = -1;
+var ended: String = "";
+var endTrouble: String = "";
+var endTime: Int = 0;
+
+// ==== What is open ====
+
+export fun flowFolder(): String { return project().sources + "flows/"; }
+
+export fun isFlow(): Bool { return board.logicFile().startsWith(flowFolder()); }
+
+export fun logicNow(): Logic? {
+    Project p = followed();
+    if (board.logicFile() == "" || !p.has(board.logicFile())) { return null; }
+    return p.logic(board.logicFile());
+}
+
+export fun keyOf(r: Routine): String {
+    return if (r.kind == "function") "function " + r.name else "happening ${r.name} ${r.mark}";
+}
+
+export fun routineNow(): Routine? {
+    Logic? logic = logicNow();
+    if (logic == null) { return null; }
+    for (r in (logic as Logic).routines) {
+        if (keyOf(r) == board.logicKey()) { return r; }
+    }
+    return null;
+}
+
+export fun stepNow(): Step? {
+    Logic? logic = logicNow();
+    Int id = board.logicStep();
+    if (logic == null || id < 0 || id >= (logic as Logic).steps.length) { return null; }
+    return (logic as Logic).steps[id];
+}
+
+export fun openLogic(file: String, key: String): Void {
+    if (board.logicFile() != file || board.logicKey() != key) { board.setLogicStep(-1); board.setLogicAdd(""); }
+    board.setLogicFile(file);
+    board.setLogicKey(key);
+    if (toldOf != file) { forget(file); }
+    board.setSection("logic");
+}
+
+/// The word of what happens to an element: `onClick` is "clicked".
+export fun happeningWord(name: String): String {
+    return if (known("happens." + name)) t("happens." + name) else name.substring(2).toLower();
+}
+
+export fun routineTitle(file: String, r: Routine): String {
+    if (r.kind == "happening") {
+        String node = nodeName(file, r.mark);
+        return tt("logic.when-element", happeningWord(r.name), if (exists(node)) nodeLabel(node) else "");
+    }
+    if (r.returns == "Node" && r.inside < 0) { return if (r.name == "App") t("logic.memory") else r.name; }
+    return r.name;
+}
+
+/// The logic of the open page: what it remembers, its functions, and what its elements do.
+export fun pageEntries(): List<Entry> {
+    Project p = followed();
+    List<Entry> out = [];
+    String path = board.page();
+    if (path == "" || !p.has(path)) { return out; }
+    Logic logic = p.logic(path);
+    Routine? app = logic.routine("App");
+    if (app != null) { out.add(Entry(file: path, key: "function App", icon: "box", name: t("logic.memory"), note: "")); }
+    for (r in logic.routines) {
+        if (r.kind == "function" && r.name == "App" && r.inside < 0) { continue; }
+        if (r.kind == "function" && r.returns == "Node" && r.inside < 0 && logic.bodies[r.body].steps.length < 2) { continue; }
+        String icon = if (r.kind == "happening") "hand" else if (r.returns == "Node") "box" else "code";
+        out.add(Entry(file: path, key: keyOf(r), icon: icon, name: routineTitle(path, r), note: if (r.target != "") r.target else ""));
+    }
+    return out;
+}
+
+export fun flowNames(): List<String> {
+    Project p = followed();
+    List<String> out = [];
+    for (path in p.files) {
+        if (!path.startsWith(flowFolder()) || !path.endsWith(".flet")) { continue; }
+        String name = path.substring(flowFolder().length).replace(".flet", "");
+        if (name != "steps" && name != "data" && !name.contains("/")) { out.add(name); }
+    }
+    out.sort();
+    return out;
+}
+
+export fun declaredText(): String {
+    Project p = followed();
+    return if (p.has(DECLARED)) p.text(DECLARED) else "";
+}
+
+export fun whenFlow(name: String): String { return whenOf(declaredText(), name); }
+
+export fun whenWords(when: String): String {
+    if (when.startsWith("every ")) { return tt("when.every", when.substring(6), ""); }
+    if (when.startsWith("at ")) { return tt("when.at", when.substring(3), ""); }
+    return t("when." + (if (when == "page") "page" else "hand"));
+}
+
+export fun flowEntries(): List<Entry> {
+    return flowNames().map((n: String) -> Entry(file: flowFolder() + n + ".flet", key: "function " + n, icon: "wire", name: flowTitle(n), note: shortWhen(whenFlow(n)))).collect();
+}
+
+/// The words written above a flow, or its name.
+export fun flowTitle(name: String): String {
+    Routine? r = followed().logic(flowFolder() + name + ".flet").routine(name);
+    return if (r == null || (r as Routine).note == "") name else (r as Routine).note;
+}
+
+fun shortWhen(when: String): String {
+    return if (when.startsWith("every ")) when.substring(6) else if (when.startsWith("at ")) when.substring(3) else "";
+}
+
+export fun flowNow(): String {
+    return board.logicFile().replace(flowFolder(), "").replace(".flet", "");
+}
+
+// ==== Making ====
+
+/// What a flow leans on, written in the project the first time.
+fun kitOperations(): List<Operation> {
+    List<Operation> out = [];
+    for (name in ["steps", "data"]) {
+        if (project().has(flowFolder() + name + ".flet")) { continue; }
+        Operation op = Operation("source");
+        op.sheet = flowFolder() + name + ".flet";
+        op.value = if (name == "steps") stepsText else dataText;
+        out.add(op);
+    }
+    return out;
+}
+
+/// `Prendre commande` is `prendreCommande`.
+export fun flowName(typed: String): String {
+    List<String> out = [];
+    for (word in splitOn(typed.replace("-", " ").replace("_", " ").replace("'", " "), " ")) {
+        List<String> letters = [];
+        for (i in 0..word.length) {
+            String c = plainLetter(word.substring(i, 1));
+            if ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)) { letters.add(c); }
+        }
+        String clean = letters.join("");
+        if (clean == "") { continue; }
+        out.add(if (out.length == 0) clean.substring(0, 1).toLower() + clean.substring(1) else clean.substring(0, 1).toUpper() + clean.substring(1));
+    }
+    return out.join("");
+}
+
+fun plainLetter(c: String): String {
+    Int at = "àâäçéèêëîïôöùûüÀÂÇÉÈÊÎÔÛ".indexOf(c);
+    return if (at < 0) c else "aaaceeeeiioouuuAACEEEIOU".substring(at, 1);
+}
+
+export fun newFlow(typed: String): Bool {
+    String name = flowName(typed);
+    if (name == "" || "0123456789".contains(name.substring(0, 1)) || ["steps", "data", "start", "ready"].contains(name)) { refuse("bad-name", typed); return false; }
+    String path = flowFolder() + name + ".flet";
+    if (project().has(path)) { refuse("file-exists", name); return false; }
+    if (stepsText == "") { say("logic.wait", "", false); return false; }
+    List<Operation> all = kitOperations();
+    Operation file = Operation("source");
+    file.sheet = path;
+    file.value = "/// ${typed.trim()}\nexport fun ${name}(input: String): String {\n    return \"\";\n}\n";
+    all.add(file);
+    all.add(whenOperation(name, "page"));
+    if (!run(all, "step.flow", typed.trim())) { return false; }
+    openLogic(path, "function " + name);
+    board.setLogicView("wires");
+    return true;
+}
+
+fun whenOperation(name: String, when: String): Operation {
+    Operation op = Operation("source");
+    op.sheet = DECLARED;
+    op.value = withWhen(if (project().has(DECLARED)) project().text(DECLARED) else "", name, when);
+    return op;
+}
+
+export fun setWhen(name: String, when: String): Void {
+    run([whenOperation(name, when)], "step.when", name, "when " + name);
+}
+
+// ==== What can be added ====
+
+fun fresh(wanted: String, taken: List<String>): String {
+    var name = wanted;
+    var n = 2;
+    while (taken.contains(name)) {
+        name = wanted + str(n);
+        n += 1;
+    }
+    return name;
+}
+
+/// A value to start from, for a parameter of that type.
+fun firstValue(type: String): String {
+    if (type.startsWith("String")) { return "\"\""; }
+    if (type.startsWith("Int")) { return "0"; }
+    if (type.startsWith("Float")) { return "0.0"; }
+    if (type.startsWith("Bool")) { return "false"; }
+    return if (type.startsWith("List")) "[]" else "null";
+}
+
+fun callOf(r: Routine): String {
+    List<String> given = [];
+    for (p in splitOn(r.parameters, ",")) {
+        if (p.contains(":") && !p.contains("=")) { given.add(firstValue(p.substring(p.indexOf(":") + 1).trim())); }
+    }
+    return r.name + "(" + given.join(", ") + ")";
+}
+
+/// The steps that can go at a place of the open logic.
+export fun offers(body: Int, place: Int): List<Offer> {
+    List<Offer> out = [];
+    Logic? found = logicNow();
+    if (found == null) { return out; }
+    Logic logic = found as Logic;
+    Project p = project();
+    List<String> names = namesAt(logic, body, 100000);
+    Routine? inside = logic.routineOf(body);
+    Bool memory = inside != null && (inside as Routine).returns == "Node";
+    fun(String, String, String, String): Void add = (id: String, group: String, icon: String, code: String) -> {
+        out.add(Offer(id: id, group: group, icon: icon, name: t("offer." + id), note: "", code: code));
+    };
+    if (isFlow() && p.has(flowFolder() + "steps.flet")) {
+        for (r in p.logic(flowFolder() + "steps.flet").routines) {
+            if (r.kind != "function" || r.inside >= 0 || ["studioAnswered", "ask"].contains(r.name)) { continue; }
+            String call = callOf(r);
+            String code = if (r.returns == "" || r.returns == "Void") call + ";" else "const ${fresh(if (r.name == "secret") "secretText" else "answer", names)} = ${call};";
+            out.add(Offer(id: r.name, group: "outside", icon: stepIcon(r.name), name: if (known("offer." + r.name)) t("offer." + r.name) else r.name, note: if (known("offer." + r.name)) "" else r.note, code: code));
+        }
+    }
+    if (memory) {
+        add("state", "memory", "box", "state ${fresh("value", names)} = \"\";");
+        add("derived", "memory", "link", "derived ${fresh("result", names)} = \"\";");
+        add("function", "memory", "code", "fun ${fresh("action", functionNames(logic))}(): Void {\n}");
+        add("heard", "outside", "wire", "onMessage(fun(channel: String, payload: String): Void {\n    if (channel == \"\") {\n    }\n});");
+    } else {
+        add("make", "memory", "box", "const ${fresh("value", names)} = \"\";");
+        if (names.length > 0) { add("set", "memory", "edit", "${firstMemory(logic, names)} = \"\";"); }
+    }
+    add("read", "memory", "list", "const ${fresh("data", names)} = json.parse(${if (names.contains("input")) "input" else if (names.length > 0) names[0] else "\"{}\""});");
+    add("if", "ways", "row", "if (${if (names.length > 0) names[0] else "1"} == \"\") {\n}");
+    if (!memory) {
+        add("each", "ways", "repeat", "for (item in ${if (names.length > 0) names[0] else "[1, 2, 3]"}) {\n}");
+        add("try", "ways", "warn", "try {\n} catch (e: Error) {\n}");
+        add("answer", "ways", "out", if (inside != null && (inside as Routine).returns == "String") "return \"\";" else "return;");
+    }
+    if (!isFlow()) {
+        add("later", "ways", "clock", "setTimeout(fun(): Void {\n}, 1000);");
+        for (n in flowNames()) { out.add(Offer(id: "flow " + n, group: "outside", icon: "wire", name: tt("offer.flow", n, ""), note: "", code: "send(\"${n}\", ${firstText(logic, names)});")); }
+    }
+    for (n in functionNames(logic)) {
+        if (inside != null && (inside as Routine).name == n) { continue; }
+        Routine r = logic.routine(n) as Routine;
+        if (r.returns == "Node" || r.inside < 0 && isFlow()) { continue; }
+        out.add(Offer(id: "call " + n, group: "mine", icon: "code", name: tt("offer.call", n, ""), note: "", code: callOf(r) + ";"));
+    }
+    add("note", "mine", "edit", "// " + t("offer.note-text"));
+    add("code", "mine", "code", "console.log(\"\");");
+    return out;
+}
+
+fun firstText(logic: Logic, names: List<String>): String {
+    for (step in logic.steps) {
+        if (step.kind == "state" && names.contains(step.name) && (step.type == "String" || plainText((step.slot("value") as Slot).text) != null) && !step.name.endsWith("Answer")) { return step.name; }
+    }
+    return "\"\"";
+}
+
+fun functionNames(logic: Logic): List<String> {
+    return logic.routines.filter((r: Routine) -> r.kind == "function").map((r: Routine) -> r.name).collect();
+}
+
+fun firstMemory(logic: Logic, names: List<String>): String {
+    for (step in logic.steps) {
+        if (step.kind == "state" && names.contains(step.name)) { return step.name; }
+    }
+    return names[0];
+}
+
+export fun stepIcon(name: String): String {
+    Map<String, String> all = {"get": "downArrow", "post": "send", "request": "arrow", "program": "server", "query": "list", "mail": "at", "keep": "lock", "kept": "lock", "secret": "lock", "wait": "clock", "say": "edit"};
+    return all.get(name, "code");
+}
+
+export fun addOffer(offer: Offer, body: Int, place: Int): Void {
+    List<Operation> all = if (offer.code.contains("json.") && dataText != "") kitOperations() else List<Operation>();
+    Operation op = Operation("step-add");
+    op.sheet = board.logicFile();
+    op.parent = str(body);
+    op.index = place;
+    op.value = offer.code;
+    all.add(op);
+    if (offer.id.startsWith("flow ")) { for (x in listening(offer.id.substring(5))) { all.add(x); } }
+    board.setLogicAdd("");
+    if (!run(all, "step.step-add", offer.name)) { return; }
+    Logic logic = logicNow() as Logic;
+    List<Int> steps = logic.bodies[body].steps;
+    board.setLogicStep(if (place < steps.length) steps[place] else steps[steps.length - 1]);
+}
+
+/// What hears the answer of a flow, for a page that does not listen to it yet: a value that keeps it, and the listener.
+fun listening(flow: String): List<Operation> {
+    List<Operation> out = [];
+    Logic logic = logicNow() as Logic;
+    Routine? app = logic.routine("App");
+    if (app == null || logic.text.contains("channel == \"${flow}\"")) { return out; }
+    String name = flow + "Answer";
+    List<String> code = [
+        "state ${name} = \"\";",
+        "onMessage(fun(channel: String, payload: String): Void {\n    if (channel == \"${flow}\") {\n        ${name} = payload;\n    }\n    if (channel == \"${flow}-failed\") {\n        ${name} = \"${t("logic.sorry")}\";\n    }\n});"
+    ];
+    for (i, c in code.enumerate()) {
+        Operation op = Operation("step-add");
+        op.sheet = board.logicFile();
+        op.parent = str((app as Routine).body);
+        op.index = i;
+        op.value = c;
+        out.add(op);
+    }
+    return out;
+}
+
+export fun setPiece(step: Int, name: String, value: String): Void {
+    Operation op = Operation("step-set");
+    op.sheet = board.logicFile();
+    op.step = step;
+    op.name = name;
+    op.value = value;
+    run([op], "step.step-set", value, "step ${step} ${name}");
+}
+
+export fun removeStepNow(): Void {
+    if (board.logicStep() < 0) { return; }
+    Operation op = Operation("step-remove");
+    op.sheet = board.logicFile();
+    op.step = board.logicStep();
+    board.setLogicStep(-1);
+    run([op], "step.step-remove", "");
+}
+
+export fun moveStepTo(step: Int, body: Int, place: Int): Void {
+    Operation op = Operation("step-move");
+    op.sheet = board.logicFile();
+    op.step = step;
+    op.parent = str(body);
+    op.index = place;
+    board.setLogicStep(-1);
+    run([op], "step.step-move", "");
+}
+
+/// The text of a step, as it would be at the start of a line.
+export fun codeOf(step: Step): String {
+    String text = (logicNow() as Logic).text;
+    return reindent(text.substring(step.start, step.end - step.start), indentAt(text, step.start), "");
+}
+
+export fun repeatStep(): Void {
+    Step? found = stepNow();
+    if (found == null) { return; }
+    Step step = found as Step;
+    Operation op = Operation("step-add");
+    op.sheet = board.logicFile();
+    op.parent = str(step.body);
+    op.index = step.place + 1;
+    op.value = codeOf(step);
+    run([op], "step.step-add", "");
+}
+
+/// Writes the `else` a condition does not have.
+export fun giveOtherwise(step: Step): Void {
+    Operation cut = Operation("step-remove");
+    cut.sheet = board.logicFile();
+    cut.step = step.id;
+    Operation op = Operation("step-add");
+    op.sheet = board.logicFile();
+    op.parent = str(step.body);
+    op.index = step.place;
+    op.value = codeOf(step) + " else {\n}";
+    run([cut, op], "step.step-add", t("logic.otherwise"));
+}
+
+/// The names of what a function is given: of the project's steps, of this file, or of Froglet's own.
+export fun parameterNames(call: String): List<String> {
+    if (call == "send") { return ["flow", "payload"]; }
+    if (call == "json.parse") { return ["json"]; }
+    if (call == "setTimeout") { return ["does", "milliseconds"]; }
+    List<String> out = [];
+    Routine? found = routineCalled(call);
+    if (found == null) { return out; }
+    for (p in splitOn((found as Routine).parameters, ",")) {
+        if (p.contains(":")) { out.add(p.substring(0, p.indexOf(":")).trim()); }
+    }
+    return out;
+}
+
+fun routineCalled(call: String): Routine? {
+    Project p = project();
+    Logic? here = logicNow();
+    if (here != null && (here as Logic).routine(call) != null) { return (here as Logic).routine(call); }
+    return if (isFlow() && p.has(flowFolder() + "steps.flet")) p.logic(flowFolder() + "steps.flet").routine(call) else null;
+}
+
+/// What the function's author wrote of it.
+export fun noteOf(call: String): String {
+    Routine? found = routineCalled(call);
+    return if (found == null) "" else (found as Routine).note;
+}
+
+/// Something new an element does, opened at once.
+export fun openHappening(node: String, name: String): Void {
+    Operation op = Operation("happening");
+    op.node = node;
+    op.name = name;
+    op.value = "";
+    Logic logic = project().logic(nodeRef(node).path);
+    for (r in logic.routines) {
+        if (r.mark == nodeRef(node).id && r.name == name) {
+            if (r.target != "") { openLogic(nodeRef(node).path, "function " + r.target); return; }
+            openLogic(nodeRef(node).path, keyOf(r));
+            return;
+        }
+    }
+    if (run([op], "step.happening", happeningWord(name))) { openLogic(nodeRef(node).path, "happening ${name} ${nodeRef(node).id}"); }
+}
+
+// ==== Trying ====
+
+fun forget(file: String): Void {
+    told = Map<Int, Told>();
+    toldOf = file;
+    atStep = -1;
+    ended = "";
+    endTrouble = "";
+    endTime = 0;
+    board.setTold(board.told() + 1);
+}
+
+export fun tryFlow(input: String): Void {
+    Project shadow = project().copy();
+    String path = board.logicFile();
+    forget(path);
+    shadow.put(path, traced(project().logic(path)));
+    List<String> parts = [flowNow(), input];
+    for (x in sourcesOf(shadow, false)) { parts.add(x); }
+    board.setRunning("building");
+    host("flow-run", parts);
+}
+
+export fun stopFlow(): Void { host("flow-stop", [board.running()]); }
+
+export fun toldStep(id: Int): Told? {
+    Int now = board.told();
+    return if (toldOf == board.logicFile()) told.get(id) else null;
+}
+
+export fun endNow(): String { Int now = board.told(); return ended; }
+export fun endTroubleNow(): String { Int now = board.told(); return endTrouble; }
+export fun endTimeNow(): Int { Int now = board.told(); return endTime; }
+export fun lastStep(): Int { Int now = board.told(); return atStep; }
+
+fun tellOf(id: Int): Told {
+    Told? found = told.get(id);
+    if (found != null) { return found as Told; }
+    Told made = Told();
+    told[id] = made;
+    return made;
+}
+
+/// The host answers a run: `started` with its name or the compiler's words, `seen` what happened, `end`.
+export fun learnRun(wire: Wire): Void {
+    String what = wire.next();
+    if (what == "started") {
+        board.setRunning(wire.next());
+        List<Problem> problems = readProblems(wire);
+        inputPaths = readPaths(wire);
+        if (board.running() == "") { refuse("does-not-compile", if (problems.length > 0) problems[0].message else ""); }
+        return;
+    }
+    if (what == "end") {
+        ended = wire.next();
+        endTrouble = wire.next();
+        endTime = wire.number();
+        if (endTrouble != "" && atStep >= 0) { tellOf(atStep).trouble = endTrouble; }
+        board.setRunning("");
+        board.setTold(board.told() + 1);
+        return;
+    }
+    Int count = wire.number();
+    for (i in 0..count) {
+        String step = wire.next();
+        String text = wire.next();
+        String answer = wire.next();
+        String trouble = wire.next();
+        Int time = wire.number();
+        List<Leafy> paths = readPaths(wire);
+        Int split = text.indexOf(" ");
+        if (step == "studio-at") {
+            atStep = asNumber(text);
+            tellOf(atStep).times += 1;
+        } else if (step == "studio-saw") {
+            Told of = tellOf(asNumber(text));
+            of.made = if (split < 0) "" else text.substring(split + 1);
+            of.paths = paths;
+        } else if (step == "studio-way") {
+            tellOf(asNumber(text)).way = text.substring(split + 1);
+        } else if (atStep >= 0) {
+            Told of = tellOf(atStep);
+            of.asked = text;
+            of.answer = answer;
+            of.trouble = trouble;
+            of.time = time;
+        }
+    }
+    board.setTold(board.told() + 1);
+}
+
+fun readPaths(wire: Wire): List<Leafy> {
+    List<Leafy> paths = [];
+    Int many = wire.number();
+    for (j in 0..many) {
+        String code = wire.next();
+        paths.add(Leafy(code: code, shown: wire.next()));
+    }
+    return paths;
+}
+
+/// What a step can use, each value with the code that reads it: the names in reach, and what the last run found in them.
+export fun reachable(body: Int, place: Int): List<Leafy> {
+    List<Leafy> out = [];
+    Int now = board.told();
+    Logic? found = logicNow();
+    if (found == null || body < 0) { return out; }
+    Logic logic = found as Logic;
+    for (name in namesAt(logic, body, place)) {
+        if (name == "input" && isFlow()) {
+            addPaths(out, name, "json.parse(input)", inputPaths, board.logicInput());
+            continue;
+        }
+        Step? maker = null;
+        for (step in logic.steps) { if (step.name == name && ["make", "set", "each"].contains(step.kind) && toldStep(step.id) != null) { maker = step; } }
+        if (maker == null) {
+            out.add(Leafy(code: name, shown: ""));
+            continue;
+        }
+        Step step = maker as Step;
+        Told of = toldStep(step.id) as Told;
+        addPaths(out, name, if (step.calls == "json.parse" || step.kind == "each" && (step.slot("list") as Slot).text.endsWith(".items()")) name else "json.parse(${name})", of.paths, of.made);
+    }
+    return out;
+}
+
+fun addPaths(out: List<Leafy>, name: String, reader: String, paths: List<Leafy>, whole: String): Void {
+    out.add(Leafy(code: name, shown: if (whole.length > 60) whole.substring(0, 60) + "…" else whole));
+    for (p in paths) { out.add(Leafy(code: reader + p.code, shown: p.shown)); }
+}
+
+/// The secrets the open flow asks for by name.
+export fun secretsAsked(): List<String> {
+    List<String> out = [];
+    Logic? logic = logicNow();
+    if (logic == null) { return out; }
+    for (step in (logic as Logic).steps) {
+        if (step.calls != "secret" || step.arguments().length == 0) { continue; }
+        String name = plainText(step.arguments()[0].text) ?? "";
+        if (name != "" && !out.contains(name)) { out.add(name); }
+    }
+    return out;
+}
+
+fun asNumber(text: String): Int {
+    var out = 0;
+    for (i in 0..text.length) {
+        Int digit = "0123456789".indexOf(text.substring(i, 1));
+        if (digit < 0) { return out; }
+        out = out * 10 + digit;
+    }
+    return out;
+}
+
+export fun learnFlows(wire: Wire): Void {
+    stepsText = wire.next();
+    dataText = wire.next();
+    secretsSet = Map<String, Bool>();
+    Int count = wire.number();
+    for (i in 0..count) {
+        String name = wire.next();
+        secretsSet[name] = wire.flag();
+    }
+    board.setFlows(board.flows() + 1);
+}
+
+export fun secretsNow(): List<String> {
+    Int now = board.flows();
+    List<String> out = [];
+    for (name in secretsSet) { out.add(name); }
+    return out;
+}
+
+export fun secretSet(name: String): Bool { return secretsSet.get(name, false); }

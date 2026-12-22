@@ -3,9 +3,9 @@
 /// what is repeated, or done later, hangs under its step.
 import core.logic.{Logic, Body, Step};
 
-export const NODE_W = 212;
+export const NODE_W = 204;
 export const NODE_H = 60;
-const GAP_X = 58;
+const GAP_X = 50;
 const GAP_Y = 30;
 
 /// A node: a step, -1 for what starts it all, or -2 for an empty way, where `body` waits for its first step.

@@ -54,6 +54,16 @@ store {
     proposal: Int = 0
     proposalBuild: String = ""
 
+    logicFile: String = ""
+    logicKey: String = ""
+    logicStep: Int = -1
+    logicView: String = "blocks"
+    logicAdd: String = ""
+    logicInput: String = ""
+    flows: Int = 0
+    running: String = ""
+    told: Int = 0
+
     server: Int = 0
     lines: Int = 0
 }

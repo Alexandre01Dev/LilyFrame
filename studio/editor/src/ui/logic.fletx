@@ -1,0 +1,237 @@
+/// The logic section: what the page and its flows do, as blocks or as wires, tried without leaving it.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.logic.{Logic, Routine, Body, Step, Slot};
+import ui.words.{t, tt, known};
+import ui.kit.{Icon, Round, Quiet, Strong, Typed, placed};
+import ui.desk.{host, say, refuse, project};
+import ui.names.{spoken};
+import core.project.{baseName};
+import ui.flowdesk.{Entry, pageEntries, flowEntries, newFlow, openLogic, logicNow, routineNow, stepNow, isFlow, flowNow, whenFlow, setWhen, routineTitle, tryFlow, stopFlow, toldStep, Told, endNow, endTroubleNow, endTimeNow, reachable, Leafy, setPiece, removeStepNow, repeatStep, noteOf, secretsAsked, secretSet, secretsNow, codeOf};
+import ui.blocks.{Blocks, Value, Condition, giveCode, givenOf, givenLabel, iconOf, titleOf, opened};
+import ui.wires.{Wires};
+
+// ==== The list ====
+
+fun EntryLine(x: Entry): Node {
+    return <button type="button" class={s.item(active: board.logicFile() == x.file && board.logicKey() == x.key)} aria-current={if (board.logicFile() == x.file && board.logicKey() == x.key) "true" else null} onClick={fun(e: Event) { openLogic(x.file, x.key); }}>
+        <Icon name={x.icon} size={15}/><span class={s.clipped}>{x.name}</span>{if (x.note != "") <span class={s.extra}>{x.note}</span>}
+    </button>;
+}
+
+export fun LogicList(): Node {
+    host("flows", []);
+    setTimeout(first, 0);
+    return <section class={s.side} aria-label={t("section.logic")}>
+        <div class={s.scroll}>
+            <div class={s.head}>{t("logic.flows")}<Round icon="plus" word="logic.new-flow" small={true} onPress={fun(): Void { board.setMenu(if (board.menu() == "flow") "" else "flow"); host("focus", ["new-flow", ""]); }}/></div>
+            {if (board.menu() == "flow") <div class={s.row}><input id="new-flow" class={s.input} placeholder={t("logic.flow-name")} aria-label={t("logic.flow-name")} spellcheck="false" onKeyDown={fun(e: Event) {
+                e.stopPropagation();
+                if (e.key == "Escape") { board.setMenu(""); }
+                if (e.key == "Enter" && newFlow((e.currentTarget as Element).value)) { board.setMenu(""); }
+            }}/></div>}
+            {for (x in flowEntries()) key(x.file) <EntryLine x={x}/>}
+            {if (flowEntries().length == 0) <p class={s.aside}>{t("logic.no-flow")}</p>}
+            <div class={s.space}></div>
+            <div class={s.head}>{tt("logic.page", spoken(baseName(board.page())), "")}</div>
+            {for (x in pageEntries()) key(x.key) <EntryLine x={x}/>}
+            <p class={s.aside}>{t("logic.page-note")}</p>
+        </div>
+    </section>;
+}
+
+/// Something is open from the start.
+fun first(): Void {
+    if (board.section() != "logic" || routineNow() != null) { return; }
+    List<Entry> all = flowEntries();
+    for (x in pageEntries()) { all.add(x); }
+    if (all.length > 0) { openLogic(all[0].file, all[0].key); }
+}
+
+// ==== The middle ====
+
+fun titleNow(): String {
+    Routine? r = routineNow();
+    if (r == null) { return ""; }
+    Routine now = r as Routine;
+    return if (isFlow() && now.note != "") now.note else routineTitle(board.logicFile(), now);
+}
+
+fun Views(): Node {
+    return <div class={s.switch} role="group" aria-label={t("logic.view")}>{for (x in ["blocks", "wires"]) <button type="button" class={s.segment(active: board.logicView() == x)} aria-pressed={board.logicView() == x} onClick={fun(e: Event) { board.setLogicAdd(""); board.setLogicView(x); }}><Icon name={if (x == "blocks") "list" else "wire"} size={14}/>{t("logic." + x)}</button>}</div>;
+}
+
+export fun LogicDesk(): Node {
+    return <section class={s.logic} aria-label={t("logic.title")}>
+        <div class={s.logichead}>
+            <h2 class={s.logictitle}>{titleNow()}</h2>
+            <Views/>
+            {if (isFlow() && board.running() == "") <Strong word="logic.try" onPress={fun(): Void { board.setLogicStep(-1); tryFlow(board.logicInput()); }}/>}
+            {if (board.running() != "") <Quiet word="do.stop" icon="stop" boxed={true} onPress={fun(): Void { stopFlow(); }}/>}
+        </div>
+        {if (board.logicView() == "blocks") <div class={s.scroller}><Blocks/>{if (opened().length == 0) <p class={s.lead}>{t("logic.nothing")}</p>}</div> else <div class={s.scroller(wires: true)} data-room="1"><Wires/>{if (opened().length == 0) <p class={s.lead}>{t("logic.nothing")}</p>}</div>}
+    </section>;
+}
+
+// ==== The right side: one step ====
+
+fun Field(label: String, inside: Node): Node {
+    return <div class={s.tallfield}><span class={s.small}>{label}</span>{inside}</div>;
+}
+
+fun Slotted(step: Step, name: String, label: String, only: String = ""): Node {
+    return <Field label={label} inside={<Value code={fun(): String { return pieceNow(step.id, name); }} take={fun(v: String): Void { setPiece(step.id, name, v); }} label={label} only={only} long={isLong(name, step, label)}/>}/>;
+}
+
+fun pieceNow(id: Int, name: String): String {
+    Logic? logic = logicNow();
+    if (logic == null || id >= (logic as Logic).steps.length) { return ""; }
+    Slot? slot = (logic as Logic).steps[id].slot(name);
+    return if (slot == null) "" else (slot as Slot).text;
+}
+
+fun isLong(name: String, step: Step, label: String): Bool {
+    if (step.kind == "code" || name == "note") { return true; }
+    return ["given.body", "given.text", "given.headers", "given.sql", "given.payload"].any((k: String) -> label == t(k));
+}
+
+fun StepPanel(step: Step): Node {
+    return <div class={s.group}>
+        <h3 class={s.heading}><span class={s.row}><Icon name={iconOf(step)} size={16}/>{titleOf(step)}</span><span class={s.row}><Round icon="copy" word="do.duplicate" small={true} onPress={fun(): Void { repeatStep(); }}/><Round icon="trash" word="do.remove" small={true} onPress={fun(): Void { removeStepNow(); }}/></span></h3>
+        {if (noteWords(step) != "") <p class={s.explain}>{noteWords(step)}</p>}
+        {if (step.kind == "if" || step.kind == "while") <Field label={t("piece.condition")} inside={<Condition step={step}/>}/>}
+        {if (step.kind == "each" && step.slots.length > 1) <Slotted step={step} name="list" label={t("piece.list")} only="code"/>}
+        {if (step.kind == "each" && step.slots.length > 1) <Slotted step={step} name="item" label={t("piece.item")} only="code"/>}
+        {if (step.kind == "note") <Slotted step={step} name="note" label={t("step.note")} only="code"/>}
+        {if (step.kind == "code") <Slotted step={step} name="code" label={t("step.code")} only="code"/>}
+        {for (a in givenOf(step)) <Slotted step={step} name={a.name} label={givenLabel(step, a)}/>}
+        {if (step.slot("value") != null && (step.calls == "" || givenOf(step).length == 0) && step.kind != "note") <Slotted step={step} name="value" label={t("piece.value")}/>}
+        {if (step.slot("name") != null && step.kind != "each") <Slotted step={step} name="name" label={t(if (step.kind == "make" && step.calls != "") "step.into" else "piece.name")} only="code"/>}
+    </div>;
+}
+
+fun noteWords(step: Step): String {
+    if (step.calls != "") { return if (known("about." + step.calls)) t("about." + step.calls) else noteOf(step.calls); }
+    return if (known("about." + step.kind)) t("about." + step.kind) else "";
+}
+
+fun Reach(body: Int, place: Int): Node {
+    return <div class={s.group}>
+        <h3 class={s.heading}>{t("logic.reach")}</h3>
+        <p class={s.explain}>{t(if (isFlow()) "logic.reach-flow" else "logic.reach-page")}</p>
+        {for (x in reachable(body, place)) <button type="button" class={s.leafvalue} title={x.code} onPointerDown={fun(e: Event) { e.preventDefault(); }} onClick={fun(e: Event) { giveCode(x.code); }}><span class={s.codeword}>{shortCode(x.code)}</span><span class={s.shownvalue}>{x.shown}</span></button>}
+        {if (reachable(body, place).length == 0) <p class={s.explain}>{t("logic.reach-none")}</p>}
+    </div>;
+}
+
+/// `json.parse(answer).get("name").text` is read `answer › name`.
+fun shortCode(code: String): String {
+    return code.replace(".items()", " []").replace("json.parse(", "").replace(").get", ".get").replace(".get(\"", " › ").replace("\")", "").replace(").at", ".at").replace(".at(", " › ").replace(")", "").replace(".text", "").replace(".int", "").replace(".float", "").replace(".bool", "");
+}
+
+fun LastRun(step: Int): Node {
+    Told of = toldStep(step) as Told;
+    return <div class={s.group}>
+        <h3 class={s.heading}>{t("logic.last-run")}<span class={s.extra}>{if (of.time > 0) "${of.time} ms" else if (of.times > 1) "× ${of.times}" else ""}</span></h3>
+        {if (of.trouble != "") <p class={s.note(bad: true)}>{of.trouble}</p>}
+        {if (of.way != "") <p class={s.explain}>{tt("logic.went", t("way." + of.way), "")}</p>}
+        {if (of.answer != "" || of.made != "") <pre class={s.result}>{if (of.answer != "") of.answer else of.made}</pre>}
+    </div>;
+}
+
+// ==== The right side: what starts it ====
+
+fun whenKind(): String {
+    String when = whenFlow(flowNow());
+    return if (when.startsWith("every ")) "every" else if (when.startsWith("at ")) "at" else when;
+}
+
+fun takeWhen(kind: String, typed: String): Void {
+    if (kind == "every") {
+        String unit = if (typed == "") "" else typed.substring(typed.length - 1, 1);
+        if (!["s", "m", "h"].contains(unit) || !allDigits(typed.substring(0, typed.length - 1))) { refuse("bad-when", typed); return; }
+    }
+    if (kind == "at" && (typed.length != 5 || typed.substring(2, 1) != ":" || !allDigits(typed.replace(":", "")) || !["0", "1"].contains(typed.substring(0, 1)) && !["20", "21", "22", "23"].contains(typed.substring(0, 2)) || !"012345".contains(typed.substring(3, 1)))) { refuse("bad-when", typed); return; }
+    setWhen(flowNow(), if (kind == "every" || kind == "at") kind + " " + typed else kind);
+}
+
+fun allDigits(text: String): Bool {
+    for (i in 0..text.length) { if (!"0123456789".contains(text.substring(i, 1))) { return false; } }
+    return text != "";
+}
+
+fun FlowStart(): Node {
+    return <div class={s.group}>
+        <h3 class={s.heading}>{t("logic.when")}</h3>
+        <div class={s.whens} role="group" aria-label={t("logic.when")}>{for (x in ["page", "every", "at", "hand"]) <button type="button" class={s.whenline(active: whenKind() == x)} aria-pressed={whenKind() == x} onClick={fun(e: Event) { if (whenKind() != x) { takeWhen(x, if (x == "every") "10m" else if (x == "at") "07:30" else ""); } }}><i class={s.radio(active: whenKind() == x)}></i>{t("when-kind." + x)}</button>}</div>
+        {if (whenKind() == "every") <Field label={t("when.every-label")} inside={<Typed value={fun(): String { return whenFlow(flowNow()).replace("every ", ""); }} hint={fun(): String { return "10m"; }} take={fun(v: String): Void { takeWhen("every", v.trim()); }} label={t("when.every-label")}/>}/>}
+        {if (whenKind() == "at") <Field label={t("when.at-label")} inside={<Typed value={fun(): String { return whenFlow(flowNow()).replace("at ", ""); }} hint={fun(): String { return "07:30"; }} take={fun(v: String): Void { takeWhen("at", v.trim()); }} label={t("when.at-label")}/>}/>}
+        <p class={s.explain}>{t("when-note." + whenKind())}</p>
+    </div>;
+}
+
+fun Secrets(): Node {
+    return <div class={s.group}>
+        <h3 class={s.heading}>{t("logic.secrets")}</h3>
+        <p class={s.explain}>{t("logic.secrets-note")}</p>
+        {for (n in secretsAsked()) <SecretLine name={n}/>}
+    </div>;
+}
+
+fun SecretLine(name: String): Node {
+    return <div class={s.tallfield}><label class={s.small} for={"flow-secret-" + name}>{name}</label><span class={s.row}>
+        <input id={"flow-secret-" + name} class={s.input} type="password" autocomplete="off" placeholder={t(if (secretSet(name)) "server.secret-set" else "server.secret-missing")} onKeyDown={fun(e: Event) { e.stopPropagation(); if (e.key == "Enter") { host("flow-secret", [name, "flow-secret-" + name]); } }}/>
+        <Quiet word="do.keep" small={true} boxed={true} onPress={fun(): Void { host("flow-secret", [name, "flow-secret-" + name]); }}/>
+    </span></div>;
+}
+
+fun Trial(): Node {
+    return <div class={s.group}>
+        <h3 class={s.heading}>{t("logic.trial")}</h3>
+        <Field label={t("logic.input")} inside={<textarea class={s.input(tall: true)} rows="4" spellcheck="false" placeholder={t("logic.input-hint")} aria-label={t("logic.input")} value={board.logicInput()} onInput={fun(e: Event) { board.setLogicInput((e.currentTarget as Element).value); }} onKeyDown={fun(e: Event) { e.stopPropagation(); }}></textarea>}/>
+        {if (board.running() != "") <p class={s.explain}>{t(if (board.running() == "building") "logic.preparing" else "logic.going")}</p>}
+        {if (board.running() == "" && endTroubleNow() != "") <p class={s.note(bad: true)}>{endTroubleNow()}</p>}
+        {if (board.running() == "" && endTroubleNow() == "" && endTimeNow() > 0) <p class={s.explain}>{tt("logic.answered", str(endTimeNow()), "")}</p>}
+        {if (board.running() == "" && endNow() != "") <pre class={s.result}>{endNow()}</pre>}
+    </div>;
+}
+
+fun PageStart(): Node {
+    return <div class={s.group}>
+        <h3 class={s.heading}>{t("logic.start")}</h3>
+        <p class={s.explain}>{t(if (board.logicKey().startsWith("happening")) "logic.about-happening" else if (board.logicKey() == "function App") "logic.about-memory" else "logic.about-function")}</p>
+    </div>;
+}
+
+fun lastPlace(): Int {
+    Step? step = stepNow();
+    return if (step == null) 100000 else (step as Step).place;
+}
+
+fun bodyNow(): Int {
+    Step? step = stepNow();
+    if (step != null) { return (step as Step).body; }
+    Routine? r = routineNow();
+    return if (r == null) -1 else (r as Routine).body;
+}
+
+fun chosen(): List<Step> {
+    List<Step> out = [];
+    Step? step = stepNow();
+    if (step != null) { out.add(step as Step); }
+    return out;
+}
+
+export fun LogicSettings(): Node {
+    return <aside class={s.settings} aria-label={t("settings.title")}>
+        <datalist id="names">{for (x in reachable(bodyNow(), lastPlace())) <option value={x.code}></option>}</datalist>
+        {for (x in chosen()) <StepPanel step={x}/>}
+        {for (x in chosen().filter((x: Step) -> toldStep(x.id) != null).collect()) <LastRun step={x.id}/>}
+        {if (stepNow() != null) <Reach body={bodyNow()} place={lastPlace()}/>}
+        {if (stepNow() == null && isFlow() && routineNow() != null) <Trial/>}
+        {if (stepNow() == null && isFlow() && routineNow() != null) <FlowStart/>}
+        {if (stepNow() == null && isFlow() && secretsAsked().length > 0) <Secrets/>}
+        {if (stepNow() == null && !isFlow() && routineNow() != null) <PageStart/>}
+    </aside>;
+}

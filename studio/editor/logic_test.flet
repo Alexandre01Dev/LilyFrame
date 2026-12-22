@@ -1,5 +1,5 @@
 import core.markup.{parseMarkup};
-import core.logic.{plainText, comparison, Comparison, namesAt, Logic, Step, Body, Routine, Slot, parseLogic, addStep, removeStep, moveStep, setSlot, traced};
+import core.logic.{wordsOf, wordsCode, plainText, comparison, Comparison, namesAt, Logic, Step, Body, Routine, Slot, parseLogic, addStep, removeStep, moveStep, setSlot, traced};
 import core.wiring.{Wiring, Spot, Thread, wiringOf};
 import core.declared.{whenOf, withWhen};
 import core.edits.{TextEdit, applyEdits};
@@ -174,7 +174,7 @@ fun testWiring() {
         "    say(2);",
         "}"].join("\n")));
     Wiring w = wiringOf(l, 0);
-    want("spots", w.spots.map((x: Spot) -> "${x.step}/${x.body}@${x.x},${x.y}").join(" "), "-1/0@0,0 0/0@270,0 1/1@540,0 2/0@810,0 3/2@868,90 4/0@1138,0 5/3@1408,0 -2/4@1408,90 6/0@1678,0 -2/0@1948,0");
+    want("spots", w.spots.map((x: Spot) -> "${x.step}/${x.body}@${x.x},${x.y}").join(" "), "-1/0@0,0 0/0@254,0 1/1@508,0 2/0@762,0 3/2@812,90 4/0@1066,0 5/3@1320,0 -2/4@1320,90 6/0@1574,0 -2/0@1828,0");
     want("threads", w.threads.map((t: Thread) -> "${t.label}>${t.body}:${t.place}" + (if (t.back) "b" else "")).join(" "), ">0:0 yes>1:0 no>0:1 each>2:0 >2:1b >0:2 yes>3:0 no>-1:0 >3:1 >-1:0 >-1:0");
     // Two nodes never stand on each other.
     for (a in w.spots) {
@@ -216,4 +216,14 @@ fun testValues() {
     want("names of a click", namesAt(l, l.routines[2].body, 0).join(","), "e,count,loaves,total");
 }
 
+fun testWords() {
+    for (text in ["", "a \"b\"\n\\ $", "Hi \${name}, \${a.get(\"x\").text}!", "{\"n\": \${count}}"]) {
+        want("there and back", wordsOf(wordsCode(text)) ?? "none", text);
+    }
+    want("values stay values", wordsCode("Hi \${name}"), "\"Hi \${name}\"");
+    want("open brace", wordsCode("\${name"), "\"\\\${name\"");
+    want("two strings", wordsOf("\"a\" + \"b\"") ?? "none", "none");
+}
+
 testValues();
+testWords();

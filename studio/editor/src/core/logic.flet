@@ -623,6 +623,52 @@ export fun plainText(value: String): String? {
     return out.join("");
 }
 
+/// The text of any string, its `${…}` left as they are; null for a value that is not one string.
+export fun wordsOf(value: String): String? {
+    if (!value.startsWith("\"") || value.length < 2 || skipString(value, 0) != value.length) { return null; }
+    List<String> out = [];
+    var i = 1;
+    while (i < value.length - 1) {
+        String c = value.substring(i, 1);
+        if (c == "$" && charAt(value, i + 1) == "{") {
+            Int end = closing(value, i + 1);
+            out.add(slice(value, i, end));
+            i = end;
+            continue;
+        }
+        if (c == "\\") {
+            String next = charAt(value, i + 1);
+            out.add(if (next == "n") "\n" else if (next == "t") "\t" else next);
+            i += 2;
+            continue;
+        }
+        out.add(c);
+        i += 1;
+    }
+    return out.join("");
+}
+
+/// The string that says a text, the values in its `${…}` kept as values.
+export fun wordsCode(text: String): String {
+    List<String> out = ["\""];
+    var i = 0;
+    while (i < text.length) {
+        String c = text.substring(i, 1);
+        if (c == "$" && charAt(text, i + 1) == "{") {
+            Int end = closing(text + " ", i + 1);
+            if (end <= text.length && charAt(text, end - 1) == "}" && end > i + 3) {
+                out.add(slice(text, i, end));
+                i = end;
+                continue;
+            }
+        }
+        out.add(if (c == "\n") "\\n" else if (c == "\t") "\\t" else if (c == "\"" || c == "\\" || c == "$") "\\" + c else c);
+        i += 1;
+    }
+    out.add("\"");
+    return out.join("");
+}
+
 export record Comparison { left: String, sign: String, right: String }
 
 /// `count > 9` in its three parts; null when a condition says more than that.
@@ -818,6 +864,11 @@ export fun traced(logic: Logic): String {
     List<TextEdit> edits = [];
     for (body in logic.bodies) {
         if (body.bare || body.owner < 0) { continue; }
+        Step owner = logic.steps[body.owner];
+        if (owner.kind == "each" && owner.name != "" && owner.slot("list") != null) {
+            Bool data = (owner.slot("list") as Slot).text.endsWith(".items()");
+            edits.add(edit(body.start, 0, " send(\"studio-saw\", \"${owner.id} \" + str(${owner.name}${if (data) ".written()" else ""}));"));
+        }
         edits.add(edit(body.start, 0, " send(\"studio-way\", \"${body.owner} ${body.name}\");"));
     }
     for (step in logic.steps) {

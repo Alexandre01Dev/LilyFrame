@@ -708,6 +708,17 @@ fun setText(draft: Project, op: Operation): List<Anchor> {
     Mark mark = draft.mark(op.node);
     String words = op.value ?? "";
     Anchor at = draft.anchor(spot.path, mark.start);
+    if (op.name == "value") {
+        // A value of the page instead of fixed words.
+        if (!isWhole(words)) { throw Error("bad-code", words); }
+        Mark? inner = textOf(screen, mark);
+        if (mark.isTag() && mark.children.length == 0 && !isVoid(mark.name) && !mark.selfClosed) {
+            draft.change(spot.path, [edit(mark.openEnd, mark.closeStart - mark.openEnd, "{" + words + "}")]);
+        } else if (inner != null) {
+            draft.change(spot.path, [edit((inner as Mark).start, (inner as Mark).end - (inner as Mark).start, "{" + words + "}")]);
+        } else { throw Error("not-text", mark.name); }
+        return [at];
+    }
     if (mark.isTag() && mark.children.length == 0 && !isVoid(mark.name)) {
         if (mark.selfClosed) {
             var from = mark.end - 2;
