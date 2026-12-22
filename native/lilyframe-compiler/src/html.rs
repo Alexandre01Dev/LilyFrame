@@ -128,8 +128,27 @@ impl Element {
     }
 
     pub fn has_class(&self, name: &str) -> bool {
-        self.attr("class").is_some_and(|classes| class_words(classes).any(|c| c == name))
+        self.attr("class").is_some_and(|classes| has_word(classes.as_bytes(), name.as_bytes()))
     }
+}
+
+/// Whether a word is one of `class_words`: read by bytes, each once (the first thing asked of an element, thousands of
+/// times a page, whose attribute may have forty of them).
+fn has_word(classes: &[u8], word: &[u8]) -> bool {
+    const SPACES: u64 = 1 << b' ' | 1 << b'\t' | 1 << b'\n' | 1 << b'\r' | 1 << 0xc;
+    if word.is_empty() || classes.len() < word.len() {
+        return false;
+    }
+    let mut start = 0;
+    for (i, &b) in classes.iter().enumerate() {
+        if b <= b' ' && SPACES >> b & 1 != 0 {
+            if i - start == word.len() && classes[start..i] == *word {
+                return true;
+            }
+            start = i + 1;
+        }
+    }
+    classes[start..] == *word
 }
 
 /// The words of a `class` attribute (split on space, tab, line feed, carriage return and form feed).
@@ -1394,6 +1413,15 @@ fn find_ignore_case(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_class_is_one_of_the_words() {
+        for classes in ["", " ", "a", "ab", "a b", " a\tb\nab\r\u{c}dark:a ", "a-b a_b", "é aé a", "a\u{b}b", "b\u{a0}a"] {
+            for word in ["", "a", "b", "ab", "dark:a", "a-b", "é", "aé", "a b", " "] {
+                assert_eq!(has_word(classes.as_bytes(), word.as_bytes()), class_words(classes).any(|c| c == word), "{word:?} in {classes:?}");
+            }
+        }
+    }
 
     /// The tags read a character at a time before, kept as they were read: white space of any script, quotes, slashes.
     #[test]

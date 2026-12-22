@@ -52,20 +52,25 @@ pub const MAX_NESTED_SELECTOR_LEN: usize = 64 * 1024;
 pub const NESTING_BUDGET_BASE: usize = 4 * 1024 * 1024;
 pub const NESTING_BUDGET_PER_BYTE: usize = 16;
 
-/// What is left of a stylesheet's selector budget.
-struct Budget(usize);
+/// What is left of a stylesheet's selector budget, and the room its rules' declarations are gathered in.
+struct Budget {
+    left: usize,
+    refused: bool,
+    run: Vec<Declaration>,
+}
 
 impl Budget {
     fn for_sheet(css: &str) -> Budget {
-        Budget(NESTING_BUDGET_BASE.saturating_add(css.len().saturating_mul(NESTING_BUDGET_PER_BYTE)))
+        Budget { left: NESTING_BUDGET_BASE.saturating_add(css.len().saturating_mul(NESTING_BUDGET_PER_BYTE)), refused: false, run: Vec::new() }
     }
 
     /// Takes `bytes` if they are left; false (and nothing taken) otherwise.
     fn take(&mut self, bytes: usize) -> bool {
-        if bytes > self.0 {
+        if bytes > self.left {
+            self.refused = true;
             return false;
         }
-        self.0 -= bytes;
+        self.left -= bytes;
         true
     }
 }
@@ -84,6 +89,44 @@ pub(crate) fn parse_source(css: &str) -> Stylesheet {
     Stylesheet { rules: parse_rules(&text, &mut i, false, 0, &mut budget) }
 }
 
+/// Where to cut a sheet's text (its comments taken out) in `pieces` read apart, each near an equal share and just past
+/// the end of a block of the sheet itself; fewer when it has too few of them. A guess: `parse_piece` says whether the
+/// rules do end there.
+pub(crate) fn cuts(text: &str, pieces: usize) -> Vec<usize> {
+    let b = text.as_bytes();
+    let mut at: Vec<usize> = Vec::with_capacity(pieces);
+    let mut i = 0;
+    while at.len() + 1 < pieces {
+        while i < b.len() && !SCANNED[b[i] as usize] {
+            i += 1;
+        }
+        match b.get(i) {
+            None => break,
+            Some(b'"' | b'\'') => i = string_end(text, i) + 1,
+            Some(b'\\') => i += 2,
+            Some(b'{') => {
+                i = block_end(text, i + 1);
+                let last = at.last().copied().unwrap_or(0);
+                if i - last >= (b.len() - last) / (pieces - at.len()) && i < b.len() {
+                    at.push(i);
+                }
+            }
+            Some(_) => i += 1,
+        }
+    }
+    at
+}
+
+/// The rules of `text` from `from` to `to`, two of its `cuts` (or its ends), with the `share`th part of its budget; None
+/// when that was not enough or when no rule ends at `to`: the whole is then read at once, as the text says it.
+pub(crate) fn parse_piece(text: &str, from: usize, to: usize, share: usize) -> Option<Vec<Rule>> {
+    let mut budget = Budget::for_sheet(text);
+    budget.left /= share.max(1);
+    let mut i = from;
+    let rules = parse_rules_to(text, &mut i, to, false, 0, &mut budget);
+    (!budget.refused && i == to).then_some(rules)
+}
+
 /// The declarations of a block or a `style` attribute, in order.
 pub fn parse_declarations(block: &str) -> Vec<Declaration> {
     crate::prepared::inline(block, || declarations(&strip_comments(block)))
@@ -94,9 +137,14 @@ fn is_name_byte(c: u8) -> bool {
 }
 
 fn parse_rules(s: &str, i: &mut usize, nested: bool, depth: usize, budget: &mut Budget) -> Vec<Rule> {
+    parse_rules_to(s, i, s.len(), nested, depth, budget)
+}
+
+/// `parse_rules` up to `to`, or to the end of the first rule that goes past it.
+fn parse_rules_to(s: &str, i: &mut usize, to: usize, nested: bool, depth: usize, budget: &mut Budget) -> Vec<Rule> {
     let b = s.as_bytes();
     let mut rules = Vec::new();
-    loop {
+    while *i < to || to == b.len() {
         skip_whitespace_and_cdo(s, i);
         if *i >= b.len() {
             break;
@@ -219,19 +267,19 @@ fn descriptors(s: &str, i: &mut usize) -> Vec<Declaration> {
 /// A style rule and the rules nested in its block, flattened in order (see the C# `StyleRule`).
 fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, budget: &mut Budget) {
     let b = body.as_bytes();
-    let mut run: Vec<Declaration> = Vec::new();
     let mut first = true;
     // Each run of declarations is a rule with its own copy of the selectors, paid from the budget: past it, dropped.
-    let flush = |run: &mut Vec<Declaration>, first: &mut bool, into: &mut Vec<Rule>, budget: &mut Budget| {
-        if run.is_empty() && !*first {
+    // (Gathered in the budget's own room, each rule's then of its exact size.)
+    let flush = |first: &mut bool, into: &mut Vec<Rule>, budget: &mut Budget| {
+        if budget.run.is_empty() && !*first {
             return;
         }
         *first = false;
         if !budget.take(selectors.len()) {
-            run.clear();
+            budget.run.clear();
             return;
         }
-        into.push(Rule::Style { selectors: selectors.to_string(), declarations: std::mem::take(run) });
+        into.push(Rule::Style { selectors: selectors.to_string(), declarations: budget.run.drain(..).collect() });
     };
     let mut i = 0;
     while i < b.len() {
@@ -242,7 +290,7 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, b
             let content_end = if block > end + 1 && b[block - 1] == b'}' { block - 1 } else { block };
             let inner = &body[end + 1..content_end];
             i = block;
-            flush(&mut run, &mut first, into, budget);
+            flush(&mut first, into, budget);
             // A block nested too deep: dropped (MAX_NESTING).
             if depth + 1 < MAX_NESTING {
                 nested_rule(selectors, prelude, inner, into, depth, budget);
@@ -252,10 +300,10 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, b
         let declaration = &body[i..end.min(b.len())];
         i = end + 1;
         if let Some(parsed) = parse_declaration(declaration) {
-            run.push(parsed);
+            budget.run.push(parsed);
         }
     }
-    flush(&mut run, &mut first, into, budget);
+    flush(&mut first, into, budget);
 }
 
 /// A block nested in a style rule's (`selectors`'): a grouping at-rule holding the same selectors' declarations, another
@@ -389,10 +437,11 @@ fn parse_declaration(declaration: &str) -> Option<Declaration> {
     }
     let mut value = declaration[colon + 1..].trim();
     let mut important = false;
-    if let Some(bang) = value.rfind('!') {
-        if value[bang + 1..].trim().eq_ignore_ascii_case("important") {
+    const IMPORTANT: usize = "important".len();
+    if value.len() > IMPORTANT && value.as_bytes()[value.len() - IMPORTANT..].eq_ignore_ascii_case(b"important") {
+        if let Some(before) = value[..value.len() - IMPORTANT].trim_end().strip_suffix('!') {
             important = true;
-            value = value[..bang].trim_end();
+            value = before.trim_end();
         }
     }
     // (A custom property's value is what the page wrote; unicode-range's `U+0-7F` is one token.)
@@ -539,12 +588,30 @@ fn declarations(body: &str) -> Vec<Declaration> {
     out
 }
 
-/// The index of the first `a` or `b` at this nesting level (or a closing `}`), else the length. `b` 0: none.
+/// The bytes `find`, `block_end` and `cuts` stop at; what is between them they pass over.
+static SCANNED: [bool; 256] = {
+    let mut table = [false; 256];
+    let bytes = b"\"'\\()[]{};:,";
+    let mut i = 0;
+    while i < bytes.len() {
+        table[bytes[i] as usize] = true;
+        i += 1;
+    }
+    table
+};
+
+/// The index of the first `a` or `b` at this nesting level (or a closing `}`), else the length. `b` 0: none. (Both of
+/// `SCANNED`.)
 pub fn find(s: &str, mut i: usize, a: u8, b2: u8) -> usize {
     let b = s.as_bytes();
+    debug_assert!(SCANNED[a as usize] && (b2 == 0 || SCANNED[b2 as usize]));
     let mut depth = 0i32;
     while i < b.len() {
         let c = b[i];
+        if !SCANNED[c as usize] {
+            i += 1;
+            continue;
+        }
         if c == b'"' || c == b'\'' {
             i = string_end(s, i) + 1;
             continue;
@@ -573,6 +640,10 @@ pub fn block_end(s: &str, mut i: usize) -> usize {
     let mut depth = 1;
     while i < b.len() {
         let c = b[i];
+        if !SCANNED[c as usize] {
+            i += 1;
+            continue;
+        }
         if c == b'"' || c == b'\'' {
             i = string_end(s, i);
         } else if c == b'\\' {
@@ -753,19 +824,72 @@ mod tests {
         assert!(matches!(&sheet.rules[4], Rule::Block { name, .. } if name == "media"));
     }
 
+    fn budget_of(left: usize) -> Budget {
+        Budget { left, refused: false, run: Vec::new() }
+    }
+
+    /// A sheet read in pieces is the sheet read whole, or it says that it cannot be.
+    #[test]
+    fn a_sheet_cut_in_pieces_reads_the_same() {
+        let whole = |css: &str| {
+            let mut i = 0;
+            parse_rules(css, &mut i, false, 0, &mut Budget::for_sheet(css))
+        };
+        let in_pieces = |css: &str, pieces: usize| {
+            let cuts = cuts(css, pieces);
+            let ends = cuts.iter().copied().chain([css.len()]);
+            let starts = [0].into_iter().chain(cuts.iter().copied());
+            let read: Option<Vec<Vec<Rule>>> = starts.zip(ends).map(|(from, to)| parse_piece(css, from, to, pieces)).collect();
+            (cuts.len() + 1, read.map(|r| r.into_iter().flatten().collect::<Vec<Rule>>()))
+        };
+        let regular = "a{b:c}@media (x:y){d{e:f}g{h:i}}@font-face{font-family:x;src:url(a)}.j,.k:is(.l,.m){n:o;&:hover{p:q}}@layer z;".repeat(12);
+        for pieces in 1..6 {
+            let (cut, read) = in_pieces(&regular, pieces);
+            assert_eq!(cut, pieces);
+            assert_eq!(format!("{:?}", read.unwrap()), format!("{:?}", whole(&regular)));
+        }
+        // What a page may write wrong: strings and braces left open, a brace too many, escapes, a rule without a block.
+        for odd in [
+            "", "}", "a{b:c", "}a{b:c}}d{e:f}", "a{b:'}'}d{e:\"{\"}", "@media x{a}b{c:d}}e{f:g}", "a\\{b{c:d}e{f:g}", "a(b{c:d}e)f{g:h}i{j:k}", "@import url(a{b);c{d:e}f{g:h}",
+            "a[b='{']{c:d}e{f:g}", "é{b:c}\u{a0}è{d:e} <!-- f{g:h} --> i{j:k}", "@x{a{b:c}}d{e:f}@media y{@media z{a{b:c}}}g{h:i}", "a;b{c:d}e{f:g}", "a{b:c;d}e{f:g}h",
+        ] {
+            for text in [odd.to_string(), format!("{odd} x{{y:z}} {odd}"), format!("{regular}{odd}{regular}")] {
+                for pieces in 2..5 {
+                    if let Some(read) = in_pieces(&text, pieces).1 {
+                        assert_eq!(format!("{read:?}"), format!("{:?}", whole(&text)), "{text}");
+                    }
+                }
+            }
+        }
+        // A share of the budget that does not do: not read in pieces.
+        let dear = format!(".abc{{{}{{x:y}}}}", "&".repeat(16384)).repeat(64);
+        assert!(in_pieces(&dear, 4).1.is_none_or(|read| format!("{read:?}") == format!("{:?}", whole(&dear))));
+    }
+
+    #[test]
+    fn important_is_read_at_the_end_only() {
+        for (written, value, important) in [
+            ("a:b!important", "b", true), ("a:b ! IMPORTANT ", "b", true), ("a:!important", "", true), ("a:b important", "b important", false),
+            ("a:b!importan", "b!importan", false), ("a:'!'b", "'!' b", false), ("a:!!important", "!", true), ("a:é!important", "é", true), ("a:éimportant", "éimportant", false),
+        ] {
+            let read = parse_declaration(written).unwrap();
+            assert_eq!((read.value.as_str(), read.important), (value, important), "{written}");
+        }
+    }
+
     #[test]
     fn the_budget_pays_for_what_it_holds_and_refuses_past_its_end() {
-        let mut budget = Budget(10);
+        let mut budget = budget_of(10);
         assert!(budget.take(4));
         assert!(budget.take(6));
         assert!(!budget.take(1));
         assert!(budget.take(0));
         // A refusal takes nothing.
-        let mut budget = Budget(5);
+        let mut budget = budget_of(5);
         assert!(!budget.take(6));
         assert!(budget.take(5));
-        assert_eq!(Budget::for_sheet("").0, 4_194_304);
-        assert_eq!(Budget::for_sheet("abcd").0, 4_194_304 + 4 * 16);
+        assert_eq!(Budget::for_sheet("").left, 4_194_304);
+        assert_eq!(Budget::for_sheet("abcd").left, 4_194_304 + 4 * 16);
     }
 
     fn style_lengths(css: &str) -> Vec<usize> {
@@ -787,18 +911,18 @@ mod tests {
         assert_eq!(style_lengths(&format!(".abc{{{}{{x:y}}}}", "&".repeat(16384))), [4, 65536]);
         assert_eq!(style_lengths(&format!(".abc{{{}b{{x:y}}}}", "&".repeat(16384))), [4]);
         // Under the parent (no &): parent, a space, the selector; a list's items joined by ", ".
-        assert_eq!(nest("a", "b, & c", &mut Budget(100)).as_deref(), Some("a b, a c"));
-        assert_eq!(nest("a, b", "&.c", &mut Budget(100)).as_deref(), Some(":is(a, b).c"));
+        assert_eq!(nest("a", "b, & c", &mut budget_of(100)).as_deref(), Some("a b, a c"));
+        assert_eq!(nest("a, b", "&.c", &mut budget_of(100)).as_deref(), Some(":is(a, b).c"));
         // A & only in an attribute value or a string is not a nesting selector: under the parent, its length counted so.
-        let mut budget = Budget(14);
+        let mut budget = budget_of(14);
         assert_eq!(nest("a", "[x='&']", &mut budget).as_deref(), Some("a [x='&']"));
-        assert_eq!(budget.0, 5);
-        assert_eq!(nest("a", "[x=\"&\"]&", &mut Budget(100)).as_deref(), Some("[x=\"&\"]a"));
+        assert_eq!(budget.left, 5);
+        assert_eq!(nest("a", "[x=\"&\"]&", &mut budget_of(100)).as_deref(), Some("[x=\"&\"]a"));
         // The length is counted exactly: "a b, a c" is 8 bytes, so a budget of 8 is enough and 7 is not.
-        let mut budget = Budget(8);
+        let mut budget = budget_of(8);
         assert!(nest("a", "b, & c", &mut budget).is_some());
-        assert_eq!(budget.0, 0);
-        assert!(nest("a", "b, & c", &mut Budget(7)).is_none());
+        assert_eq!(budget.left, 0);
+        assert!(nest("a", "b, & c", &mut budget_of(7)).is_none());
         assert_eq!(ampersands("&[x='&'] \"&\" &"), [0, 13]);
     }
 
@@ -808,7 +932,7 @@ mod tests {
         // built and again when its rule copies it: ".long" (5), ".long x" built (7) and copied (7) make 19 bytes.
         let kept = |left: usize| {
             let mut rules = Vec::new();
-            let mut budget = Budget(left);
+            let mut budget = budget_of(left);
             style_rule(".long", "a:b; x{} c:d; y{} e:f", &mut rules, 0, &mut budget);
             let selectors: Vec<String> = rules
                 .iter()
@@ -817,7 +941,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            (selectors, budget.0)
+            (selectors, budget.left)
         };
         // 19: the first run and x; the budget is then spent, and the second run, y and the third are dropped.
         assert_eq!(kept(19), (vec![".long".to_string(), ".long x".to_string()], 0));

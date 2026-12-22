@@ -1122,7 +1122,7 @@ pub fn rebase_urls(css: &str, sheet_directory: &str, root: &str) -> String {
 
 /// A style sheet with each address of its `url()`s and `@import`s replaced by what `rebase` makes of it.
 fn rewrite_urls(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
-    rewrite_imports(&rewrite_url_functions(css, rebase), rebase)
+    rewrite_imports(rewrite_url_functions(css, rebase), rebase)
 }
 
 /// The index of the first character from `j` that is not white space.
@@ -1138,22 +1138,21 @@ fn rewrite_url_functions(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
     let b = css.as_bytes();
     let mut out = String::with_capacity(css.len());
     let mut copied = 0;
-    let mut i = 0;
-    while i + 4 <= b.len() {
-        if !b[i..i + 4].eq_ignore_ascii_case(b"url(") {
-            i += 1;
+    let mut from = 0;
+    // (From one `(` to the next: a sheet has few, the search for one byte passes over the rest quickly.)
+    while let Some(at) = css[from..].find('(').map(|p| p + from) {
+        let i = at.wrapping_sub(3);
+        from = at + 1;
+        if at < copied + 3 || !b[i..at].eq_ignore_ascii_case(b"url") {
             continue;
         }
-        let start = skip_css_white(css, i + 4);
+        let start = skip_css_white(css, at + 1);
         let found = url_argument(css, start, Some(b'\'')).or_else(|| url_argument(css, start, Some(b'"'))).or_else(|| url_argument(css, start, None));
-        match found {
-            Some((address, end, q)) => {
-                out.push_str(&css[copied..i]);
-                out.push_str(&format!("url({q}{}{q})", rebase(&address)));
-                copied = end;
-                i = end;
-            }
-            None => i += 1,
+        if let Some((address, end, q)) = found {
+            out.push_str(&css[copied..i]);
+            out.push_str(&format!("url({q}{}{q})", rebase(&address)));
+            copied = end;
+            from = end;
         }
     }
     out.push_str(&css[copied..]);
@@ -1198,24 +1197,25 @@ fn url_argument(css: &str, start: usize, quote: Option<u8>) -> Option<(String, u
 }
 
 /// `@import\s+(['"])([^'"]+)\1`: each address rebased.
-fn rewrite_imports(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
+fn rewrite_imports(sheet: String, rebase: &dyn Fn(&str) -> String) -> String {
+    let css = sheet.as_str();
     let b = css.as_bytes();
-    let mut out = String::with_capacity(css.len());
+    let mut out = String::new();
     let mut copied = 0;
-    let mut i = 0;
-    while i + 7 <= b.len() {
-        if !b[i..i + 7].eq_ignore_ascii_case(b"@import") {
-            i += 1;
+    let mut next = 0;
+    while let Some(i) = css[next..].find('@').map(|p| p + next) {
+        next = i + 1;
+        if !b[next..].get(..6).is_some_and(|name| name.eq_ignore_ascii_case(b"import")) {
             continue;
         }
-        let Some((q, from, k)) = import_address(css, i + 7) else {
-            i += 1;
-            continue;
-        };
+        let Some((q, from, k)) = import_address(css, i + 7) else { continue };
         out.push_str(&css[copied..i]);
         out.push_str(&format!("@import {}{}{}", q as char, rebase(&css[from..k]), q as char));
         copied = k + 1;
-        i = k + 1;
+        next = copied;
+    }
+    if copied == 0 {
+        return sheet;
     }
     out.push_str(&css[copied..]);
     out

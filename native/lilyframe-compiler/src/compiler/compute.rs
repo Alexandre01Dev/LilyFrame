@@ -371,7 +371,7 @@ impl Compilation {
         // The page's SVG properties on the svg itself, from the cascade (presentation attributes lose to it): viewBox is
         // theirs as much as fill's, and an icon's `stroke: currentColor` on the svg's class is what colours its paths.
         let inline = self.dom[svg].attr("style").map(str::to_string);
-        let cascaded = self.cascade.cascade(&self.dom, svg, inline.as_deref(), &mut Vec::new());
+        let (cascaded, _) = self.cascade.cascade_shared(&self.dom, svg, inline.as_deref());
         // Its overflow from the page's rules: hidden unless they say otherwise (svg.css: `svg:not(:root) { overflow:
         // hidden }`); visible (or auto) written on its root, where the SVG engine and the host read it, which then draw
         // what reaches past its box (Tadpole's graph draws its wires in an svg of 1×1 px).
@@ -431,11 +431,8 @@ impl Compilation {
             walk.extend(self.dom[e].children.iter().copied());
             // (Its rules known and none naming what is read below: nothing to resolve.)
             let named = |p: &str| SVG_PAGE_PROPERTIES.contains(&p) || p.starts_with("animation") || p.eq_ignore_ascii_case("all");
-            let cascaded = if self.cascade.may_declare(e, named) {
-                self.cascade.cascade(&self.dom, e, None, &mut Vec::new())
-            } else {
-                Vec::new()
-            };
+            let declared = self.cascade.may_declare(e, named).then(|| self.cascade.cascade_shared(&self.dom, e, None).0);
+            let cascaded = declared.as_deref().unwrap_or_default();
             let mut parts: Vec<String> = Vec::new();
             for property in SVG_PAGE_PROPERTIES {
                 if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
@@ -450,11 +447,8 @@ impl Compilation {
             // Its CSS animations of SVG properties, which the host plays on the markup (`svg_motion`; its own style's
             // too, which the page's rules lose to). (Its ancestors' page styles are known: they were walked first.)
             let own = self.dom[e].attr("style").filter(|s| s.contains("animation")).map(str::to_string);
-            let animated = match own {
-                Some(own) => self.cascade.cascade(&self.dom, e, Some(&own), &mut Vec::new()),
-                None => cascaded,
-            };
-            if let Some(motion) = self.svg_motion(e, &animated, custom, &color, &page_styles, svg, &root_page) {
+            let with_own = own.map(|own| self.cascade.cascade_shared(&self.dom, e, Some(&own)).0);
+            if let Some(motion) = self.svg_motion(e, with_own.as_deref().unwrap_or(cascaded), custom, &color, &page_styles, svg, &root_page) {
                 // (A style written right before it, where the host puts the values of each moment.)
                 page_styles.entry(e).or_default();
                 page_motion.insert(e, motion);
@@ -675,7 +669,7 @@ impl Compilation {
         }
         let shows = |p: &str| p == "display" || p.starts_with("animation") || p.eq_ignore_ascii_case("all");
         if self.cascade.may_declare(e, shows)
-            && self.cascade.cascade(&self.dom, e, None, &mut Vec::new()).iter().any(|d| shows(d.declaration.property.as_str()))
+            && self.cascade.cascade_shared(&self.dom, e, None).0.iter().any(|d| shows(d.declaration.property.as_str()))
         {
             return false;
         }
@@ -794,7 +788,7 @@ impl Compilation {
         let source = self.image_source(img).filter(|s| !s.is_empty())?;
         let address = self.options.resolve_image.as_ref().and_then(|r| r(&source))?;
         let inline = self.dom[img].attr("style").map(str::to_string);
-        let cascaded = self.cascade.cascade(&self.dom, img, inline.as_deref(), &mut Vec::new());
+        let (cascaded, _) = self.cascade.cascade_shared(&self.dom, img, inline.as_deref());
         let fit = cascaded.iter().rev().find(|d| d.declaration.property == "object-fit").map(|d| d.declaration.value.trim().to_ascii_lowercase());
         let aspect = match fit.as_deref() {
             Some("cover") => "xMidYMid slice",
@@ -827,7 +821,7 @@ impl Compilation {
         };
         let (x, y, room_w, room_h) = (place("x", 0)?, place("y", 1)?, place("width", 0)?, place("height", 1)?);
         let inline = self.dom[inner].attr("style").map(str::to_string);
-        let cascaded = self.cascade.cascade(&self.dom, inner, inline.as_deref(), &mut Vec::new());
+        let (cascaded, _) = self.cascade.cascade_shared(&self.dom, inner, inline.as_deref());
         let page = PageValues { custom: &c.custom, dark: self.used_dark(c) };
         // Its size: the foreignObject's width unless it says otherwise, no height unless it has one.
         let side = |name: &str, room: f64, auto: f64| -> f64 {

@@ -322,8 +322,12 @@ pub fn parse(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
 }
 
 fn parse_list(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
-    let mut selectors = Vec::new();
-    for part in split_top_level(text, b',') {
+    if !text.as_bytes().contains(&b',') && !forgiving {
+        return parse_complex(text.trim()).map(|one| SelectorList { selectors: vec![one] });
+    }
+    let parts = split_top_level(text, b',');
+    let mut selectors = Vec::with_capacity(parts.len());
+    for part in parts {
         match parse_complex(part.trim()) {
             Ok(selector) => selectors.push(selector),
             Err(ParseError::Unsupported(u)) => return Err(ParseError::Unsupported(u)),
@@ -1889,8 +1893,19 @@ fn max_of(list: &SelectorList) -> Specificity {
 }
 
 fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
+    thread_local! {
+        // The room a compound's parts are gathered in, each compound's then of its exact size.
+        static ROOM: std::cell::Cell<Vec<Simple>> = const { std::cell::Cell::new(Vec::new()) };
+    }
+    let mut parts = ROOM.take();
+    let read = parse_compound_in(s, i, &mut parts);
+    parts.clear();
+    ROOM.set(parts);
+    read
+}
+
+fn parse_compound_in(s: &str, i: &mut usize, parts: &mut Vec<Simple>) -> Result<Compound, ParseError> {
     let b = s.as_bytes();
-    let mut parts: Vec<Simple> = Vec::new();
     let mut pseudo_element: Option<String> = None;
     while *i < b.len() {
         let c = b[*i];
@@ -1915,7 +1930,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
                     return invalid("two pseudo-elements in one compound");
                 }
                 // (Alone: any slot, any host.)
-                return Ok(Compound { parts: parts.into_boxed_slice(), pseudo_element: None });
+                return Ok(Compound { parts: parts.drain(..).collect(), pseudo_element: None });
             }
             let (element, pname, argument) = read_pseudo(s, i)?;
             if element || matches!(pname.as_str(), "before" | "after" | "first-line" | "first-letter") {
@@ -1946,7 +1961,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
             invalid("an empty selector")
         };
     }
-    Ok(Compound { parts: parts.into_boxed_slice(), pseudo_element: pseudo_element.map(|p| intern(&p)) })
+    Ok(Compound { parts: parts.drain(..).collect(), pseudo_element: pseudo_element.map(|p| intern(&p)) })
 }
 
 /// A universal (`*`) or type selector at `i`, first in its compound (`first`) or invalid; a namespace unsupported.
@@ -2381,7 +2396,14 @@ fn is_ident_start(s: &str, i: usize) -> bool {
 pub fn name(s: &str, i: &mut usize) -> String {
     let b = s.as_bytes();
     let mut out = String::new();
-    while let Some(c) = char_at(s, *i) {
+    loop {
+        // (Plain letters, nearly always the whole name, taken at once.)
+        let plain = b[(*i).min(b.len())..].iter().take_while(|&&c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_').count();
+        if plain > 0 {
+            out.push_str(&s[*i..*i + plain]);
+            *i += plain;
+        }
+        let Some(c) = char_at(s, *i) else { break };
         if c == '\\' && *i + 1 < b.len() {
             *i += 1;
             out.push(escaped(s, i));
