@@ -201,6 +201,16 @@ pub(crate) const FLOATS: u8 = 32;
 pub(crate) const STATIC_X: u8 = 64;
 /// With [`STATIC_X`]: the box's end edge is there, not its start edge (`LinePlace`).
 pub(crate) const STATIC_END: u8 = 128;
+/// Without [`STATIC_X`] (the bit [`STATIC_END`] takes with it: `column_x`): a [`PENDING`] record of a block-level box
+/// that the columns placed in the column its static position is in (`multicol::place_pieces`): its `x` is how far
+/// right of its parent's border-box left (the union of its fragments) that column puts it, which its static inline
+/// position adds, and its `width` its parent's border-box width in a column, its static frame's.
+pub(crate) const COLUMN_X: u8 = 128;
+
+/// Whether a record's flags hold [`COLUMN_X`] (not [`STATIC_END`], the same bit with [`STATIC_X`]).
+pub(crate) fn column_x(flags: u8) -> bool {
+    flags & (STATIC_X | COLUMN_X) == COLUMN_X
+}
 
 /// A containing block's padding box, and where it starts in its border box.
 #[derive(Clone, Copy, Debug)]
@@ -9201,9 +9211,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // their cell.
                 let in_row = parent_style.display == Display::TableRow;
                 let frame = StaticFrame {
-                    x: x + border.left + padding.left - cb.left + if in_row { child_record.x } else { 0.0 },
+                    x: x + border.left + padding.left - cb.left
+                        + if in_row || column_x(child_record.flags) { child_record.x } else { 0.0 },
                     y: y + border.top + padding.top - cb.top,
-                    width: (parent.width - border.horizontal() - gutter_width).max(0.0)
+                    width: (if column_x(child_record.flags) { child_record.width } else { parent.width }
+                        - border.horizontal()
+                        - gutter_width)
+                        .max(0.0)
                         - padding.horizontal(),
                     height: (parent.height - border.vertical() - gutter_height).max(0.0)
                         - padding.vertical(),

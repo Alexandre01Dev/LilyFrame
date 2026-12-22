@@ -109,6 +109,13 @@ pub(crate) struct ColumnItem {
 /// follows it goes on from its end, over what overflows it.
 const OWN_HEIGHT: u32 = 1 << 31;
 
+/// The first piece of a box with `break-inside: avoid` taller than its columns may be (`Pass::fragmentation`), which
+/// they break inside all the same: a break before it when something is above it in its column, inside it only from a
+/// column's top, as Blink breaks before a box rather than inside it against `avoid` (`MovePastBreakpoint`), and its
+/// row of columns as tall as their limit, as Blink's first balancing pass takes it whole (Chromium 152: a box 150 high
+/// that avoids breaks, 30 below the top of columns 100 high, is 100 high in the second column and 50 in the third).
+const TALL_AVOID: u32 = 1 << 30;
+
 /// A piece's breaks before and after it (`ColumnItem::flags`): forced, or to avoid (`break-before` and `break-after:
 /// avoid` or `avoid-column`, the ones of the boxes it starts or ends).
 const BEFORE: u32 = multicol_flags::BREAK_BEFORE | multicol_flags::AVOID_BREAK_BEFORE;
@@ -652,7 +659,8 @@ impl Filling<'_, '_> {
             let reserve = if parallel { 0.0 } else { item.clone_tail };
             if index > at.start {
                 let forced = item.flags & multicol_flags::BREAK_BEFORE != 0
-                    || if index == range.start { after } else { items[index - 1].flags & multicol_flags::BREAK_AFTER != 0 };
+                    || if index == range.start { after } else { items[index - 1].flags & multicol_flags::BREAK_AFTER != 0 }
+                    || item.flags & TALL_AVOID != 0 && top > at.top + 1e-9;
                 let used = top + item.height + reserve - at.top;
                 // An item that may be cut goes to the next column only when it starts past this one's end.
                 let breaks = if sliced {
@@ -768,7 +776,7 @@ impl Filling<'_, '_> {
             }
             let item = &items[start];
             let top = item.top + at.shift;
-            let forced = after || item.flags & multicol_flags::BREAK_BEFORE != 0;
+            let forced = after || item.flags & multicol_flags::BREAK_BEFORE != 0 || item.flags & TALL_AVOID != 0 && top > at.top + 1e-9;
             // (A flow below the set's top past the column's end goes on in the next columns: `run`.)
             if start != set.first as usize - base && height > 0.0 && top >= at.top + height {
                 breaks |= forced;
@@ -1100,8 +1108,16 @@ fn balanced_height_flows(
     }
     let runs = forced_runs(items)?;
     let forced_breaks = runs.len() as u32 - 1;
-    // What cannot be cut: the columns are at least as tall as the tallest whole item.
-    let tallest_item = items.iter().filter(|item| !item.sliceable).map(|item| item.height).fold(0.0, f64::max);
+    // What cannot be cut: the columns are at least as tall as the tallest whole item, or as their limit with a box that
+    // avoids breaks taller than it (`TALL_AVOID`).
+    let tallest_item = items
+        .iter()
+        .map(|item| match (item.flags & TALL_AVOID != 0, item.sliceable) {
+            (true, _) => limit.map_or(item.height, |limit| limit.max(item.height)),
+            (false, true) => 0.0,
+            (false, false) => item.height,
+        })
+        .fold(0.0, f64::max);
     let tallest_run = runs.iter().copied().fold(0.0, f64::max);
     let constrain = |size: f64| {
         let size = size.max(tallest_item);
@@ -1564,6 +1580,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         let mut absolutes: Vec<(u32, u32)> = Vec::new();
         let mut broken = column_height.or(definite.filter(|_| wraps)).is_none();
+        // The most the columns may be high, known before they are shared out (`Pass::fragmentation`).
+        let bound = column_height.or(definite).or(maximum);
         // Flex lines and grid rows broken in parallel (`ParallelSet`): not with `column-height` (kept whole there).
         let mut parallels = Parallels::default();
         let parallel = broken;
@@ -1599,7 +1617,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 if let Some(placed) = moved(self, index).or_else(float) {
                     let lists = (&mut boxes, &mut items, &mut breaks, &mut runs);
                     let found = (broken.then_some(&mut absolutes), parallel.then_some(&mut parallels));
-                    self.collect_pieces(placed, (content_top, (0.0, 0.0), true), lists.0, lists.1, lists.2, lists.3, found)
+                    self.collect_pieces(placed, (content_top, (0.0, 0.0), true, bound), lists.0, lists.1, lists.2, lists.3, found)
                         .map_err(|error| self.fail(node, error))?;
                 }
                 index += 1;
@@ -1643,7 +1661,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let filled = if rows > 1 { per_row } else { last };
             let last_row = (rows - 1, last_height);
             let placed = Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row };
-            let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &[plan], &placed)?;
+            let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &[plan], &placed, &parallels.orders)?;
             let own = (!own.is_empty())
                 .then(|| OwnRuns { frame: [if rtl { available - columns.width } else { 0.0 }, 0.0, columns.width, height], runs: own });
             let extent = f64::from(rows) * row_pitch - gap;
@@ -1723,7 +1741,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         let (per_row, row_pitch, last_row) = (u32::MAX, 0.0, (u32::MAX, 0.0));
         let placed = Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row };
-        let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed)?;
+        let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed, &parallels.orders)?;
         if !absolutes.is_empty() && !spanned {
             self.share_absolutes(node, &boxes, &absolutes, (&placement, &tops), plan, &placed)?;
         }
@@ -1801,7 +1819,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut own_runs: Vec<RunPiece> = Vec::new();
         let mut inner: Vec<(u32, u32)> = Vec::new();
         let lists = (&mut own_boxes, &mut own_items, &mut own_breaks, &mut own_runs);
-        self.collect_pieces(record, (content_top, (parent.x, parent.y), false), lists.0, lists.1, lists.2, lists.3, (Some(&mut inner), None))
+        self.collect_pieces(record, (content_top, (parent.x, parent.y), false, Some(height)), lists.0, lists.1, lists.2, lists.3, (Some(&mut inner), None))
             .map_err(|error| self.fail(node, error))?;
         if own_items.is_empty() || !own_breaks.is_empty() {
             return Ok(None);
@@ -1869,7 +1887,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let plan = RowPlan { first: 0, end: own_items.len() as u32, tops_start: 0, tops_end: own_tops.len() as u32, ..row };
         // Its parent placed it again (its copy, which nothing else refers to yet): placed from there.
         own_boxes[0].record = laid_box.record;
-        self.place_pieces(&mut own_boxes, (&own_items, &mut own_runs), &own_placement, &own_tops, &[plan], placed)?;
+        self.place_pieces(&mut own_boxes, (&own_items, &mut own_runs), &own_placement, &own_tops, &[plan], placed, &[])?;
         // From its parent's border box, where the boxes it is in were placed.
         let (mut x, mut y, mut at) = (origin.0, origin.1, laid_box.parent);
         while at != NONE {
@@ -2042,7 +2060,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         style.float == Float::None
             && !style.position.out_of_flow()
             && !self.spanner(node)
-            && self.splits_by_style(node, style, false)
+            && self.splits_by_style(node, style, false, false)
     }
 
     /// A box's multi-column flags as its breaks read them: an absolute (or fixed) box has none of `break-before`,
@@ -2066,15 +2084,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// `flow_root`: a `flow-root` too (a fieldset), which the columns split as a block (Blink 158 fragments any block
     /// flow that is not monolithic), and a single-line column flex container, whose items stack as blocks do (Blink
     /// 158's `FlexLayoutAlgorithm` breaks between and inside them; WPT css-break `flexbox/single-line-column-flex-*`),
-    /// though no spanner leaves either; so are a table's parts (`Pass::fragmentation`).
-    fn splits_by_style(&self, node: u32, style: &Style, flow_root: bool) -> bool {
+    /// though no spanner leaves either; so are a table's parts (`Pass::fragmentation`). `tall`: a box taller than its
+    /// columns may be, split whatever its `break-inside: avoid` (`TALL_AVOID`).
+    fn splits_by_style(&self, node: u32, style: &Style, flow_root: bool, tall: bool) -> bool {
         let source = self.source_of(node);
         let flags = self.break_flags(node);
         let own_context = if flow_root && style.display == Display::FlowRoot {
             style.align_content != AlignContent::Stretch
         } else if flow_root && style.display == Display::Flex {
-            // (Its lines in reverse: kept whole.)
-            style.direction == FlexDirection::ColumnReverse || style.wrap == FlexWrap::WrapReverse
+            // (Its items in reverse too, visited in the order they stack in: `Pass::visual_order`.)
+            false
         } else if flow_root && style.display == Display::Grid {
             false
         } else if flow_root
@@ -2094,7 +2113,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && matches!(style.overflow, Overflow::Visible | Overflow::Clip)
             && matches!(style.overflow_y(), Overflow::Visible | Overflow::Clip)
             && style.writing_mode == WritingMode::HorizontalTb
-            && flags & multicol_flags::AVOID_BREAK_INSIDE == 0
+            && (tall || flags & multicol_flags::AVOID_BREAK_INSIDE == 0)
             // (Size containment makes it monolithic: Blink 158's `LayoutBox::IsMonolithic`; WPT css-break
             // `flexbox/monolithic-overflow-001`.)
             && style.contain & crate::flex::contain::BLOCK_SIZE == 0
@@ -2114,7 +2133,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// a box in another writing mode, an anonymous box. With `absolutes`, the absolute boxes it laid out (its
     /// absolute children, whose containing block it is) do not keep it whole: they are broken between the columns on
     /// their own (`Pass::share_absolutes`), and a box of no other children is cut as an empty block, however high.
-    fn fragmentation(&self, record: &BoxRecord, absolutes: bool) -> Fragmentation {
+    /// `bound`: the most its columns may be high, when known before they are shared out; a box with `break-inside:
+    /// avoid` taller than it is split as any (`TALL_AVOID`).
+    fn fragmentation(&self, record: &BoxRecord, absolutes: bool, bound: Option<f64>) -> Fragmentation {
         let node = record.node;
         let children = record.children as usize..record.children as usize + record.child_count as usize;
         let holds_absolutes = absolutes
@@ -2122,7 +2143,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if node & VARIANT != 0 || record.height <= 0.0 && !holds_absolutes {
             return Fragmentation::Whole;
         }
-        if !self.splits_by_style(node, self.own_style(node), true) {
+        let tall = bound.is_some_and(|bound| record.height > bound + 1e-9);
+        if !self.splits_by_style(node, self.own_style(node), true, tall) {
             return Fragmentation::Whole;
         }
         if record.child_count == 0 {
@@ -2138,12 +2160,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             Display::Grid | Display::Table | Display::TableRowGroup | Display::TableRow => Some(false),
             _ => None,
         };
-        // (A flex container's items in their order, as they stack: one moved by `order` keeps it whole. In rows, the
-        // order of the records is checked: `plan_parallel`.)
-        let flex = style.display == Display::Flex && parallel.is_none();
+        // (A flex or grid container's items are visited in the order they stack in: `visual_order`.)
         let mut budget = FLOAT_BAND_BUDGET.saturating_add(children.len().saturating_mul(4));
+        // (Absolute boxes an ancestor lays out: none of its content, `placeholder`.)
+        let mut placeholders = 0usize;
         for &index in &self.ws.record_children[children.clone()] {
             let child = &self.ws.records[index as usize];
+            if self.placeholder(child) {
+                placeholders += 1;
+                continue;
+            }
             if holds_absolutes && self.laid_absolute(child) {
                 continue;
             }
@@ -2154,7 +2180,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 || float
                     && (parallel.is_some()
                         || !self.float_stands_alone(index, self.ws.record_children[children.clone()].iter().copied(), &mut budget))
-                || flex && self.own_style(child.node).order != 0
             {
                 return Fragmentation::Whole;
             }
@@ -2176,9 +2201,68 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             0 => Fragmentation::Split,
             // (Lines and absolute boxes among them: kept whole, as before they were broken on their own.)
             _ if holds_absolutes => Fragmentation::Whole,
-            all if all == children.len() => self.lines_of(record).map_or(Fragmentation::Whole, Fragmentation::Lines),
+            all if all + placeholders == children.len() => self.lines_of(record).map_or(Fragmentation::Whole, Fragmentation::Lines),
             _ => Fragmentation::Split,
         }
+    }
+
+    /// Whether a flex container's children stack in another order than theirs: `order` on one of them, or
+    /// `column-reverse` (`visual_order`).
+    fn visual_order_needed(&self, record: &BoxRecord) -> bool {
+        let style = self.own_style(record.node);
+        style.display == Display::Flex
+            && (style.direction == FlexDirection::ColumnReverse || {
+                let children = &self.ws.record_children[record.children as usize..(record.children + record.child_count) as usize];
+                children.iter().any(|&child| self.own_style(self.ws.records[child as usize].node).order != 0)
+            })
+    }
+
+    /// The order the columns visit a flex or grid container's children in when they are laid out in another
+    /// (`visual_order_needed`; with `force`, a container broken in rows whose records are not in their order: a grid
+    /// item placed in an earlier row, a `wrap-reverse` line): pushed on `orders`, where it starts given back, none when
+    /// theirs. As Blink fragments them, in the order their layout put them in (Chromium 152, probed: the second of
+    /// three items 60 high of a `column-reverse` container in columns 100 high is cut, the first in the second column;
+    /// so is the first item of a `wrap-reverse` row, on the lower line, and a grid's in its second row): their
+    /// order-modified order (`order`), then for a box of rows or a column of items (`lines`: `Some(false)`, `None`) from
+    /// the highest to the lowest, for the lines of a multi-line column one (`Some(true)`) each line from its top. The
+    /// boxes out of flow come first, in their order, as they have no piece. At most two sorts of the children.
+    fn visual_order(&self, record: &BoxRecord, lines: Option<bool>, force: bool, orders: &mut Vec<u32>) -> Result<Option<u32>, FlexError> {
+        if !force && !self.visual_order_needed(record) {
+            return Ok(None);
+        }
+        let (start, count) = (record.children as usize, record.child_count as usize);
+        let Ok(at) = u32::try_from(orders.len()) else {
+            return Err(FlexError::AllocationFailed);
+        };
+        if count == 0 || u32::try_from(orders.len() + count).is_err() {
+            return Ok(None);
+        }
+        orders.try_reserve(count).map_err(|_| FlexError::AllocationFailed)?;
+        let laid = |index: u32| &self.ws.records[self.ws.record_children[start + index as usize] as usize];
+        let in_flow = |index: u32| {
+            let child = laid(index);
+            child.flags & PENDING == 0 && child.node & VARIANT == 0 && self.in_flow(child.node)
+        };
+        orders.extend((0..count as u32).filter(|&index| !in_flow(index)));
+        let first = orders.len();
+        orders.extend((0..count as u32).filter(|&index| in_flow(index)));
+        let own = &mut orders[first..];
+        own.sort_by_key(|&index| self.own_style(laid(index).node).order);
+        if lines == Some(true) {
+            // A `column-reverse` line's items go up, the next line starts below the last one's top.
+            if self.own_style(record.node).direction == FlexDirection::ColumnReverse {
+                let mut from = 0usize;
+                for end in 1..=own.len() {
+                    if end == own.len() || laid(own[end]).y + laid(own[end]).height.max(0.0) > laid(own[end - 1]).y + 1e-6 {
+                        own[from..end].reverse();
+                        from = end;
+                    }
+                }
+            }
+        } else {
+            own.sort_by(|&a, &b| laid(a).y.total_cmp(&laid(b).y));
+        }
+        Ok(Some(at))
     }
 
     /// How the columns break a container's items side by side (`Fragmentation::Parallel`): a mark per child in `marks`
@@ -2187,15 +2271,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// grid row (or rows an item spans); in a multi-line column flex container one set, each line a flow (an item above
     /// the end of the one before starts one). False, and no marks, when its records are not in that order (an item
     /// above a set before it or above the first item: `order`, a grid item placed in an earlier row; WPT css-break
-    /// `grid/grid-item-fragmentation-002`): kept whole then.
-    fn plan_parallel(&self, record: &BoxRecord, lines: bool, absolutes: bool, marks: &mut Vec<u8>) -> Result<bool, FlexError> {
-        let children = record.children as usize..record.children as usize + record.child_count as usize;
-        marks.try_reserve(children.len()).map_err(|_| FlexError::AllocationFailed)?;
+    /// `grid/grid-item-fragmentation-002`): kept whole then. `order`: the order its children are visited in
+    /// (`visual_order`), theirs when none.
+    fn plan_parallel(&self, record: &BoxRecord, lines: bool, absolutes: bool, marks: &mut Vec<u8>, order: Option<&[u32]>) -> Result<bool, FlexError> {
+        let (start, count) = (record.children as usize, record.child_count as usize);
+        marks.try_reserve(count).map_err(|_| FlexError::AllocationFailed)?;
         let mark = marks.len();
         let (mut started, mut before, mut lowest, mut last) = (false, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for &child in &self.ws.record_children[children] {
+        for at in 0..count {
+            let child = self.ws.record_children[start + order.map_or(at, |order| order[at] as usize)];
             let laid = &self.ws.records[child as usize];
-            if absolutes && self.laid_absolute(laid) {
+            if absolutes && self.laid_absolute(laid) || self.placeholder(laid) {
                 marks.push(0);
                 continue;
             }
@@ -2263,6 +2349,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let style = self.own_style(record.node);
             style.position.out_of_flow() && style.display != Display::None
         }
+    }
+
+    /// Whether a box below a box the columns split stands for a block-level absolute box an ancestor lays out
+    /// ([`PENDING`], not on a line: [`STATIC_X`]): no piece of the content, it goes with the column its static position
+    /// is in (`Pass::place_pieces`), where its containing block lays it out once the columns are shared out
+    /// (`resolve_escaping`; WPT css-break `flexbox/flex-container-fragmentation-008`: a flex container 200 high whose
+    /// absolute child's containing block is the root is broken in two columns, not kept whole).
+    fn placeholder(&self, record: &BoxRecord) -> bool {
+        record.flags & (PENDING | STATIC_X) == PENDING
     }
 
     /// The line boxes a block whose content is one run kept inside columns (`keep_lines`; at least two, or one in a
@@ -2615,6 +2710,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 span_shift: (0.0, 0.0),
                 inline: true,
                 holds_runs: false,
+                order: NONE,
             });
         }
         if let Some(holder) = boxes.get_mut(parent as usize) {
@@ -2631,12 +2727,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// spanners in it span the columns (not in an absolute box broken on its own). With `absolutes`, an
     /// absolute box a box they split laid out is a box without pieces, given there (its index among the boxes and its
     /// record) for `Pass::share_absolutes`. With `parallels`, a flex or grid container's items are broken side by side
-    /// (`ParallelSet`, found there); else it is kept whole.
+    /// (`ParallelSet`, found there); else it is kept whole. `bound`: the most the columns may be high, when known
+    /// (`Pass::fragmentation`).
     #[allow(clippy::too_many_arguments)]
     fn collect_pieces(
         &self,
         top: u32,
-        (content_top, origin, spanners): (f64, (f64, f64), bool),
+        (content_top, origin, spanners, bound): (f64, (f64, f64), bool, Option<f64>),
         boxes: &mut Vec<ColumnBox>,
         items: &mut Vec<ColumnItem>,
         breaks: &mut Vec<(u32, u32)>,
@@ -2660,7 +2757,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                          items: &mut Vec<ColumnItem>,
                          open: &mut Vec<Open>,
                          spanners: bool,
-                         marks: Option<&mut Vec<u8>>|
+                         found: Option<&mut Parallels>|
          -> Result<(), FlexError> {
             reserve(boxes, items)?;
             let laid = pass.ws.records[record as usize];
@@ -2690,6 +2787,31 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     span_shift: (0.0, 0.0),
                     inline: false,
                     holds_runs: false,
+                    order: NONE,
+                });
+                return Ok(());
+            }
+            // An absolute box an ancestor lays out: no piece either, placed with the column its static position is in.
+            if parent != NONE && pass.placeholder(&laid) {
+                boxes.push(ColumnBox {
+                    record,
+                    parent,
+                    x: x + laid.x,
+                    y: y + laid.y,
+                    first: items.len() as u32,
+                    last: items.len() as u32,
+                    end: boxes.len() as u32 + 1,
+                    split: false,
+                    after: 0,
+                    lines: NONE,
+                    width: laid.width,
+                    height: laid.height,
+                    spanner: false,
+                    span_top: 0.0,
+                    span_shift: (0.0, 0.0),
+                    inline: false,
+                    holds_runs: false,
+                    order: NONE,
                 });
                 return Ok(());
             }
@@ -2716,6 +2838,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     span_shift: (0.0, 0.0),
                     inline: false,
                     holds_runs: false,
+                    order: NONE,
                 });
                 before.set(0);
                 return Ok(());
@@ -2724,20 +2847,41 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             before.set(before.get() | (flags & BEFORE));
             let index = boxes.len();
             let (x, y) = (x + laid.x, y + laid.y);
-            let mut fragmentation = pass.fragmentation(&laid, absolutes.is_some());
+            let mut fragmentation = pass.fragmentation(&laid, absolutes.is_some(), bound);
             let depth = open.last().map_or(0, |own| own.depth);
-            let mut plan = NONE;
+            let (mut plan, mut order) = (NONE, NONE);
             if let Fragmentation::Parallel(lines) = fragmentation {
                 fragmentation = Fragmentation::Whole;
-                if let Some(marks) = marks
+                if let Some(found) = found
                     && depth < MAX_PARALLEL_DEPTH
                 {
-                    let at = marks.len() as u32;
-                    if pass.plan_parallel(&laid, lines, absolutes.is_some(), marks)? {
-                        (fragmentation, plan) = (Fragmentation::Parallel(lines), at);
+                    let at = found.marks.len() as u32;
+                    // In their order, else in the order they are laid out in (`visual_order`).
+                    let mut own = pass.visual_order(&laid, Some(lines), false, &mut found.orders)?;
+                    let mut planned = pass.plan_parallel(&laid, lines, absolutes.is_some(), &mut found.marks, own.map(|own| &found.orders[own as usize..]))?;
+                    if !planned && own.is_none() && !lines {
+                        own = pass.visual_order(&laid, Some(lines), true, &mut found.orders)?;
+                        if let Some(own) = own {
+                            planned = pass.plan_parallel(&laid, lines, absolutes.is_some(), &mut found.marks, Some(&found.orders[own as usize..]))?;
+                        }
+                    }
+                    if planned {
+                        (fragmentation, plan, order) = (Fragmentation::Parallel(lines), at, own.unwrap_or(NONE));
+                    } else if let Some(own) = own {
+                        found.orders.truncate(own as usize);
                     }
                 }
+            } else if fragmentation == Fragmentation::Split && pass.own_style(laid.node).display == Display::Flex {
+                // A column flex container's items in the order they stack in (`order`, `column-reverse`): kept whole
+                // without a list to keep it in.
+                match found {
+                    Some(found) => order = pass.visual_order(&laid, None, false, &mut found.orders)?.unwrap_or(NONE),
+                    None if pass.visual_order_needed(&laid) => fragmentation = Fragmentation::Whole,
+                    None => {}
+                }
             }
+            // (Split with `break-inside: avoid`: taller than the columns, its first piece pushed on: `TALL_AVOID`.)
+            let tall_avoid = if fragmentation != Fragmentation::Whole && flags & multicol_flags::AVOID_BREAK_INSIDE != 0 { TALL_AVOID } else { 0 };
             boxes.push(ColumnBox {
                 record,
                 parent,
@@ -2759,6 +2903,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 span_shift: (0.0, 0.0),
                 inline: false,
                 holds_runs: false,
+                order,
             });
             if let Fragmentation::Lines(set) = fragmentation {
                 let set = pass.ws.line_sets[set as usize];
@@ -2774,7 +2919,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         top: y - content_top + top,
                         height,
                         margin_after: if last { laid.margins.bottom } else { 0.0 },
-                        flags: if line == 0 { before.get() } else { 0 }
+                        flags: if line == 0 { before.get() | tall_avoid } else { 0 }
                             | if last { flags & AFTER } else { 0 },
                         sliceable: false,
                         head: 0.0,
@@ -2813,10 +2958,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             } else if fragmentation == Fragmentation::Split {
                 open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                 let spanners = spanners && pass.carries_spanners(laid.node, &pass.style(laid.node));
-                open.push(Open { index, next: 0, spanners, plan: NONE, set: NONE, depth });
+                open.push(Open { index, next: 0, spanners, plan: NONE, set: NONE, depth, order });
             } else if plan != NONE {
                 open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-                open.push(Open { index, next: 0, spanners: false, plan, set: NONE, depth: depth + 1 });
+                open.push(Open { index, next: 0, spanners: false, plan, set: NONE, depth: depth + 1, order });
             } else {
                 items.push(ColumnItem {
                     top: y - content_top,
@@ -2824,7 +2969,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     margin_after: laid.margins.bottom,
                     flags: before.get()
                         | (flags & AFTER)
-                        | if fragmentation == Fragmentation::Whole { pass.carried_avoids(&laid) } else { 0 },
+                        | if fragmentation == Fragmentation::Whole { pass.carried_avoids(&laid) } else { tall_avoid },
                     sliceable: fragmentation == Fragmentation::Slice,
                     head: pass.head_of(&laid),
                     group: NONE,
@@ -2841,14 +2986,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             Ok(())
         };
-        visit(self, top, NONE, origin, boxes, items, &mut open, spanners, parallels.as_deref_mut().map(|found| &mut found.marks))?;
-        while let Some(&Open { index, next, spanners, plan, set, .. }) = open.last() {
+        visit(self, top, NONE, origin, boxes, items, &mut open, spanners, parallels.as_deref_mut())?;
+        while let Some(&Open { index, next, spanners, plan, set, order, .. }) = open.last() {
             let laid = self.ws.records[boxes[index].record as usize];
             if next < laid.child_count {
                 let origin = (boxes[index].x, boxes[index].y);
                 // A run between its blocks: one piece, its anonymous block (`RunExtent`).
                 let children = laid.children as usize;
                 if plan == NONE
+                    && order == NONE
                     && let Some(run) = self.run_at(laid.children, next).filter(|run| run.end > next && run.end <= laid.child_count)
                     && self.plain_run(self.ws.record_children[children + next as usize..children + run.end as usize].iter().copied())
                 {
@@ -2880,9 +3026,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         found.sets[set].count += 1;
                     }
                 }
-                let child = self.ws.record_children[children + next as usize];
-                let marks = parallels.as_deref_mut().map(|found| &mut found.marks);
-                visit(self, child, index as u32, origin, boxes, items, &mut open, spanners, marks)?;
+                let at = match parallels.as_deref() {
+                    Some(found) if order != NONE => found.orders[(order + next) as usize],
+                    _ => next,
+                };
+                let child = self.ws.record_children[children + at as usize];
+                visit(self, child, index as u32, origin, boxes, items, &mut open, spanners, parallels.as_deref_mut())?;
             } else {
                 open.pop();
                 if set != NONE
@@ -2900,7 +3049,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         top: boxes[index].y - content_top,
                         height: laid.height,
                         margin_after: laid.margins.bottom,
-                        flags: before.replace(0) | (flags & AFTER),
+                        flags: before.replace(0) | (flags & AFTER) | if flags & multicol_flags::AVOID_BREAK_INSIDE != 0 { TALL_AVOID } else { 0 },
                         sliceable: laid.height > 0.0,
                         head: self.head_of(&laid),
                         group: NONE,
@@ -2942,6 +3091,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 closed.last = items.len() as u32;
                 closed.end = end;
                 let after = closed.after;
+                // (A split box that avoids breaks inside it is taller than the columns: `TALL_AVOID`.)
+                if self.break_flags(laid.node) & multicol_flags::AVOID_BREAK_INSIDE != 0
+                    && let Some(first) = items.get_mut(closed.first as usize)
+                {
+                    first.flags |= TALL_AVOID;
+                }
                 if let Some(last) = items.last_mut()
                     && closed.last > closed.first
                 {
@@ -2972,6 +3127,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         tops: &[Tops],
         rows: &[RowPlan],
         placed: &Placed,
+        orders: &[u32],
     ) -> Result<Vec<ColumnRun>, PassError> {
         let Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row } = *placed;
         let per_row = per_row.max(1);
@@ -3033,12 +3189,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             if laid_box.last <= laid_box.first {
-                // No pieces: where the single column put it, in the first column of its row.
-                let row = &rows[row_at(laid_box.first)];
+                // No pieces: where the single column put it, in the first column of its row; an absolute box an
+                // ancestor lays out in the column the piece before it in its parent ends in, else the one its
+                // parent's first piece starts in (`placeholder`: Blink lays its static position out in the
+                // fragmentainer its parent's layout reached it in).
+                let first = laid_box.first as usize;
+                let (index, column) = match boxes.get(laid_box.parent as usize) {
+                    Some(parent) if laid.flags & PENDING != 0 && first > parent.first as usize && first <= placement.len() => {
+                        (row_at(laid_box.first - 1), placement[first - 1].1)
+                    }
+                    Some(_) if laid.flags & PENDING != 0 && first < placement.len() => (row_at(laid_box.first), placement[first].0),
+                    _ => (row_at(laid_box.first), 0),
+                };
+                let row = &rows[index];
+                // (Rows hold their columns in order, the first at 0.)
+                let column = column.max(placement.get(row.first as usize).map_or(0, |&(start, _)| start));
                 runs.push((from, from));
                 rects.push(Rect {
-                    x: layout_unit(laid_box.x + shift(0)),
-                    y: y_in(row, 0, laid_box.y),
+                    x: layout_unit(laid_box.x + shift(column)),
+                    y: y_in(row, column, laid_box.y),
                     width: laid.width,
                     height: laid.height,
                 });
@@ -3237,16 +3406,38 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let mut child = index + 1;
                 while child < boxes[index].end as usize {
                     let own = rects[child];
+                    let laid = self.ws.records[boxes[child].record as usize];
+                    // (An absolute box an ancestor lays out: its column from the union's left, and its parent's width in
+                    // a column, `COLUMN_X`.)
+                    let (flags, width) =
+                        if self.placeholder(&laid) { (laid.flags | COLUMN_X, boxes[index].width) } else { (laid.flags, own.width) };
                     let copy = self.push_record(BoxRecord {
                         x: own.x - rect.x,
                         y: own.y - rect.y,
-                        width: own.width,
+                        width,
                         height: own.height,
-                        ..self.ws.records[boxes[child].record as usize]
+                        flags,
+                        ..laid
                     })?;
                     push(&mut self.ws.record_children, copy)?;
                     boxes[child].record = copy;
                     child = boxes[child].end as usize;
+                }
+                // Visited in another order (`Pass::visual_order`): its children's list in theirs again, the order
+                // they are painted in.
+                let order = boxes[index].order as usize;
+                if boxes[index].order != NONE
+                    && self.ws.record_children.len() == start + count
+                    && let Some(own) = orders.get(order..order + count)
+                {
+                    let mut visited: Vec<u32> = Vec::new();
+                    visited.try_reserve(count).map_err(|_| allocation_failed())?;
+                    visited.extend_from_slice(&self.ws.record_children[start..start + count]);
+                    for (&copy, &at) in visited.iter().zip(own) {
+                        if let Some(slot) = self.ws.record_children.get_mut(start + at as usize) {
+                            *slot = copy;
+                        }
+                    }
                 }
                 let record = &mut self.ws.records[current as usize];
                 record.children = start as u32;
@@ -3581,6 +3772,9 @@ struct ColumnBox {
     inline: bool,
     /// A split box with runs between its blocks: the painter breaks their lines again in its first column.
     holds_runs: bool,
+    /// A flex or grid container whose children the columns visit in another order than theirs (`Pass::visual_order`):
+    /// where it starts in `Parallels::orders` (`NONE`: theirs).
+    order: u32,
 }
 
 /// A box `Pass::collect_pieces` is splitting (its `open` list).
@@ -3592,6 +3786,8 @@ struct Open {
     plan: u32,
     set: u32,
     depth: u32,
+    /// The order its children are visited in (`ColumnBox::order`).
+    order: u32,
 }
 
 /// A child of a container broken in parallel that starts a set (`Pass::plan_parallel`), and one that starts a flow.
@@ -3612,6 +3808,9 @@ struct Parallels {
     sets: Vec<ParallelSet>,
     starts: Vec<u32>,
     marks: Vec<u8>,
+    /// The orders of the containers whose children are visited in another order than theirs (`Pass::visual_order`):
+    /// for each, the index of each child it visits, in turn.
+    orders: Vec<u32>,
 }
 
 impl Parallels {
