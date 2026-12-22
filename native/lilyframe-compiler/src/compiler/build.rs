@@ -1028,6 +1028,7 @@ impl Compilation {
             let text = self.content(element, &late_style, &counted, own, None).unwrap_or_default();
             self.reading_late = false;
             self.add_generated_text(late_node, &text, &late_style, own);
+            self.generated_table_content(late_node);
         }
         self.unsupported.extend(own.iter().cloned());
     }
@@ -2121,7 +2122,10 @@ fn add_sorted<'a>(list: &mut Vec<String>, reasons: impl IntoIterator<Item = &'a 
 }
 
 /// White space alone between blocks (or at a block's ends) makes no line. At the ends of an `inline` box it is on the
-/// line the box is on (`a<span> </span>b`: a space between the letters, in the span).
+/// line the box is on (`a<span> </span>b`: a space between the letters, in the span). In an `inline` box, white space
+/// alone after a block-level box in flow (a block, a table part; not a float) makes no box either, whatever follows it
+/// (Blink's Text::TextLayoutObjectIsNeeded, `<span><div/> <div/></span>`; Chromium 152, WPT CSS2
+/// `table-anonymous-objects-167`: no space between the table its cells make and the span after it).
 fn drop_blank_between_blocks(tree: &Tree, children: &mut Vec<NodeId>, inline: bool) {
     let in_line = |tree: &Tree, n: NodeId| match &tree[n].text {
         Some(t) => !is_collapsible(t),
@@ -2133,13 +2137,40 @@ fn drop_blank_between_blocks(tree: &Tree, children: &mut Vec<NodeId>, inline: bo
                 )
         }
     };
+    // The box before a child, past those that make none (display: none).
+    let block_level_before = |tree: &Tree, children: &[NodeId], i: usize| {
+        let before = children[..i].iter().rev().map(|&n| &tree[n]).find(|n| n.text.is_some() || n.style.display != UiDisplay::None);
+        before.is_some_and(|n| {
+            n.text.is_none()
+                && !n.line_break
+                && !n.style.floats()
+                && !matches!(n.style.position, UiPosition::Absolute | UiPosition::Fixed)
+                && matches!(
+                    n.style.display,
+                    UiDisplay::Block
+                        | UiDisplay::FlowRoot
+                        | UiDisplay::Flex
+                        | UiDisplay::Grid
+                        | UiDisplay::Table
+                        | UiDisplay::Math
+                        | UiDisplay::TableRowGroup
+                        | UiDisplay::TableHeaderGroup
+                        | UiDisplay::TableFooterGroup
+                        | UiDisplay::TableRow
+                        | UiDisplay::TableCell
+                        | UiDisplay::TableCaption
+                        | UiDisplay::TableColumn
+                        | UiDisplay::TableColumnGroup
+                )
+        })
+    };
     let mut i = children.len();
     while i > 0 {
         i -= 1;
         let blank = tree[children[i]].text.as_deref().is_some_and(is_collapsible);
         let before = if i > 0 { in_line(tree, children[i - 1]) } else { inline };
         let after = children.get(i + 1).map_or(inline, |&next| in_line(tree, next));
-        if blank && !before && !after {
+        if blank && (!before && !after || inline && block_level_before(tree, children, i)) {
             children.remove(i);
         }
     }
@@ -2321,7 +2352,7 @@ fn table_white_space(tree: &Tree, children: &mut Vec<NodeId>, breaks_kept: bool)
 
 /// CSS 2.1 §17.2.1: cells outside a row in an anonymous row, rows outside a table in an anonymous table; in a table or a
 /// row group, what is no part of a table in an anonymous row too (anonymous_rows).
-fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<NodeId>) {
+pub(super) fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<NodeId>) {
     let cell = |t: &Tree, n: NodeId| t[n].text.is_none() && t[n].style.display == UiDisplay::TableCell;
     let row_like = |t: &Tree, n: NodeId| {
         t[n].text.is_none()

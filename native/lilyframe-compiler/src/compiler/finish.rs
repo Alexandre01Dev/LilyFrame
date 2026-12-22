@@ -101,6 +101,19 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             d => d,
         };
     }
+    // A box with an `appearance` other than none is never an inline box or a table's part, whatever the element: an
+    // inline-block, a block for a list item or a table (Blink's LayoutTheme::AdjustStyle, before it looks at the element;
+    // Chromium 152, WPT css-ui `appearance-auto-001`: an `<a>` with `appearance: auto` is an inline-block 18 px high).
+    let themed = match display {
+        _ if !themed_look(&c.appearance) => None,
+        "inline" | "inline-table" | "table-row-group" | "table-header-group" | "table-footer-group" | "table-row" | "table-cell"
+        | "table-caption" | "table-column" | "table-column-group" => Some("inline-block"),
+        "list-item" | "table" => Some("block"),
+        _ => None,
+    };
+    if let Some(themed) = themed {
+        display = themed;
+    }
     s.display = match display {
         // MathML boxes (MathML Core §3.1, document ABI 42), laid out by their MathML layout.
         "block-math" => UiDisplay::Math,
@@ -150,6 +163,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     };
     if c.display == "none" {
         s.display = UiDisplay::None;
+    }
+    // Its computed display too (a list item made a block has no marker), and an inline box's unicode-bidi no more.
+    if let Some(themed) = themed {
+        c.display = themed.into();
+        inline_box_only(&mut s);
     }
     // `<center>` and the align attribute (`text-align: -webkit-center`) place the blocks too, not their lines alone: a
     // child without margins on the line goes as if they were auto (Blink's ComputeMarginsForInlineDirection). One with
@@ -490,6 +508,18 @@ pub fn multicol_of(c: &Computed) -> Option<UiMulticol> {
         }
     }
     (m != UiMulticol::default()).then_some(m)
+}
+
+/// Whether an `appearance` value is a theme's look: any keyword Blink takes but none (one it does not know is dropped by
+/// its parser, which the cascade here does not check: taken as none).
+fn themed_look(value: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "auto", "base-select", "button", "checkbox", "listbox", "menulist", "menulist-button", "meter", "progress-bar",
+        "push-button", "radio", "searchfield", "slider-horizontal", "slider-vertical", "square-button", "textarea",
+        "textfield", "inner-spin-button", "searchfield-cancel-button", "sliderthumb-horizontal", "sliderthumb-vertical",
+        "media-slider", "media-sliderthumb", "media-volume-slider", "media-volume-sliderthumb",
+    ];
+    KEYWORDS.iter().any(|keyword| value.eq_ignore_ascii_case(keyword))
 }
 
 /// An inline box made another kind of box after `finish` (a replaced element on a line, a field): the unicode-bidi it sent as one is cleared (the C# `InlineBoxOnly`).

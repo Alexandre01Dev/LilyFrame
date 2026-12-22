@@ -72,3 +72,29 @@ fn hyphens_writes_or_drops_the_soft_hyphens() {
         assert_eq!(text("hyphens: auto", "h&shy;ighway"), "h\u{AD}ighway");
     }
 }
+
+/// A generated box's text keeps its white space as its `white-space` says, line breaks included, and collapses it
+/// otherwise (Chromium 152, WPT CSS2 `content-white-space-001`: `content: "a\A b"` with `white-space: pre-line` is two
+/// lines).
+#[test]
+fn generated_text_keeps_its_line_breaks_as_its_white_space_says() {
+    let options = CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() };
+    let page = compile(
+        r#"<!doctype html><style>
+        #pre::before { content: "one\A  two"; white-space: pre }
+        #line::before { content: "one\A  two "; white-space: pre-line }
+        #normal::before { content: "one\A  two" }
+        #blank::before { content: "   "; white-space: pre-line }
+        </style><p id=pre></p><p id=line></p><p id=normal></p><p id=blank></p>"#,
+        options,
+    );
+    let text = |id: &str| -> Vec<String> {
+        let at = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect("the paragraph");
+        page.tree.descendants_and_self(at).into_iter().filter_map(|n| page.tree[n].text.clone()).collect()
+    };
+    // (The space right after `\A` ends the escape: one space is left.)
+    assert_eq!(text("pre"), ["one\n two"]);
+    assert_eq!(text("line"), ["one\ntwo"]);
+    assert_eq!(text("normal"), ["one two"]);
+    assert!(text("blank").is_empty());
+}
