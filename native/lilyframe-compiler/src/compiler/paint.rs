@@ -16,7 +16,7 @@ pub const PAINT: &[&str] = &[
     "object-fit", "object-position", "object-view-box", "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "shape-outside", "shape-margin", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "shape-outside", "shape-margin", "shape-image-threshold", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-position-x", "background-position-y", "background-repeat", "background-origin", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "accent-color", "cursor",
@@ -1073,12 +1073,32 @@ impl Compilation {
                 let resolved = self.shape_units(value, c);
                 match crate::clip_path::ShapeOutside::parse(&resolved, cased) {
                     Some(shape) => c.shape_outside = Some(std::rc::Rc::new(shape)),
-                    // An image, which the lines do not go around yet: they keep to the margin box.
+                    // An image: what it covers is read once the box is known (`shape_of`).
+                    None if value.starts_with("url(") && self.options.image_rows.is_some() => {
+                        c.shape_outside = url(cased, not_drawn).map(|image| {
+                            std::rc::Rc::new(crate::clip_path::ShapeOutside { within: 'c', shape: None, image: Some(image.into()) })
+                        });
+                    }
+                    // Another image, which the lines do not go around: they keep to the margin box.
                     None if value.starts_with("url(") || value.contains("gradient(") || value.contains("image(") => {
                         c.shape_outside = None;
                         not_drawn.insert(property.to_string());
                     }
                     None => self.invalid(property, value),
+                }
+            }
+            // A number or a percentage, held between 0 and 1 (CSS Shapes 1 §4.2).
+            "shape-image-threshold" => {
+                if inherit {
+                    c.shape_threshold = parent.shape_threshold;
+                } else if wide {
+                    c.shape_threshold = 0.0;
+                } else {
+                    let (number, scale) = value.strip_suffix('%').map_or((value, 1.0), |n| (n, 100.0));
+                    match parse_double(number) {
+                        Some(n) => c.shape_threshold = (n / scale).clamp(0.0, 1.0) as f32,
+                        None => self.invalid(property, value),
+                    }
                 }
             }
             "shape-margin" => {

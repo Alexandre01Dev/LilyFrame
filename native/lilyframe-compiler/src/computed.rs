@@ -368,9 +368,10 @@ pub struct RareComputed {
     pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     /// `object-view-box` (not inherited): its rectangle as an inset; None for none.
     pub object_view_box: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
-    /// `shape-outside` (None: none) and `shape-margin`.
+    /// `shape-outside` (None: none), `shape-margin` and `shape-image-threshold`.
     pub shape_outside: Option<std::rc::Rc<crate::clip_path::ShapeOutside>>,
     pub shape_margin: crate::clip_path::ClipLength,
+    pub shape_threshold: f32,
     /// A border-shape of one shape (not inherited): its background, border and content drawn through it (CSS Borders 4 §7).
     pub border_shape: Option<std::rc::Rc<crate::clip_path::BorderShape>>,
     /// corner-shape (not inherited): each corner's superellipse parameter K, top-left first, clockwise (CSS Borders 4
@@ -672,6 +673,7 @@ impl RareComputed {
             clip_path: None,
             shape_outside: None,
             shape_margin: crate::clip_path::ClipLength::new(0.0, 0.0),
+            shape_threshold: 0.0,
             object_view_box: None,
             border_shape: None,
             corner_shape: [1.0; 4],
@@ -816,7 +818,7 @@ impl Computed {
         if let Some(outside) = &c.shape_outside
             && let Some(shape) = &outside.shape
         {
-            c.shape_outside = Some(Rc::new(crate::clip_path::ShapeOutside { within: outside.within, shape: Some(shape.scaled(r)) }));
+            c.shape_outside = Some(Rc::new(crate::clip_path::ShapeOutside { within: outside.within, shape: Some(shape.scaled(r)), image: None }));
         }
         if let Some(clip) = &c.clip_path {
             c.clip_path = Some(Rc::new(clip.scaled(r)));

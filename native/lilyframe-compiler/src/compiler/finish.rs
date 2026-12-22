@@ -736,11 +736,20 @@ pub fn baseline_flags_of(dom: &crate::html::Dom, element: crate::html::ElementId
     }
 }
 
-/// The shape the lines beside a float keep to, as the core reads it (None: its margin box).
-pub fn shape_of(c: &Computed) -> Option<Box<str>> {
+/// The shape the lines beside a float keep to, as the core reads it (None: its margin box). `rows` tells what an image
+/// covers; `replaced`: the box shows an image itself.
+pub fn shape_of(c: &Computed, rows: Option<&super::ImageRowsFn>, replaced: bool) -> Option<Box<str>> {
     let shape = c.shape_outside.as_deref()?;
     if c.style.float == crate::ui::UiFloat::None || c.position == "absolute" || c.position == "fixed" {
         return None;
+    }
+    if let Some(image) = shape.image.as_deref() {
+        // An image's element gives it the place its own picture has (`object-fit` other than fill: not placed here).
+        if replaced && c.object_fit != "fill" {
+            return None;
+        }
+        let rows = rows?(image, f64::from(c.shape_threshold))?;
+        return Some(rows.text(c.shape_margin, replaced, f64::from(c.zoom)).into());
     }
     let corner = |radii: &crate::ui::UiCorners| [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left];
     let axis = |px, percent| {

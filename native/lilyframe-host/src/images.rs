@@ -392,6 +392,61 @@ pub fn live_image_size(src: &str) -> Option<(f64, f64)> {
     within_granted_image_roots(&full).then(|| lilyframe_compiler::site::image_size(&full)).flatten()
 }
 
+/// What a picture covers above an alpha (`shape-image-threshold`), for a float's `shape-outside`: one of the page's own
+/// only, a data: URL or a file of its site's folder `root` (another origin's is kept outside it, a redirect's too: CSS
+/// Shapes 1 §3.2 asks it with CORS, which the store does not know of), its data: URLs alone in an iframe (`frame`), whose
+/// origin is not known here. As the picture shows, turned by its EXIF orientation; at most as many rows as the core reads,
+/// each then all that several of the picture's cover.
+pub fn shape_rows(address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
+    use std::hash::BuildHasher;
+    const MOST_ROWS: usize = 4096;
+    type Seen = HashMap<([u64; 3], u64), (Option<(u64, std::time::SystemTime)>, Option<lilyframe_compiler::clip_path::ImageRows>)>;
+    type Hash = std::collections::hash_map::RandomState;
+    thread_local! {
+        static SEEN: std::cell::RefCell<Seen> = std::cell::RefCell::default();
+        static HASHES: [Hash; 2] = std::array::from_fn(|_| Hash::new());
+    }
+    let data = address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+    if !data && (frame || !lilyframe_compiler::site::within_root(root, address)) {
+        return None;
+    }
+    let stamp = if data { None } else { std::fs::metadata(&*lilyframe_compiler::site::os_path(address)).ok().and_then(|file| Some((file.len(), file.modified().ok()?))) };
+    // (By its length and two hashes: a data: URL may be long, and is asked again at each style of its float.)
+    let key = HASHES.with(|h| ([address.len() as u64, h[0].hash_one(address), h[1].hash_one(address)], threshold.to_bits()));
+    if let Some((_, rows)) = SEEN.with(|seen| seen.borrow().get(&key).filter(|(was, _)| *was == stamp).cloned()) {
+        return rows;
+    }
+    let read = || {
+        let bytes = lilyframe_compiler::site::read_image(address)?;
+        let (width, height, rgba) = crate::decode::as_shown(crate::decode::decode(&bytes)?, crate::decode::orientation(&bytes));
+        let (w, h) = (width as usize, height as usize);
+        if w == 0 || h == 0 || rgba.len() < w.checked_mul(h)?.checked_mul(4)? {
+            return None;
+        }
+        let count = h.min(MOST_ROWS);
+        let mut rows = vec![[1.0f32, 0.0]; count];
+        for (y, pixels) in rgba.chunks_exact(w * 4).take(h).enumerate() {
+            let over = |pixel: &[u8]| f64::from(pixel[3]) > (threshold * 255.0).round();
+            let Some(first) = pixels.chunks_exact(4).position(over) else { continue };
+            let last = pixels.chunks_exact(4).rposition(over).unwrap_or(first) + 1;
+            let row = &mut rows[y * count / h];
+            let (from, to) = (first as f32 / w as f32, last as f32 / w as f32);
+            *row = if row[0] > row[1] { [from, to] } else { [row[0].min(from), row[1].max(to)] };
+        }
+        Some(lilyframe_compiler::clip_path::ImageRows { size: (f64::from(width), f64::from(height)), rows: rows.into() })
+    };
+    let rows = read();
+    // (A few pictures' at a time.)
+    SEEN.with(|seen| {
+        let mut seen = seen.borrow_mut();
+        if seen.len() >= 64 {
+            seen.clear();
+        }
+        seen.insert(key, (stamp, rows.clone()));
+    });
+    rows
+}
+
 pub struct ImageStore {
     images: AddressMap<BundleImage>,
     svgs: AddressSet,
@@ -2127,6 +2182,41 @@ pub fn downscale(rgba: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<u
 
 #[cfg(test)]
 mod tests {
+    /// A float's image shape: where each row's pixels above the threshold start and end, of the page's own pictures only.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn a_picture_s_rows_are_what_it_covers() {
+        // 4 by 3, its alpha 0 255 128 0, then 0 0 0 0, then 51 0 0 255.
+        const PICTURE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHklEQVR42mPgEpFjAOL/QNwAYjNABeAYRBgjCfwHAIpOBYIVCXrhAAAAAElFTkSuQmCC";
+        let rows = |threshold| super::shape_rows(PICTURE, threshold, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()));
+        assert_eq!(rows(0.0), Some(((4.0, 3.0), vec![[0.25, 0.75], [1.0, 0.0], [0.0, 1.0]])));
+        assert_eq!(rows(0.2), Some(((4.0, 3.0), vec![[0.25, 0.75], [1.0, 0.0], [0.75, 1.0]])), "51 is not above 0.2");
+        assert_eq!(rows(0.6), Some(((4.0, 3.0), vec![[0.25, 0.5], [1.0, 0.0], [0.75, 1.0]])));
+        assert_eq!(rows(1.0), Some(((4.0, 3.0), vec![[1.0, 0.0]; 3])));
+        // One of a long address is read once too.
+        let long = PICTURE.replace(',', &format!(",{}", "\n".repeat(20_000)));
+        let ask = || super::shape_rows(&long, 0.0, "/nowhere", true).unwrap().rows;
+        assert!(std::rc::Rc::ptr_eq(&ask(), &ask()));
+        assert_eq!(ask()[0], [0.25, 0.75]);
+        // A file: the site's, not one beside its folder, nor any in an iframe.
+        let folder = std::env::temp_dir().join(format!("lily-rows-{}", std::process::id()));
+        let (site, other) = (folder.join("page.test"), folder.join("other.test"));
+        let bytes = lilyframe_compiler::site::read_image(PICTURE).unwrap();
+        for at in [&site, &other] {
+            std::fs::create_dir_all(at).unwrap();
+            std::fs::write(at.join("a.png"), &bytes).unwrap();
+        }
+        let full = |path: &std::path::Path| lilyframe_compiler::site::full_path(&path.to_string_lossy());
+        let ask = |at: &std::path::Path, frame| super::shape_rows(&full(&at.join("a.png")), 0.0, &full(&site), frame);
+        assert!(ask(&site, false).is_some());
+        assert_eq!(ask(&other, false), None);
+        assert_eq!(ask(&site, true), None);
+        // Another picture in its place.
+        std::fs::write(site.join("a.png"), b"no picture").unwrap();
+        assert_eq!(ask(&site, false), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn a_block_is_so_many_copies_of_its_picture() {
         use super::{copies_of, split_copies};

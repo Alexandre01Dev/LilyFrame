@@ -1879,6 +1879,10 @@ impl LiveSite {
         let image_size: lilyframe_compiler::compiler::ImageSizeFn = std::rc::Rc::new(move |src: &str| {
             base_size.as_ref().and_then(|s| s(src)).or_else(|| crate::images::live_image_size(src))
         });
+        let image_rows: lilyframe_compiler::compiler::ImageRowsFn = {
+            let (resolve, root, framed) = (resolve_image.clone(), root.clone(), frame.is_some());
+            std::rc::Rc::new(move |src: &str, threshold| crate::images::shape_rows(&resolve(src)?, threshold, &root, framed))
+        };
         // Its stylesheets parsed once: each compilation after the scripts' changes starts from the last one's; its
         // compilation kept, for the scripts' changes to be compiled into its tree (`LiveStates::restructure`).
         // Its selectors' matching counted over its compilations and restyles together, in one window (the audit of
@@ -1890,6 +1894,7 @@ impl LiveSite {
             match_window: Some(Default::default()),
             resolve_image: Some(resolve_image),
             image_size: Some(image_size),
+            image_rows: Some(image_rows),
             ..options
         };
         let mut live = LiveSite {

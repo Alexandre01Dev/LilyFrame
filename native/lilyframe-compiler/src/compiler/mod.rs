@@ -48,6 +48,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub type ImageSizeFn = Rc<dyn Fn(&str) -> Option<(f64, f64)>>;
+/// What the picture an address names covers above an alpha (`shape-image-threshold`), None for one the page may not read
+/// (CSS Shapes 1 §3.2: another origin's without CORS) or that is not there.
+pub type ImageRowsFn = Rc<dyn Fn(&str, f64) -> Option<crate::clip_path::ImageRows>>;
 pub type FontMetricsFn = Rc<dyn Fn(&str, f64) -> Option<(f64, f64)>>;
 pub type TextWidthFn = Rc<dyn Fn(&str, f64, &str) -> Option<f64>>;
 pub type FontAscentFn = Rc<dyn Fn(&str, f64) -> Option<f64>>;
@@ -124,6 +127,8 @@ pub struct CompileOptions {
     pub states: bool,
     pub platform: Option<Platform>,
     pub image_size: Option<ImageSizeFn>,
+    /// For a float's `shape-outside` of an image; None: the lines keep to its margin box.
+    pub image_rows: Option<ImageRowsFn>,
     pub font_metrics: Option<FontMetricsFn>,
     pub text_width: Option<TextWidthFn>,
     /// Font fallback by character (`crate::fallback`; `fallback::platform` asks the engine, as Edge 158 picks fonts on
@@ -188,6 +193,7 @@ impl Default for CompileOptions {
             states: true,
             platform: None,
             image_size: None,
+            image_rows: None,
             font_metrics: None,
             text_width: None,
             font_fallback: None,

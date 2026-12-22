@@ -255,17 +255,24 @@ impl Shapes {
                     Some(nothing)
                 }
             }
-            Some("r") => {
+            // (An image's: as large as the box, or of its own size from the box's top left, within the margin box.)
+            Some(kind @ ("r" | "n")) => {
+                let size = if kind == "r" { Some((width, height)) } else { numbers.next().zip(numbers.next()) };
+                let Some((across, down)) = size.filter(|size| size.0 > 0.0 && size.1 > 0.0) else {
+                    return Ok(None);
+                };
                 while let (Some(from), Some(to)) = (numbers.next(), numbers.next()) {
                     if self.points.len() - start == MOST_POINTS {
                         return Ok(None);
                     }
                     self.points.try_reserve(1).map_err(|_| ())?;
-                    self.points.push([x + from * width, x + to * width]);
+                    self.points.push([x + from * across, x + to * across]);
                 }
                 let count = self.points.len() - start;
-                (count > 0 && width > 0.0 && height > 0.0)
-                    .then(|| Placed::Rows { start, count, top: y, height: height / count as f64, margin })
+                let step = down / count.max(1) as f64;
+                let below = boxes.height + boxes.margin.top + boxes.margin.bottom - y;
+                let count = count.min((below / step).ceil().max(0.0) as usize);
+                (count > 0).then_some(Placed::Rows { start, count, top: y, height: step, margin })
             }
             _ => None,
         };
@@ -557,6 +564,16 @@ mod tests {
         assert_eq!(ends(&rows("0"), Frame::HORIZONTAL, 30.0, 50.0), None);
         assert_eq!(ends(&rows("0"), Frame::HORIZONTAL, 0.0, 90.0), Some((10.0, 110.0)));
         assert_eq!(ends(&rows("5"), Frame::HORIZONTAL, 33.0, 44.0), Some((6.0, 64.0)), "3 below the first row: 4 of the 5");
+        // Of its own size, 40 by 30, from the content box's top left; cut where the margin box ends.
+        let sized = "c 0 0 n 40 30 0 0.5 1 0 0.5 1";
+        assert_eq!(ends(sized, Frame::HORIZONTAL, 0.0, 25.0), Some((20.0, 40.0)));
+        assert_eq!(ends(sized, Frame::HORIZONTAL, 40.0, 60.0), Some((40.0, 60.0)));
+        assert_eq!(ends(sized, Frame::HORIZONTAL, 50.0, 60.0), None);
+        assert_eq!(ends("c 0 0 n 40 300 0 1 0 1 0 1", Frame::HORIZONTAL, 70.0, 80.0), Some((20.0, 60.0)));
+        assert_eq!(ends("c 0 0 n 40 300 1 0 0 1 0 1", Frame::HORIZONTAL, 0.0, 80.0), None);
+        for text in ["c 0 0 n 0 30 0 1", "c 0 0 n 40", "c 0 0 n 40 30", "c 0 0 n 40 30 0"] {
+            assert_eq!(ends(text, Frame::HORIZONTAL, 0.0, 80.0), None, "{text}");
+        }
     }
 
     /// In a frame that starts at another corner, the shape is where its float shows it.

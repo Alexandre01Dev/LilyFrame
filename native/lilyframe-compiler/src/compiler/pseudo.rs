@@ -284,6 +284,7 @@ impl Compilation {
         // clip-path: inset(0) cuts (it spread square past it).
         node.clip_path = p.clip_path.as_deref().or_else(|| p.positioned_clip()).cloned().map(Box::new);
         node.border_shape = super::build::border_shape_of(p, &mut node).or_else(|| super::build::corner_shape_of(p, &mut node));
+        node.shape = super::finish::shape_of(p, self.options.image_rows.as_ref(), false);
         // Its group opacity and its filter, as an element's (the audit's diagnosis of VsCompiled's edges).
         node.group_opacity = group_opacity;
         node.filter = super::build::filter_of(p);

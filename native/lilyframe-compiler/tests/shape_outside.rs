@@ -39,11 +39,35 @@ fn a_box_without_a_float_or_a_shape_has_none() {
         "shape-outside: circle(); float: none",
         "shape-outside: circle(); position: absolute",
         "shape-outside: circle(); shape-outside: initial",
-        // Not yet: they keep to the margin box.
+        // An image nothing reads here: they keep to the margin box.
         "shape-outside: circle(); shape-outside: url(a.png)",
     ] {
         assert_eq!(shape(style), None, "{style}");
     }
+}
+
+/// An image's rows, asked with its threshold: over the content box for an image's own element, of the image's size
+/// otherwise; the margin box for a picture the page may not read.
+#[test]
+fn an_image_shape_is_what_it_covers() {
+    let shape = |tag: &str, style: &str| {
+        let rows: lilyframe_compiler::compiler::ImageRowsFn = std::rc::Rc::new(|address, threshold| {
+            let rows = std::rc::Rc::from([[0.0, threshold as f32], [1.0, 0.0]]);
+            (address == "a.png").then(|| lilyframe_compiler::clip_path::ImageRows { size: (20.0, 10.0), rows })
+        });
+        let page = compile(
+            &format!("<!DOCTYPE html><html><body><{tag} id=\"a\" style=\"float: left; {style}\"></body></html>"),
+            CompileOptions { best_effort: true, image_rows: Some(rows), image_size: Some(std::rc::Rc::new(|_| Some((20.0, 10.0)))), ..CompileOptions::default() },
+        );
+        page.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("the float").shape.as_deref().map(str::to_string)
+    };
+    let image = "shape-outside: url(a.png); shape-margin: 3px";
+    assert_eq!(shape("div", image).as_deref(), Some("c 3 0 n 20 10 0 0 1 0"));
+    assert_eq!(shape("div", &format!("{image}; shape-image-threshold: 0.5; zoom: 2")).as_deref(), Some("c 6 0 n 40 20 0 0.5 1 0"));
+    assert_eq!(shape("div", &format!("{image}; shape-image-threshold: 25%")).as_deref(), Some("c 3 0 n 20 10 0 0.25 1 0"));
+    assert_eq!(shape("img src=\"a.png\"", &format!("{image}; shape-image-threshold: 7")).as_deref(), Some("c 3 0 r 0 1 1 0"));
+    assert_eq!(shape("img src=\"a.png\"", &format!("{image}; object-fit: cover")), None);
+    assert_eq!(shape("div", "shape-outside: url(b.png)"), None);
 }
 
 /// A value that is not one leaves the declaration before it.

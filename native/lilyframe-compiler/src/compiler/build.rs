@@ -622,7 +622,7 @@ impl Compilation {
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);
             node.multicol = if inside { None } else { super::finish::multicol_of(&c).map(Box::new) };
-            node.shape = if inside { None } else { super::finish::shape_of(&c) };
+            node.shape = if inside { None } else { super::finish::shape_of(&c, self.options.image_rows.as_ref(), self.natural.is_some()) };
             // (In the element's zoom, as Blink's LayoutReplaced scales its intrinsic size.)
             let zoom = c.zoom as f64;
             node.natural = if inside { None } else { self.natural.map(|(w, h)| Box::new((w * zoom, h * zoom))) };

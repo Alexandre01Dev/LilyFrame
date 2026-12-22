@@ -223,12 +223,38 @@ pub fn split_shapes(value: &str) -> Vec<(&str, Option<u8>)> {
     if pending.is_some() { Vec::new() } else { shapes }
 }
 
-/// A float's `shape-outside` (CSS Shapes 1 §3.1): a basic shape in one of its boxes, or that box alone with its corners.
+/// A float's `shape-outside` (CSS Shapes 1 §3.1): a basic shape in one of its boxes, that box alone with its corners, or
+/// what an image covers in its content box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeOutside {
     /// `m` the margin box, `b` the border box, `p` the padding box, `c` the content box.
     pub within: char,
     pub shape: Option<ClipPath>,
+    /// The image's address.
+    pub image: Option<std::rc::Rc<str>>,
+}
+
+/// What a picture covers where its alpha is above a threshold: for as many equal rows as it has, from the top, where the
+/// first such pixel starts and the last one ends, parts of its width (`1 0` for none).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageRows {
+    /// Its natural size in pixels.
+    pub size: (f64, f64),
+    pub rows: std::rc::Rc<[[f32; 2]]>,
+}
+
+impl ImageRows {
+    /// The text the core lays the lines out by, the picture's size `zoom` times its own, or its box's (`fills`: an image's
+    /// element shows it so).
+    pub fn text(&self, margin: ClipLength, fills: bool, zoom: f64) -> String {
+        use std::fmt::Write;
+        let mut text = format!("c {} {} ", margin.px, margin.percent);
+        let _ = if fills { write!(text, "r") } else { write!(text, "n {} {}", self.size.0 * zoom, self.size.1 * zoom) };
+        for [from, to] in self.rows.iter() {
+            let _ = write!(text, " {from} {to}");
+        }
+        text
+    }
 }
 
 impl ShapeOutside {
@@ -256,7 +282,7 @@ impl ShapeOutside {
                 shape = Some(ClipPath::parse(token, written)?);
             }
         }
-        (within.is_some() || shape.is_some()).then(|| ShapeOutside { within: within.unwrap_or('m'), shape })
+        (within.is_some() || shape.is_some()).then(|| ShapeOutside { within: within.unwrap_or('m'), shape, image: None })
     }
 
     /// The text the core lays the lines out by (`lilyframe-ui`'s `flex/pass/shape.rs` says what it holds), with the box's
