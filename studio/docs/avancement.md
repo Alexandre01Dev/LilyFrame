@@ -53,5 +53,9 @@ Trois mots :
 - `node --test studio/tools/editor-*.test.mjs` : le lanceur, les flux, l'assistant et le parcours complet dans un vrai
   navigateur (`editor-journey.test.mjs` : ouvrir, changer à la main et par l'IA, annuler, enregistrer, rouvrir, publier).
 - Les anciens `studio/*_test.flet` n'appellent pas leurs fonctions : ils passent sans rien vérifier.
+- `node --test studio/tools/*.test.mjs`, nouveaux et anciens, le 2026-12-22 : 62 réussis, aucun échec, 12 sautés faute de
+  Playwright, de Docker, de Windows ou de `FROG`.
+- `lily-debug.test.mjs`, sauté sans `FROG`, échoue avec le `frog` compilé par lui-même : ce compilateur n'a pas de commande
+  `debug`. Il concerne l'ancien espace de travail, que cette branche ne change pas.
 
 `studio/README.md` dit comment lancer tout cela.
