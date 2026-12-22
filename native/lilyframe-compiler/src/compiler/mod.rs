@@ -223,6 +223,9 @@ pub struct CompiledViewport {
     /// window, transparent for an iframe), kept so that a script's change of the canvas paints the viewport's node as
     /// that function did (`CompiledPage::restructure`); 0 until the page is given its viewport's node.
     pub host_canvas: u32,
+    /// The host lets this page scroll by nothing (`site::viewport_root_in`: an iframe with `scrolling=no`), whatever its
+    /// `overflow`.
+    pub no_scrolling: bool,
 }
 
 impl CompiledViewport {
@@ -391,7 +394,9 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
         };
     };
     let mut compilation = Compilation::new(options, dom);
+    crate::site::mark(|| "page's rules ready".into());
     let mut page = compilation.run(root);
+    crate::site::mark(|| format!("page built ({:.1} ms for its fonts)", f64::from(crate::site::fonts_waited()) / 1000.0));
     // What it holds of the budget it shares (with its page, or its frames).
     compilation.settle_math_budget(false);
     if let Some(seed) = &compilation.options.cascade_seed {
@@ -454,6 +459,9 @@ pub struct Compilation {
     pub(crate) warnings: HashSet<String>,
     pub(crate) not_drawn: HashSet<String>,
     pub(crate) computed: ByElement<Rc<Computed>>,
+    /// The font list and the language of the elements whose values are not kept (`trim`), when they are not their
+    /// parent's: which of them a new font draws (`drawn_in`).
+    pub(super) own_fonts: HashMap<ElementId, (crate::atom::Atom, Option<crate::atom::Atom>)>,
     pub(crate) root_font_size: f64,
     pub(crate) tree: Tree,
     // PseudoElements.
@@ -537,6 +545,8 @@ pub struct Compilation {
     /// The elements built without a picture of theirs, asked and to come, with its address (their ::before's and ::after's,
     /// a background, a mask: each its own): built again once it has come (`CompiledPage::pictures_come`).
     pub(crate) coming: HashMap<ElementId, Vec<String>>,
+    /// The addresses of the style sheets scripts added that are to come (`CompiledPage::sheet_come`).
+    pub(crate) coming_sheets: Vec<String>,
     /// The counters last noted, and as they were (`pseudo::CountersNoted::after` compares with them).
     pub(crate) last_note: Rc<pseudo::CountersNoted>,
     pub(crate) last_counters: Vec<pseudo::Counter>,
@@ -669,8 +679,9 @@ impl Compilation {
         let mut shadow_sheets = Vec::new();
         files_ahead(&options, &dom, &linked_sheets, options.scripting);
         let started = std::time::Instant::now();
-        let (inputs, unsupported, trees) = sheet_inputs(&options, &dom, &mut linked_sheets, &mut shadow_sheets);
+        let (inputs, unsupported, trees) = sheet_inputs(&options, &dom, &mut linked_sheets, None, &mut shadow_sheets);
         let read = started.elapsed();
+        crate::site::mark(|| "page's sheets there".into());
         cascade.add_all(inputs, options.cascade_seed.as_deref());
         crate::sheets_ahead::end();
         // LF_TRACE_SHEETS=1: how long a page's sheets took as it opened (those of a change: `reload_sheets`).
@@ -694,6 +705,7 @@ impl Compilation {
             warnings: HashSet::new(),
             not_drawn: HashSet::new(),
             computed: Default::default(),
+            own_fonts: Default::default(),
             root_font_size: 16.0,
             tree: Tree::default(),
             pseudo_of: HashMap::new(),
@@ -732,6 +744,7 @@ impl Compilation {
             line_starts: Default::default(),
             lines: Default::default(),
             coming: HashMap::new(),
+            coming_sheets: Vec::new(),
             last_note: Rc::new(pseudo::CountersNoted::empty()),
             last_counters: Vec::new(),
             counters_used: false,
@@ -950,12 +963,14 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
 /// rel=stylesheet>`) in document order; and the links it cannot load.
 /// `linked`: the linked sheets already read, by address (those read now are added; those the document links no more
 /// are forgotten: a script linking `a.css?1`, `a.css?2`… in turn kept a copy of each for the page's life).
+/// `coming`: where the addresses of the sheets still on their way go, the page made without them; None, each is waited for.
 /// Then the shadow trees', each list of them once however many trees have it (`Trees`), in the order `known` has them,
 /// those new to it after the others: the ones already read stay the same from the start, and are not read again.
 pub(crate) fn sheet_inputs(
     options: &CompileOptions,
     dom: &Dom,
     linked: &mut HashMap<String, Rc<str>>,
+    mut coming: Option<&mut Vec<String>>,
     known: &mut Vec<u64>,
 ) -> (Vec<SheetInput>, HashSet<String>, Trees) {
     /// A shadow tree's style sheet: its text (a `<style>`'s, or a linked one's with its address), its media.
@@ -1006,6 +1021,12 @@ pub(crate) fn sheet_inputs(
                 inputs.push(input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)));
             }
         } else if let Some(href) = sheet_link(e).map(str::to_string) {
+            if let Some(coming) = coming.as_deref_mut().filter(|_| !linked.contains_key(&href))
+                && let Some(address) = crate::site::sheet_coming(options.site.as_ref(), &href)
+            {
+                coming.push(address);
+                continue;
+            }
             let css = match linked.get(&href) {
                 Some(css) => Some(css.clone()),
                 None => options.load_stylesheet.as_ref().and_then(|load| load(&href)).map(|css| {

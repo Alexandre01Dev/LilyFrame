@@ -932,7 +932,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // Scripts a page from the web inserts (named as `script.load` is asked), sent for as `script.ahead` does:
             // whether each is still on its way (`[1,0]`), the page going on meanwhile, as a browser's; `script.load`
             // answers at once for one that came. Wikipedia's page stood still for 200 ms at a time for the scripts its
-            // loader inserts. An answer wakes the page (`plugins::wake`), which asks again.
+            // loader inserts. An answer wakes the page (`plugins::wake`), which asks again. A style sheet it adds is asked
+            // so too, and is on its way until the page has its rules (`View::bring_in_sheets`).
             let asked = json::parse(arg)?;
             let coming: Vec<&str> = asked
                 .array()
@@ -943,7 +944,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                         .and_then(crate::electron::network_address);
                     let coming = address.is_some_and(|a| {
                         crate::electron::scheme_file_ahead(&a);
-                        !crate::electron::picture_come(&a)
+                        !crate::electron::picture_come(&a) || view.page.live().is_some_and(|l| l.awaits_sheet(Some(&a)))
                     });
                     if coming { "1" } else { "0" }
                 })
@@ -1348,6 +1349,10 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 crate::images::trace_image!("asked", url, "{url}: an image of another origin asked of the network");
                 later.traced = Some(url.to_owned());
             }
+            // (`keep`: an img's request, whose bytes stay here under that address, its script told their size.)
+            if raw && page {
+                later.keep = request.get("keep").and_then(Json::str).filter(|k| !k.is_empty()).map(str::to_owned);
+            }
             let ticket = data.next_later;
             data.next_later += 1;
             data.later.insert(ticket, later);
@@ -1357,7 +1362,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // The answers come of the tickets asked (`[1,2]`): `[[1,{answer}]]`, each given once and forgotten; a
             // request the main process went before answering is answered as `fetch`'s, not found. Those not come yet
             // are not in it. One whose body came as bytes says its length after it, `[1,{answer},length]`, and
-            // `fetch.body` gives them.
+            // `fetch.body` gives them. An image kept here (`keep`) says its size instead, `[1,{answer},null,[w,h]]`, as
+            // `image.size` says a file's.
             let asked = json::parse(arg)?;
             data.bodies.clear();
             let mut answers = Vec::new();
@@ -1365,12 +1371,24 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 let ticket = ticket as u64;
                 let Some(later) = data.later.get_mut(&ticket) else { continue };
                 let Some(answer) = later.take_raw() else { continue };
-                let traced = later.traced.take();
+                let (traced, keep) = (later.traced.take(), later.keep.take());
                 data.later.remove(&ticket);
                 let (answer, body) = answer.unwrap_or_else(|| ("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into(), None));
                 if let Some(url) = traced {
                     trace_network_image(&url, &answer);
                 }
+                let body = match (keep, body) {
+                    (Some(url), Some(body)) if answered_well(&answer) => match crate::images::keep_answered_image(&url, body) {
+                        Ok(size) => {
+                            crate::images::trace_image!("put", &url, "{}: kept as it came, {size}", crate::images::traced(&url));
+                            view.wake_now();
+                            answers.push(format!("[{ticket},{answer},null,{size}]"));
+                            continue;
+                        }
+                        Err(body) => Some(body),
+                    },
+                    (_, body) => body,
+                };
                 answers.push(match body {
                     Some(body) => {
                         let length = body.len();
@@ -1581,6 +1599,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether the network's answer to an img's request brings an image: not refused, its status none (a file's) or a success.
+fn answered_well(answer: &str) -> bool {
+    let Some(answer) = json::parse(answer) else { return false };
+    let status = answer.get("status").and_then(Json::num).unwrap_or(200.0);
+    answer.get("failed").and_then(Json::boolean) != Some(true) && (status == 0.0 || (200.0..300.0).contains(&status))
 }
 
 /// The image trace's line (`images::trace_images`) for the main process's answer to an image of another origin a
@@ -2117,6 +2142,11 @@ impl Scripts {
         if view.device_pixel_ratio() != self.viewport.2 {
             let (width, height, _) = self.viewport;
             self.viewport(world, view, width, height);
+        }
+        let web_frame = self.data.borrow().web_frame.clone();
+        if self.live.is_some() && crate::electron::in_frame(web_frame.as_ref(), || view.bring_in_sheets()) {
+            self.sync_view_rebase(view);
+            view.wake_now();
         }
         // A window resized across a breakpoint that adds or removes boxes: the page compiled again for its size.
         if view.recompile_wanted && self.live.is_some() {

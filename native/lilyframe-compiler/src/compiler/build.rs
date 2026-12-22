@@ -24,9 +24,21 @@ pub(super) fn paints_canvas(rgba: u32, background: Option<&Image>) -> bool {
     (rgba & 0xFF != 0 && rgba != FILL_MARKER) || background.is_some()
 }
 
+/// The viewport's overflow, of the element's it comes from (CSS Overflow 3 §3.3): visible on the viewport is auto, clip
+/// is hidden, on each axis (document ABI 48: overflow-y in the word's bits 8 to 11).
+pub(super) fn viewport_overflow(from: UiOverflow) -> UiOverflow {
+    let viewport = |axis: UiOverflow| match axis {
+        UiOverflow::Visible => UiOverflow::Auto,
+        UiOverflow::Clip => UiOverflow::Hidden,
+        other => other,
+    };
+    let (x, y) = lot48::overflow_axes(from);
+    lot48::overflow_word(viewport(x), viewport(y))
+}
+
 impl Compilation {
     /// The viewport's overflow is the html element's, or the body's when the html element's is visible; the element it
-    /// comes from keeps visible. Visible on the viewport is auto, clip is hidden.
+    /// comes from keeps visible (`viewport_overflow`).
     pub(super) fn viewport(&mut self, elements: &[CompiledElement], scrollbar: Option<CompiledScrollbar>) -> CompiledViewport {
         let html = elements[0].node;
         let body = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(html)).map(|e| e.node);
@@ -37,14 +49,7 @@ impl Compilation {
             Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
             _ => html,
         };
-        // Each axis (document ABI 48: overflow-y in the word's bits 8 to 11).
-        let viewport = |axis: UiOverflow| match axis {
-            UiOverflow::Visible => UiOverflow::Auto,
-            UiOverflow::Clip => UiOverflow::Hidden,
-            other => other,
-        };
-        let (x, y) = lot48::overflow_axes(self.tree[from].style.overflow);
-        let overflow = lot48::overflow_word(viewport(x), viewport(y));
+        let overflow = viewport_overflow(self.tree[from].style.overflow);
         self.tree[from].style.overflow = UiOverflow::Visible;
         self.moved_to_viewport.insert(from, (true, false));
         // The canvas: the root's background, or the body's when the root's is none (a transparent colour and no image;
@@ -79,6 +84,7 @@ impl Compilation {
             window_border: self.root_window_border,
             dark: self.root_dark,
             host_canvas: 0,
+            no_scrolling: false,
         }
     }
 

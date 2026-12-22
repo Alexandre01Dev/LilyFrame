@@ -128,6 +128,8 @@ struct HostState {
     /// The host gives a body beside its answer when the request asks so (`raw`): its length after the answer, then
     /// `fetch.body` once, as lilyframe-host does.
     bodies_apart: bool,
+    /// The host keeps the image of a request that asks so (`keep`) and tells its size, as lilyframe-host does.
+    keeps_pictures: bool,
     /// Those bodies, by ticket, until they are taken.
     bodies: std::collections::HashMap<u64, Vec<u8>>,
     /// The items the host answers `storage.load` with (JSON), as an Electron app's window does; none: it keeps no storage.
@@ -326,6 +328,11 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             let answers: Vec<String> = come
                 .iter()
                 .map(|(t, url)| {
+                    let sized = state.keeps_pictures.then(|| crate::image::decode::info(&state.web_pictures[url])).flatten();
+                    if let Some(size) = sized {
+                        state.kept_images.insert(url.clone(), crate::image::base64(&state.web_pictures[url]));
+                        return format!(r#"[{t},{{"status":200,"headers":{{}},"type":"opaque"}},null,[{},{}]]"#, size.width, size.height);
+                    }
                     if state.bodies_apart {
                         if !url.ends_with("/lost") {
                             state.bodies.insert(*t, state.web_pictures[url].clone());
@@ -4883,6 +4890,49 @@ fn a_style_sheet_link_fires_load_or_error() {
          return out;",
     );
     assert_eq!(r, r#"["load","error","none","none","error load"]"#, "{:?}", w.host.console);
+}
+
+/// A style sheet a script adds to a page from the web, its file still on its way: asked for at once, its event sent when
+/// it came (an error's when there is none), the page going on meanwhile and its `load` waiting; one there already, or
+/// changed for another before it came, as ever.
+#[test]
+fn an_inserted_sheets_load_waits_for_its_file() {
+    let mut w = World::new();
+    for (name, coming) in [("a", true), ("missing", true), ("there", false), ("old", true), ("new", false)] {
+        w.host.web_scripts.insert(format!("https://net.test/sheets/{name}.css"), (String::new(), coming));
+    }
+    w.host.web_scripts.insert("https://cdn.test/far.css".into(), (String::new(), true));
+    w.call(
+        "__lily_load",
+        r##"{"href":"https://net.test/app/page","network":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[
+         {"i":2,"t":"head","a":{},"c":[
+          {"i":3,"t":"script","a":{},"r":"globalThis.said = []; const add = (href) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; l.onload = () => said.push(href + ':load'); l.onerror = () => said.push(href + ':error'); document.head.append(l); return l; }; addEventListener('load', () => said.push('window')); setTimeout(() => said.push('timer'), 1); add('/sheets/a.css'); add('../sheets/missing.css'); add('/sheets/there.css'); add('https://cdn.test/far.css'); add('/sheets/old.css').href = '/sheets/new.css'"}]},
+         {"i":8,"t":"body","a":{},"c":[]}]}]}}"##,
+    );
+    let said = |w: &World| w.eval("said.splice(0).join(' ')");
+    w.call("__lily_run", "");
+    assert_eq!(said(&w), "");
+    w.call("__lily_pump", "1000");
+    w.call("__lily_pump", "1010");
+    assert_eq!(said(&w), "/sheets/there.css:load /sheets/old.css:load timer");
+    assert_eq!(w.eval("document.readyState"), "interactive");
+    w.host.web_scripts.get_mut("https://net.test/sheets/missing.css").unwrap().1 = false;
+    w.host.web_scripts.get_mut("https://cdn.test/far.css").unwrap().1 = false;
+    w.call("__lily_pump", "1020");
+    assert_eq!(said(&w), "../sheets/missing.css:error https://cdn.test/far.css:load");
+    // (The one another took the place of still holds the window's: its file is on its way all the same.)
+    w.host.web_scripts.get_mut("https://net.test/sheets/a.css").unwrap().1 = false;
+    w.host.web_scripts.get_mut("https://net.test/sheets/old.css").unwrap().1 = false;
+    w.call("__lily_pump", "1030");
+    assert_eq!(said(&w), "/sheets/a.css:load window");
+    // One added once the page has loaded.
+    w.host.web_scripts.get_mut("https://net.test/sheets/a.css").unwrap().1 = true;
+    w.eval("add('/sheets/a.css')");
+    w.call("__lily_pump", "1040");
+    assert_eq!(said(&w), "");
+    w.host.web_scripts.get_mut("https://net.test/sheets/a.css").unwrap().1 = false;
+    w.call("__lily_pump", "1050");
+    assert_eq!(said(&w), "/sheets/a.css:load");
 }
 
 /// The links written in the page have their events as those a script adds, before the window's: the `media="print"` whose

@@ -11,6 +11,7 @@ use crate::by_element::NumberOf;
 use crate::cascade::{Cascade, Invalidation, Names};
 use crate::html::{ElementId, DOCUMENT};
 use crate::node::{Node, NodeId};
+use crate::ui::UiOverflow;
 use std::collections::{HashMap, HashSet};
 
 /// What scripts changed in a page's DOM since its tree was last compiled (elements by their ids in its DOM).
@@ -128,6 +129,9 @@ pub struct Restructured {
     /// (`Compilation::recolour_canvas`): `CompiledPage::restructure` notes it in the page's viewport and paints the
     /// viewport's node with it.
     pub canvas: Option<u32>,
+    /// The viewport's overflow, taken again because the html element's or the body's changed (`recolour_canvas`): noted
+    /// and put on the viewport's node the same way.
+    pub overflow: Option<UiOverflow>,
 }
 
 /// One reconciliation's bookkeeping.
@@ -145,12 +149,16 @@ struct Reconcile {
     /// The html element's or the body's background colour changed (`keep_viewport_inputs`): the canvas is taken again
     /// once the pass is reconciled (`recolour_canvas`).
     canvas_colour: bool,
+    /// Their overflow changed: the viewport's is taken again the same way.
+    viewport_overflow: bool,
     /// The html element's children changed: the body the canvas may come from is looked for again (`recolour_canvas`).
     root_children: bool,
     /// The canvas's colour taken again (`Restructured::canvas`).
     canvas: Option<u32>,
-    /// The html element's or the body's node given another colour by the canvas taken again, which the pass did not
-    /// reconcile (not in `matched`): patched all the same.
+    /// The viewport's overflow taken again (`Restructured::overflow`).
+    overflow: Option<UiOverflow>,
+    /// The html element's or the body's node given another colour or overflow by the canvas or the viewport's overflow
+    /// taken again, which the pass did not reconcile (not in `matched`): patched all the same.
     recoloured: Vec<NodeId>,
 }
 
@@ -198,7 +206,9 @@ impl Compilation {
     fn reload_sheets(&mut self) -> (Invalidation, Vec<ElementId>) {
         let t0 = std::time::Instant::now();
         super::files_ahead(&self.options, &self.dom, &self.linked_sheets, false);
-        let (inputs, unsupported, trees) = super::sheet_inputs(&self.options, &self.dom, &mut self.linked_sheets, &mut self.shadow_sheets);
+        self.coming_sheets.clear();
+        let (inputs, unsupported, trees) =
+            super::sheet_inputs(&self.options, &self.dom, &mut self.linked_sheets, Some(&mut self.coming_sheets), &mut self.shadow_sheets);
         let t1 = std::time::Instant::now();
         let seed = self.options.cascade_seed.clone();
         // What the seed said of the cascade the page has now when that one was made, to keep with it. (Not what the
@@ -250,6 +260,12 @@ impl Compilation {
         self.unsupported.extend(unsupported);
         let t3 = std::time::Instant::now();
         let reach = cascade.changed_since(&self.cascade);
+        let mut hosts = hosts;
+        if !reach.trees.is_empty() {
+            hosts.extend(cascade.trees.hosts_of(&reach.trees));
+            hosts.sort_unstable();
+            hosts.dedup();
+        }
         // LF_TRACE_SHEETS=1: how long each part of a style sheet change took.
         if std::env::var_os("LF_TRACE_SHEETS").is_some() {
             let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64() * 1000.0;
@@ -611,6 +627,7 @@ impl Compilation {
         // Those the rules it cannot tell by their names are followed to (`Invalidation::wide`).
         let rules = reach.wide.len();
         let (followed, reach) = &reach.clone().followed_anywhere(&Names::new(&self.dom, changes));
+        let drawn_in = self.drawn_in(&reach.fonts);
         let mut scoped: Vec<&Invalidation> = Vec::new();
         let mut walk: Vec<(ElementId, Option<usize>)> = vec![(root, None)];
         while let Some((e, leaving)) = walk.pop() {
@@ -619,7 +636,7 @@ impl Compilation {
                 continue;
             }
             let element = &self.dom[e];
-            if reach.may_match(element) || followed.contains(&e) || scoped.iter().any(|s| s.may_match(element)) {
+            if reach.may_match(element) || followed.contains(&e) || drawn_in.contains(&e) || scoped.iter().any(|s| s.may_match(element)) {
                 matched += 1;
                 // (One in an inline svg: the svg drawn again, the others in it left the rules they matched.)
                 let picture = if self.node_of.contains_key(&e) { None } else { self.picture_of(e) };
@@ -634,6 +651,50 @@ impl Compilation {
             trace_sheet_reach(reach, matched, rules, followed.len());
         }
         subjects
+    }
+
+    /// The elements drawn in a family of `fonts` (`Invalidation::fonts`), perhaps: whose style names it, or whose generic
+    /// or system family is it; and the texts of the inline svgs, whose styles their pictures keep.
+    fn drawn_in(&self, fonts: &crate::fast::HashSet<String>) -> HashSet<ElementId> {
+        let mut out = HashSet::new();
+        if fonts.is_empty() {
+            return out;
+        }
+        // (A page has a handful of font lists for its thousands of elements.)
+        let mut known: HashMap<(&str, Option<&str>), bool> = HashMap::new();
+        for e in self.dom.descendants_and_self(DOCUMENT) {
+            // (One without children has its values no more: its own font list, or its parent's.)
+            let kept = self.computed.get(&e);
+            let own = kept.is_none().then(|| self.own_fonts.get(&e)).flatten();
+            let Some(c) = kept.or_else(|| self.computed.get(&self.dom[e].parent?)) else {
+                if self.node_of.contains_key(&e) {
+                    out.insert(e);
+                }
+                continue;
+            };
+            let (list, lang) = own.map_or((&c.font_family, &c.lang), |(list, lang)| (list, lang));
+            let named = *known.entry((list.as_str(), lang.as_deref())).or_insert_with(|| {
+                crate::cascade::names_family(list, fonts)
+                    || match own {
+                        None => self.families_of(c),
+                        Some(_) => self.families_of(&crate::computed::Computed { font_family: list.clone(), lang: lang.clone(), ..crate::computed::Computed::clone(c) }),
+                    }
+                    .iter()
+                    .any(|f| fonts.contains(f))
+            });
+            if named {
+                out.insert(e);
+            }
+            if self.dom[e].tag == "svg" {
+                out.extend(self.dom.descendants_and_self(e).into_iter().filter(|&x| self.dom[x].tag == "text"));
+            }
+        }
+        if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+            let mut lists: Vec<&str> = known.iter().filter(|(_, named)| **named).map(|((list, _), _)| *list).collect();
+            lists.sort_unstable();
+            eprintln!("trace: fonts changed: {fonts:?}: {} elements drawn in them, by the lists {lists:?}", out.len());
+        }
+        out
     }
 
     /// The elements the style sheets of the shadow trees of `hosts` may style (`reload_sheets`): the hosts, and all that
@@ -1141,7 +1202,7 @@ impl Compilation {
         // The canvas taken again from the html element's and the body's colours as the pass left them (before the pass
         // is let go: an adopted node's element is the pass's).
         if st.failed.is_none()
-            && (st.canvas_colour || st.root_children)
+            && (st.canvas_colour || st.viewport_overflow || st.root_children)
             && let Err(why) = self.recolour_canvas(&mut st)
         {
             st.failed = Some(why);
@@ -1209,7 +1270,7 @@ impl Compilation {
             && remap.is_none()
             && st.matched.iter().all(|(o, before)| before.children == self.tree[*o].children);
         self.settle_math_budget(true);
-        Ok(Restructured { patched, remap, count, restyled: 0, in_place, canvas: st.canvas })
+        Ok(Restructured { patched, remap, count, restyled: 0, in_place, canvas: st.canvas, overflow: st.overflow })
     }
 
     /// One element built again, the outermost left of those restyled, its fresh nodes reconciled with its node's
@@ -1498,15 +1559,20 @@ impl Compilation {
     }
 
     /// The viewport took the html element's or the body's overflow and background (`old`'s): it keeps them, out of
-    /// `content`. Their overflow or their images changed: Err (the page is then compiled again, its viewport made
-    /// again). Their colour alone: the new one noted as what the viewport is made from, and the canvas taken again once
-    /// the pass is reconciled (`recolour_canvas`), which also decides which of the two paints it. (VS Code gives the
-    /// body a background with a `<style>` at its start and takes it out once its workbench shows: each compiled the
-    /// page again, some 58 ms.)
+    /// `content`. Their images changed: Err (the page is then compiled again, its viewport made again). Their colour or
+    /// their overflow: the new one noted as what the viewport is made from, and the canvas and the viewport's overflow
+    /// taken again once the pass is reconciled (`recolour_canvas`), which also decides which of the two each is of. (VS
+    /// Code gives the body a background with a `<style>` at its start and takes it out once its workbench shows: each
+    /// compiled the page again, some 58 ms. And most sites stop the page from scrolling under a menu or a dialog by the
+    /// body's `overflow: hidden`: Le Monde's page was compiled whole twice as it loaded, 100 ms each.)
     fn keep_viewport_inputs(&mut self, old: NodeId, content: &mut Node, st: &mut Reconcile) -> Result<(), &'static str> {
         let Some((overflow, rgba, background)) = self.viewport_inputs.get_mut(&old) else { return Ok(()) };
-        if content.style.overflow != *overflow || content.background != *background {
-            return Err("the html element's or the body's overflow or background images (the viewport's)");
+        if content.background != *background {
+            return Err("the html element's or the body's background images (the viewport's)");
+        }
+        if content.style.overflow != *overflow {
+            *overflow = content.style.overflow;
+            st.viewport_overflow = true;
         }
         if content.style.rgba != *rgba {
             *rgba = content.style.rgba;
@@ -1527,8 +1593,9 @@ impl Compilation {
         Ok(())
     }
 
-    /// The canvas taken again after a pass that changed the html element's or the body's colour (`keep_viewport_inputs`),
-    /// by `viewport`'s rule, from their colours as the pass left them (`viewport_inputs`): the root's when it paints one,
+    /// The viewport's overflow and the canvas taken again after a pass that changed the html element's or the body's
+    /// (`keep_viewport_inputs`). The overflow is the root's, or the body's when the root's is visible: the element it is
+    /// of is left visible, the other given its own. The canvas, by `viewport`'s rule, from their colours as the pass left them (`viewport_inputs`): the root's when it paints one,
     /// else the body's, else none. The element that paints it is left transparent, the other given its own colour, and
     /// the canvas's flag (`moved_to_viewport`) moves with it; a node so recoloured that the pass did not reconcile is
     /// patched all the same (`Reconcile::recoloured`). Err when the canvas cannot be taken so, and the page must be
@@ -1545,6 +1612,27 @@ impl Compilation {
         let first_body = self.tree[html].children.iter().copied().find(|&c| element(c).is_some_and(|e| self.dom[e].tag == "body"));
         if first_body != body {
             return Err("a body other than the one the viewport was made from");
+        }
+        if st.viewport_overflow {
+            let own = |c: &Self, n: NodeId| c.viewport_inputs[&n].0;
+            let from = body.filter(|_| own(self, html) == UiOverflow::Visible).unwrap_or(html);
+            for n in std::iter::once(html).chain(body) {
+                let takes = n == from;
+                let overflow = if takes { UiOverflow::Visible } else { own(self, n) };
+                if self.tree[n].style.overflow != overflow {
+                    self.tree[n].style.overflow = overflow;
+                    if !st.matched.iter().any(|(o, _)| *o == n) {
+                        st.recoloured.push(n);
+                    }
+                }
+                let canvas = self.moved_to_viewport.get(&n).is_some_and(|m| m.1);
+                if takes || canvas {
+                    self.moved_to_viewport.insert(n, (takes, canvas));
+                } else {
+                    self.moved_to_viewport.remove(&n);
+                }
+            }
+            st.overflow = Some(super::build::viewport_overflow(own(self, from)));
         }
         if !st.canvas_colour {
             return Ok(());
@@ -1709,8 +1797,8 @@ impl CompiledPage {
     /// Compiles the changes scripts made to the page's DOM (`self.dom`, changed already) into its tree, in place: the
     /// nodes whose content changed, and each old node's new id when the tree was compacted. The canvas a change of the
     /// html element's or the body's colour takes again is noted in `viewport`, and painted on the viewport's node
-    /// (`recolour_viewport`). Err (why) when it cannot (no compilation kept, the root element replaced, the viewport's
-    /// overflow or background images changed, its body replaced…): the page must then be compiled again, and its tree
+    /// (`recolour_viewport`), and so is its overflow. Err (why) when it cannot (no compilation kept, the root element
+    /// replaced, the viewport's background images changed, its body replaced…): the page must then be compiled again, and its tree
     /// may be half changed. A pass of the matching's budget, as a restyle is (the audit of 2026-11-25, N-1: it was not,
     /// and the thread's count went on): past it, or once the page is refused, Err (`REFUSED`), and `refused` says why.
     pub fn restructure(&mut self, changes: &DomChanges) -> Result<Restructured, &'static str> {
@@ -1744,6 +1832,11 @@ impl CompiledPage {
         {
             self.recolour_viewport(canvas, r);
         }
+        if let Ok(r) = out.as_mut()
+            && let Some(overflow) = r.overflow
+        {
+            self.viewport_scrolls(overflow, r);
+        }
         // A pass that built many nodes left each its own style: shared as the compile shares them (a pass of a few, a
         // hover's, is left as it is: scanning the tree would cost it more than its copies).
         if out.as_ref().is_ok_and(|r| r.count >= INTERN_AFTER) {
@@ -1774,6 +1867,16 @@ impl CompiledPage {
         changes
     }
 
+    /// Whether a style sheet a script added is to come, the page made without it: the one at `address`, or any.
+    pub fn awaits_sheet(&self, address: Option<&str>) -> bool {
+        self.compilation.as_ref().is_some_and(|c| c.coming_sheets.iter().any(|a| address.is_none_or(|b| a == b)))
+    }
+
+    /// Whether a sheet the page was made without has come (`come` holds of its address): the sheets are to be read again.
+    pub fn sheet_come(&self, come: &dyn Fn(&str) -> bool) -> bool {
+        self.compilation.as_ref().is_some_and(|c| c.coming_sheets.iter().any(|a| come(a)))
+    }
+
     /// The canvas a change took again (`Restructured::canvas`): noted in the page's viewport, with the root element's
     /// colour scheme as the change left it, and the viewport's node (`site::viewport_root_in`'s, the root's parent in a
     /// host's page) painted as that function paints it (`CompiledViewport::shown_canvas`), patched.
@@ -1787,6 +1890,20 @@ impl CompiledPage {
             && self.tree[top].style.rgba != shown
         {
             self.tree[top].style.rgba = shown;
+            r.patched.insert(top);
+            r.count += 1;
+        }
+    }
+
+    /// The viewport's overflow a change took again (`Restructured::overflow`): noted in the page's viewport, and its node
+    /// patched, unless it never scrolls (`site::viewport_root_in`: an iframe with `scrolling=no`).
+    fn viewport_scrolls(&mut self, overflow: UiOverflow, r: &mut Restructured) {
+        let Some(v) = self.viewport.as_mut() else { return };
+        v.overflow = overflow;
+        let never = v.no_scrolling;
+        let top = self.root.and_then(|n| self.tree[n].parent).filter(|&p| self.tree[p].name.as_deref() == Some("#viewport"));
+        if let Some(top) = top.filter(|&t| !never && self.tree[t].style.overflow != overflow) {
+            self.tree[top].style.overflow = overflow;
             r.patched.insert(top);
             r.count += 1;
         }
@@ -1912,6 +2029,7 @@ impl Compilation {
                 self.element_of.remove(&n);
             }
             self.computed.remove(&e);
+            self.own_fonts.remove(&e);
             self.pseudo_of.remove(&e);
             self.hidden_elements.remove(&e);
             self.state_rules.remove(&e);

@@ -713,6 +713,7 @@ impl Compilation {
     pub(super) fn let_go(&mut self, e: ElementId) {
         self.node_of.remove(&e);
         self.computed.remove(&e);
+        self.own_fonts.remove(&e);
         self.hidden_elements.remove(&e);
         self.viewport_elements.remove(&e);
         self.visibility_held.remove(&e);
@@ -795,8 +796,16 @@ impl Compilation {
         self.pseudo_of.clear();
         // (Of those the change computed: the others were looked at by the change that did.)
         for e in self.computed.take_given() {
-            if !self.dom[e].children.iter().any(|&c| !self.dom[c].is_text()) {
-                self.computed.remove(&e);
+            if self.dom[e].children.iter().any(|&c| !self.dom[c].is_text()) {
+                continue;
+            }
+            // (Its parent's are kept: it has a child that is an element.)
+            let Some(c) = self.computed.remove(&e) else { continue };
+            let parent = self.dom[e].parent.and_then(|p| self.computed.get(&p));
+            if parent.is_some_and(|p| p.font_family == c.font_family && p.lang == c.lang) {
+                self.own_fonts.remove(&e);
+            } else {
+                self.own_fonts.insert(e, (c.font_family.clone(), c.lang.clone()));
             }
         }
     }

@@ -1207,6 +1207,9 @@ pub struct Later {
     raw: bool,
     /// The address asked, kept when tracing images (`images::trace_images`) for the answer's line.
     pub traced: Option<String>,
+    /// The address an image's bytes are kept under for the page (`images::keep_answered_image`), its script told its size
+    /// alone.
+    pub keep: Option<String>,
 }
 
 impl Later {
@@ -1269,7 +1272,7 @@ fn later(request_json: &str, raw: bool) -> Option<Later> {
     let link = link()?;
     let how = if raw { "\"raw\":true," } else { "" };
     let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",{how}\"request\":{request_json}{}}}", frame_member()), raw)?;
-    Some(Later { link, id, taken: false, raw, traced: None })
+    Some(Later { link, id, taken: false, raw, traced: None, keep: None })
 }
 
 /// The main process's commands for the window (or the page `with_page` names) since the last call, in order.

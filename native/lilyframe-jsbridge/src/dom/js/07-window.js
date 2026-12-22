@@ -1676,12 +1676,13 @@
     if (!laterFetches.size) return;
     const answers = hostJson('fetch.answers', [...laterFetches.keys()]);
     if (!Array.isArray(answers)) return;
-    for (const [ticket, r, length] of answers) {
+    for (const [ticket, r, length, kept] of answers) {
       const done = laterFetches.get(ticket);
       if (!done) continue;
       laterFetches.delete(ticket);
       // (A body that came as bytes, taken now; one the host no longer has is a request that failed.)
-      if (length === undefined) queueTask(() => done(r));
+      // (`kept`: an image the host kept, its size: 03-html.js, otherOriginImageLater.)
+      if (length === undefined || length === null) queueTask(() => done(r, undefined, kept));
       else {
         const body = hostCall('fetch.body', String(ticket));
         if (body === undefined) queueTask(() => done(null));

@@ -28,6 +28,7 @@ static MARK: OnceLock<fn(&str)> = OnceLock::new();
 /// What `mark` calls: a host that traces its start (FrogLight's `FROGLIGHT_TRACE_START`).
 pub fn set_mark(says: fn(&str)) {
     let _ = MARK.set(says);
+    lilyframe_compiler::site::set_mark(says);
 }
 
 /// A step of a page's first frame done, said to the host that traces its start.

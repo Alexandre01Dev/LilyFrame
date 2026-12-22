@@ -72,6 +72,24 @@ impl View {
         self.pictures_next = Instant::now() + (started.elapsed() * 4).clamp(PICTURES_EVERY, PICTURES_LATEST);
     }
 
+    /// Brings in the style sheets scripts added that have come since the page was made without them, before the scripts'
+    /// next step (a link's `load` is told once its rules are there). Whether the page changed.
+    pub(crate) fn bring_in_sheets(&mut self) -> bool {
+        let Some(live) = self.page.live_mut().filter(|l| l.awaits_sheet(None)) else { return false };
+        let change = match live.bring_in_sheets(&crate::electron::picture_come) {
+            Ok(None) => return false,
+            Ok(Some(change)) => self.rebase(&change),
+            Err(why) => Err(why.into()),
+        };
+        if let Err(why) = change {
+            if crate::trace::enabled() {
+                eprintln!("trace: a style sheet that came not brought in ({why}): compiled again");
+            }
+            self.recompile_wanted = true;
+        }
+        true
+    }
+
     /// Whether those of the page's late fonts that have come are brought in now: once all have, or the first has waited long
     /// enough for the others.
     fn brings_fonts(&mut self, late: &[String], now: Instant) -> bool {

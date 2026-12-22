@@ -45,6 +45,8 @@ pub struct Names<'a> {
     dom: &'a Dom,
     changes: &'a DomChanges,
     index: std::cell::OnceCell<Index<'a>>,
+    /// Its elements by their attributes' names, now and before the batch, once a rule names nothing else.
+    attributed: std::cell::OnceCell<HashMap<std::borrow::Cow<'a, str>, Vec<ElementId>>>,
     /// How many elements were walked to.
     walked: std::cell::Cell<usize>,
 }
@@ -112,11 +114,35 @@ impl<'a> Index<'a> {
 
 impl<'a> Names<'a> {
     pub fn new(dom: &'a Dom, changes: &'a DomChanges) -> Names<'a> {
-        Names { dom, changes, index: Default::default(), walked: Default::default() }
+        Names { dom, changes, index: Default::default(), attributed: Default::default(), walked: Default::default() }
     }
 
     fn index(&self) -> &Index<'a> {
         self.index.get_or_init(|| Index::new(self.dom, self.changes))
+    }
+
+    /// The elements with an attribute `compound` names, the fewest have, and those not told; None when it names none.
+    fn attributed(&self, compound: &selector::Compound) -> Option<(usize, Vec<ElementId>)> {
+        let mut names = compound.parts.iter().filter_map(|p| if let Simple::Attribute(a) = p { Some(&*a.name) } else { None }).peekable();
+        names.peek()?;
+        let all = self.attributed.get_or_init(|| {
+            let mut all: HashMap<std::borrow::Cow<str>, Vec<ElementId>> = HashMap::default();
+            for e in self.dom.descendants_and_self(DOCUMENT) {
+                let before = self.changes.previous.get(&e).filter(|_| self.changes.attributes.contains(&e));
+                let names = self.dom[e].attributes.iter().map(|(n, _)| n).chain(before.into_iter().flatten().map(|(n, _)| n));
+                for name in names {
+                    // (Their names are compared whatever their case: `Element::attr`.)
+                    let name = if name.bytes().any(|b| b.is_ascii_uppercase()) { name.to_ascii_lowercase().into() } else { name.as_str().into() };
+                    let list = all.entry(name).or_default();
+                    if list.last() != Some(&e) {
+                        list.push(e);
+                    }
+                }
+            }
+            all
+        });
+        let fewest = names.map(|n| all.get(&*n.to_ascii_lowercase()).map_or(&[][..], Vec::as_slice)).min_by_key(|l| l.len())?;
+        Some((fewest.len(), fewest.iter().chain(&self.index().untold).copied().collect()))
     }
 
     /// Whether `e` had, before the batch, a value of attribute `name` that `is` (not told: perhaps).
@@ -126,7 +152,7 @@ impl<'a> Names<'a> {
         }
         match self.changes.previous.get(&e) {
             None => true,
-            Some(list) => list.iter().any(|(n, v)| n == name && v.as_deref().is_some_and(&is)),
+            Some(list) => list.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v.as_deref().is_some_and(&is)),
         }
     }
 
@@ -137,6 +163,10 @@ impl<'a> Names<'a> {
             Simple::Type(n) => &**n == "*" || element.local_name() == &**n || element.tag.bytes().any(|b| b.is_ascii_uppercase()) || n.contains('|'),
             Simple::Id(n) => element.id() == Some(&**n) || self.had(e, "id", |v| v == &**n),
             Simple::Class(n) => element.has_class(n) || self.had(e, "class", |v| crate::html::class_words(v).any(|w| w == &**n)),
+            Simple::Attribute(a) => {
+                let is = |v: &str| selector::attribute_is(v, a.op.as_deref(), &a.value, a.ignore_case);
+                element.attr(&a.name).is_some_and(is) || self.had(e, &a.name, is)
+            }
             Simple::Pseudo(p) if p.name == "root" => element.parent == Some(DOCUMENT),
             Simple::Pseudo(p) if p.name == "is" || p.name == "where" => {
                 p.selectors.as_ref().is_none_or(|l| l.selectors.iter().any(|s| s.compounds.last().is_none_or(|c| self.may_be(c, e))))
@@ -298,9 +328,13 @@ impl Invalidation {
             // From its compound whose name the fewest elements have.
             let selector = &w.entry.selector;
             let counts = selector.compounds.iter().enumerate().filter_map(|(i, c)| names.index().rarest(c).map(|(count, _)| (count, i)));
-            let start = counts.min().and_then(|(_, i)| Some((i, names.index().rarest(&selector.compounds[i])?.1)));
-            let done = start.is_some_and(|(at, named)| {
-                let mut start: Vec<ElementId> = named.collect();
+            let start = counts.min().and_then(|(_, i)| Some((i, names.index().rarest(&selector.compounds[i])?.1.collect::<Vec<_>>())));
+            // (Or, when none names one, from the one whose attribute the fewest have.)
+            let start = start.or_else(|| {
+                let attributed = selector.compounds.iter().enumerate().filter_map(|(i, c)| names.attributed(c).map(|(count, all)| (count, i, all)));
+                attributed.min_by_key(|(count, ..)| *count).map(|(_, i, all)| (i, all))
+            });
+            let done = start.is_some_and(|(at, mut start)| {
                 start.sort_unstable();
                 start.dedup();
                 looks = looks.saturating_sub(start.len());

@@ -1495,6 +1495,13 @@ impl Compilation {
         crate::fallback::standard(script).to_string()
     }
 
+    /// The families, in lower case, a text of this style may be drawn in: the one it is set in, then its fallback's.
+    pub(super) fn families_of(&self, c: &Computed) -> Vec<String> {
+        let mut all = self.font_group(c).0;
+        all.push(self.family_of(c));
+        all
+    }
+
     /// The font group a text's fallback goes through after its face (Blink's FontFallbackList, then its standard font):
     /// the families of its list after the one it is set in (the generic ones as its language has them), then its
     /// language's standard font; its list's first family; whether monospace is among its generic families.

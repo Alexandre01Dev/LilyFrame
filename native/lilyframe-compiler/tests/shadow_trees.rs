@@ -132,3 +132,38 @@ fn a_template_that_declares_no_shadow_root_stays_a_template() {
     assert!(!built(&p, "a") && !built(&p, "c") && !built(&p, "d"));
     assert!(!p.unsupported.iter().any(|u| u.contains("shadow")), "{:?}", p.unsupported);
 }
+
+/// A component put in the page whose sheet has @keyframes and animates its host (Le Monde's consent box: 2,200 elements
+/// restyled): it and what is in it, with the other instances of its sheet, not the page.
+#[test]
+fn a_components_keyframes_restyle_its_instances_alone() {
+    use lilyframe_compiler::compiler::DomChanges;
+    let css = "@keyframes turn { from { opacity: 0 } } :host { display: block; animation: turn 1s } i { margin: 2px }";
+    let page = |two: bool| {
+        let second = if two { format!("<x-a id=b data-host=6><style data-tree=6>{css}</style><i data-tree=6>i</i></x-a>") } else { String::new() };
+        format!("<!doctype html><html><body id=body>{}<x-b id=a data-host=5><style data-tree=5>i {{ margin: 1px }}</style><i data-tree=5>i</i></x-b>{second}</body></html>", "<p>p</p>".repeat(40))
+    };
+    let options = || CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, states: true, keep_compilation: true, ..CompileOptions::default() };
+    let mut live = compile_dom(flat(&page(false)), options());
+    // (The component as the parser gives it, under the live page's body.)
+    let whole = flat(&page(true));
+    let from = whole.find_by_id(DOCUMENT, "b").unwrap();
+    let body = live.dom.find_by_id(DOCUMENT, "body").unwrap();
+    fn copy(whole: &Dom, from: usize, to: &mut Dom, parent: usize) {
+        let mut e = whole[from].clone();
+        let children = std::mem::take(&mut e.children);
+        e.parent = None;
+        let here = to.create(e);
+        to.add(parent, here);
+        for c in children {
+            copy(whole, c, to, here);
+        }
+    }
+    copy(&whole, from, &mut live.dom, body);
+    let r = live.restructure(&DomChanges { sheets: true, parents: [body].into_iter().collect(), ..Default::default() }).expect("in place");
+    assert!(r.restyled <= 6, "{} elements restyled", r.restyled);
+    let fresh = compile_dom(live.dom.clone(), options());
+    let section = |p: &CompiledPage| lilyframe_compiler::record::node_section(&p.tree, p.root.unwrap());
+    let differences = lilyframe_compiler::record::describe_differences(&section(&live), &section(&fresh), 8);
+    assert!(differences.is_empty(), "{differences:?}");
+}

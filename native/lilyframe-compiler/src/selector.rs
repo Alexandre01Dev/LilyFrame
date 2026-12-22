@@ -834,7 +834,11 @@ fn contains_ci(a: &str, part: &str) -> bool {
 }
 
 pub(crate) fn match_attribute(dom: &Dom, element: ElementId, name: &str, op: Option<&str>, value: &str, ignore_case: bool) -> bool {
-    let Some(actual) = dom[element].attr(name) else { return false };
+    dom[element].attr(name).is_some_and(|actual| attribute_is(actual, op, value, ignore_case))
+}
+
+/// Whether an attribute whose value is `actual` is what an attribute selector says (`op`: None for `[name]`).
+pub(crate) fn attribute_is(actual: &str, op: Option<&str>, value: &str, ignore_case: bool) -> bool {
     let Some(op) = op else { return true };
     let eq = |a: &str, b: &str| if ignore_case { eq_ci(a, b) } else { a == b };
     match op {

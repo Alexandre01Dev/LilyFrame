@@ -144,9 +144,32 @@ pub fn within_granted_image_roots(full: &str) -> bool {
 /// Stores a remote (`http:`/`https:` fetched via capability-checked `net`) or `blob:` image's bytes under `url`,
 /// returning its natural `(width, height)` when its header or SVG root is valid.
 pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
+    store_web_image(url, bytes).ok()
+}
+
+/// How many bytes an image may have to be kept as its answer comes: as much as the bridge gives of one (03-html.js,
+/// `MAX_REMOTE_IMAGE_BYTES`).
+const MAX_ANSWERED_IMAGE_BYTES: usize = 8 << 20;
+
+/// `put_web_image` of the answer to an img's own request, its script told what `file_image_size` says of a file: "[w,h]"
+/// as it shows (turned by its EXIF orientation), "[w,h,1]" for an SVG. The bytes given back when they are no image, or not
+/// one kept. (Given to the script in base64, then back in base64 for its size and again to be kept, lemonde.fr's pictures
+/// took a third of the time its scripts did.)
+pub fn keep_answered_image(url: &str, bytes: Vec<u8>) -> Result<String, Vec<u8>> {
+    if bytes.len() > MAX_ANSWERED_IMAGE_BYTES {
+        return Err(bytes);
+    }
+    let raster = crate::decode::format(&bytes).is_some();
+    let orientation = crate::decode::orientation(&bytes);
+    let (w, h) = crate::decode::turned(store_web_image(url, bytes)?, orientation);
+    Ok(if raster { format!("[{w},{h}]") } else { format!("[{w},{h},1]") })
+}
+
+/// `put_web_image`, the bytes given back when they are not kept.
+fn store_web_image(url: &str, bytes: Vec<u8>) -> Result<(u32, u32), Vec<u8>> {
     let url = url.trim();
     if url.is_empty() || url.contains('|') || bytes.is_empty() || bytes.len() as u64 > lilyframe_compiler::site::MAX_IMAGE_BYTES {
-        return None;
+        return Err(bytes);
     }
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
     let trimmed = head.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
@@ -155,7 +178,7 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
         || ((lower_head.starts_with("<?xml") || lower_head.starts_with("<!doctype")) && lower_head.contains("<svg"));
     let entry = if looks_svg {
         let text = lilyframe_compiler::site::decode_text(&bytes);
-        let size = svg_shown_size(&text)?;
+        let Some(size) = svg_shown_size(&text) else { return Err(bytes) };
         let byte_len = text.len();
         WebImageEntry { size, svg: Some(Arc::from(text.as_str())), bytes: None, byte_len }
     } else {
@@ -165,15 +188,13 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
             let from = usize::try_from(at).ok().filter(|&f| f <= bytes.len())?;
             let end = bytes.len().min(from.saturating_add(count));
             Some(bytes[from..end].to_vec())
-        })?;
-        if size.0 == 0 || size.1 == 0 {
-            return None;
-        }
+        });
+        let Some(size) = size.filter(|&(w, h)| w > 0 && h > 0) else { return Err(bytes) };
         let byte_len = bytes.len();
         WebImageEntry { size, svg: None, bytes: Some(Cold::new(bytes)), byte_len }
     };
     let size = entry.size;
-    let mut store = web_images().lock().ok()?;
+    let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
     WEB_IMAGES_CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(prev) = store.entries.remove(url) {
         store.total_bytes = store.total_bytes.saturating_sub(prev.byte_len);
@@ -188,7 +209,7 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
     store.total_bytes += entry.byte_len;
     store.order.push_back(url.to_owned());
     store.entries.insert(url.to_owned(), entry);
-    Some(size)
+    Ok(size)
 }
 
 /// The bytes the fetched images' cache holds (`put_web_image`; at most 64 MB), for the memory budget.
@@ -2055,6 +2076,34 @@ mod tests {
         let line = [a, b, a, b, a, b].concat();
         assert_eq!(copies_of(&[a, b].concat(), 2, 3, 2), [line.clone(), line].concat());
         assert_eq!(copies_of(&a, 1, 1, 1), a);
+    }
+
+    /// The answer to an img's request kept as it came: its size as `file_image_size` says a file's; what is no image, or
+    /// more than the bridge gives of one, is given back whole.
+    #[test]
+    fn an_answered_image_is_kept_and_its_size_told() {
+        use super::{file_image_size, has_web_image, keep_answered_image, web_image_bytes};
+        // (A GIF's head says its size.)
+        let gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'></svg>".to_vec();
+        let dir = std::env::temp_dir().join(format!("lfh-answered-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, bytes, size) in [("a.gif", gif.clone(), "[5,7]"), ("b.svg", svg, "[30,20,1]")] {
+            let url = format!("https://answered.test/{name}");
+            assert_eq!(keep_answered_image(&url, bytes.clone()).as_deref(), Ok(size), "{name}");
+            assert!(has_web_image(&url), "{name}");
+            std::fs::write(dir.join(name), &bytes).unwrap();
+            assert_eq!(file_image_size(&dir.join(name)).as_deref(), Some(size), "{name}: as its file's");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(web_image_bytes("https://answered.test/a.gif").is_some(), "a canvas has its bytes");
+        let mut long = gif.clone();
+        long.resize((8 << 20) + 1, 0);
+        for (name, bytes) in [("c", b"<html>not one</html>".to_vec()), ("d", b"GIF89a".to_vec()), ("e", long), ("f|2x2", gif), ("g", Vec::new())] {
+            let url = format!("https://answered.test/{name}");
+            assert_eq!(keep_answered_image(&url, bytes.clone()), Err(bytes), "{name}");
+            assert!(!has_web_image(&url), "{name}");
+        }
     }
 
     /// An address is an svg's by its extension or its data: URL's type, whatever their case; nothing else is.

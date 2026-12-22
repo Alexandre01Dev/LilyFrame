@@ -709,7 +709,7 @@ fn canvas_of(page: &CompiledPage) -> (u32, u32) {
 /// A script changing the html element's or the body's background colour (VS Code's `initialShellColors`: a `<style>`
 /// giving the body one, made at its start and taken out once the workbench shows): the canvas taken again in place
 /// (which element paints it, its colour, the viewport's node), as the same DOM compiled again takes it. What it cannot
-/// take so compiles the page again: an image on either, an overflow, another body.
+/// take so compiles the page again: an image on either, another body.
 #[test]
 fn a_colour_of_the_html_element_or_the_body_recolours_the_canvas_in_place() {
     let cases = [
@@ -760,8 +760,8 @@ fn a_colour_of_the_html_element_or_the_body_recolours_the_canvas_in_place() {
         let fresh = windowed(page.dom.clone());
         assert_eq!((records(&page), canvas_of(&page), canvas_of(&page)), (records(&fresh), canvas_of(&fresh), canvas), "{step}");
     }
-    // An image on either, before or after; an overflow.
-    for (body_class, element, class) in [("dark", "b", "pic"), ("dark", "h", "pic"), ("pic", "b", "dark"), ("dark", "b", "scroll"), ("dark", "h", "scroll")] {
+    // An image on either, before or after.
+    for (body_class, element, class) in [("dark", "b", "pic"), ("dark", "h", "pic"), ("pic", "b", "dark")] {
         let mut page = canvas_page("", body_class);
         let changes = noted(&mut page.dom, element, "class", Some(class));
         assert!(page.restructure(&changes).is_err(), "body {body_class:?}: #{element} .{class}");
@@ -778,6 +778,57 @@ fn a_colour_of_the_html_element_or_the_body_recolours_the_canvas_in_place() {
             page.dom.add(html, other);
         }
         assert!(page.restructure(&parents(&[html])).is_err(), "another body (before the first: {before})");
+    }
+}
+
+/// The body or the html element kept from scrolling and let scroll again, as a site does under a menu or a dialog: the
+/// viewport's overflow taken again in place (which of the two it is of, the other's box with its own), as the same DOM
+/// compiled again takes it; an iframe that never scrolls never does.
+#[test]
+fn an_overflow_of_the_html_element_or_the_body_reaches_the_viewport_in_place() {
+    use lilyframe_compiler::ui::UiOverflow;
+    let seen = |page: &CompiledPage| {
+        let top = page.tree[page.root.unwrap()].parent.unwrap();
+        (page.viewport.as_ref().unwrap().overflow, page.tree[top].style.overflow, records(page), canvas_of(page))
+    };
+    let steps = [
+        ("b", Some("overflow: hidden")),
+        ("b", Some("overflow: hidden; background: teal")),
+        // The html element's takes the place of the body's, whose box then clips on its own.
+        ("h", Some("overflow-y: scroll")),
+        ("b", Some("overflow: clip")),
+        ("h", None),
+        ("b", None),
+        ("h", Some("overflow: hidden; background: #123")),
+        ("h", Some("background: #123")),
+        ("b", Some("overflow: hidden scroll")),
+        ("b", None),
+        ("h", None),
+    ];
+    let mut page = canvas_page("", "dark");
+    let start = seen(&page);
+    for (element, style) in steps {
+        let changes = noted(&mut page.dom, element, "style", style);
+        let before = seen(&page).1;
+        let r = page.restructure(&changes).unwrap_or_else(|why| panic!("#{element} {style:?}: compiled again ({why})"));
+        let top = page.tree[page.root.unwrap()].parent.unwrap();
+        let now = seen(&page);
+        assert_eq!(now, seen(&windowed(page.dom.clone())), "#{element} {style:?}");
+        assert!(now.1 == before || r.patched.contains(&top), "#{element} {style:?}: the viewport's node is sent again");
+    }
+    assert_eq!(seen(&page), start);
+    // An image on the body stays where it is.
+    let mut page = canvas_page("", "pic");
+    let changes = noted(&mut page.dom, "b", "style", Some("overflow: hidden"));
+    page.restructure(&changes).expect("in place");
+    assert_eq!(seen(&page), seen(&windowed(page.dom.clone())));
+    // `scrolling=no`.
+    let mut page = compile_dom(canvas_page("", "dark").dom, options());
+    let top = lilyframe_compiler::site::viewport_root_in(&mut page, 0, true).unwrap();
+    for style in [Some("overflow: scroll"), None] {
+        let changes = noted(&mut page.dom, "b", "style", style);
+        page.restructure(&changes).expect("in place");
+        assert_eq!(page.tree[top].style.overflow, UiOverflow::Hidden, "{style:?}");
     }
 }
 
@@ -819,6 +870,60 @@ fn keyframes_added_alone_restyle_the_elements_animated_with_them() {
     let restyled = same(&bar, add(".bar > * { padding: 2px } .menu .bar :focus { color: red }"));
     assert!(restyled < 12, "{restyled} nodes restyled for rules under .bar");
     same(&bar, add(".bar + * { margin: 3px }"));
+}
+
+/// A sheet whose rules name an attribute alone (a banner's, `[class*=banner]`), whose fonts are its own (a consent
+/// box's), or a shadow tree's whose keyframes its host is animated with: what they are about restyled, not the page.
+#[test]
+fn a_sheet_added_restyles_what_its_attributes_and_its_fonts_name() {
+    let add = |css: &'static str| {
+        move |dom: &mut Dom| {
+            let head = dom.find(DOCUMENT, "head").unwrap();
+            let style = element(dom, "style", &[], None);
+            dom[style].text = Some(css.into());
+            dom.add(head, style);
+            DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
+        }
+    };
+    let many = "<p class=plain>p</p>".repeat(30);
+    let body = format!("<div class='my-banner big'>b</div><div data-Kind=shop><i>s</i></div><input disabled>{many}");
+    for (css, most) in [
+        ("[class*=banner] { padding: 3px } [class^=other] { color: red }", 1),
+        ("[data-kind] { margin: 2px } [DATA-KIND=shop] > :first-child { color: teal } [data-none] { color: red }", 2),
+        (".gone [data-kind], [data-kind=none] *, [title] { color: red }", 0),
+        (":not([data-kind], .plain)[class] { color: green }", 31),
+        (":host { color: red } :host(.my-banner) > p { color: red }", 0),
+    ] {
+        let restyled = same_restyled(&body, add(css));
+        assert!(restyled <= most + 1, "{restyled} elements restyled for {css} (the head, whose child is new, among them)");
+    }
+    // An attribute taken away in the same batch as the rule naming it.
+    same(&body, |dom| {
+        let e = dom.find(DOCUMENT, "input").unwrap();
+        let mut changes = DomChanges::default();
+        changes.attributes.insert(e);
+        changes.note_previous(e, "disabled", Some(""));
+        dom[e].attributes.retain(|(n, _)| n != "disabled");
+        let mut added = add("[disabled] { width: 40px }")(dom);
+        (added.attributes, added.previous) = (changes.attributes, changes.previous);
+        added
+    });
+    // Fonts: a family some name, one a generated box has, one named through var(), one no one does.
+    let fonts = format!(
+        "<style>.a {{ font-family: 'Shop Sans', serif }} .b::before {{ content: 'x'; font: 12px \"Shop Icons\" }} .c {{ --f: Shop Sans; font-family: var(--f) }}
+         .d::after {{ content: 'y'; font-family: var(--g) }}</style>
+         <div class=a>a <em>b</em></div><div class=b>b</div><div class=c>c</div><div class=d>d</div>
+         <svg id=s width=60 height=20><text y=12 font-family='Shop Sans'>t</text></svg>{many}"
+    );
+    // (The head, the svg with a text and the element whose generated box may name any family, whatever the font.)
+    for (family, most) in [("Shop Sans", 6), ("shop icons", 4), ("Other", 3)] {
+        let css = format!("@font-face {{ font-family: '{family}'; src: url(shop.woff2) }}");
+        let css: &'static str = Box::leak(css.into_boxed_str());
+        let restyled = same_restyled(&fonts, add(css));
+        assert!(restyled <= most, "{restyled} elements restyled for the fonts of {family}");
+    }
+    let all = "<style>body { font-family: Shop Sans } p { font-family: serif }</style><div>a</div><p>b</p>";
+    same(all, add("@font-face { font-family: Shop Sans; src: url(shop.woff2) }"));
 }
 
 #[test]

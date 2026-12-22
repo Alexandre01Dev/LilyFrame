@@ -153,6 +153,7 @@ pub fn open(path: &std::path::Path, options: Option<view::ViewOptions>) -> Resul
 /// `width` by `height`, and builds it as `open` does; its scripts' changes compile it again.
 pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Option<view::ViewOptions>) -> Result<Opened, String> {
     let mut live = live::LiveSite::open(folder, page, width, height)?;
+    trace::mark("page's document read");
     // The MathML assembly glyphs the page shares with its frames (security audit R1).
     let budget = lilyframe_compiler::compiler::MathBudget::new();
     let key = budget.key();
@@ -161,6 +162,7 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
     // The page leaves its window's bar the room the bar's style takes (none for an overlay bar).
     live.set_gutters(&options.as_ref().map_or_else(scrollbar::ScrollbarStyle::platform, |o| o.scrollbar.clone()));
     let bundle = live.compile()?;
+    trace::mark("page's bundle made");
     let mut opened = open_bundle(bundle, options)?;
     (opened.view.math_budget, opened.view.math_budget_key) = (budget, key);
     // (The document's title as its markup gives it, known before any script runs: the window's from its first frame.)
@@ -206,6 +208,7 @@ pub fn open_app_as(
     app: impl FnOnce(&live::LiveSite) -> Option<app_window::AppWindow>,
 ) -> Result<Opened, String> {
     let mut live = live::LiveSite::open(folder, page, width, height)?;
+    trace::mark("page's document read");
     let app = app(&live).map(|mut app| {
         if !overlay {
             app.controls = None;
@@ -218,6 +221,7 @@ pub fn open_app_as(
     // overlay bar, until something compiled the page again.)
     live.set_gutters(&options.as_ref().map_or_else(scrollbar::ScrollbarStyle::platform, |o| o.scrollbar.clone()));
     let bundle = live.compile()?;
+    trace::mark("page's bundle made");
     let mut opened = open_bundle(bundle, options)?;
     if let Some(mut app) = app {
         app.theme_color = app_window::theme_color_of(live.dom(), app_window::viewport_media(width, height, lilyframe_compiler::site::platform_dark()));

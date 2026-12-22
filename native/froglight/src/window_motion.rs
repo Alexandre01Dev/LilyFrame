@@ -284,6 +284,7 @@ pub mod mac {
     unsafe extern "C" {
         fn CGMainDisplayID() -> u32;
         fn CGDisplayBounds(display: u32) -> NSRect;
+        fn CGDisplayRegisterReconfigurationCallback(said: unsafe extern "C" fn(u32, u32, *mut c_void), of: *mut c_void) -> i32;
         fn CGDisplayCopyDisplayMode(display: u32) -> *const c_void;
         fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
         fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
@@ -577,6 +578,12 @@ pub mod mac {
             hz
         };
         (hz >= 1.0).then_some(hz as f32)
+    }
+
+    /// `said` is called on this thread's run loop when a screen comes, goes, or changes its size or its rate.
+    pub fn screens_changed(said: unsafe extern "C" fn(u32, u32, *mut c_void)) {
+        // SAFETY: a plain CoreGraphics call; the function is there as long as the process.
+        unsafe { CGDisplayRegisterReconfigurationCallback(said, std::ptr::null_mut()) };
     }
 
     /// The primary screen's rectangle and its work area's (without the menu bar and the Dock), x, y, width and height in

@@ -1382,16 +1382,30 @@
       const answer = hostCall('resource.exists', sitePath(url.href));
       return answer !== '0' && answer !== 0 && answer !== false;
     };
+    // A sheet of the web a script added, still on its way: its event waits for it, as the window's `load` does, and the
+    // page goes on meanwhile.
+    const sheetComing = (id, href) => {
+      if (!readNow(id) || !/^https?:/i.test(currentURL())) return null;
+      let url;
+      try { url = new URL(href, documentBaseURL(mainDocument)).href; } catch { return null; }
+      const coming = /^https?:/.test(url) ? hostJson('script.coming', [url]) : null;
+      return coming && coming[0] ? url : null;
+    };
     const loadSheet = (id) => {
       const href = N.getAttr(id, 'href');
       if (href === null || href.trim() === '' || !sheetLink(id)) return;
       const n = (sheetRequests.get(id) || 0) + 1;
       sheetRequests.set(id, n);
-      queueTask(() => {
+      const come = () => {
         if (sheetRequests.get(id) !== n) return;
         sheetRequests.delete(id);
         if (sheetLink(id)) fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));
-      });
+      };
+      const name = sheetComing(id, href);
+      if (name === null) return queueTask(come);
+      const holdsLoad = readyState !== 'complete';
+      if (holdsLoad) asyncComing++;
+      comingScripts.push({ name, ordered: false, run: () => { come(); if (holdsLoad && --asyncComing === 0 && loadWaits) readOn(); } });
     };
     const pageLinks = [];
     linkInserted = (id) => { if (sheetLink(id)) pageLinks.push(id); };

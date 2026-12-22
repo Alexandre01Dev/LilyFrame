@@ -160,6 +160,14 @@ struct Within {
 }
 
 impl Trees {
+    /// The hosts of the shadow trees that have one of these lists of style sheets.
+    pub fn hosts_of(&self, sheets: &HashSet<u64>) -> Vec<ElementId> {
+        let mut hosts: Vec<ElementId> =
+            self.hosts.iter().filter(|(tree, _)| self.sheets.get(tree).is_some_and(|s| sheets.contains(s))).map(|(_, &host)| host).collect();
+        hosts.sort_unstable();
+        hosts
+    }
+
     /// The hosts of the shadow trees whose style sheets are not those they had `before`: what is in them is styled
     /// again.
     pub fn restyled_since(&self, before: &Trees) -> Vec<ElementId> {
@@ -672,6 +680,12 @@ pub struct Invalidation {
     pub root: bool,
     /// The elements whose style attribute sets an animation too (@keyframes changed: `Cascade::changed_since`).
     pub inline_animation: bool,
+    /// The families, in lower case, whose @font-face fonts changed (`Cascade::changed_since`): the elements whose fonts
+    /// name one. `may_match` does not look at these: who reads them knows the elements' styles (`compiler::structure`).
+    pub fonts: HashSet<String>,
+    /// The style sheets of shadow trees (`Trees::sheets`) a rule of which may style anything in them otherwise: what is
+    /// in the trees that have them (`Trees::hosts_of`). `may_match` does not look at these either.
+    pub trees: HashSet<u64>,
     /// The rules whose subject names none of these (`.menu .bar :focus`) or a type alone, or that go through siblings: what each reaches
     /// is found by following it (`followed`, `followed_anywhere`), as `may_match` cannot tell.
     pub wide: Vec<Wide>,
@@ -765,6 +779,8 @@ impl Invalidation {
             && self.classes.is_empty()
             && !self.root
             && !self.inline_animation
+            && self.fonts.is_empty()
+            && self.trees.is_empty()
             && self.wide.is_empty()
             && self.scoped.is_empty()
     }
@@ -786,6 +802,8 @@ impl Invalidation {
         self.classes.extend(other.classes.iter().cloned());
         self.root |= other.root;
         self.inline_animation |= other.inline_animation;
+        self.fonts.extend(other.fonts.iter().cloned());
+        self.trees.extend(&other.trees);
         for w in &other.wide {
             if !self.wide.iter().any(|mine| mine.is(w)) {
                 self.wide.push(w.clone());
@@ -973,6 +991,13 @@ fn names_animation(entry: &Entry, names: &[&str]) -> Option<bool> {
     Some(found)
 }
 
+/// Whether a `font` or `font-family` value names one of `families` (in lower case), perhaps: by its text.
+pub fn names_family(value: &str, families: &HashSet<String>) -> bool {
+    let value = crate::compiler::lower_invariant(value);
+    // (A family's name written with an escape is not told apart: perhaps.)
+    value.contains('\\') || families.iter().any(|f| value.contains(f.as_str()))
+}
+
 /// The elements a selector's subject may be: by its type, id or class; any element when it names none.
 fn subject_of(selector: &Complex) -> Invalidation {
     keys_of(&selector.compounds[selector.compounds.len() - 1])
@@ -980,10 +1005,15 @@ fn subject_of(selector: &Complex) -> Invalidation {
 
 /// What a rule added, removed or changed can restyle (`Cascade::changed_since`): the elements its subject may be; when
 /// its subject names no type, id or class (`.context-view .monaco-action-bar.vertical :focus`, in VS Code's menu sheet:
-/// the whole page restyled at each menu), those it is followed to from the compounds that do (`Wide`); every element
-/// when none does.
+/// the whole page restyled at each menu), those it is followed to from the compounds that do (`Wide`), or that name an
+/// attribute (`[class*=banner]`: Le Monde's 2,200 elements restyled for one banner's sheet); every element when none does.
 fn reach_of_rule(entry: &Rc<Entry>) -> Invalidation {
     let selector = &entry.selector;
+    // (`:host` in the document's style sheets matches nothing.)
+    let host = |p: &Simple| matches!(p, Simple::Pseudo(p) if matches!(p.name.as_str(), "host" | "host-context"));
+    if entry.sheets == DOCUMENT_SHEETS && selector.compounds.iter().any(|c| c.parts.iter().any(host)) {
+        return Invalidation::default();
+    }
     let subject = subject_of(selector);
     if !subject.all {
         // Named by its type alone: the elements of that type under the nearest ancestor a compound names
@@ -1000,7 +1030,9 @@ fn reach_of_rule(entry: &Rc<Entry>) -> Invalidation {
         return subject;
     }
     let last = selector.compounds.len() - 1;
-    if selector.compounds[..last].iter().any(|c| !keys_of(c).all) && let Some(wide) = Wide::of(entry, None) {
+    let told = selector.compounds[..last].iter().any(|c| !keys_of(c).all)
+        || selector.compounds.iter().any(|c| c.parts.iter().any(|p| matches!(p, Simple::Attribute(_))));
+    if told && let Some(wide) = Wide::of(entry, None) {
         return Invalidation { wide: vec![wide], ..Default::default() };
     }
     subject
@@ -3042,7 +3074,8 @@ impl Cascade {
 
     /// What going from `before`'s rules to this cascade's can restyle (its style sheets changed): the elements the
     /// subjects of the rules added, removed, changed or moved may be, by their types, ids and classes (every element
-    /// when such a subject names none, or when the keyframes or the fonts changed). The rules the same in both, in the
+    /// when such a subject names none), those the keyframes that changed animate and those drawn in a family whose fonts
+    /// did. The rules the same in both, in the
     /// same order, before and after what changed (shared through the seed, or parsed again alike) restyle nothing: an
     /// element no other rule matches has the same rules in the same order. A `<style>` VS Code adds restyles what its
     /// rules are about, not the page.
@@ -3054,10 +3087,20 @@ impl Cascade {
                 eprintln!("trace: style sheets restyle every element: {what}");
             }
         };
-        if self.font_faces != before.font_faces || self.registered != before.registered {
-            why_all("the @font-face fonts or the @property registrations changed");
+        if self.registered != before.registered {
+            why_all("the @property registrations changed");
             out.all = true;
             return out;
+        }
+        // @font-face fonts added, changed or taken out: the elements whose fonts name their families, not the page (a
+        // consent banner's sheet has its own fonts: Le Monde's 2,200 elements were restyled for them, 166 ms). Those of
+        // the generated boxes by the rules that give them their fonts.
+        if self.font_faces != before.font_faces {
+            out.fonts = self.families_changed(before);
+            if let Some(e) = self.add_generated_fonts(before, &mut out) {
+                why_all(&format!("@font-face fonts named (or perhaps, through var()) by a generated box's rule whose subject names nothing: {}", e.source()));
+                return out;
+            }
         }
         // @keyframes added, changed or removed: the elements whose animations name them, not the page (VS Code adds two
         // with each menu's style sheet: 511 of 513 elements restyled, 91 ms). As Blink invalidates the keyframe effects of
@@ -3124,12 +3167,55 @@ impl Cascade {
         out
     }
 
+    /// The families whose @font-face rules are not those `before` had, in lower case.
+    fn families_changed(&self, before: &Cascade) -> HashSet<String> {
+        fn by_family(c: &Cascade) -> HashMap<&str, Vec<&FontFaceRule>> {
+            let mut all: HashMap<&str, Vec<&FontFaceRule>> = HashMap::default();
+            for rule in &c.font_faces {
+                all.entry(&rule.family).or_default().push(rule);
+            }
+            all
+        }
+        let (now, then) = (by_family(self), by_family(before));
+        now.keys().chain(then.keys()).filter(|f| now.get(**f) != then.get(**f)).map(|f| f.to_string()).collect()
+    }
+
+    /// What the rules of either cascade that give a generated box (`::before`, `::placeholder`…) a font of the families
+    /// `out.fonts` (or perhaps do, through var()) reach, added to `out`; the rule that made it every element, if one did.
+    fn add_generated_fonts<'a>(&'a self, before: &'a Cascade, out: &mut Invalidation) -> Option<&'a Rc<Entry>> {
+        let fonts = out.fonts.clone();
+        for e in self.entries.iter().chain(&before.entries) {
+            let names = |value: &str| value.contains("var(") || names_family(value, &fonts);
+            if e.selector.pseudo_element().is_none()
+                || !e.declarations.iter().any(|d| matches!(&*d.property, "font" | "font-family") && names(&d.value))
+            {
+                continue;
+            }
+            self.add_everywhere(e, out);
+            if out.all {
+                return Some(e);
+            }
+        }
+        None
+    }
+
+    /// What a rule reaches, added to `out`: one of a shadow tree's that names nothing (`:host`), all that is in the trees
+    /// of its style sheets.
+    fn add_everywhere(&self, e: &Rc<Entry>, out: &mut Invalidation) {
+        let reach = reach_of_rule(e);
+        if reach.all && e.sheets > NO_SHEETS {
+            out.trees.insert(e.sheets);
+        } else {
+            out.add(&reach);
+        }
+    }
+
     /// What the rules of either cascade whose animations name one of the `changed` @keyframes (or perhaps do, through
     /// var()) reach, added to `out`; the rule that made it every element, if one did (nothing added after it).
     fn add_animating_rules<'a>(&'a self, before: &'a Cascade, changed: &[&str], out: &mut Invalidation) -> Option<&'a Rc<Entry>> {
         for e in self.entries.iter().chain(&before.entries) {
             match names_animation(e, changed) {
-                Some(true) | None => out.add(&reach_of_rule(e)),
+                Some(true) | None => self.add_everywhere(e, out),
                 Some(false) => {}
             }
             if out.all {

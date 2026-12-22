@@ -139,6 +139,11 @@ pub trait Host: Textures {
     fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, _grayscale: bool) -> Option<(Glyph, f32)> {
         self.place_glyph(font_file, size, codepoint, pen_x)
     }
+    /// A text about to be drawn: its glyphs, asked for next (`place_glyph_variant`), each at its place plus `dx`, in
+    /// grayscale and smoothed as the text is. Nothing by default: each is drawn as it is asked for.
+    fn text_ahead(&mut self, _font_file: &str, _size: f32, _glyphs: &[core::PaintGlyph], _dx: f32, _smooth: bool) {}
+    /// The glyphs of the texts said to `text_ahead` drawn, several at a time.
+    fn draw_texts_ahead(&mut self) {}
     /// Whether the glyphs asked for next are drawn with the system's font smoothing (macOS makes their strokes heavier) or,
     /// for a text of `-webkit-font-smoothing: antialiased`, without. Nothing by default: a host without smoothing.
     fn smooth_text(&mut self, _smooth: bool) {}
@@ -3744,9 +3749,12 @@ impl View {
     /// picture held to be scrolled is made of (`held`: the page then drawn above and below the window too, what moves
     /// with the scroll noted).
     pub(crate) fn paint_page(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) {
+        // (The folders of its pictures are asked of the system once a drawing, not once a picture.)
+        let _checking = lilyframe_compiler::site::checking();
         let commands = std::mem::take(&mut self.doc.paint);
         // The paint order, made again only when the display list changed (not while the page only scrolls).
         let (revision, order) = (self.doc.paint_read(), self.doc.order_revision());
+        let mut planned = false;
         let Plan { owners, kinds, raw_kinds, steps, clip_steps, .. } = match self.plan.take() {
             Some(plan) if plan.valid && plan.revision == revision => plan,
             // A list read again whose commands are the same boxes' and kinds' as the plan's, and no batch that may reorder
@@ -3778,6 +3786,7 @@ impl View {
                 raw_kinds.extend(commands.iter().map(|c| c.kind));
                 kinds.extend(raw_kinds.iter().map(|&k| k.min(255) as u8));
                 let planning = Instant::now();
+                planned = true;
                 if let Some(store) = self.initial_plan.take() {
                     paint_order::first_plan(&store, &self.page, &owners, &raw_kinds, &self.motion_core_transformed, &mut steps);
                 } else {
@@ -3826,6 +3835,22 @@ impl View {
                 && r.x + r.w >= bounds.x - CULL_MARGIN
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
+        // The glyphs of a list planned now that this frame draws: a page's first picture has some hundreds of them, drawn
+        // on several cores rather than one after the other as the texts below come to them.
+        if planned {
+            for (c, &owner) in commands.iter().zip(&owners) {
+                if c.kind != core::PAINT_TEXT || c.font_size <= 0.0 {
+                    continue;
+                }
+                let rect = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + self.shift(owner), c.rect.width, c.rect.height);
+                let Some(node) = owner.filter(|_| shown(&rect)).and_then(|n| self.page.nodes.get(n)) else { continue };
+                let (face, smooth) = (node.text_style.face.clone(), !node.text_style.unsmoothed);
+                let file = self.font_file(&face);
+                let size = text_size(self.doc.font_size_of(c.font), c.font_size as f64);
+                host.text_ahead(&file, size, self.doc.glyphs_of(c), bounds.x + self.field_offset(owner), smooth);
+            }
+            host.draw_texts_ahead();
+        }
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
         // For each clip pushed, whether it is a rounded one (its corners' mask opened as what is drawn reaches them).
         let mut clip_masks: Vec<bool> = Vec::new();

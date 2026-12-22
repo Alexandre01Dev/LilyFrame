@@ -14,7 +14,7 @@
 //! LOCAL_PEERPID). A global surface id (`kIOSurfaceIsGlobal`, `IOSurfaceLookup`) also works on Darwin 27 but is
 //! deprecated: it is not used.
 //!
-//! How frames are kept whole: a page host has up to three surfaces (`Pool`). It draws into one the window does not
+//! How frames are kept whole: a page host has up to four surfaces (`Pool`). It draws into one the window does not
 //! show and the system does not use (`IOSurfaceIsInUse`), waits for the GPU (`glFinish`), then says FRAME on the link.
 //! The window shows the latest FRAME of each view, and gives back (RELEASE) the one it showed before and any it skipped:
 //! a surface is never drawn into while it is on screen, and what is on screen is always a finished frame.
@@ -625,7 +625,8 @@ impl Drop for Slot {
     }
 }
 
-/// A page host's surfaces: up to three (one on screen, one the window shows next, one the GPU draws).
+/// A page host's surfaces: up to four (one on screen, one the window shows next, one the GPU draws, one the window gave
+/// back that the system still holds).
 #[derive(Default)]
 pub struct Pool {
     slots: Vec<Slot>,
@@ -635,9 +636,10 @@ pub struct Pool {
     drawing: Option<usize>,
 }
 
-/// (A fourth, one being prepared while the GPU draws another, held 16 MB of a common window and showed no frame more at
-/// 120 a second.)
-pub const MAX_SURFACES: usize = 3;
+/// (The system holds a surface for one or two refreshes more after the window gave it back. With three, a page that
+/// answers each event of a wheel found none free for every other frame. The fourth, 16 MB of a common window, is made
+/// only when the others are taken, and goes a second after the last frame that needed it: `Pool::rest`.)
+pub const MAX_SURFACES: usize = 4;
 
 impl Pool {
     /// A framebuffer `w` by `h` to draw the next frame into (None: every surface is on screen or on its way).
@@ -1289,6 +1291,48 @@ mod tests {
         assert_eq!(trailer_word(24, &trailer, 1), None);
         assert_eq!(trailer_word(0, &trailer, 1), None);
         assert_eq!(trailer_word(u32::MAX, &trailer, 1), None, "past the buffer");
+    }
+
+    /// An OpenGL context that shows nowhere, current on this thread; None when the system has none.
+    fn context() -> Option<*mut c_void> {
+        #[link(name = "OpenGL", kind = "framework")]
+        unsafe extern "C" {
+            fn CGLChoosePixelFormat(attributes: *const i32, format: *mut *mut c_void, screens: *mut i32) -> i32;
+        }
+        // (kCGLPFAAccelerated, kCGLPFAOpenGLProfile: 3.2 Core, as the page hosts' own.)
+        let wanted = [73, 99, 0x3200, 0];
+        let (mut format, mut screens, mut made) = (std::ptr::null_mut(), 0, std::ptr::null_mut());
+        // SAFETY: a list ended by 0, and out-parameters; the context lives as long as the test's thread.
+        unsafe {
+            if CGLChoosePixelFormat(wanted.as_ptr(), &mut format, &mut screens) != 0 || format.is_null() {
+                return None;
+            }
+            (CGLCreateContext(format, std::ptr::null_mut(), &mut made) == 0 && CGLSetCurrentContext(made) == 0).then_some(made)
+        }
+    }
+
+    /// A page that moves has a fourth surface when the three others are taken, no fifth; a second after the last frame
+    /// that needed them, two stay: the one shown and one to draw into.
+    #[test]
+    fn a_page_at_rest_goes_back_to_two_surfaces() {
+        if context().is_none() {
+            eprintln!("no OpenGL here: not tested");
+            return;
+        }
+        let mut pool = Pool::default();
+        for n in 1..=4 {
+            assert!(pool.acquire(4, 4).unwrap().is_some(), "surface {n}");
+            assert_eq!(pool.finish().unwrap().0, n);
+        }
+        assert_eq!(pool.acquire(4, 4), Ok(None), "all four on their way");
+        assert!(pool.full());
+        for given_back in 1..=3 {
+            pool.release(given_back);
+        }
+        assert!(pool.rest(Instant::now()).is_empty(), "still moving");
+        assert_eq!(pool.rest(Instant::now() + Duration::from_secs(2)), vec![1, 2]);
+        assert_eq!(pool.slots.iter().map(|s| s.id).collect::<Vec<_>>(), vec![3, 4]);
+        assert!(pool.rest(Instant::now() + Duration::from_secs(9)).is_empty(), "two stay");
     }
 
     /// A view's page host linked again (the window told `viewRemote` once more) sends its surfaces anew at once: those

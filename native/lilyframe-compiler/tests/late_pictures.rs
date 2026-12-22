@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
-use lilyframe_compiler::html;
+use lilyframe_compiler::html::{self, DOCUMENT};
 use lilyframe_compiler::site::{
     desktop_options, full_path, set_scheme_files, set_scheme_pictures, set_scheme_site, site_options, PictureAnswer,
 };
@@ -14,7 +14,7 @@ use lilyframe_compiler::site::{
 #[path = "support/in_place.rs"]
 #[allow(dead_code)]
 mod in_place;
-use in_place::{id, records};
+use in_place::{element, id, records};
 
 /// The pictures' answers come so far, and the folder their files are in.
 static COME: Mutex<Option<(HashSet<String>, String)>> = Mutex::new(None);
@@ -138,6 +138,54 @@ fn same_as_whole(page: &CompiledPage, options: &CompileOptions, what: &str) {
         }
         panic!("{what}: in place differs from compiled whole");
     }
+}
+
+/// A style sheet a script adds is not waited for: the page stays as it was, then has its rules once it came, as if it had
+/// been there from the start; one that is not there is asked once and holds nothing.
+#[test]
+fn a_sheet_a_script_adds_is_taken_once_it_has_come() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (folder, options) = site("sheet");
+    std::fs::write(folder.0.join("answers/late.css"), "#first { color: teal; margin-left: 40px } #hidden { display: block }").unwrap();
+    std::fs::write(folder.0.join("answers/there.css"), "#gen { font-size: 30px }").unwrap();
+    let mut page = compiled(&options);
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let link = |page: &mut CompiledPage, href: &str| {
+        let link = element(&mut page.dom, "link", &[("rel", "stylesheet"), ("href", href)], None);
+        page.dom.add(head, link);
+        page.restructure(&DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }).expect("in place");
+    };
+    let come = |address: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(address);
+    let whole = |page: &CompiledPage| records(&compile_dom(page.dom.clone(), options.clone()));
+    // As the page whose links are to something else than sheets. (Hidden elements have nodes here, the links theirs.)
+    let without = |page: &CompiledPage| {
+        let mut dom = page.dom.clone();
+        for link in dom.descendants_and_self(DOCUMENT) {
+            if dom[link].tag == "link" {
+                dom[link].attributes.iter_mut().filter(|(n, _)| n == "rel").for_each(|(_, v)| *v = "next".into());
+            }
+        }
+        records(&compile_dom(dom, options.clone()))
+    };
+    for address in ["late.css", "https://cdn.test/missing.css"] {
+        link(&mut page, address);
+        assert!(records(&page) == without(&page), "without {address} meanwhile");
+    }
+    assert!(page.awaits_sheet(Some("https://app.test/late.css")) && page.awaits_sheet(Some("https://cdn.test/missing.css")));
+    assert!(!page.awaits_sheet(Some("https://app.test/other.css")) && !page.sheet_come(&come));
+    // One that is there is taken at once.
+    answer("https://app.test/there.css");
+    link(&mut page, "there.css");
+    assert!(records(&page) != without(&page) && !page.sheet_come(&come));
+    answer("https://cdn.test/missing.css");
+    assert!(page.sheet_come(&come));
+    page.restructure(&DomChanges { sheets: true, ..Default::default() }).expect("in place");
+    assert!(!page.awaits_sheet(Some("https://cdn.test/missing.css")) && page.awaits_sheet(None));
+    answer("https://app.test/late.css");
+    assert!(page.sheet_come(&come));
+    page.restructure(&DomChanges { sheets: true, ..Default::default() }).expect("in place");
+    assert!(!page.awaits_sheet(None));
+    assert_eq!(records(&page), whole(&page), "as if it had been there");
 }
 
 #[test]

@@ -5,13 +5,13 @@
 use crate::casing::InvariantCase;
 use crate::compiler::{compile, CompileOptions, CompiledPage, Platform};
 use crate::truetype::TrueType;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
 #[path = "site_checked.rs"]
 mod checked;
-pub(crate) use checked::checking;
+pub use checked::checking;
 
 /// `Path.GetFullPath` on Windows for an absolute path: separators as `\`, `.` and `..` resolved, repeats collapsed.
 pub fn full_path(path: &str) -> String {
@@ -283,7 +283,23 @@ pub fn native_within_root(root: &std::path::Path, path: &std::path::Path) -> boo
 /// The part of `within_root` that asks the system, on native paths: no link on `full` leading off the drive's files,
 /// the root resolved, `full` (or its nearest folder that is there, when it is not) resolved below it by component.
 fn resolved_within(root: &std::path::Path, full: &std::path::Path) -> bool {
-    checked::once(root, full, || resolved_within_now(root, full))
+    checked::once(root, full, || beside_another(root, full) || resolved_within_now(root, full))
+}
+
+/// While a page is compiled or drawn, whether `full` is an entry of a folder already found inside `root`: one that is no
+/// link is in that folder, one that is not there is judged by it (`resolved_within_now`'s rule). The folders on the way
+/// are then asked of the system once, not for each of a page's icons (react.dev's: 12 names of a path read and two paths
+/// resolved for each). False: not told, the whole check says.
+fn beside_another(root: &std::path::Path, full: &std::path::Path) -> bool {
+    // (By its name in its folder: a path ending with `/` would be read through the link it names.)
+    let (Some(folder), Some(name)) = (full.parent(), full.file_name()) else { return false };
+    if !checked::remembers() || full == root || !checked::once(root, folder, || resolved_within_now(root, folder)) {
+        return false;
+    }
+    match std::fs::symlink_metadata(folder.join(name)) {
+        Ok(meta) => !meta.file_type().is_symlink(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 fn resolved_within_now(root: &std::path::Path, full: &std::path::Path) -> bool {
@@ -630,6 +646,24 @@ static LATE_FONTS: Mutex<(Vec<String>, Option<std::time::Instant>)> = Mutex::new
 static LATE_TEXTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// How long a page being opened still waits for its fonts, all together, in microseconds: those kept from a visit before
 /// are there in less, and its first picture has its texts.
+/// What a step of a page's opening done is said to: a host that traces its start (`lilyframe_host::trace::set_mark`).
+static MARK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+pub fn set_mark(says: fn(&str)) {
+    let _ = MARK.set(says);
+}
+
+pub(crate) fn mark(step: impl FnOnce() -> String) {
+    if let Some(says) = MARK.get() {
+        says(&step());
+    }
+}
+
+/// How long the page being opened has waited for its fonts, in microseconds.
+pub(crate) fn fonts_waited() -> u32 {
+    PATIENCE - FONT_PATIENCE.load(std::sync::atomic::Ordering::Relaxed).min(PATIENCE)
+}
+
 static FONT_PATIENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const PATIENCE: u32 = 40_000;
 
@@ -696,6 +730,17 @@ pub(crate) fn font_there(root: &str, directory: &str, address: &str, hides: bool
     }
     LATENESS.set((true, LATENESS.get().1 | (hides && !LATE_TEXTS.load(std::sync::atomic::Ordering::Relaxed))));
     Some(false)
+}
+
+/// The address of a style sheet a script added, asked for and still to come: the page goes on without it meanwhile
+/// (`CompiledPage::sheet_come`), as a browser's does. None for one that is there. (Before, the page stood still, its
+/// timers and its input with it, until the sheet's server had answered.)
+pub(crate) fn sheet_coming(site: Option<&(String, String)>, href: &str) -> Option<String> {
+    let (root, directory) = site?;
+    let pictures = SCHEME_PICTURES.get()?;
+    let Some(Resolved::Address(address)) = resolve_to(root, directory, href) else { return None };
+    let address = address.trim();
+    (pictures(address) == PictureAnswer::Coming).then(|| address.to_string())
 }
 
 /// Notes an address the element being built is to be built again for (`take_coming`).
@@ -1305,8 +1350,31 @@ pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> 
 /// An image's natural size: a PNG's, GIF's, JPEG's, WebP's, AVIF's or SVG's.
 ///
 /// Read from the file's first bytes, the whole of it only when they do not tell (a JPEG with a long profile before its
-/// frame, an SVG with a long comment before its root): a page asks each of its pictures' sizes, some of megabytes.
+/// frame, an SVG with a long comment before its root): a page asks each of its pictures' sizes, some of megabytes. A
+/// file's is kept while the file is the same (its length and its date): a page changed by its scripts asks its pictures'
+/// again each time, and opening the files took a tenth of what lemonde.fr's changes did.
 pub fn image_size(address: &str) -> Option<(f64, f64)> {
+    type Stamp = (u64, std::time::SystemTime);
+    static SIZES: Mutex<BTreeMap<String, (Stamp, Option<(f64, f64)>)>> = Mutex::new(BTreeMap::new());
+    if address.len() >= 5 && address.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
+        return image_size_read(address);
+    }
+    let file = std::fs::metadata(&*os_path(address)).ok()?;
+    let Ok(modified) = file.modified() else { return image_size_read(address) };
+    let stamp = (file.len(), modified);
+    if let Some((_, size)) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).get(address).filter(|(was, _)| *was == stamp) {
+        return *size;
+    }
+    let size = image_size_read(address);
+    let mut sizes = SIZES.lock().unwrap_or_else(|e| e.into_inner());
+    if sizes.len() >= 4096 {
+        sizes.clear();
+    }
+    sizes.insert(address.to_string(), (stamp, size));
+    size
+}
+
+fn image_size_read(address: &str) -> Option<(f64, f64)> {
     const HEAD: usize = 32 * 1024;
     let (head, length) = read_image_head(address, HEAD)?;
     let size = image_size_of(&head);
@@ -2582,6 +2650,11 @@ mod tests {
         let plain = format!("<svg{}width='12' height='7'></svg>", " ".repeat(40_000));
         assert_eq!(size("far.svg", plain.as_bytes()), Some((12.0, 7.0)));
         assert_eq!(size("empty.png", b""), None);
+        // Asked again, then of a file changed or gone.
+        assert_eq!(size("far.svg", plain.as_bytes()), Some((12.0, 7.0)));
+        assert_eq!(size("far.svg", plain.replace("'7'", "'77'").as_bytes()), Some((12.0, 77.0)));
+        std::fs::remove_file(dir.join("far.svg")).unwrap();
+        assert_eq!(image_size(&dir.join("far.svg").to_string_lossy()), None);
         assert_eq!(image_size("data:image/svg+xml,<svg width='3' height='4'/>"), Some((3.0, 4.0)));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2946,7 +3019,7 @@ pub fn viewport_root_in(page: &mut CompiledPage, canvas: u32, no_scrolling: bool
     use crate::ui::{UiDisplay, UiOverflow, UiStyle};
     let root = page.root?;
     if let Some(v) = page.viewport.as_mut() {
-        v.host_canvas = canvas;
+        (v.host_canvas, v.no_scrolling) = (canvas, no_scrolling);
     }
     let viewport = page.viewport.clone().unwrap_or_else(|| crate::compiler::CompiledViewport { host_canvas: canvas, ..Default::default() });
     let mut node = crate::node::Node::new(UiStyle {
@@ -3060,6 +3133,13 @@ mod native_within_tests {
     /// missing root are not.
     #[test]
     fn a_native_path_is_inside_its_root_by_component_on_every_system() {
+        inside_by_component();
+        // The same while a page is compiled or drawn, its folders asked for once.
+        let _drawn = super::checking();
+        inside_by_component();
+    }
+
+    fn inside_by_component() {
         let base = base("every");
         let site = base.join("site");
         assert!(native_within_root(&site, &site.join("img").join("a.png")));
@@ -3080,6 +3160,17 @@ mod native_within_tests {
         if folder_link(&site.join("dangling"), &base.join("no-such-folder")) {
             assert!(!native_within_root(&site, &site.join("dangling").join("a.png")), "below a link to nothing");
         }
+        #[cfg(unix)]
+        {
+            let (out, slash) = (site.join("img").join("key.png"), site.join("img").join("key.png/"));
+            std::os::unix::fs::symlink(base.join("secret").join("key.txt"), &out).unwrap();
+            assert!(!native_within_root(&site, &out) && !native_within_root(&site, &slash), "a file that is a link leading out");
+            std::os::unix::fs::symlink(site.join("img").join("a.png"), site.join("img").join("b.png")).unwrap();
+            assert!(native_within_root(&site, &site.join("img").join("b.png")), "one that is a link to a file of the site");
+            let folder = site.join("img").join("folder.png");
+            std::os::unix::fs::symlink(base.join("secret"), &folder).unwrap();
+            assert!(!native_within_root(&site, &site.join("img").join("folder.png/")), "a folder's link leading out, named with a /");
+        }
         // A link inside the site to the site's own folder: still the site's.
         if folder_link(&site.join("again"), &site.join("img")) {
             assert!(native_within_root(&site, &site.join("again").join("a.png")), "a link that stays inside");
@@ -3092,6 +3183,13 @@ mod native_within_tests {
     #[cfg(unix)]
     #[test]
     fn off_windows_a_native_path_is_read_as_the_system_reads_it() {
+        read_as_the_system_reads_it();
+        let _drawn = super::checking();
+        read_as_the_system_reads_it();
+    }
+
+    #[cfg(unix)]
+    fn read_as_the_system_reads_it() {
         let base = base("unix");
         let site = base.join("site");
         // `base/x\..\site/a.png` is a folder of `base` named `x\..\site`: read with `\` as a separator, it was the site's.

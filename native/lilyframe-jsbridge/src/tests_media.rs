@@ -1774,6 +1774,41 @@ fn a_page_from_the_webs_picture_of_another_origin_is_asked_of_its_network_first(
     assert!(!later.is_empty() && later.iter().all(|a| a.contains("\"url\":\"https://pictures.test/a.png\"") && a.contains("\"destination\":\"image\"")), "{later:?}");
 }
 
+/// The host keeps such a picture as it comes and tells its size: its bytes never come through the realm, unless a canvas
+/// asks for them. One it does not keep comes as bytes, which the bridge reads itself; one that is no picture is an error.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_picture_the_host_keeps_never_comes_through_the_realm() {
+    let png = crate::image::png::encode(&[255u8, 0, 0, 255].repeat(6), 3, 2);
+    for keeps in [true, false] {
+        let mut w = World::granted("capability net https://elsewhere.test");
+        w.host.bodies_apart = true;
+        w.host.keeps_pictures = keeps;
+        w.host.web_pictures.insert("https://pictures.test/a.png".into(), png.clone());
+        w.host.web_pictures.insert("https://pictures.test/none".into(), b"no picture".to_vec());
+        w.call("__lily_load", r##"{"href":"https://app.test/index.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[]}]}]}}"##);
+        w.call("__lily_run", "");
+        let shown = settle(
+            &w,
+            &format!(
+                "{IMAGES_JS} const [e, i] = await load('https://pictures.test/a.png'); globalThis.shownPicture = i;
+                 const [other] = await load('https://pictures.test/none');
+                 return [e, i.naturalWidth, i.naturalHeight, i.complete, other].join(' ');"
+            ),
+        );
+        assert_eq!(shown, "\"load 3 2 true error\"", "kept by the host: {keeps}");
+        let asked: Vec<&String> = w.host.asked.iter().filter(|(op, _)| op == "fetch.later").map(|(_, a)| a).collect();
+        assert!(asked.iter().any(|a| a.contains(r#""raw":true"#) && a.contains(r#""keep":"https://pictures.test/a.png""#)), "{asked:?}");
+        // (What is no picture comes back as bytes, and is offered to the host as an SVG may be.)
+        let given = w.host.asked.iter().any(|(op, arg)| op == "image.put" && arg.starts_with("https://pictures.test/a.png"));
+        assert_eq!(given, !keeps, "given back to be kept");
+        assert!(!w.host.ops.iter().any(|o| o.starts_with("image.bytes")), "asked for by nothing yet");
+        let drawn = settle(&w, &format!("{IMAGES_JS} return errors(() => pixels(globalThis.shownPicture, 3, 2));"));
+        assert_eq!(drawn, "\"SecurityError\"", "drawn, and the canvas tainted");
+        assert!(w.host.ops.iter().any(|o| o.starts_with("image.bytes")), "its bytes come when a canvas draws it");
+    }
+}
+
 /// A picture of the web that an element's style attribute names (React's `style={{ backgroundImage }}`: Lunar Client's
 /// news cards) is asked of the page's network and given to the host to draw, as an img's is; set by a script, or written
 /// in an element the parser or innerHTML made. (Before, only an img fetched one: the cards stayed grey.)

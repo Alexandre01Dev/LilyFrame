@@ -2537,7 +2537,7 @@ impl Ready {
         unsafe { (e.window_poll_events)() };
         trace("first events polled ahead");
         #[cfg(target_os = "macos")]
-        let scale = window_motion::mac::primary_scale();
+        let scale = no_window::scale().unwrap_or_else(window_motion::mac::primary_scale);
         #[cfg(target_os = "macos")]
         if args.warm && !sys::input_ready() {
             // (The compilation's own warm-up first: two of them at once would do the same work twice.)
@@ -5050,7 +5050,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let wake = wake.into_iter().chain(android::fling_wake()).min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
-            let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
+            // Until the next heartbeat's time. One out of sight has no heartbeat to draw: the time since its last frame only
+            // grew, and it woke every 300 µs to do nothing (a tenth of a core for each tab in the background).
+            let until = until.min(if hidden_window || unseen { max_sleep } else { max_sleep.saturating_sub(now.duration_since(last_frame)) });
             // (The window's stats are written on time while it rests.)
             let until = window_stats.as_ref().map_or(until, |s| until.min(s.until_due(now)));
             let waiting = Instant::now();
@@ -5721,8 +5723,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // The WebContentsViews' pages over the window's, each at its view's bounds (in the window's points: a window's
         // page zoomed is not followed by them, docs/electron-compat.md).
-        if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
-            host.font_reporter = host::FontReporter::ViewPages;
+        // (With none left too: the last one's going away is settled by the frames that follow it, and the loop drew them
+        // for ever, a whole core for a window whose page had closed.)
+        if let Some(v) = view_pages.as_mut() {
+            if !v.is_empty() {
+                host.font_reporter = host::FontReporter::ViewPages;
+            }
             v.frame(&mut host, &mut list, scale / zoom);
         }
         // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.

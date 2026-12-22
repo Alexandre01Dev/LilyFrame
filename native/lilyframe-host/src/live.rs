@@ -645,6 +645,28 @@ impl LiveStates {
         out.map(Some)
     }
 
+    /// Whether a style sheet a script added is to come, the page made without it: the one at `address`, or any.
+    pub fn awaits_sheet(&self, address: Option<&str>) -> bool {
+        self.page.awaits_sheet(address)
+    }
+
+    /// The page restyled with the style sheets that have come since it was made without them (`come` holds of their
+    /// addresses); None when none has. Err as `restructure`'s.
+    pub fn bring_in_sheets(&mut self, come: &dyn Fn(&str) -> bool) -> Result<Option<TreeChange>, &'static str> {
+        if !self.page.sheet_come(come) {
+            return Ok(None);
+        }
+        self.resume()?;
+        let unheld = self.unhold_all();
+        let started = std::time::Instant::now();
+        let r = self.page.restructure(&with_unheld(std::borrow::Cow::Owned(DomChanges { sheets: true, ..DomChanges::default() }), &unheld))?;
+        let out = self.retree(r.remap.as_deref(), &r.patched);
+        if crate::trace::live() {
+            eprintln!("trace: live: a style sheet came, the page restyled in {:.2} ms ({})", started.elapsed().as_secs_f64() * 1000.0, self.how);
+        }
+        out.map(Some)
+    }
+
     /// Whether what a change did can be shown by patching nodes where they are (`patched_in_place`).
     fn patches_in_place(&self, r: &lilyframe_compiler::compiler::Restructured) -> bool {
         // (With elements held, a tree change: what shows it brings them in, `View::bring_in_held`.)

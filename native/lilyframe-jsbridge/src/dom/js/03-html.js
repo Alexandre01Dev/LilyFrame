@@ -1630,19 +1630,26 @@
     try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
     try { origin = new URL(href).origin; } catch { return false; }
     if (origin === mine) return false;
-    const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin) };
-    return hostRequestLater(request, (r) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r)))) > 0;
+    // (`keep`: the host keeps the image's bytes under the address as written and tells its size, `kept`: they never come
+    // through the realm. One it does not keep, or an older host's, comes as bytes or in base64.)
+    const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), raw: true, keep: raw };
+    return hostRequestLater(request, (r, body, kept) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r, body), kept))) > 0;
   }
-  // otherOriginImage's record of the host's answer (imageFetch's).
-  function otherOriginRecord(href, raw, crossOrigin, fetched) {
+  // otherOriginImage's record of the host's answer (imageFetch's). `kept`: the size of the image it kept, [w, h], and 1
+  // for an SVG.
+  function otherOriginRecord(href, raw, crossOrigin, fetched, kept) {
     const unknown = { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
     if (fetched === undefined) return unknown;
     if (fetched === null) return null;
+    const cors = crossOrigin !== null && fetched.response === 'cors';
+    if (Array.isArray(kept) && kept.length >= 2) {
+      const [w, h, svg] = kept;
+      return rememberImage(svg ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors } : { url: href, kind: 'raster', w, h, from: 'kept', key: raw, held: 0, shown: true, cors });
+    }
     const bytes = fetched.source;
-    if (typeof bytes !== 'string' || bytes === '') return unknown;
+    if (!fetched.given && typeof bytes !== 'string' || !bytes.length) return unknown;
     const info = imageInfoOf(bytes);
     const sz = putHostImage(raw, bytes);
-    const cors = crossOrigin !== null && fetched.response === 'cors';
     if (info && sz) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors });
     if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors });
     if (sz) return rememberImage({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors });
@@ -1663,7 +1670,8 @@
   function imageFetch(href, request) {
     return imageAnswer(hostJson('fetch', { url: href, method: 'GET', headers: {}, body: null, ...request }));
   }
-  function imageAnswer(r) {
+  // (`body`: its body's bytes, when they came beside it.)
+  function imageAnswer(r, body) {
     if (!r || typeof r !== 'object') return undefined;
     if (r.failed === true) return null;
     const status = r.status ?? 200;
@@ -1671,8 +1679,8 @@
     const headers = r.headers || {};
     let type = '';
     for (const k of Object.keys(headers)) if (k.toLowerCase() === 'content-type') type = String(headers[k]);
-    const source = typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
-    return { source, type, response: typeof r.type === 'string' ? r.type : 'basic', url: typeof r.url === 'string' ? r.url : null };
+    const source = body !== undefined ? body : typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
+    return { source, given: body !== undefined, type, response: typeof r.type === 'string' ? r.type : 'basic', url: typeof r.url === 'string' ? r.url : null };
   }
   // Whether `url` is of the page's origin (an address that is no URL is not).
   function sameOriginAsPage(url) {
