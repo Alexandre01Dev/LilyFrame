@@ -478,6 +478,14 @@ gradients keep their state and draw no pixels. What a script can read back is wh
   `transferControlToOffscreen` (the placeholder canvas shows what the OffscreenCanvas draws, in a worker too, once
   transferred with `postMessage(o, [o])`); `ImageBitmap`, `createImageBitmap` (images, canvases, ImageBitmaps,
   ImageData, Blobs; crop, resize, flipY) and `transferToImageBitmap`.
+- Between the page and an iframe of its origin (a realm of its own in the same world), canvases, contexts, bitmaps,
+  ImageData, patterns, gradients and Path2Ds pass as in a browser, their taint with them: a realm asks the others for
+  the slots of an object it did not make, through a list that keeps none of them. A context is of its canvas's document,
+  whichever realm's `getContext` made it. (WebGL's objects are still each realm's own: an iframe's WebGL functions
+  refuse the page's context.)
+- A removed iframe's canvas is blank to whoever draws it, as in Chromium 152. One difference remains: a page that kept
+  its context still reads the pixels it had with `getImageData`, and `isContextLost()` says false (Chromium: zeros, and
+  true).
 - Images (`src/dom/js/03-html.js`), as Blink's `html_image_element.cc` and `image_loader.cc` have them: an img's request
   settles on a record of its image kept by its absolute URL (the HTML Standard's list of available images: at most 256
   records, 64 MiB of bytes held), never by the img's node, whose id a freed node gives up. Its size is read from the

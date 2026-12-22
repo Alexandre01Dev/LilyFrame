@@ -20,15 +20,77 @@
   // its methods as they were when the DOM started (the check of lily/wasm-canvas, N2: a page that replaced
   // WeakMap.prototype.get was handed a tainted bitmap's slots, its pixels and its flag). (Other built-ins a page replaces
   // still see a canvas's pixels on their way: see the README, Canvas.)
-  const slotApply = Reflect.apply, slotGet = WeakMap.prototype.get, slotHas = WeakMap.prototype.has, slotSet = WeakMap.prototype.set;
+  const slotApply = Reflect.apply, slotGet = WeakMap.prototype.get, slotSet = WeakMap.prototype.set;
+  // An iframe of the page's origin has a realm of its own, a DOM and canvas slots with it, and objects pass between the
+  // two: a page draws its bitmap in an iframe's canvas, or calls its own canvas with the functions of an iframe it put in
+  // for them (krunker.io's loader: 28 bitmaps refused as no image, and its canvases never shown). So what a realm's slots
+  // do not know is asked of the other realms', and a canvas's context is made, and shown, by the realm of its document.
+  // (Realms of one origin only: another origin's page never has one in this world, 086-frames.js's loadFrame.)
+  // (No table for all of them: a WeakMap's value keeps its key under QuickJS (086-frames.js, retire), and one that
+  // outlives an iframe would keep its realm. Their list is weak, by the world's first realm's WeakRef, linked by hand and
+  // walked by that realm's own functions: none a page may replace is handed a slot.)
+  const canvasRealms = shared.canvasRealms || (shared.canvasRealms = !shared.weakRef ? null : (() => {
+    const { make, deref } = shared.weakRef;
+    let first = null;
+    // The first of the realms but `home` that answers (its `ask` of `what`), the ones that are gone let go of.
+    const find = (home, ask, what) => {
+      for (let r = first, before = null; r; r = r.next) {
+        const other = slotApply(deref, r.ref, []);
+        if (other === undefined) {
+          if (before) before.next = r.next; else first = r.next;
+          continue;
+        }
+        before = r;
+        const v = other === home ? undefined : other.answers[ask](what);
+        if (v !== undefined) return v;
+      }
+      return undefined;
+    };
+    return Object.freeze({ __proto__: null, find, several: () => first !== null && first.next !== null,
+      add: (home) => { find(home, 0, 0); first = { __proto__: null, ref: make(home), next: first }; } });
+  })());
+  // This realm's: what the others ask of it by number (first whether a document is its own, then each of its slots), the
+  // contexts drawn into, and what it does for a canvas or an image of its document.
+  const canvasDocument = N.main();
+  const canvasHome = { __proto__: null, answers: [(doc) => (doc === canvasDocument ? canvasHome : undefined)], drawn: null,
+    contextFor: null, offscreenFor: null, imageSource: null, bitmapOf: null, resetContext: null, methods: { __proto__: null } };
+  if (canvasRealms) canvasRealms.add(canvasHome);
+  // The realm of a DOM element, by its document (this one when that document has none).
+  const homeOf = (id) => (canvasRealms && canvasRealms.several() && canvasRealms.find(canvasHome, 0, N.owner(id))) || canvasHome;
   const canvasSlots = () => {
-    const m = new WeakMap();
-    return Object.freeze({
-      __proto__: null,
-      get: (k) => slotApply(slotGet, m, [k]),
-      has: (k) => slotApply(slotHas, m, [k]),
-      set: (k, v) => { slotApply(slotSet, m, [k, v]); },
-    });
+    const m = new WeakMap(), ask = canvasHome.answers.length;
+    const own = (k) => slotApply(slotGet, m, [k]);
+    canvasHome.answers[ask] = own;
+    canvasHome.answers[ask + 1] = (k) => (own(k) === undefined ? undefined : canvasHome);
+    const get = (k) => {
+      const v = own(k);
+      return v === undefined && canvasRealms && canvasRealms.several() ? canvasRealms.find(canvasHome, ask, k) : v;
+    };
+    // (The realm that made it, when it is another one.)
+    const madeBy = (k) => (own(k) === undefined && canvasRealms && canvasRealms.several() ? canvasRealms.find(canvasHome, ask + 1, k) : undefined);
+    return Object.freeze({ __proto__: null, own, get, madeBy, has: (k) => get(k) !== undefined, set: (k, v) => { slotApply(slotSet, m, [k, v]); } });
+  };
+  // An object is changed by its own realm's functions: an iframe's fillRect on the page's context would leave arrays of
+  // the iframe's in the page's slots (its bitmap, its transform, its path), and they would keep the whole realm once the
+  // iframe is removed. The class's methods and setters are kept for the other realms to call, before a page can reach
+  // them. (Only an iframe's look for the object's realm first: the first realm is kept by its world anyway, and a page
+  // without an iframe pays nothing.)
+  const changedAtHome = (name, C, slots) => {
+    const kept = canvasHome.methods[name] = { __proto__: null };
+    for (const key of Object.getOwnPropertyNames(C.prototype)) {
+      const d = Object.getOwnPropertyDescriptor(C.prototype, key), part = d.set ? 'set' : 'value', f = d[part];
+      if (key === 'constructor' || typeof f !== 'function') continue;
+      kept[key] = f;
+      if (!realmParent || !d.configurable) continue;
+      const g = { method(...args) {
+        const home = slots.madeBy(this);
+        return slotApply(home === undefined ? f : home.methods[name][key], this, args);
+      } }.method;
+      Object.defineProperty(g, 'name', { value: f.name, configurable: true });
+      Object.defineProperty(g, 'length', { value: f.length, configurable: true });
+      d[part] = g;
+      Object.defineProperty(C.prototype, key, d);
+    }
   };
 
   // ImageData: its slots out of the page's reach (the data, width and height attributes are read-only).
@@ -103,6 +165,7 @@
       g.stops.push([o, c]);
     }
   }
+  changedAtHome('CanvasGradient', CanvasGradient, gradientSlots);
   function newGradient(kind, params) {
     const g = Object.create(CanvasGradient.prototype);
     gradientSlots.set(g, { kind, params, stops: [] });
@@ -250,6 +313,7 @@
     for (const k of Object.keys(methods)) {
       Object.defineProperty(Path2D.prototype, k, { value: methods[k], writable: true, enumerable: true, configurable: true });
     }
+    changedAtHome('Path2D', Path2D, path2DSlots);
   }
   // The canvas's colours, read by the page's own colour reader (canvas2d.rs: `color`): each text once. Its bytes with
   // its alpha, and `css` as a browser gives it back: #rrggbb, or rgba() when it is not opaque; the functions of CSS Color
@@ -282,6 +346,7 @@
   const placeholders = canvasSlots(); // canvas element wrapper -> the record of the OffscreenCanvas it shows
   // The contexts drawn into since the host was last given their pixels.
   const dirtyCanvases = new Set();
+  canvasHome.drawn = dirtyCanvases;
   const ctxSlots = (ctx) => {
     const s = contexts.get(ctx);
     // (a WebGL context's slots, `gl`, are its canvas's only: none of the 2D context's methods takes one)
@@ -300,9 +365,11 @@
     textBaseline: 'alphabetic', direction: 'inherit', imageSmoothingEnabled: true, imageSmoothingQuality: 'low', shadowBlur: 0,
     shadowColor: 'rgba(0, 0, 0, 0)', shadowOffsetX: 0, shadowOffsetY: 0, filter: 'none', letterSpacing: '0px', fontKerning: 'auto',
     m: [1, 0, 0, 1, 0, 0] });
+  // (Read or reset by another realm's function: made by its own, as changedAtHome says.)
   function bitmapOf(s) {
     // A WebGL context's: its drawing buffer now (src/webgl.js), at the canvas's size.
     if (s.gl) return s.gl.snapshot();
+    if (s.home !== canvasHome) return s.home.bitmapOf(s);
     const [w, h] = canvasSizeOf(s);
     if (s.w === w && s.h === h && s.made) return s.px;
     s.px = null;
@@ -325,16 +392,19 @@
   // The bitmap reset (its size set again): cleared, the drawing state back to its defaults; a tainted one stays so.
   function resetContext(s) {
     if (s.gl) { s.gl.resize(); return; }
+    if (s.home !== canvasHome) { s.home.resetContext(s); return; }
     s.made = false;
     s.px = null;
     s.state = defaultState();
     s.stack = [];
     s.path = null;
   }
+  canvasHome.bitmapOf = bitmapOf;
+  canvasHome.resetContext = resetContext;
   function makeContext(proto, element, offscreen, options) {
     const ctx = Object.create(proto);
     const alpha = !(options && typeof options === 'object' && 'alpha' in options) || !!options.alpha;
-    contexts.set(ctx, { element, offscreen, alpha, state: defaultState(), stack: [], px: null, w: 0, h: 0, made: false, clean: true });
+    contexts.set(ctx, { home: canvasHome, element, offscreen, alpha, state: defaultState(), stack: [], px: null, w: 0, h: 0, made: false, clean: true });
     return ctx;
   }
   // The element a context's pixels show in (its canvas, or the placeholder of its OffscreenCanvas), or null.
@@ -388,7 +458,11 @@
     if (!clean) s.clean = false;
     changed(record.context);
   }
-  function changed(ctx) { dirtyCanvases.add(ctx); }
+  // (By another realm's function: its own realm shows it.)
+  function changed(ctx) {
+    const other = canvasRealms && canvasRealms.several() && !contexts.own(ctx) ? contexts.get(ctx) : undefined;
+    (other ? other.home.drawn : dirtyCanvases).add(ctx);
+  }
 
   // ---- WebGL (src/webgl.js, compiled natively the first time a page asks for a context or reaches one of its
   // interfaces: __dom.webglSetup; null when the bridge was built without it, or by a QuickJS that cannot read views).
@@ -443,7 +517,7 @@
     }
     const api = webgl();
     if (!api) return null;
-    const s = { element, offscreen: null, alpha: true, gl: null, px: null, w: 0, h: 0, made: true, clean: true };
+    const s = { home: canvasHome, element, offscreen: null, alpha: true, gl: null, px: null, w: 0, h: 0, made: true, clean: true };
     const gl = api.create(s, element, version, options);
     if (!gl) return null;
     contexts.set(gl, s);
@@ -460,7 +534,7 @@
     }
     const api = webgl();
     if (!api) return null;
-    const s = { element: null, offscreen: r, alpha: true, gl: null, px: null, w: 0, h: 0, made: true, clean: true };
+    const s = { home: canvasHome, element: null, offscreen: r, alpha: true, gl: null, px: null, w: 0, h: 0, made: true, clean: true };
     const gl = api.create(s, o, version, options);
     if (!gl) return null;
     contexts.set(gl, s);
@@ -861,13 +935,17 @@
     if (image === null || typeof image !== 'object') throw new TypeError(`${what}: The provided value is not of type ${canvasImageTypes}.`);
     const id = idOf(image);
     if (id !== undefined && N.kind(id) === 1) {
+      const home = homeOf(id);
+      if (home !== canvasHome) return home.imageSource(image, what);
       if (isHtml(id, 'canvas')) {
         const record = placeholders.get(image);
         const [w, h] = record ? [record.width, record.height] : canvasSize(image);
         if (!w || !h) throw fail('InvalidStateError', `${what}: The image argument is a canvas element with a width or height of 0.`);
         const ctx = record ? record.context : elementContexts.get(image);
         const s = ctx && contexts.get(ctx);
-        return { px: s ? bitmapOf(s) : null, w, h, clean: s ? s.clean : true, opaque: s ? !s.alpha : false, live: true };
+        // (Its iframe removed: a blank one, as Blink's context is lost with its document; its bitmaps and patterns stay.)
+        const gone = shared.deadDocs !== undefined && shared.deadDocs.has(N.owner(id));
+        return { px: s && !gone ? bitmapOf(s) : null, w, h, clean: s ? s.clean : true, opaque: s && !gone ? !s.alpha : false, live: true };
       }
       if (isHtml(id, 'img')) {
         // Not yet loaded, or nothing asked for (no src, an empty or unparsable URL): nothing is drawn. Broken (its
@@ -917,6 +995,7 @@
     }
     throw new TypeError(`${what}: The provided value is not of type ${canvasImageTypes}.`);
   }
+  canvasHome.imageSource = imageSource;
 
   const ATTRIBUTE_ENUMS = { lineCap: ['butt', 'round', 'square'], lineJoin: ['round', 'bevel', 'miter'],
     textAlign: ['start', 'end', 'left', 'right', 'center'], textBaseline: ['top', 'hanging', 'middle', 'alphabetic', 'ideographic', 'bottom'],
@@ -925,9 +1004,12 @@
     get() { return ctxSlots(this).state[k]; },
     set(v) {
       const s = ctxSlots(this);
-      if ((k === 'fillStyle' || k === 'strokeStyle') && v instanceof CanvasPattern && patternClean.get(v) === false) s.clean = false;
+      // (A pattern or a gradient by its slots, whichever realm made it.)
+      const style = k === 'fillStyle' || k === 'strokeStyle', made = style && v !== null && typeof v === 'object';
+      const clean = made ? patternClean.get(v) : undefined;
+      if (clean === false) s.clean = false;
       // A colour (HTML's canvas: one it cannot read leaves the one before).
-      if (k === 'shadowColor' || (k === 'fillStyle' || k === 'strokeStyle') && !(v instanceof CanvasPattern || v instanceof CanvasGradient)) {
+      if (k === 'shadowColor' || (style && clean === undefined && !(made && gradientSlots.has(v)))) {
         const c = parsedColor(String(v));
         if (!c) return;
         v = c.css;
@@ -1118,7 +1200,9 @@
       const pattern = new CanvasPattern();
       patternClean.set(pattern, src.clean);
       const across = mode === '' || mode === 'repeat' || mode === 'repeat-x', down = mode === '' || mode === 'repeat' || mode === 'repeat-y';
-      patternImages.set(pattern, { px: src.px && src.w && src.h ? (src.live ? src.px.slice() : src.px) : null, w: src.w, h: src.h, x: across, y: down });
+      // (Its own copy of pixels that may change, or that another realm made: they would keep an iframe's realm.)
+      const copied = src.live || !(src.px instanceof Uint8ClampedArray);
+      patternImages.set(pattern, { px: src.px && src.w && src.h ? (copied ? new Uint8ClampedArray(src.px) : src.px) : null, w: src.w, h: src.h, x: across, y: down });
       return pattern;
     },
     createImageData(a, b) {
@@ -1308,6 +1392,8 @@
       }
     }
   }
+  changedAtHome('CanvasRenderingContext2D', CanvasRenderingContext2D, contexts);
+  changedAtHome('OffscreenCanvasRenderingContext2D', OffscreenCanvasRenderingContext2D, contexts);
 
   // ---- Serializing a bitmap: toDataURL, toBlob, convertToBlob. ----
   // The kind __dom.image encodes for a MIME type: 1 for JPEG, 0 (PNG) for every other, as the HTML Standard allows.
@@ -1428,6 +1514,7 @@
       });
     }
   }
+  changedAtHome('OffscreenCanvas', OffscreenCanvas, offscreenSlots);
   defineHandlers(OffscreenCanvas.prototype, ['contextlost', 'contextrestored']);
   // An OffscreenCanvas transferred within this realm (a MessageChannel's transfer list): a new object with its record,
   // the old one detached. Throws as structured transfer does.
@@ -1550,6 +1637,23 @@
   }
 
   // ---- The canvas element. ----
+  // Its context, and the OffscreenCanvas its control goes to (of its document's realm, whichever realm's function asks).
+  canvasHome.contextFor = (element, type, options) => {
+    if (type === 'webgl' || type === 'experimental-webgl' || type === 'webgl2') return webglContext(element, type === 'webgl2' ? 2 : 1, options);
+    if (type !== '2d') return null;
+    let ctx = elementContexts.get(element);
+    if (ctx && contexts.get(ctx).gl) return null;
+    if (!ctx) elementContexts.set(element, (ctx = makeContext(CanvasRenderingContext2D.prototype, element, null, options)));
+    return ctx;
+  };
+  canvasHome.offscreenFor = (element) => {
+    const [w, h] = canvasSize(element);
+    const offscreen = new OffscreenCanvas(w, h);
+    const record = offscreenSlots.get(offscreen);
+    record.placeholder = element;
+    placeholders.set(element, record);
+    return offscreen;
+  };
   iface('HTMLCanvasElement', 'canvas', (c) => {
     reflect(c, 'width:n height:n', { width: 300, height: 150 });
     // A placeholder's size is its OffscreenCanvas's: setting it throws.
@@ -1570,13 +1674,7 @@
       if (!isHtml(this[ID], 'canvas')) throw new TypeError('Illegal invocation');
       if (arguments.length < 1) throw new TypeError(`${what}: 1 argument required, but only 0 present.`);
       if (placeholders.has(this)) throw fail('InvalidStateError', `${what}: Cannot get context from a canvas that has transferred its control to offscreen.`);
-      type = String(type);
-      if (type === 'webgl' || type === 'experimental-webgl' || type === 'webgl2') return webglContext(this, type === 'webgl2' ? 2 : 1, options);
-      if (type !== '2d') return null;
-      let ctx = elementContexts.get(this);
-      if (ctx && contexts.get(ctx).gl) return null;
-      if (!ctx) elementContexts.set(this, (ctx = makeContext(CanvasRenderingContext2D.prototype, this, null, options)));
-      return ctx;
+      return homeOf(this[ID]).contextFor(this, String(type), options);
     };
     c.prototype.toDataURL = function toDataURL(type = 'image/png', quality) {
       const what = "Failed to execute 'toDataURL' on 'HTMLCanvasElement'";
@@ -1602,12 +1700,7 @@
       if (!isHtml(this[ID], 'canvas')) throw new TypeError('Illegal invocation');
       if (elementContexts.has(this)) throw fail('InvalidStateError', `${what}: Cannot transfer control from a canvas that has a rendering context.`);
       if (placeholders.has(this)) throw fail('InvalidStateError', `${what}: Cannot transfer control from a canvas for more than one time.`);
-      const [w, h] = canvasSize(this);
-      const offscreen = new OffscreenCanvas(w, h);
-      const record = offscreenSlots.get(offscreen);
-      record.placeholder = this;
-      placeholders.set(this, record);
-      return offscreen;
+      return homeOf(this[ID]).offscreenFor(this);
     };
   });
   // Setting a canvas's width or height (to any value) resets its bitmap.
