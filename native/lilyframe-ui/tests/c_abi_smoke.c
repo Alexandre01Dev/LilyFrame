@@ -58,7 +58,7 @@ _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bo
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
 _Static_assert(sizeof(lf_ui_tree_node) == 48 && offsetof(lf_ui_tree_node, label_length) == 44, "tree node layout");
 _Static_assert(sizeof(lf_ui_tree_info) == 16 && offsetof(lf_ui_tree_info, text_bytes) == 12, "tree info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 51u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 52u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
 _Static_assert(offsetof(lf_ui_style, paint_flags) == 684 && LF_UI_PAINT_FLAG_OUTLINE == 1u && LF_UI_PAINT_OUTLINE == 9u, "outlines (document ABI 43)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
 _Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
@@ -117,7 +117,7 @@ _Static_assert(offsetof(lf_ui_pointer_result, path_count) == 16, "pointer result
 _Static_assert(offsetof(lf_ui_pointer_result, count) == 8, "pointer result count offset");
 _Static_assert(sizeof(lf_ui_font_metrics) == 56 && offsetof(lf_ui_font_metrics, missing_advance) == 32 && offsetof(lf_ui_font_metrics, x_height) == 40, "font metrics layout (text ABI 4)");
 _Static_assert(sizeof(lf_ui_glyph_advance) == 16 && offsetof(lf_ui_glyph_advance, advance) == 8, "glyph advance layout");
-_Static_assert(sizeof(lf_ui_kern_pair) == 16 && offsetof(lf_ui_kern_pair, right) == 4 && offsetof(lf_ui_kern_pair, adjustment) == 8 && LF_UI_TEXT_ABI_VERSION == 3u, "kerning pair layout (text ABI 3)");
+_Static_assert(sizeof(lf_ui_kern_pair) == 16 && offsetof(lf_ui_kern_pair, right) == 4 && offsetof(lf_ui_kern_pair, adjustment) == 8 && LF_UI_TEXT_ABI_VERSION == 4u, "kerning pair layout (since text ABI 3)");
 _Static_assert(LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS == 0x20000u && LF_UI_TEXT_FLAGS_TEXT_COMBINE_UPRIGHT_ALL == 0x40000u, "text-orientation, text-combine-upright (lot 48)");
 _Static_assert(LF_UI_OVERFLOW_GUTTER_STABLE == 0x1000u && LF_UI_OVERFLOW_CLIP_MARGIN_SHIFT == 16u && LF_UI_BORDER_HIDDEN_LEFT == 0x8000u, "gutter, clip margin, hidden borders (lot 48)");
 _Static_assert(sizeof(lf_ui_text_style) == 24 && offsetof(lf_ui_text_style, letter_spacing) == 16, "text style layout");

@@ -1824,7 +1824,7 @@ fn positive_integer(value: &str) -> Option<u16> {
 
 /// The bits of a `text-box-trim` (`trims`), a `text-box-edge` (`edges`) or a `text-box` (both), as Chromium 152 takes them:
 /// an edge is `auto`, `text`, or one over the text (`text`, `cap`, `ex`) then one under it (`text`, `alphabetic`).
-fn text_box_of(value: &str, trims: bool, edges: bool) -> Option<u8> {
+pub(crate) fn text_box_of(value: &str, trims: bool, edges: bool) -> Option<u8> {
     use crate::computed::text_box::{ALPHABETIC, CAP, EX, TRIM, TRIM_END, TRIM_START};
     let mut words: Vec<&str> = value.split_whitespace().collect();
     if trims && edges && words == ["normal"] {

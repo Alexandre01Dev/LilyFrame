@@ -73,6 +73,12 @@ pub fn declaration(property: &str, value: &str) -> bool {
     if validity::judges(judged) && property != "contain" && !validity::is_valid(judged, value) {
         return false;
     }
+    // (An edge named alone but `text`, which the row cannot tell from a pair.)
+    if matches!(property, "text-box" | "text-box-trim" | "text-box-edge")
+        && crate::compiler::paint::text_box_of(value, property != "text-box-edge", property != "text-box-trim").is_none()
+    {
+        return false;
+    }
     // (A gradient's own arguments: the row knows its name only.)
     if value.contains("gradient(") && crate::gradient_grammar::refused(value) {
         return false;
