@@ -554,6 +554,7 @@ impl Compilation {
         put!("word-break", other("word-break", "normal"));
         put!("overflow-wrap", if area && declared!(&["overflow-wrap", "word-wrap"]).is_none() { "break-word".into() } else { c.text_other.get("overflow-wrap").or_else(|| c.text_other.get("word-wrap")).cloned().unwrap_or_else(|| "normal".into()) });
         put!("line-break", other("line-break", "auto"));
+        put!("text-orientation", match other("text-orientation", "mixed") { v if v == "sideways-right" => "sideways".into(), v => v });
         put!("direction", c.direction.to_string());
         put!("writing-mode", c.writing_mode.to_string());
         put!("unicode-bidi", match declared!(&["unicode-bidi"]) { Some((_, v)) => lower_invariant(&v), None => "normal".into() });

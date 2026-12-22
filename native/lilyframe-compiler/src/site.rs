@@ -1898,6 +1898,22 @@ pub fn x_height(face: &str) -> Option<f64> {
     (font.x_height > 0).then(|| f64::from(font.x_height) / f64::from(font.units_per_em))
 }
 
+/// The height of a face's capitals, in ems: its ascent where its file does not say it (CSS Values 4 §6.1.1). None for a
+/// face the host does not have.
+pub fn cap_height(face: &str) -> Option<f64> {
+    let font = face_font(face)?;
+    let em = f64::from(font.units_per_em);
+    Some(if font.cap_height > 0 { f64::from(font.cap_height) / em } else { font.line_metrics(em).0 / em })
+}
+
+/// The advance of 水 (U+6C34) in a face, in ems (the `ic` unit, CSS Values 4 §6.1.1); None for a face without the
+/// glyph, whose `ic` is an em.
+pub fn water_advance(face: &str) -> Option<f64> {
+    let font = face_font(face)?;
+    let em = f64::from(font.units_per_em);
+    font.has('水' as u32).then(|| font.advance('水' as u32, em)).flatten().map(|advance| advance / em)
+}
+
 /// A menu caption's intrinsic block size excludes the font's external leading.
 pub(crate) fn caption_height(face: &str, size: f64) -> Option<f64> {
     let font = face_font(face)?;

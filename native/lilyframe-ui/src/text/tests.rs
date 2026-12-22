@@ -80,7 +80,7 @@ fn white_space_collapses_and_takes_no_room_at_line_ends() {
     let reference = measured("Hello world", MeasureMode::Undefined, 0.0);
     for text in [
         "  Hello world  ",
-        "Hello \t\n\r\x0C world",
+        "Hello \t\n\r world",
         "\nHello   world\n",
     ] {
         assert_eq!(
@@ -1420,4 +1420,31 @@ fn kept_tabs_go_to_the_next_tab_stop() {
     assert_eq!(width("abcde\tb", TabSize::default()), 64.0 + 8.0);
     assert_eq!(width("a\tb", TabSize::Spaces(4)), 16.0 + 8.0);
     assert_eq!(width("a\t\tb", TabSize::Pixels(50)), 100.0 + 8.0);
+}
+
+/// Where lines may break around the white space `white-space: break-spaces` keeps, and after the ogham space mark, as
+/// Chromium 152 breaks a box of two letters (`trailing-other-space-separators-break-spaces-*`, `trailing-ogham-*`).
+#[test]
+fn a_line_breaks_after_each_space_kept_and_after_a_row_of_separators() {
+    let pieces = |white_space: WhiteSpace, text: &'static str| -> Vec<&'static str> {
+        let style = Box::leak(Box::new(styled(white_space)));
+        run_words(font(), style, text).map(|word| word.text).collect()
+    };
+    for (text, expected) in [
+        ("xx  xx", vec!["xx ", " ", "xx"]),
+        ("xx\u{2000}xx", vec!["xx\u{2000}", "xx"]),
+        ("xx\u{2000}\u{2009}xx", vec!["xx\u{2000}\u{2009}", "xx"]),
+        ("xx\u{3000}\u{3000}xx", vec!["xx\u{3000}", "\u{3000}", "xx"]),
+        ("xx \u{2000}xx", vec!["xx ", "\u{2000}", "xx"]),
+        ("xx\u{2000} xx", vec!["xx\u{2000} ", "xx"]),
+        ("x\u{1680}\u{1680}x", vec!["x\u{1680}\u{1680}", "x"]),
+    ] {
+        assert_eq!(pieces(WhiteSpace::BreakSpaces, text), expected, "{text:?}");
+    }
+    assert_eq!(pieces(WhiteSpace::Normal, "x\u{1680}\u{1680}x"), ["x\u{1680}\u{1680}", "x"]);
+    // Between two texts, as inside one.
+    let wrap = STYLE.wrap;
+    assert!(breaks_across('\u{2000}', 'x', wrap, true) && breaks_across(' ', ' ', wrap, true));
+    assert!(!breaks_across('x', '\u{2000}', wrap, true) && !breaks_across('\u{2000}', '\u{2000}', wrap, true));
+    assert!(!breaks_across('x', 'x', wrap, true) && breaks_across('\u{1680}', 'x', wrap, false));
 }

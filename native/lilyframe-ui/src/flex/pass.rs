@@ -5525,6 +5525,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             indefinite_height,
             ..
         } = sizes;
+        let synthesized = self.synthesized_part(node);
         // What the content box leaves of the border box: padding, border and scrollbars.
         let (inset_width, inset_height) =
             (extra_width + gutter_width, extra_height + gutter_height);
@@ -5809,6 +5810,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     violation: 0.0,
                     record: NONE,
                     margins: child_margins,
+                    turned: [f64::NAN; 2],
                     definite_basis,
                 },
             )?;
@@ -6014,36 +6016,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let line_cross = &mut self.ws.lines[line].cross_size;
                 *line_cross = f64::max(*line_cross, outer_cross);
                 // Baseline alignment (CSS Flexbox §9.4 step 8): the line holds the largest distance above the shared
-                // baseline plus the largest below it.
-                if row
-                    && alignment(&style, &item_style) == Align::Baseline
+                // baseline plus the largest below it, for the items lined up from its start as for those lined up from
+                // its end.
+                let align = alignment(&style, &item_style);
+                if matches!(align, Align::Baseline | Align::LastBaseline)
                     && !has_auto_margins(&item_style.margin, !row)
                 {
-                    let ascent = baseline_distance(
-                        &self.ws.records[record as usize],
+                    let turned = self.turned;
+                    self.ws.items[item_index].turned = turned;
+                    let (start, own) = self.item_baseline(
+                        node,
+                        (item.node, record, turned),
                         item.margins,
-                        cross_reverse,
+                        (row, cross_reverse),
+                        align == Align::LastBaseline,
                     );
                     let line = &mut self.ws.lines[line];
-                    line.ascent = f64::max(line.ascent, ascent);
-                    line.descent = f64::max(line.descent, outer_cross - ascent);
-                    line.baseline_items = true;
-                    line.cross_size = f64::max(line.cross_size, line.ascent + line.descent);
-                }
-                // Last-baseline alignment: the same at the line's end, from the items' last baselines.
-                if row
-                    && !cross_reverse
-                    && alignment(&style, &item_style) == Align::LastBaseline
-                    && !has_auto_margins(&item_style.margin, !row)
-                {
-                    let laid = &self.ws.records[record as usize];
-                    let below = item.margins.bottom + laid.height
-                        - self.ws.last_baseline(laid).unwrap_or(laid.height);
-                    let line = &mut self.ws.lines[line];
-                    line.last_descent = f64::max(line.last_descent, below);
-                    line.last_ascent = f64::max(line.last_ascent, outer_cross - below);
-                    line.cross_size =
-                        f64::max(line.cross_size, line.last_ascent + line.last_descent);
+                    let group = if start { &mut line.start_group } else { &mut line.end_group };
+                    group.own = f64::max(group.own, own);
+                    group.other = f64::max(group.other, outer_cross - own);
+                    line.cross_size = f64::max(line.cross_size, group.own + group.other);
                 }
                 self.ws.items[item_index].record = record;
             }
@@ -6114,6 +6106,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let mut line_cursor = line_start;
         let frame = LineFrame {
+            synthesized,
             row,
             reverse,
             cross_reverse,
@@ -6134,7 +6127,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut container_baseline: Option<(f64, f64)> = None;
         let mut container_last: Option<(f64, f64)> = None;
         for line in line_base..line_base + line_count {
-            let candidate = self.place_line(line, &style, &frame, line_cursor, result_base)?;
+            let candidate = self.place_line(line, (node, &style), &frame, line_cursor, result_base)?;
             if let Some(candidate) = candidate {
                 if container_baseline.is_none_or(|best| row && candidate.top < best.0) {
                     container_baseline = Some((candidate.top, candidate.first));
@@ -6275,11 +6268,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         start,
                         count: 0,
                         cross_size: 0.0,
-                        ascent: 0.0,
-                        descent: 0.0,
-                        baseline_items: false,
-                        last_ascent: 0.0,
-                        last_descent: 0.0,
+                        start_group: BaselineGroup::default(),
+                        end_group: BaselineGroup::default(),
                     },
                 )?;
                 occupied = 0.0;
@@ -6543,6 +6533,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 violation: 0.0,
                 record: NONE,
                 margins: Edges::default(),
+                turned: [f64::NAN; 2],
                 definite_basis: true,
             },
         )
@@ -6768,11 +6759,40 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         })
     }
 
-    /// Place a line's items; returns its baselines when it has an item.
+    /// Where the baseline a flex item is lined up by is: whether its line's items share one from the line's cross start,
+    /// else from its cross end, and how far the item's own is from its margin edge on that side (Chromium's
+    /// `DetermineBaselineGroup`: a baseline of another writing mode than its container's is lined up from the other
+    /// side, a last one too, and `wrap-reverse` swaps the sides).
+    fn item_baseline(
+        &self,
+        container: u32,
+        (node, record, turned): (u32, u32, [f64; 2]),
+        margins: Edges,
+        (row, cross_reverse): (bool, bool),
+        last: bool,
+    ) -> (bool, f64) {
+        let record = &self.ws.records[record as usize];
+        let (bits, low, _) = self.baseline_mode(container, node, row, last);
+        let (value, _) = self.baseline_value(node, bits, row, record, turned);
+        let (low, value) = if cross_reverse {
+            (low == last, cross_of(record, row) - value)
+        } else {
+            (low != last, value)
+        };
+        let margin = match (row, low) {
+            (true, true) => margins.top,
+            (true, false) => margins.bottom,
+            (false, true) => margins.left,
+            (false, false) => margins.right,
+        };
+        (low != cross_reverse, margin + value)
+    }
+
+    /// Place the line `line` of the items of `parent_node`; returns its baselines when it has an item.
     fn place_line(
         &mut self,
         line: usize,
-        parent: &Style,
+        (parent_node, parent): (u32, &Style),
         frame: &LineFrame,
         line_offset: f64,
         result_base: usize,
@@ -6784,21 +6804,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             main_size,
             cross_size,
             gap,
+            synthesized,
             ..
         } = *frame;
         let FlexLine {
             start,
             count,
             cross_size: line_cross,
-            ascent: line_ascent,
-            baseline_items,
-            last_descent: line_last_descent,
-            ..
+            start_group: line_start,
+            end_group: line_end,
         } = self.ws.lines[line];
         // The line's baseline, from the container's border-box top: the shared baseline of its baseline-aligned
         // items, or else its visually first item's (synthesized from its border box when it has none); with the
         // line's top, which picks the container's first line.
-        let mut shared_baseline = None;
+        let mut shared = [false; 2];
         let mut first_item: Option<(f64, f64)> = None;
         let mut last_item: Option<(f64, u32)> = None;
         let line_top = if cross_reverse {
@@ -6974,23 +6993,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 cross_offset = match align {
                     Align::FlexEnd => cross_free,
                     Align::Center => unit_div(cross_free, 2),
-                    // Its baseline on the line's shared baseline; in a column, as Chromium, at the start.
-                    Align::Baseline if row => {
-                        line_ascent
-                            - baseline_distance(
-                                &self.ws.records[record as usize],
-                                margins,
-                                cross_reverse,
-                            )
+                    // Its baseline on the one its line's items share, from the line's start or its end.
+                    Align::Baseline | Align::LastBaseline => {
+                        let (start, own) = self.item_baseline(
+                            parent_node,
+                            (item.node, record, item.turned),
+                            margins,
+                            (row, cross_reverse),
+                            align == Align::LastBaseline,
+                        );
+                        let outer = item_cross + sum(margins, !row);
+                        shared[usize::from(!start)] = true;
+                        if start {
+                            line_start.own - own
+                        } else {
+                            line_cross - line_end.own - (outer - own)
+                        }
                     }
-                    // Its last baseline on the line's shared last baseline; else (a column, wrap-reverse) at the end.
-                    Align::LastBaseline if row && !cross_reverse => {
-                        let laid = &self.ws.records[record as usize];
-                        let below = margins.bottom + laid.height
-                            - self.ws.last_baseline(laid).unwrap_or(laid.height);
-                        line_cross - line_last_descent - (item_cross + sum(margins, !row) - below)
-                    }
-                    Align::LastBaseline => cross_free,
                     _ => 0.0,
                 };
                 // `safe` (CSS Box Alignment 3 §4.4): an item larger than its line is aligned to the line's start, the
@@ -7028,11 +7047,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A button whose content has no line is on its line by its content box's bottom, wherever its content
                 // is in it (Blink's `HTMLButtonElement::AdjustStyle`, `InlineBlockBaselineEdge::kContentBox`).
                 None if style.anonymous && !row => frame.origin_y + main_size,
-                None => placed.y + placed.height,
+                None => placed.y + placed.height * synthesized,
             };
-            if row && align == Align::Baseline && !auto_cross && shared_baseline.is_none() {
-                shared_baseline = Some(baseline);
-            }
             let main_position = if row { placed.x } else { placed.y };
             if first_item.is_none_or(|(position, _)| main_position < position) {
                 first_item = Some((main_position, baseline));
@@ -7045,25 +7061,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             cursor += item.target + end_edge(margins, row, reverse) + gap + between.next();
         }
-        let baseline = if baseline_items {
-            shared_baseline
-        } else {
-            None
+        // The baselines its items share: from the line's top (its start, but with wrap-reverse) and from its bottom.
+        let from_top = |shared: bool, group: BaselineGroup| {
+            (row && shared).then_some(line_top + if cross_reverse { line_cross - group.own } else { group.own })
         };
-        Ok(baseline
-            .or(first_item.map(|(_, baseline)| baseline))
-            .map(|first| LineBaselines {
-                top: line_top,
-                first,
-                last: last_item.map_or(first, |(_, record)| {
+        let from_bottom = |shared: bool, group: BaselineGroup| {
+            (row && shared).then_some(line_top + if cross_reverse { group.own } else { line_cross - group.own })
+        };
+        let (start, end) = (from_top(shared[0], line_start), from_bottom(shared[1], line_end));
+        let (top, bottom) = if cross_reverse { (end, start) } else { (start, end) };
+        Ok(first_item.map(|(_, own)| LineBaselines {
+            top: line_top,
+            first: top.or(bottom).unwrap_or(own),
+            last: bottom.or(top).unwrap_or_else(|| {
+                last_item.map_or(own, |(_, record)| {
                     let placed = &self.ws.records[record as usize];
                     match self.ws.last_baseline(placed) {
                         Some(own) => placed.y + own,
-                        None if !row && self.style(placed.node).anonymous => first,
-                        None => placed.y + placed.height,
+                        None if !row && self.style(placed.node).anonymous => own,
+                        None => placed.y + placed.height * synthesized,
                     }
-                }),
-            }))
+                })
+            }),
+        }))
     }
 
     /// How far below the top of its first line the text of `node` starts, by its `text-box-edge` (Chromium 152
@@ -8439,7 +8459,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A replaced box is sized as an inline one, not stretched between its insets (CSS 2.1 §10.3.8, §10.6.5, as
         // Edge 158): its automatic margins, else its right and bottom insets, give way.
         // So is a table (its width is its own, fit-content: auto margins center it between zero insets, as Edge 158).
+        // `stretch`, written, fills all the same (CSS Box Alignment 3 §6.1).
         let stretches = !style.replaced && style.display != Display::Table;
+        let inline_stretches = stretches || style.justify_self.value == Justify::Stretch;
+        let block_stretches = stretches || style.align_self == Align::Stretch;
         // Between two insets, only a box aligned `normal` (its `auto`) or `stretch` in that axis fills them; another
         // alignment sizes it to fit its content in the room they leave, and places it there (Chromium 158,
         // out_of_flow_layout_part.cc, `auto_size_behavior`: kFitContent unless the position is normal or stretch;
@@ -8447,12 +8470,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // keeps its 30 of content).
         let (inline_alignment, block_alignment) = abspos_alignments(style);
         if let (true, true, AbsAlign::Fill, Some(left), Some(right)) =
-            (stretches, style.width.is_auto(), inline_alignment.0, left, right)
+            (inline_stretches, style.width.is_auto(), inline_alignment.0, left, right)
         {
             forced_width = Some((cb_width - left - right - margins.horizontal()).max(0.0));
         }
         if let (true, true, AbsAlign::Fill, Some(top), Some(bottom)) =
-            (stretches, style.height.is_auto(), block_alignment.0, top, bottom)
+            (block_stretches, style.height.is_auto(), block_alignment.0, top, bottom)
         {
             forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
         }
@@ -8883,13 +8906,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let parent_style = self.own_style(parent.node);
         if parent_style.display.is_block() {
             let (inline, block) = self.static_axes(laid.node, own);
-            if inline {
+            let child_style = self.style(laid.node);
+            if inline && child_style.inline && pending.flags & STATIC_X != 0 {
+                x = pending.x + margins.left;
+            } else if inline {
                 let border = frame::logical_edges(parent_style.border, own);
                 let padding = frame::reframe(parent.padding, outer, own);
-                x = border.left + padding.left + margins.left;
+                let room = swapped_if(own.is_vertical(), self.physical_size(parent)).0 - border.horizontal() - padding.horizontal();
+                x = border.left + padding.left + static_position(&self.style(parent.node), &child_style, true, room, width, margins);
             }
             if block {
-                y = pending.y + margins.top;
+                y = pending.y + margins.top + block_static_shift(&child_style, height, margins);
             }
         } else if parent_style.display == Display::Grid {
             // A grid's static position (its containing block outside it) is the box's own alignment in the grid's
@@ -8974,6 +9001,8 @@ struct LineBaselines {
 
 /// What every line of a flex container shares when it is placed.
 struct LineFrame {
+    /// `Pass::synthesized_part` of the container.
+    synthesized: f64,
     row: bool,
     reverse: bool,
     cross_reverse: bool,
@@ -9004,6 +9033,8 @@ struct FlexItem {
     violation: f64,
     record: u32,
     margins: Edges,
+    /// Its own baselines (`Pass::turned`), when it is lined up by them.
+    turned: [f64; 2],
     /// The flex basis is a definite size (§9.8: in a column of indefinite height, an item's flexed height is
     /// definite only then).
     definite_basis: bool,
@@ -9025,14 +9056,18 @@ struct FlexLine {
     start: u32,
     count: u32,
     cross_size: f64,
-    /// Baseline-aligned items: the largest distance from a margin-box top to the baseline, and below it.
-    ascent: f64,
-    descent: f64,
-    baseline_items: bool,
-    /// Last-baseline-aligned items: the largest distance from their last baseline to a margin-box bottom, and above
-    /// it.
-    last_ascent: f64,
-    last_descent: f64,
+    /// The items whose baselines are lined up from the line's cross start (a row's `baseline`), and from its cross end
+    /// (its `last baseline`).
+    start_group: BaselineGroup,
+    end_group: BaselineGroup,
+}
+
+/// The items of a flex line that share a baseline: the largest distance from a margin edge on the group's side to its
+/// item's baseline, and from there to the other margin edge.
+#[derive(Clone, Copy, Debug, Default)]
+struct BaselineGroup {
+    own: f64,
+    other: f64,
 }
 
 impl FlexLine {
@@ -9042,11 +9077,8 @@ impl FlexLine {
             start: start as u32,
             count: count as u32,
             cross_size: 0.0,
-            ascent: 0.0,
-            descent: 0.0,
-            baseline_items: false,
-            last_ascent: 0.0,
-            last_descent: 0.0,
+            start_group: BaselineGroup::default(),
+            end_group: BaselineGroup::default(),
         }
     }
 }
@@ -9338,17 +9370,6 @@ pub(super) fn unit_div(value: f64, count: usize) -> f64 {
     ((value * 64.0).round() / count as f64).trunc() / 64.0
 }
 
-/// How far an item's baseline is from its margin box's cross-start edge: the top, or with wrap-reverse the bottom. An
-/// item without a baseline has one synthesized from its border box's bottom.
-fn baseline_distance(record: &BoxRecord, margins: Edges, wrap_reverse: bool) -> f64 {
-    let baseline = record.first_baseline().unwrap_or(record.height);
-    if wrap_reverse {
-        margins.bottom + record.height - baseline
-    } else {
-        margins.top + baseline
-    }
-}
-
 /// The room a flex item's `stretch` cross size, minimum or maximum fills once its line is known (none without such a
 /// keyword): the line's cross size less the item's margins, not the container's (CSS Sizing 4 §6.1 with CSS Flexbox
 /// §9.4). Chromium lays the item out again with the line as its available cross size, whatever its alignment
@@ -9431,10 +9452,19 @@ enum AbsAlign {
     End,
 }
 
-/// An absolute box's own alignments, inline (`justify-self`) then block (`align-self`), each with whether it is
-/// `safe`. Its `auto` is `normal`, not its parent's `*-items` (CSS Box Alignment 3 §6.1, §6.2; Chromium 158,
+/// Where an absolute box larger than the room between its insets goes: at that room's start (`safe`), where it is
+/// aligned (`unsafe`), or there but moved back inside its containing block (neither is written).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum AbsOverflow {
+    Safe,
+    Stays,
+    Within,
+}
+
+/// An absolute box's own alignments, inline (`justify-self`) then block (`align-self`), each with what it does when it
+/// overflows. Its `auto` is `normal`, not its parent's `*-items` (CSS Box Alignment 3 §6.1, §6.2; Chromium 158,
 /// absolute_utils.cc `ComputeAlignment`); baselines go to their group's edge (`GetAlignmentInsetBias`).
-fn abspos_alignments(style: &Style) -> ((AbsAlign, bool), (AbsAlign, bool)) {
+fn abspos_alignments(style: &Style) -> ((AbsAlign, AbsOverflow), (AbsAlign, AbsOverflow)) {
     let inline = match style.justify_self.value {
         Justify::Auto | Justify::Normal | Justify::Stretch => AbsAlign::Fill,
         Justify::Start | Justify::Baseline => AbsAlign::Start,
@@ -9447,7 +9477,15 @@ fn abspos_alignments(style: &Style) -> ((AbsAlign, bool), (AbsAlign, bool)) {
         Align::Center => AbsAlign::Center,
         Align::FlexEnd | Align::LastBaseline => AbsAlign::End,
     };
-    ((inline, style.justify_self.safe), (block, style.align_self_safe))
+    let overflow = |safe: bool, stays: bool| match (safe, stays) {
+        (true, _) => AbsOverflow::Safe,
+        (_, true) => AbsOverflow::Stays,
+        _ => AbsOverflow::Within,
+    };
+    (
+        (inline, overflow(style.justify_self.safe, style.justify_self_unsafe)),
+        (block, overflow(style.align_self_safe, style.align_self_unsafe)),
+    )
 }
 
 /// Where the margin box (`outer`) of an absolute box aligned `alignment` between its insets `(start, end)` starts,
@@ -9457,13 +9495,13 @@ fn abspos_alignments(style: &Style) -> ((AbsAlign, bool), (AbsAlign, bool)) {
 /// otherwise, overflowing, it is moved back inside the containing block, its start edge first (the default
 /// overflow alignment, CSS Box Alignment 3 §4.4; the scroll limits are not taken: as an unscrollable block).
 fn abspos_aligned_start(
-    (alignment, safe): (AbsAlign, bool),
+    (alignment, overflow): (AbsAlign, AbsOverflow),
     (start, end): (f64, f64),
     outer: f64,
     size: f64,
 ) -> f64 {
     let free = size - start - end - outer;
-    if free < 0.0 && safe {
+    if free < 0.0 && overflow == AbsOverflow::Safe {
         return start;
     }
     let mut from = start
@@ -9472,7 +9510,7 @@ fn abspos_aligned_start(
             AbsAlign::Center => free / 2.0,
             AbsAlign::End => free,
         };
-    if free < 0.0 {
+    if free < 0.0 && overflow == AbsOverflow::Within {
         let (start_limit, end_limit) = (start.min(0.0), end.min(0.0));
         if size - from - outer < end_limit {
             from = size - outer - end_limit;

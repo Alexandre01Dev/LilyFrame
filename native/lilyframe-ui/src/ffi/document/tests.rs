@@ -2778,7 +2778,7 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
         (baselines.layout.align_content, baselines.layout.justify_content),
         (AlignContent::Baseline, JustifyContent::LastBaseline)
     );
-    for malformed in [8u32, 0x200, 0x108, 1 << 31] {
+    for malformed in [8u32, 0x400, 0x108, 0x208, 1 << 31] {
         assert!(decode(&RawStyle { align_items: malformed, ..base }).is_none(), "align_items {malformed:#x}");
         assert!(decode(&RawStyle { align_self: malformed, ..base }).is_none(), "align_self {malformed:#x}");
     }

@@ -28,8 +28,7 @@ pub(super) enum InlineKind {
 /// - `central`: in `vertical-rl` and `vertical-lr` the dominant baseline is the central one, half the content area
 ///   on each side and the odd pixel over it (`ComputedStyle::GetFontBaseline`, `FontMetrics::IntAscentInternal`); a
 ///   box without a baseline is aligned by its middle (`LogicalBoxFragment::BaselineMetrics`). `sideways-rl` and
-///   `sideways-lr` keep the alphabetic baseline (so does `text-orientation: sideways`, which the style does not
-///   say).
+///   `sideways-lr` keep the alphabetic baseline, as does `text-orientation: sideways`.
 /// - `flipped`: in `vertical-lr` the line-over side is the block end (`IsFlippedLinesWritingMode`). The lines are
 ///   broken and aligned over side first, as in every other mode, then each is turned over (`flip_lines`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,10 +38,10 @@ pub(super) struct LineMode {
 }
 
 impl LineMode {
-    pub(super) fn of(frame: frame::Frame) -> LineMode {
+    pub(super) fn of(frame: frame::Frame, sideways: bool) -> LineMode {
         use crate::flex::WritingMode;
         LineMode {
-            central: matches!(frame.mode, WritingMode::VerticalRl | WritingMode::VerticalLr),
+            central: !sideways && matches!(frame.mode, WritingMode::VerticalRl | WritingMode::VerticalLr),
             flipped: frame.mode == WritingMode::VerticalLr,
         }
     }
@@ -800,6 +799,32 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(())
     }
 
+    /// Whether a container's text lies on its side in vertical lines (`text-orientation: sideways`).
+    pub(super) fn sideways(&self, container: u32) -> bool {
+        self.frame.is_vertical()
+            && self
+                .measurer
+                .as_deref()
+                .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
+                .is_some_and(|strut| strut.sideways)
+    }
+
+    fn line_mode(&self, container: u32) -> LineMode {
+        LineMode::of(self.frame, self.sideways(container))
+    }
+
+    /// Where a box with no baseline of its own has it in the block axis of its container `container`, as a part of its
+    /// size (Chromium's `LogicalBoxFragment::SynthesizedBaseline`): its end for the alphabetic one, its start where
+    /// lines are flipped, its middle for the central one.
+    pub(super) fn synthesized_part(&self, container: u32) -> f64 {
+        use crate::flex::WritingMode;
+        match self.frame.mode {
+            WritingMode::VerticalRl | WritingMode::VerticalLr if !self.sideways(container) => 0.5,
+            WritingMode::VerticalLr => 0.0,
+            _ => 1.0,
+        }
+    }
+
     /// Collect the run of `container`'s children `children[base + first..base + end]` and size its atomic inlines;
     /// returns the entries' start and the run.
     fn prepare_run(
@@ -811,7 +836,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         sizing: Sizing,
     ) -> Result<(usize, Run), PassError> {
         let start = self.ws.inline_entries.len();
-        let mode = LineMode::of(self.frame);
+        let mode = self.line_mode(container);
         for index in first..end {
             let child = self.ws.children[base + index];
             if self.inline_level(child) {
@@ -983,7 +1008,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     } else {
                         self.ws.last_baseline(&laid)
                     };
-                    let baseline = if mode.central {
+                    let baseline = if mode.central || mode.flipped {
                         // In a vertical line, its middle when it has none (`LineMode`); where the line-over side is
                         // the block end, its own is that far from its other edge (Chromium's
                         // `LogicalBoxFragment::BaselineMetrics`).
@@ -1063,7 +1088,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let measurer = self.measurer.as_deref();
         let strut: Option<Strut> =
             measurer.and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
-        let mode = LineMode::of(self.frame);
+        let mode = self.line_mode(container);
         let (metrics, align): (Option<LineMetrics>, TextAlign) = strut
             .map_or((None, TextAlign::Start), |strut| {
                 (
@@ -1184,7 +1209,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 _ => 0.0,
             };
             let measurer = self.measurer.as_deref();
-            let mode = LineMode::of(self.frame);
+            let mode = self.line_mode(container);
             let ws = &*self.ws;
             let source = RunSource {
                 source: self.source,
@@ -1336,7 +1361,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let floats =
             (place && self.has_floats()).then_some((self.floats.x + left, self.floats.y + top));
         let mut lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
-        let mode = LineMode::of(self.frame);
+        let mode = self.line_mode(container);
         if mode.flipped {
             self.flip_lines(start, &mut lines);
         }

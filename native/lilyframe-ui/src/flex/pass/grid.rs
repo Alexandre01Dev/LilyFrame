@@ -145,6 +145,8 @@ const BASE_LAST: u8 = 1;
 const BASE_OWN: u8 = 2;
 const BASE_FLIPPED: u8 = 4;
 const BASE_FALLBACK: u8 = 8;
+/// A baseline synthesized is the central one: a vertical grid whose text is not `sideways`.
+const BASE_CENTRAL: u8 = 16;
 
 /// A subgrid's item carried up into a grid (CSS Grid 2 §9.3): the index (from the frame's first item) of the grid's
 /// subgrid item it comes through and its index among that subgrid's entries, its parent box, what its subgrids'
@@ -4387,21 +4389,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if auto_count(&style.margin, axis == 0) > 0 {
             return None;
         }
+        let (bits, start, mode) = self.baseline_mode(frame.node, entry.node, axis == 1, last);
+        Some((bits, start == last, mode))
+    }
+
+    /// The writing mode the baseline of `node`, an item of the flex or grid container `container`, is read in along
+    /// the axis the container's lines stack in (`block`) or the other one, with its `BASE_*` bits and whether that mode
+    /// starts the axis where the container does (Chromium's `DetermineBaselineWritingMode` and `DetermineBaselineGroup`).
+    pub(super) fn baseline_mode(
+        &self,
+        container: u32,
+        node: u32,
+        block: bool,
+        last: bool,
+    ) -> (u8, bool, WritingMode) {
         let grid = self.frame;
-        let own = if self.uniform {
-            grid
-        } else {
-            self.frame_of(entry.node)
-        };
+        let own = if self.uniform { grid } else { self.frame_of(node) };
         let parallel = grid.is_vertical() == own.is_vertical();
-        let mode = match (axis == 1, parallel) {
+        let mode = match (block, parallel) {
             (true, true) | (false, false) => own.mode,
             (true, false) => grid.mode,
             (false, true) if own.mode != WritingMode::HorizontalTb => WritingMode::HorizontalTb,
             (false, true) if grid.rtl => WritingMode::VerticalRl,
             (false, true) => WritingMode::VerticalLr,
         };
-        let start = if axis == 1 {
+        let start = if block {
             mode == grid.mode
         } else {
             matches!(mode, WritingMode::VerticalRl | WritingMode::SidewaysRl) == grid.rtl
@@ -4416,16 +4428,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if mode == WritingMode::VerticalLr {
             bits |= BASE_FLIPPED;
         }
-        Some((bits, start == last, mode))
+        if self.synthesized_part(container) == 0.5 {
+            bits |= BASE_CENTRAL;
+        }
+        (bits, start, mode)
     }
 
     /// A baseline synthesized from a box `size` long in the baseline's block axis, as far from the edge its
     /// alignment measures from (the block start for a first baseline, the block end for a last one): the
-    /// alphabetic one, at the block end, or at the block start where lines are flipped (Chromium's
-    /// `LogicalBoxFragment::SynthesizedBaseline`; the central baseline of an upright vertical grid is not told to the
-    /// core).
+    /// alphabetic one, at the block end, or at the block start where lines are flipped; the central one, its middle, in a
+    /// vertical grid (Chromium's `LogicalBoxFragment::SynthesizedBaseline`).
     fn synthesized_baseline(bits: u8, size: f64) -> f64 {
-        if (bits & BASE_FLIPPED != 0) == (bits & BASE_LAST != 0) {
+        if bits & BASE_CENTRAL != 0 {
+            size / 2.0
+        } else if (bits & BASE_FLIPPED != 0) == (bits & BASE_LAST != 0) {
             size
         } else {
             0.0
@@ -4435,53 +4451,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// A laid out item's baseline in an axis, from its border box's edge on the side its alignment measures from,
     /// and whether it had to be synthesized (it has no first baseline in the baseline's writing mode; Chromium's
     /// `GetLogicalBaseline`). `turned`: its own baselines when its writing mode is not the grid's (`Pass::turned`).
-    fn baseline_value(
+    pub(super) fn baseline_value(
         &self,
-        entry: &GridItem,
-        axis: usize,
+        node: u32,
+        bits: u8,
+        block: bool,
         record: &BoxRecord,
         turned: [f64; 2],
     ) -> (f64, bool) {
-        let bits = entry.bits[axis];
-        let size = if axis == 1 {
+        let size = if block {
             record.height
         } else {
             record.width
         };
         let (mut first, mut last) = (None, None);
         if bits & BASE_OWN != 0 {
-            let style = self.style(entry.node);
+            let style = self.style(node);
             let grid = self.frame;
-            let own = if self.uniform {
-                grid
-            } else {
-                self.frame_of(entry.node)
-            };
+            let own = if self.uniform { grid } else { self.frame_of(node) };
             if own.mode == grid.mode {
                 first = record.first_baseline();
                 last = self.ws.last_baseline(record);
             } else {
                 first = (!turned[0].is_nan()).then_some(turned[0]);
                 last = (!turned[1].is_nan()).then_some(turned[1]);
-            }
-            // Flipped lines: the pass lays a `vertical-lr` box's lines out as a `vertical-rl` one's, their over side
-            // towards the block start, where Chromium has it towards the block end. Its baselines from the block
-            // start are then its content's mirrored (exact for a box of lines alike).
-            if own.mode == WritingMode::VerticalLr {
-                let edges = frame::reframe(
-                    Edges {
-                        left: style.border.left + record.padding.left,
-                        top: style.border.top + record.padding.top,
-                        right: style.border.right + record.padding.right,
-                        bottom: style.border.bottom + record.padding.bottom,
-                    },
-                    grid,
-                    own,
-                );
-                let shift = edges.top - edges.bottom;
-                let (was_first, was_last) = (first, last);
-                first = was_last.map(|last| size - last + shift);
-                last = was_first.map(|first| size - first + shift);
             }
             // A scroll container's baselines stay in its box (Chromium's `LogicalBoxFragment::FirstBaseline`).
             if scroll_container(&style) {
@@ -4613,7 +4606,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let (value, synthesized) = match measured {
                 Some(record) => {
                     let record = self.ws.records[record as usize];
-                    self.baseline_value(&entry, axis, &record, turned)
+                    self.baseline_value(entry.node, bits, axis == 1, &record, turned)
                 }
                 None => {
                     // A width that needs no track: a length, or its content's (an automatic one, which no baseline

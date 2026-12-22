@@ -356,6 +356,7 @@ impl Compilation {
         {
             style.width = UiLength::FitContent;
         }
+        self.quirky_margins(element, parent, &mut style);
         if self.fills_viewport(element, is_root, &c, &style) {
             style.margin_trim |= UiMarginTrim::Fills;
         }
@@ -379,6 +380,17 @@ impl Compilation {
         let shown = !none && shown_by_content(&self.dom, &self.options, element, &c).is_some();
         let is_image = tag == "img" || tag == "input" && input_type(&self.dom, element).as_deref() == Some("image");
         let fallback = if is_image && !none && !shown { self.fallback_image(element, &mut style) } else { None };
+        // An `<img>` without an address nor a text is a replaced box still for a grid, whose `normal` leaves it its size,
+        // none (Chromium 152: 0 by 0, where one with an empty address fills its cell).
+        if tag == "img" && matches!(&*parent.display, "grid" | "inline-grid") && ["src", "srcset", "alt"].iter().all(|a| self.dom[element].attr(a).is_none()) {
+            let normal = |own: u32, items: u32, auto: u32, normal: u32| own == normal || own == auto && (items == normal || items == auto);
+            if normal(style.align_self.0, parent.style.align_items.0, UiAlign::Auto.0, UiAlign::Normal.0) {
+                style.align_self = UiAlign::FlexStart;
+            }
+            if normal(style.justify_self.0, parent.style.justify_items.0, UiJustify::Auto.0, UiJustify::Normal.0) {
+                style.justify_self = UiJustify::Start;
+            }
+        }
         // A replaced element on a line is one atomic box. So are a fieldset and a button, whose box is always a block
         // container: Blink's HTMLFieldSetElement::CreateLayoutObject always makes a LayoutFieldset, and
         // HTMLButtonElement::CreateLayoutObject a LayoutBlockFlow unless the button is a flex or grid container, so
@@ -3562,7 +3574,13 @@ pub(crate) fn text_wrap_of(c: &Computed) -> UiTextFlags {
         Some("anywhere") => 4,
         _ => 0,
     };
-    UiTextFlags(overflow | word_break | style | line_break << 21 | tab_size_of(c).unwrap_or(0) << 24)
+    // text-orientation in bits 16 and 17 (document ABI 50).
+    let orientation = match c.text_other.get("text-orientation").map(String::as_str) {
+        Some("upright") => 1,
+        Some("sideways" | "sideways-right") => 2,
+        _ => 0,
+    };
+    UiTextFlags(overflow | word_break | style | orientation << 16 | line_break << 21 | tab_size_of(c).unwrap_or(0) << 24)
 }
 
 /// The element's `tab-size` as the core's `text_flags` bits 24 to 31: one more than its number of spaces (126 at most), or

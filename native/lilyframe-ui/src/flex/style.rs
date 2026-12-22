@@ -915,6 +915,10 @@ pub struct Style {
     /// them yet (lot 48: wpt-grilles, wpt-flex-sizing).
     pub align_items_safe: bool,
     pub align_self_safe: bool,
+    /// `unsafe` is written before `align-self`, and before `justify-self`: an absolute box between two insets stays
+    /// where it is aligned even out of its containing block (the default moves it back in).
+    pub align_self_unsafe: bool,
+    pub justify_self_unsafe: bool,
     pub align_content_safe: bool,
     pub justify_content_safe: bool,
     /// `flex-line-count`: the fewest lines of a `flex-wrap: balance` container; 0 as 1. Decoded and kept (lot 48,
@@ -1129,6 +1133,8 @@ impl Style {
         align_content: AlignContent::Stretch,
         align_items_safe: false,
         align_self_safe: false,
+        align_self_unsafe: false,
+        justify_self_unsafe: false,
         align_content_safe: false,
         justify_content_safe: false,
         flex_line_count: 0,

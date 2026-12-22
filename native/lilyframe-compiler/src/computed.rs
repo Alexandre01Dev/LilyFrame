@@ -571,6 +571,8 @@ pub const SAFE_ITEMS: u8 = 1;
 pub const SAFE_SELF: u8 = 2;
 pub const SAFE_CONTENT: u8 = 4;
 pub const SAFE_JUSTIFY: u8 = 8;
+/// `align-self` has CSS `unsafe`, written.
+pub const UNSAFE_SELF: u8 = 16;
 
 impl RareComputed {
     /// CSS's initial values.

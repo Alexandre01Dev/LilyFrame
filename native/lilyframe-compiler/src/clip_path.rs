@@ -963,8 +963,7 @@ fn side(r: ClipLength, cx: f64, cy: f64, width: f64, height: f64, basis: f64, ho
 /// `units` before the shape is read (its percentages stay, for the box they are of): the C# `ShapeLengthUnits` regex,
 /// `(?<![\w.\-])-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?(?:em|rem|ex|ch|vw|vh|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|pt|pc|cm|mm|in|q)(?![\w%])`.
 pub fn resolve_shape_units(value: &str, units: &mut dyn FnMut(&str) -> String) -> String {
-    const UNITS: [&str; 40] =
-        ["em", "rem", "ex", "ch", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "pt", "pc", "cm", "mm", "in", "q", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax"];
+    use crate::values::UNIT_NUMBER_UNITS as UNITS;
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let b = value.as_bytes();
     let mut out = String::with_capacity(value.len());
@@ -973,7 +972,7 @@ pub fn resolve_shape_units(value: &str, units: &mut dyn FnMut(&str) -> String) -
     while i < b.len() {
         let before_ok = value[..i].chars().next_back().is_none_or(|p| !(word(p) || p == '.' || p == '-'));
         if before_ok && (b[i] == b'-' || b[i].is_ascii_digit() || b[i] == b'.') {
-            if let Some(end) = unit_match(value, i, &UNITS, &word) {
+            if let Some(end) = unit_match(value, i, UNITS, &word) {
                 out.push_str(&value[copied..i]);
                 out.push_str(&units(&value[i..end]));
                 copied = end;

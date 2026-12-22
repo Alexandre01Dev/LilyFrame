@@ -2145,9 +2145,11 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     field!(
         fields::ALIGN_SELF,
         {
-            layout.align_self = align(raw.align_self & !ALIGN_SAFE)?;
+            layout.align_self = align(raw.align_self & !(ALIGN_SAFE | ALIGN_UNSAFE))?;
             layout.align_self_safe = raw.align_self & ALIGN_SAFE != 0;
-            layout.justify_self = justification(raw.justify_self)?;
+            layout.align_self_unsafe = raw.align_self & ALIGN_UNSAFE != 0;
+            layout.justify_self = justification(raw.justify_self & !ALIGN_UNSAFE)?;
+            layout.justify_self_unsafe = raw.justify_self & ALIGN_UNSAFE != 0;
             layout.vertical_align = vertical_align(raw.vertical_align, raw.vertical_align_value)?;
         },
         raw.align_self == 0
@@ -2846,6 +2848,9 @@ fn wrap(value: u32) -> Option<FlexWrap> {
 /// bit of `LF_UI_JUSTIFY_SELF_SAFE`.
 const ALIGN_SAFE: u32 = 0x100;
 
+/// `LF_UI_ALIGN_UNSAFE`: or-ed into `align_self` and `justify_self`.
+const ALIGN_UNSAFE: u32 = 0x200;
+
 const JUSTIFY_CONTENTS: [JustifyContent; 9] = [
     JustifyContent::FlexStart,
     JustifyContent::FlexEnd,
@@ -3259,7 +3264,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Align::Normal,
                 Align::LastBaseline,
             ],
-        ) | if layout.align_self_safe { ALIGN_SAFE } else { 0 },
+        ) | if layout.align_self_safe { ALIGN_SAFE } else { 0 }
+            | if layout.align_self_unsafe { ALIGN_UNSAFE } else { 0 },
         align_content: index(layout.align_content, &ALIGN_CONTENTS) | if layout.align_content_safe { ALIGN_SAFE } else { 0 },
         position: index(
             layout.position,
@@ -3340,7 +3346,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         font: text.map_or(0, |(font, _)| font),
         text_offset: style.text.map_or(0, |text| text.start),
         text_length: style.text.map_or(0, |text| text.length),
-        justify_self: justify_bits(layout.justify_self),
+        justify_self: justify_bits(layout.justify_self) | if layout.justify_self_unsafe { ALIGN_UNSAFE } else { 0 },
         font_size: text.map_or(0.0, |(_, text)| text.font_size),
         line_height: text.map_or(0.0, |(_, text)| text.line_height_value()),
         letter_spacing: text.map_or(0.0, |(_, text)| text.letter_spacing),

@@ -120,3 +120,48 @@ fn a_horizontal_line_is_not_turned() {
     assert!(!list.commands.iter().any(|command| matches!(command, PaintCommand::PushTransform { .. })));
     assert_eq!(glyph_xs(&list), vec![10.0, 18.0, 30.0, 38.0, 50.0, 58.0]);
 }
+
+/// A vertical flex or grid container aligns its items on the central baseline, `text-orientation: sideways` on the
+/// alphabetic one (CSS Writing Modes 3 §4.2, Chromium 152): a line of text 18 across, its baseline 9 (13 with
+/// `sideways`) from its over side, beside an empty box 30 across, whose baseline is its middle, or its line-under edge.
+#[test]
+fn a_vertical_line_of_boxes_is_aligned_on_the_central_baseline() {
+    use crate::flex::Position;
+    use crate::text::TextOrientation;
+    for (mode, orientation, expected) in [
+        (WritingMode::VerticalRl, TextOrientation::Mixed, [76.0, 70.0]),
+        (WritingMode::VerticalRl, TextOrientation::Sideways, [65.0, 70.0]),
+        (WritingMode::VerticalLr, TextOrientation::Mixed, [6.0, 0.0]),
+        (WritingMode::VerticalLr, TextOrientation::Sideways, [0.0, 5.0]),
+    ] {
+        for display in [Display::Flex, Display::Grid] {
+            let (mut document, font) = document();
+            let mut text = String::new();
+            let set = TextStyle { orientation, ..SET };
+            let part = |display: Display, size: (f64, f64)| {
+                let mut style = sized(size.0, size.1);
+                (style.layout.display, style.layout.position, style.layout.writing_mode) = (display, Position::Static, mode);
+                style.strut = Some(Strut { font, style: set });
+                style
+            };
+            let mut container = part(display, (100.0, 200.0));
+            container.layout.align_items = Align::Baseline;
+            let mut line = part(Display::Block, (0.0, 0.0));
+            (line.layout.width, line.layout.height) = (Length::Auto, Length::Points(50.0));
+            let mut word = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+            if let Some(text) = &mut word.text {
+                text.style = set;
+            }
+            let mut other = part(Display::Block, (30.0, 50.0));
+            if display == Display::Grid {
+                // Two columns, one under the other: one row.
+                let at = |number: i32| crate::flex::GridLine::Line { number, named: false };
+                (line.layout.grid.column_start, other.layout.grid.column_start) = (at(1), at(2));
+                (line.layout.grid.row_start, other.layout.grid.row_start) = (at(1), at(1));
+            }
+            let ids = apply(&mut document, &[insert(None, container), insert(Some(0), line), insert(Some(1), word), insert(Some(0), other)], &text);
+            let rects = rects_of(&document, &ids);
+            assert_eq!([rects[1].0, rects[3].0], expected, "{mode:?} {orientation:?} {display:?}");
+        }
+    }
+}

@@ -310,7 +310,8 @@ pub struct TextStyle {
     pub wrap: TextWrap,
     /// An inline box's CSS `unicode-bidi` (document ABI 41, with its strut): what it opens for the bidi algorithm.
     pub bidi: UnicodeBidi,
-    /// CSS `text-orientation` and `text-combine-upright: all` (document ABI 50): decoded and kept, read by no layout yet.
+    /// CSS `text-orientation` and `text-combine-upright: all` (document ABI 50): kept; a vertical container reads
+    /// `sideways` for its baseline (`flex::Strut::sideways`), no layout the rest yet.
     pub orientation: TextOrientation,
     pub combine_upright: bool,
 }
@@ -987,11 +988,11 @@ impl<'t> Iterator for Words<'_, 't> {
         loop {
             // A break inside the word, after `current`: the word ends with it.
             if let Some(next) = self.text[after..].chars().next()
-                && (matches!(current, '-' | '/' | '?') && breaks_after(previous, current, next, starts_word)
-                    // Next to an ideograph (CJK text breaks between its letters), or wherever the style has it.
-                    || breaks_between(current, next, wrap)
-                    || self.letters && white(current))
-                && !(self.letters && white(next) && !white(current) && wrap.line_break != LineBreak::Anywhere)
+                && kept_break(self.letters, current, next, wrap).unwrap_or_else(|| {
+                    matches!(current, '-' | '/' | '?') && breaks_after(previous, current, next, starts_word)
+                        // Next to an ideograph (CJK text breaks between its letters), or wherever the style has it.
+                        || breaks_between(current, next, wrap)
+                })
             {
                 end = after;
                 self.joined = true;
@@ -1180,7 +1181,8 @@ fn joins(last: char, character: char) -> bool {
 }
 
 fn collapsible(character: char) -> bool {
-    matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0C')
+    // (Not a form feed, a control character drawn as the others are: CSS Text 3 §4.)
+    matches!(character, ' ' | '\t' | '\n' | '\r')
 }
 
 /// The other space separators a line breaks after (CSS Text 3 §4.1, UAX #14 class BA; not the no-break ones, nor the
@@ -1192,7 +1194,24 @@ fn separator(character: char) -> bool {
 
 /// White space or another space separator: what `white-space: break-spaces` breaks lines after.
 fn white(character: char) -> bool {
-    collapsible(character) || separator(character) || character == '\u{1680}'
+    collapsible(character) || separator(character) || character == OGHAM_SPACE
+}
+
+/// U+1680 OGHAM SPACE MARK: a space that is drawn, a line breaking after it (UAX #14 class BA).
+const OGHAM_SPACE: char = '\u{1680}';
+
+/// Whether a line may break between two characters that touch for the white space `white-space: break-spaces` keeps
+/// (`letters`), `None` when they say nothing of it. As Chromium 152 breaks a box of two letters: after each space and
+/// each ideographic one (`xx_|_|xx`), after the last of the other separators in a row (`xx..|xx`, U+2000 two times), and
+/// before none of them but with `line-break: anywhere`.
+fn kept_break(letters: bool, character: char, next: char, wrap: TextWrap) -> Option<bool> {
+    if !letters {
+        return None;
+    }
+    if white(character) {
+        return Some(collapsible(character) || character == '\u{3000}' || !white(next));
+    }
+    (white(next) && wrap.line_break != LineBreak::Anywhere).then_some(false)
 }
 
 /// Whether a line may break between two letters that touch, `character` then `next`, for what they are
@@ -1208,6 +1227,7 @@ pub(crate) fn breaks_between(character: char, next: char, wrap: TextWrap) -> boo
     }
     breaks_ideographic(character, next, wrap)
         || breaks_dash(character, next)
+        || character == OGHAM_SPACE && !matches!(next, OGHAM_SPACE | '\u{A0}' | '\u{2007}' | '\u{2011}' | '\u{202F}') && !no_break_before(next) && !separator(next)
         || (wrap.line_break == LineBreak::Anywhere || wrap.breaks_all() && part(character) && part(next))
             && !collapsible(next)
             && next != ZERO_WIDTH_SPACE
@@ -1253,9 +1273,12 @@ fn breaks_dash(character: char, next: char) -> bool {
         || next == '\u{2014}' && character != next && !no_break_after(character) && !glued(character) && !matches!(character, '\u{2019}' | '\u{201D}')
 }
 
-/// Whether a line may break between two texts that touch, the first one ending with `character` (`breaks_between`, and
-/// after a hyphen).
-pub(crate) fn breaks_across(character: char, next: char, wrap: TextWrap) -> bool {
+/// Whether a line may break between two texts that touch, the first one ending with `character` (`breaks_between`,
+/// after a hyphen, and around the white space the first one's `break-spaces` keeps: `letters`).
+pub(crate) fn breaks_across(character: char, next: char, wrap: TextWrap, letters: bool) -> bool {
+    if let Some(breaks) = kept_break(letters, character, next, wrap) {
+        return breaks;
+    }
     breaks_between(character, next, wrap) || matches!(character, '-' | '?') && breaks_after(None, character, next, false)
 }
 

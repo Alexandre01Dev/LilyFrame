@@ -266,7 +266,8 @@ impl Compilation {
         let natural = self.natural_size(element);
         let mut part = None;
         match natural {
-            Some(Natural { width, height, ratio: true }) => {
+            Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
+            Some(Natural { width, height, ratio: true, .. }) => {
                 let shown = shown_part(c, width, height);
                 part = (shown != [0.0, 0.0, width, height]).then_some((shown, width, height));
                 self.natural(s, shown[2], shown[3]);
@@ -757,16 +758,18 @@ impl Compilation {
     }
 
     /// The natural size the options give for an image's address, the last one kept while its element is built (each
-    /// answer reads the file's head).
-    fn size_of_file(&mut self, source: &str) -> Option<(f64, f64)> {
-        if let Some((of, size)) = &self.file_size
+    /// answer reads the file's head), and the ratio of an SVG that gives nothing else (0 for any other).
+    fn size_of_file(&mut self, source: &str) -> Option<((f64, f64), f64)> {
+        if let Some((of, size, ratio)) = &self.file_size
             && of == source
         {
-            return *size;
+            return size.map(|size| (size, *ratio));
         }
         let size = self.options.image_size.as_ref().and_then(|f| f(source));
-        self.file_size = Some((source.to_string(), size));
-        size
+        // (Only a size that comes from the default one can be such an SVG's: its file is read again.)
+        let ratio = size.filter(|size| size.0 == DEFAULT_OBJECT_SIZE.0 || size.1 == DEFAULT_OBJECT_SIZE.1).and_then(|_| self.view_box_alone(source)).unwrap_or(0.0);
+        self.file_size = Some((source.to_string(), size, ratio));
+        size.map(|size| (size, ratio))
     }
 
     /// An image's natural size: its file's (its address, `image_source`), else its width and height attributes'.
@@ -774,13 +777,13 @@ impl Compilation {
         // A srcset candidate's file at its density: a 1900w file shown for 1000 CSS px is 1000 wide (HTML §4.8.4.3.6).
         if let Some((src, density)) = self.image_choice(element) {
             match self.size_of_file(&src) {
-                Some((w, h)) => {
+                Some(((w, h), stretched)) => {
                     // (An SVG's side may be 0, and is then its natural one.)
-                    return Some(Natural { width: w / density, height: h / density, ratio: w > 0.0 && h > 0.0 });
+                    return Some(Natural { width: w / density, height: h / density, ratio: w > 0.0 && h > 0.0, stretched });
                 }
                 None => {
                     if let Some((width, height)) = self.unsized_svg(&src) {
-                        return Some(Natural { width, height, ratio: false });
+                        return Some(Natural { width, height, ratio: false, stretched: 0.0 });
                     }
                 }
             }
@@ -789,7 +792,7 @@ impl Compilation {
         let e = &self.dom[sized_by];
         let (Some(w), Some(h)) = (e.attr("width"), e.attr("height")) else { return None };
         match (parse_double(w), parse_double(h)) {
-            (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some(Natural { width: aw, height: ah, ratio: true }),
+            (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some(Natural { width: aw, height: ah, ratio: true, stretched: 0.0 }),
             _ => None,
         }
     }
@@ -1299,6 +1302,8 @@ impl Compilation {
                 "text-align-last" => true,
                 // What generated content writes (`pseudo::quote_mark`).
                 "quotes" => true,
+                // The baseline of vertical lines (text_flags bits 16 and 17).
+                "text-orientation" => true,
                 // Which characters may start a line, and the tab stops (text_flags bits 21 to 31).
                 "line-break" => matches!(value.as_str(), "loose" | "normal" | "strict" | "anywhere"),
                 "tab-size" => super::build::tab_size_of(c).is_some() || !matches!(c.white_space.as_str(), "pre" | "pre-wrap" | "break-spaces"),
@@ -1837,6 +1842,7 @@ impl Compilation {
         if is_root_element || self.dom[element].tag == "html" {
             // (Out of the root's zoom: rem is the root's font size in each element's own, `resolve_units`.)
             self.root_font_size = c.font_size / c.zoom as f64;
+            self.root_text = Some(Rc::new(c.clone()));
         }
         // A query container: its size as far as its style gives it (`query_box`), for the container queries and units
         // of what it holds. Read from the viewport: compiled again as it changes, never kept in the cache. So is what a
@@ -2232,6 +2238,13 @@ impl Compilation {
         Some((sides.width.unwrap_or(DEFAULT_OBJECT_SIZE.0), sides.height.unwrap_or(DEFAULT_OBJECT_SIZE.1)))
     }
 
+    /// The view box's ratio of an SVG image that gives neither of its sides; None for any other file.
+    fn view_box_alone(&self, source: &str) -> Option<f64> {
+        let address = self.options.site.as_ref().and(self.options.resolve_image.as_ref()).and_then(|r| r(source))?;
+        let sides = crate::site::svg_sides(&address)?;
+        sides.ratio.filter(|_| sides.width.is_none() && sides.height.is_none())
+    }
+
     /// The size `content` shows the picture at `source` at: its file's at its density, in the zoom of `c`; none where it
     /// does not load.
     pub(super) fn content_image_size(&self, source: &str, c: &Computed) -> (f64, f64) {
@@ -2300,6 +2313,9 @@ pub(crate) struct Natural {
     pub width: f64,
     pub height: f64,
     pub ratio: bool,
+    /// An SVG image of a view box alone, neither side given: that box's ratio (0 for any other), by which it is as wide
+    /// as its container lets it (`svg_natural`), not of the default object size.
+    pub stretched: f64,
 }
 
 /// The part of a picture of that size its `object-view-box` shows, [x, y, width, height] (CSS Images 4 §4.3): all of it

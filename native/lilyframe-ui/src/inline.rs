@@ -1312,8 +1312,9 @@ struct Cursor<'s, S: Source> {
     peeking: bool,
     /// The last character of the last word given, while only edges and opportunities came after it: the next text's
     /// first word touches it, and they may break apart as the first one's text says (`text::breaks_between`; Chromium
-    /// asks it at the end of each item, in that item's style).
-    last: Option<(char, Option<text::TextWrap>)>,
+    /// asks it at the end of each item, in that item's style; whether it keeps white space as letters:
+    /// `white-space: break-spaces`).
+    last: Option<(char, Option<(text::TextWrap, bool)>)>,
     /// How many pieces `next` gave: where the cursor is in the run.
     given: usize,
 }
@@ -1323,8 +1324,13 @@ struct Cursor<'s, S: Source> {
 struct Mark {
     spaced: bool,
     tied: bool,
-    last: Option<(char, Option<text::TextWrap>)>,
+    last: Option<(char, Option<(text::TextWrap, bool)>)>,
     given: usize,
+}
+
+/// How a text's lines break between its letters, and whether its white space is letters too.
+fn wrapping(style: &TextStyle) -> (text::TextWrap, bool) {
+    (style.wrap, style.white_space == text::WhiteSpace::BreakSpaces)
 }
 
 impl<S: Source> Clone for Cursor<'_, S> {
@@ -1600,7 +1606,7 @@ impl<'s, S: Source> Cursor<'s, S> {
         match piece {
             Piece::Word { node, text, .. } => {
                 let own = self.reading.as_ref().filter(|reading| reading.node == node);
-                let wrap = own.filter(|reading| reading.breaks).map(|reading| reading.style.wrap);
+                let wrap = own.filter(|reading| reading.breaks).map(|reading| wrapping(reading.style));
                 self.last = text.chars().next_back().map(|last| (last, wrap));
             }
             Piece::Opportunity | Piece::Open { .. } | Piece::Close { .. } => {}
@@ -1736,8 +1742,8 @@ impl<'s, S: Source> Cursor<'s, S> {
                     // (Of a text that wraps and one that does not, the one that does says.)
                     if first
                         && let (Some((last, wrap)), Some(next)) = (self.last, word.text.chars().next())
-                        && let Some(wrap) = wrap.or(breaks.then_some(style.wrap))
-                        && text::breaks_across(last, next, wrap)
+                        && let Some((wrap, letters)) = wrap.or(breaks.then_some(wrapping(style)))
+                        && text::breaks_across(last, next, wrap, letters)
                     {
                         queue(&mut self.queued, piece);
                         return Some(Piece::Opportunity);

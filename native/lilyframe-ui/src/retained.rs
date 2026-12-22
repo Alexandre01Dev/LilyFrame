@@ -656,6 +656,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         cap_height: font.map_or(0.0, |font| text::cap_height(font, &strut.style)),
         indent: strut.style.indent,
         bidi: strut.style.bidi,
+        sideways: strut.style.orientation == text::TextOrientation::Sideways,
     })
 }
 

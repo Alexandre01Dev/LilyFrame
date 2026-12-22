@@ -45,7 +45,15 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | 2026-12-22, batches 13 and 14 | 26,909 | 87.3 % |
 | `attr()`, `if()` and others, measured apart from 13 and 14 | 26,984 | 87.5 % |
 
-All of them together have not been measured in one run yet.
+| all of them together, in one run (`88e80160`) | 27,035 | 87.7 % |
+| containing blocks, `shape-outside`, `text-box-trim`, controls, images | 27,387 | 88.9 % |
+| containment, absolute boxes of vertical containers | 27,629 | 89.6 % |
+| 2026-12-23, that lot after its review (`37842a76`) | 27,633 | 89.7 % |
+| flex baselines and shorthand, font units, view-box images, quirks margins | 27,799 | 90.2 % |
+| `place-self` of absolute boxes, `unsafe`, `cap`/`ic`/`rcap` units | 27,825 | 90.3 % |
+
+From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
+row before: the last two won 70 and 26 pages and lost none.
 
 77 pages cannot pass as measured. In 38 of them we follow the specification of `margin-trim`, as Safari does, and
 Chromium 152 does not have it. The list of pages is never shortened: the share is always over 30,822.

@@ -299,6 +299,8 @@ impl Fingerprint {
             inline_baseline,
             align_items_safe,
             align_self_safe,
+            align_self_unsafe,
+            justify_self_unsafe,
             align_content_safe,
             justify_content_safe,
             flex_line_count,
@@ -392,6 +394,8 @@ impl Fingerprint {
                 | u64::from(*align_self_safe) << 1
                 | u64::from(*align_content_safe) << 2
                 | u64::from(*justify_content_safe) << 3
+                | u64::from(*align_self_unsafe) << 4
+                | u64::from(*justify_self_unsafe) << 5
                 | u64::from(*flex_line_count) << 16,
         );
         self.optional(initial_letter, |print, letter| {

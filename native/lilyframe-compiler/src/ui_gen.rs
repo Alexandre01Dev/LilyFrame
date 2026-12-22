@@ -192,6 +192,7 @@ impl UiJustify {
     pub const Baseline: Self = Self(6);
     pub const LastBaseline: Self = Self(7);
     pub const Safe: Self = Self(0x100);
+    pub const Unsafe: Self = Self(0x200);
 }
 
 #[repr(transparent)]
@@ -243,6 +244,7 @@ impl UiAlign {
     pub const Normal: Self = Self(6);
     pub const LastBaseline: Self = Self(7);
     pub const Safe: Self = Self(0x100);
+    pub const Unsafe: Self = Self(0x200);
 }
 
 #[repr(transparent)]

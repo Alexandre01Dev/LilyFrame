@@ -168,6 +168,8 @@ pub struct Strut {
     pub indent: crate::text::TextIndent,
     /// An inline box's `unicode-bidi` (document ABI 41).
     pub bidi: crate::text::UnicodeBidi,
+    /// `text-orientation: sideways`: a vertical container's baseline is the alphabetic one, not the central one.
+    pub sideways: bool,
 }
 
 #[derive(Clone, Debug)]

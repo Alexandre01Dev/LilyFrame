@@ -22,6 +22,11 @@ fn signed_int(value: &str) -> Option<i32> {
     value.parse::<i32>().ok()
 }
 
+/// Whether ideographs stand upright on an element's lines: a vertical writing mode, unless its text is set sideways.
+fn vertical_text(c: &Computed) -> bool {
+    c.writing_mode.starts_with("vertical-") && c.text_other.get("text-orientation").map(String::as_str) != Some("sideways")
+}
+
 /// Whether `(?<![a-z])(em|ex|ch|cap|ic|lh)\b` matches: a relative font size.
 fn has_relative_unit(value: &str) -> bool {
     let b = value.as_bytes();
@@ -778,6 +783,7 @@ impl Compilation {
         let face = std::cell::OnceCell::new();
         let metrics = self.options.font_metrics.clone();
         let math_font = self.options.math_font.clone();
+        let root = self.root_text.clone();
         let mut uses = false;
         let out = replace_unit_numbers(value, &mut |n, unit| {
             let n = parse_double(n)?;
@@ -807,6 +813,31 @@ impl Compilation {
                 }
                 "lh" if lined.line_height_kind == LineHeightKind::Number => Some(n * lined.line_height * lined.font_size),
                 "lh" if lined.line_height_kind == LineHeightKind::Length => Some(n * lined.line_height),
+                "cap" if ahem => Some(n * font_size * 0.8),
+                "cap" => Some(n * font_size * crate::site::cap_height(&face_of()).unwrap_or(0.8)),
+                // Down a vertical line, where 水 stands upright, its advance is an em.
+                "ic" if vertical_text(c) => Some(n * font_size),
+                "ic" => Some(n * font_size * crate::site::water_advance(&face_of()).unwrap_or(1.0)),
+                "rlh" | "rex" | "rch" | "rcap" | "ric" => {
+                    let root = root.as_deref().unwrap_or(c);
+                    let (face, size) = (self.face_of(root), root.font_size / root.zoom as f64);
+                    let ahem = first_family(&root.font_family) == "ahem";
+                    let one = match unit {
+                        "rlh" => match root.line_height_kind {
+                            LineHeightKind::Normal => metrics.as_ref().and_then(|m| m(&face, size))?.1,
+                            LineHeightKind::Number => root.line_height * size,
+                            _ => root.line_height / root.zoom as f64,
+                        },
+                        "rch" if ahem => size,
+                        "rch" => metrics.as_ref().and_then(|m| m(&face, size))?.0,
+                        "ric" if vertical_text(root) => size,
+                        "ric" => size * crate::site::water_advance(&face).unwrap_or(1.0),
+                        _ if ahem => size * 0.8,
+                        "rcap" => size * crate::site::cap_height(&face).unwrap_or(0.8),
+                        _ => size * crate::site::x_height(&face).unwrap_or(0.5),
+                    };
+                    Some(n * one * zoom)
+                }
                 "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" | "vb" | "svb" | "lvb" | "dvb" | "vh" | "svh"
                 | "lvh" | "dvh" | "svmin" | "lvmin" | "dvmin" | "svmax" | "lvmax" | "dvmax" => {
                     // CSS Values 4 §6.1.2: the small, large or dynamic viewport (`CompileOptions::small_viewport`), the
@@ -1055,8 +1086,12 @@ impl Compilation {
                 set!(c.style.align_items, align(value, false))
             }
             "align-self" => {
+                let given = value;
                 let (safe, value) = overflow_position(value);
-                c.safe = if safe { c.safe | SAFE_SELF } else { c.safe & !SAFE_SELF };
+                let stays = given.starts_with("unsafe ");
+                c.safe = c.safe & !(SAFE_SELF | crate::computed::UNSAFE_SELF)
+                    | if safe { SAFE_SELF } else { 0 }
+                    | if stays { crate::computed::UNSAFE_SELF } else { 0 };
                 c.set_logical(LOGICAL_SELF, matches!(value, "start" | "end" | "self-start" | "self-end"));
                 c.self_sides = c.self_sides & !crate::computed::ALIGN_SELF_SIDE | if matches!(value, "self-start" | "self-end") { crate::computed::ALIGN_SELF_SIDE } else { 0 };
                 set!(c.style.align_self, align(value, true))
@@ -1111,13 +1146,13 @@ impl Compilation {
                 set!(c.style.justify_self, justify(value, true))
             }
             "order" => set!(c.style.order, signed_int(value)),
-            "flex-grow" => set!(c.style.grow, number(value).filter(|&g| g >= 0.0)),
-            "flex-shrink" => set!(c.style.shrink, number(value).filter(|&g| g >= 0.0)),
+            "flex-grow" => set!(c.style.grow, flex_factor(value).filter(|&g| g >= 0.0)),
+            "flex-shrink" => set!(c.style.shrink, flex_factor(value).filter(|&g| g >= 0.0)),
             // content is auto's; the size keywords pass (document ABI 23).
             // content: the item's max-content size (CSS Flexbox §7.2.3 as Chromium sizes it).
-            "flex-basis" => set!(c.style.basis, if value == "content" { Some(UiLength::MaxContent) } else { size(value, true) }),
+            "flex-basis" => set!(c.style.basis, basis(value)),
             // calc() keeps its spaces: a shorthand of lengths is split outside parentheses (document ABI 41).
-            "flex" => flex(&length_parts(value), &mut c.style),
+            "flex" => flex(&length_parts(value), &mut c.style, basis),
             "width" => set!(c.style.width, size(value, true)),
             "height" => set!(c.style.height, size(value, true)),
             "min-width" => set!(c.style.min_width, size(value, true)),
@@ -1539,6 +1574,8 @@ impl Compilation {
             // Inherited: whether the system's font smoothing makes its strokes heavier (macOS), which auto and
             // subpixel-antialiased leave on (`build::unsmoothed`).
             "-webkit-font-smoothing" => text(c, property, value, &["auto", "subpixel-antialiased"]),
+            // Inherited: how vertical lines set their characters (text_flags bits 16 and 17), mixed not recorded.
+            "text-orientation" => text(c, property, value, &["mixed"]),
             // Inherited: the tab stops of a text that keeps its tabs (`build::tab_size_of`), 8 not recorded.
             "tab-size" => text(c, property, value, &["8"]),
             // Inherited: where words are hyphenated (`build`), manual (at the soft hyphens) not recorded.
@@ -2384,7 +2421,8 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "align-self" => {
             s.align_self = from.align_self;
             c.set_logical(LOGICAL_SELF, source.has(LOGICAL_SELF));
-            c.safe = (c.safe & !SAFE_SELF) | (source.safe & SAFE_SELF);
+            let of_self = SAFE_SELF | crate::computed::UNSAFE_SELF;
+            c.safe = (c.safe & !of_self) | (source.safe & of_self);
         }
         "align-content" => {
             s.align_content = from.align_content;
@@ -2567,6 +2605,11 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         }
     }
     true
+}
+
+/// `flex-basis`, alone or in `flex`.
+fn basis(value: &str) -> Option<UiLength> {
+    if value == "content" { Some(UiLength::MaxContent) } else { size(value, true) }
 }
 
 /// A size (width, height, their minimum and maximum, flex-basis): a length or a percentage, calc() of both (document

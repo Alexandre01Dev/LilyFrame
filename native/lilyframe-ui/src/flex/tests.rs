@@ -2430,6 +2430,42 @@ fn wrap_reverse_baselines_and_scroll_containers() {
     equal(0.0, bounds(&layout, tall).y);
 }
 
+/// Chromium 152 (probed): the items of a column share a baseline across it by the side their lines start at. A first
+/// baseline holds to that side of the container, a last one to the other; `wrap-reverse` turns both; the container's
+/// own direction says nothing of a vertical item, and is what an item without lines goes by.
+#[test]
+fn the_items_of_a_column_share_baselines_from_the_side_their_lines_start_at() {
+    let laid = |align: Align, wrap: FlexWrap, text_direction: Direction, mode: WritingMode| {
+        let mut tree = FlexTree::new(Style { direction: FlexDirection::Column, align_items: align, wrap, text_direction, ..container(200.0, 200.0) });
+        let mut item = |around: f64| {
+            let padding = EdgeLengths { left: p(around), right: p(around), ..EdgeLengths::ZERO };
+            let id = tree.add(NodeId::ROOT, Style { display: Display::Block, writing_mode: mode, padding, shrink: 0.0, ..Style::default() }).unwrap();
+            tree.add_measured(id, Style { writing_mode: mode, ..Style::default() }).unwrap();
+            id
+        };
+        let (narrow, wide) = (item(3.0), item(7.0));
+        let layout = compute_layout(&tree, Constraints::default(), Some(&mut Baselined)).unwrap();
+        let (narrow, wide) = (bounds(&layout, narrow), bounds(&layout, wide));
+        // Which side of the container the wider item is at, and how far from it the other is.
+        if wide.x == 0.0 { ("left", narrow.x) } else { ("right", 200.0 - narrow.x - narrow.width - (200.0 - wide.x - wide.width)) }
+    };
+    use WritingMode::{VerticalLr, VerticalRl};
+    for (align, wrap, mode, side) in [
+        (Align::Baseline, FlexWrap::NoWrap, VerticalRl, "right"),
+        (Align::Baseline, FlexWrap::NoWrap, VerticalLr, "left"),
+        (Align::LastBaseline, FlexWrap::NoWrap, VerticalRl, "left"),
+        (Align::LastBaseline, FlexWrap::NoWrap, VerticalLr, "right"),
+        (Align::Baseline, FlexWrap::WrapReverse, VerticalRl, "left"),
+        (Align::Baseline, FlexWrap::WrapReverse, VerticalLr, "right"),
+        (Align::LastBaseline, FlexWrap::WrapReverse, VerticalRl, "right"),
+        (Align::LastBaseline, FlexWrap::WrapReverse, VerticalLr, "left"),
+    ] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            assert_eq!(laid(align, wrap, direction, mode), (side, 4.0), "{align:?} {wrap:?} {direction:?} {mode:?}");
+        }
+    }
+}
+
 /// A 50-wide block root (a formatting context of its own) whose children are block boxes.
 fn block_root() -> FlexTree {
     FlexTree::new(Style {
@@ -5445,7 +5481,7 @@ fn a_block_measured_for_its_width_stays_in_its_parent_s_formatting_context() {
 /// `inset: 25px`, 10 square, `place-self: unsafe center` is at 20, `safe center` at 25, and `normal` at 25).
 #[test]
 fn a_negative_inset_modified_containing_block_gives_way_at_the_end() {
-    let lay_out = |inset: f64, size: Length, margin: f64, center: bool, safe: bool| {
+    let lay_out = |inset: f64, size: Length, margin: f64, center: bool, safe: bool, stays: bool| {
         let mut tree = FlexTree::new(Style {
             display: Display::Block,
             position: Position::Relative,
@@ -5468,6 +5504,8 @@ fn a_negative_inset_modified_containing_block_gives_way_at_the_end() {
                     },
                     align_self: if center { Align::Center } else { Align::Normal },
                     align_self_safe: safe,
+                    justify_self_unsafe: stays,
+                    align_self_unsafe: stays,
                     ..Style::default()
                 }),
             )
@@ -5476,13 +5514,13 @@ fn a_negative_inset_modified_containing_block_gives_way_at_the_end() {
         let rect = bounds(&layout, absolute);
         (rect.x, rect.y, rect.width, rect.height)
     };
-    assert_eq!(lay_out(18.0, Length::Auto, -10.0, false, false), (8.0, 8.0, 20.0, 20.0));
-    // `place-self: unsafe center` overflowing its zero-sized room: Edge 158 puts it at 20 (centred on the room, not
-    // moved back). The core has no `unsafe` apart from the default overflow alignment, which moves an overflowing box
-    // back inside its containing block (`abspos_aligned_start`): it is at 15 here until the style tells them apart.
-    assert_eq!(lay_out(25.0, p(10.0), 0.0, true, false), (15.0, 15.0, 10.0, 10.0));
-    assert_eq!(lay_out(25.0, p(10.0), 0.0, true, true), (25.0, 25.0, 10.0, 10.0));
-    assert_eq!(lay_out(25.0, p(10.0), 0.0, false, false), (25.0, 25.0, 10.0, 10.0));
+    assert_eq!(lay_out(18.0, Length::Auto, -10.0, false, false, false), (8.0, 8.0, 20.0, 20.0));
+    // `place-self: center` overflowing its zero-sized room is moved back inside its containing block
+    // (`abspos_aligned_start`); `unsafe center` stays centred on the room.
+    assert_eq!(lay_out(25.0, p(10.0), 0.0, true, false, false), (15.0, 15.0, 10.0, 10.0));
+    assert_eq!(lay_out(25.0, p(10.0), 0.0, true, false, true), (20.0, 20.0, 10.0, 10.0));
+    assert_eq!(lay_out(25.0, p(10.0), 0.0, true, true, false), (25.0, 25.0, 10.0, 10.0));
+    assert_eq!(lay_out(25.0, p(10.0), 0.0, false, false, false), (25.0, 25.0, 10.0, 10.0));
 }
 
 /// Kassina's "Ce qui bloque" cards (natif-repro 11): a row card whose text wraps, in a column that overflows. Its

@@ -216,6 +216,7 @@ pub fn justify(value: &str, own: bool) -> Option<UiJustify> {
         _ => {}
     }
     let safe = words.len() == 2 && words[0] == "safe";
+    let stays = own && words.len() == 2 && words[0] == "unsafe";
     if words.len() == 2 && words[0] != "safe" && words[0] != "unsafe" {
         return None;
     }
@@ -237,49 +238,55 @@ pub fn justify(value: &str, own: bool) -> Option<UiJustify> {
     if words.len() > 2 || (safe && (keyword == UiJustify::Auto || keyword == UiJustify::Normal || keyword == UiJustify::Stretch)) {
         return None;
     }
-    Some(if safe { UiJustify(keyword.0 | UiJustify::Safe.0) } else { keyword })
+    // (`unsafe` is told for an absolute box alone: `finish`.)
+    Some(UiJustify(keyword.0 | if safe { UiJustify::Safe.0 } else { 0 } | if stays { UiJustify::Unsafe.0 } else { 0 }))
 }
 
-pub fn flex(parts: &[&str], s: &mut UiStyle) -> bool {
+pub fn flex(parts: &[&str], s: &mut UiStyle, basis: impl Fn(&str) -> Option<UiLength>) -> bool {
     match parts {
         ["none"] => {
             (s.grow, s.shrink, s.basis) = (0.0, 0.0, UiLength::Auto);
-            true
+            return true;
         }
         ["auto"] => {
             (s.grow, s.shrink, s.basis) = (1.0, 1.0, UiLength::Auto);
-            true
+            return true;
         }
-        [one] => {
-            if let Some(grow) = number(one) {
-                (s.grow, s.shrink, s.basis) = (grow, 1.0, UiLength::Percent(0.0));
-                return grow >= 0.0;
-            }
-            if let Some(basis) = box_length(one, true) {
-                (s.grow, s.shrink, s.basis) = (1.0, 1.0, basis);
-                return true;
-            }
-            false
-        }
-        [a, b] => {
-            let Some(g) = number(a) else { return false };
-            if let Some(sh) = number(b) {
-                (s.grow, s.shrink, s.basis) = (g, sh, UiLength::Percent(0.0));
-                return g >= 0.0 && sh >= 0.0;
-            }
-            if let Some(bb) = box_length(b, true) {
-                (s.grow, s.shrink, s.basis) = (g, 1.0, bb);
-                return g >= 0.0;
-            }
-            false
-        }
-        [a, b, c] => {
-            let (Some(g3), Some(s3), Some(b3)) = (number(a), number(b), box_length(c, true)) else { return false };
-            (s.grow, s.shrink, s.basis) = (g3, s3, b3);
-            g3 >= 0.0 && s3 >= 0.0
-        }
-        _ => false,
+        _ => {}
     }
+    // One or two factors side by side, the growing one first, and the basis before or after them; a factor left out
+    // is 1, a basis left out 0. A third number is the basis: only 0 is a length without a unit.
+    let factors = |parts: &[&str]| parts.iter().take(2).map_while(|part| flex_factor(part)).collect::<Vec<_>>();
+    let first = factors(parts);
+    let (numbers, size) = match (first.len(), parts.len()) {
+        (0, 1) => (first, Some(parts[0])),
+        (0, 2 | 3) => (factors(&parts[1..]), Some(parts[0])),
+        (count, len) if count == len => (first, None),
+        (count, len) if count + 1 == len => (first, Some(parts[count])),
+        _ => return false,
+    };
+    if size.is_some() && numbers.len() + 1 != parts.len() || numbers.iter().any(|factor| *factor < 0.0) {
+        return false;
+    }
+    let size = match size {
+        None => UiLength::Percent(0.0),
+        Some(size) => match basis(size) {
+            Some(size) => size,
+            None => return false,
+        },
+    };
+    (s.grow, s.shrink, s.basis) = (numbers.first().copied().unwrap_or(1.0), numbers.get(1).copied().unwrap_or(1.0), size);
+    true
+}
+
+/// A number of `flex-grow` or `flex-shrink`: `calc(infinity)` is the largest one (CSS Values 4 §10.9: clamped to
+/// what the property takes), as Chromium's floats.
+pub fn flex_factor(value: &str) -> Option<f64> {
+    number(value).or_else(|| match value.to_ascii_lowercase().as_str() {
+        "calc(infinity)" => Some(f64::from(f32::MAX)),
+        "calc(-infinity)" | "calc(nan)" => Some(0.0),
+        _ => None,
+    })
 }
 
 /// One to four lengths in CSS's top, right, bottom, left order (calc() of a length and a percentage too).
@@ -1264,8 +1271,8 @@ pub fn words(value: &str) -> Vec<&str> {
     words
 }
 
-const UNIT_NUMBER_UNITS: &[&str] =
-    &["em", "rem", "ex", "ch", "lh", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "in", "cm", "mm", "q", "pt", "pc", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax"];
+pub(crate) const UNIT_NUMBER_UNITS: &[&str] =
+    &["em", "rem", "ex", "ch", "lh", "cap", "ic", "rex", "rch", "rlh", "rcap", "ric", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "in", "cm", "mm", "q", "pt", "pc", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax"];
 
 /// `(?<![\w#.-])(?<n>number)(?<u>em|rem|…|pc)(?![\w%-])` replaced left to right by `f(number, unit)` (None keeps it).
 pub fn replace_unit_numbers(value: &str, f: &mut dyn FnMut(&str, &str) -> Option<String>) -> String {
@@ -1433,7 +1440,7 @@ fn font_size_end(value: &str, i: usize) -> Option<usize> {
     if let Some(end) = scan_number(b, j, false).filter(|_| j >= b.len() || b[j] != b'-') {
         for unit in [
             "px", "em", "rem", "%", "pt", "pc", "in", "cm", "mm", "q", "vw", "vh", "vmin", "vmax", "vi", "vb", "svw", "svh", "lvw", "lvh",
-            "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax",
+            "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic", "rex", "rch", "rcap", "ric", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax",
         ] {
             if value[end..].starts_with(unit) {
                 return Some(end + unit.len());

@@ -53,6 +53,53 @@ impl Compilation {
     }
 }
 
+/// The elements whose margins the browser's own sheet gives in Chromium's `__qem`, the unit of the quirky ones.
+const QUIRKY: &[&str] =
+    &["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "dl", "dir", "menu", "blockquote", "pre", "xmp", "listing", "plaintext"];
+
+impl Compilation {
+    /// The margins a quirks-mode document drops (HTML §15.3.10, Chromium's `NGMarginStrut::quirky_positive_margin`): one
+    /// the browser's own sheet gives to a paragraph, a heading or a list, first in the body or in a table cell, or last in a cell. A page's own margin stays, the same or not.
+    pub(crate) fn quirky_margins(&mut self, element: crate::html::ElementId, parent: &Computed, style: &mut UiStyle) {
+        if !QUIRKY.contains(&self.dom[element].tag.as_str())
+            || style.writing_mode != UiWritingMode::HorizontalTb
+            || self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom))
+        {
+            return;
+        }
+        let Some(around) = self.dom[element].parent else { return };
+        let cell = matches!(self.dom[around].tag.as_str(), "td" | "th");
+        if !(cell || self.dom[around].tag == "body") || !matches!(parent.display.as_str(), "block" | "flow-root" | "table-cell") {
+            return;
+        }
+        let shown = |&&kid: &&crate::html::ElementId| {
+            let kid = &self.dom[kid];
+            if kid.is_text() {
+                kid.text.as_deref().is_some_and(|text| !text.trim_ascii().is_empty())
+            } else {
+                !matches!(kid.tag.as_str(), "script" | "style" | "link" | "meta" | "title" | "template" | "noscript" | "#comment")
+            }
+        };
+        let kids = &self.dom[around].children;
+        let (start, end) = (kids.iter().find(shown) == Some(&element), cell && kids.iter().rev().find(shown) == Some(&element));
+        if !start && !end {
+            return;
+        }
+        let inline = self.dom[element].attr("style").map(str::to_string);
+        let (own, _) = self.cascade.cascade_shared(&self.dom, element, inline.as_deref());
+        let quirky = |side: &str| {
+            let named = |property: &str| property == "margin" || property == "margin-block" || property.strip_prefix("margin-").is_some_and(|rest| rest == side || rest == if side == "top" { "block-start" } else { "block-end" });
+            own.iter().rev().find(|d| named(d.declaration.property.as_str())).is_some_and(|d| &*d.source == super::DEFAULTS)
+        };
+        if start && quirky("top") {
+            style.margin.top = UiLength::Points(0.0);
+        }
+        if end && quirky("bottom") {
+            style.margin.bottom = UiLength::Points(0.0);
+        }
+    }
+}
+
 /// Display, position, borders, overflow: what decides the core's style.
 pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
     // -webkit-box, vertical, clamped: a block flow root (an inline-block for -webkit-inline-box) whose lines stop after
@@ -70,7 +117,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     let mut s = *c.style;
     s.wrap = UiFlexWrap(s.wrap.0 & 0xff);
     for align in [&mut s.align_items.0, &mut s.align_self.0, &mut s.align_content.0, &mut s.justify_content.0] {
-        *align &= !UiAlign::Safe.0;
+        *align &= !(UiAlign::Safe.0 | UiAlign::Unsafe.0);
     }
     // An absolutely positioned or fixed box does not float; a float is blockified, as they are.
     if c.position == "absolute" || c.position == "fixed" {
@@ -302,6 +349,13 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     let safe = |bit: u8| if c.safe & bit != 0 { UiAlign::Safe.0 } else { 0 };
     s.align_items.0 |= safe(SAFE_ITEMS);
     s.align_self.0 |= safe(SAFE_SELF);
+    // unsafe, written, changes an absolute box's place alone (LF_UI_ALIGN_UNSAFE).
+    let absolute = s.position == UiPosition::Absolute || s.position == UiPosition::Fixed;
+    if !absolute {
+        s.justify_self.0 &= !UiJustify::Unsafe.0;
+    } else if c.safe & crate::computed::UNSAFE_SELF != 0 {
+        s.align_self.0 |= UiAlign::Unsafe.0;
+    }
     s.align_content.0 |= safe(SAFE_CONTENT);
     s.justify_content.0 |= safe(SAFE_JUSTIFY);
     s.wrap.0 |= u32::from(c.flex_line_count) << lot48::FLEX_LINE_COUNT_SHIFT;
@@ -338,11 +392,12 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // unicode-bidi (document ABI 41): what an inline box opens for the bidi algorithm, in text_flags bits 4 to 6 with
     // its strut fields; no other box sends it (the core reads it on inline boxes only; `inline_box_only` clears it where
     // the box stops being one).
-    // text-wrap-style (bits 19 and 20), inherited: how a block container's lines are chosen, with its strut fields.
+    // text-wrap-style (bits 19 and 20) and text-orientation (bits 16 and 17), inherited: how a block container's lines
+    // are chosen, and the baseline of vertical ones, with its strut fields.
     s.text_flags = if s.display == UiDisplay::Inline {
         c.unicode_bidi
     } else {
-        UiTextFlags(super::build::text_wrap_of(c).0 & (0b11 << 19))
+        UiTextFlags(super::build::text_wrap_of(c).0 & (0b11 << 19 | 0b11 << 16))
     };
     // column-gap: normal is 1em in a multi-column container, a block container with a count or a width (document ABI 44:
     // the core takes the style's column gap; Blink: ComputedStyle::ColumnGap's normal, the font size).
@@ -669,9 +724,10 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
     }
     // left or right on the inline axis of the alignment container, line-relative in a vertical writing mode too
     // (Chromium 152, WPT css-grid `grid-self-alignment-non-static-positioned-items-001`), safe kept.
+    let overflow = UiJustify::Safe.0 | UiJustify::Unsafe.0;
     let physical = |justify: UiJustify, side: &str, direction: &str| {
         let start = (side == "left") != (direction == "rtl");
-        UiJustify((if start { UiJustify::Start } else { UiJustify::End }).0 | (justify.0 & UiJustify::Safe.0))
+        UiJustify((if start { UiJustify::Start } else { UiJustify::End }).0 | (justify.0 & overflow))
     };
     if let Some(items) = c.justify_items_side {
         s.justify_items = physical(s.justify_items, items, &c.direction);
@@ -700,8 +756,8 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
             s.align_self = flipped(s.align_self);
         }
         if c.self_sides & JUSTIFY_SELF_SIDE != 0 && opposite(!block_axis_vertical) {
-            let end = s.justify_self.0 & !UiJustify::Safe.0 == UiJustify::End.0;
-            s.justify_self = UiJustify((if end { UiJustify::Start } else { UiJustify::End }).0 | (s.justify_self.0 & UiJustify::Safe.0));
+            let end = s.justify_self.0 & !overflow == UiJustify::End.0;
+            s.justify_self = UiJustify((if end { UiJustify::Start } else { UiJustify::End }).0 | (s.justify_self.0 & overflow));
         }
     }
 }

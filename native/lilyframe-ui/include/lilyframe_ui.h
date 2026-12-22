@@ -746,6 +746,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * wrap's bits 16 to 31 are flex-line-count (0 as 1; bits 8 to 15 are zero). All decoded and kept: the layouts read
  * the fallback alignments (start, end) and no line count until theirs land. */
 #define LF_UI_ALIGN_SAFE 0x100u
+/* CSS unsafe, written, or-ed into align_self and justify_self (document ABI 52): an absolute box that overflows between
+ * its insets stays where it is aligned, instead of being moved back into its containing block. */
+#define LF_UI_ALIGN_UNSAFE 0x200u
 /* Lot 48. float_side above its low byte: CSS initial-letter on an inline-level box (a ::first-letter's), its size in
  * 64ths of a line in bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines
  * of the size, raise is 1). With LF_UI_FLOAT_NONE only. Decoded and kept: no layout reads it yet. */

@@ -80,7 +80,7 @@ fn an_svg_document_s_own_ratio_is_before_the_page_s_auto_one() {
 /// Its other side is the default object size's, not its ratio's: it has none.
 #[test]
 fn an_svg_image_may_say_one_side_alone() {
-    for (sides, expected, ratio) in [("width='100'", (100.0, 150.0), 0.0), ("height='100'", (300.0, 100.0), 0.0), ("", (300.0, 150.0), 0.0), ("width='100' height='50'", (100.0, 50.0), -2.0)] {
+    for (sides, expected, ratio) in [("width='100'", (100.0, 150.0), 0.0), ("height='100'", (300.0, 100.0), 0.0), ("", (300.0, 150.0), 0.0), ("width='100' height='50'", (100.0, 50.0), -2.0), ("width='100' viewBox='0 0 4 1'", (100.0, 25.0), -4.0)] {
         let p = compile(
             &format!("<!DOCTYPE html><html><body><img id=\"a\" src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' {sides}/>\"></body></html>"),
             CompileOptions {
@@ -93,6 +93,26 @@ fn an_svg_image_may_say_one_side_alone() {
         );
         let n = node(&p, "a");
         assert_eq!((n.natural.as_deref().copied(), n.style.aspect_ratio), (Some(expected), ratio), "{sides}");
+    }
+}
+
+/// A view box alone gives a ratio and no size: the image is as wide as its container (Chromium 152: 500 by 250 in a
+/// block 500 px wide, nothing in a float or an inline block), unless a side is given.
+#[test]
+fn an_svg_image_of_a_view_box_alone_fills_its_container() {
+    for (style, width, natural) in [("", UiLength::Stretch, (0.0, 0.0)), ("height: 100px", UiLength::Auto, (300.0, 150.0)), ("width: 80px", UiLength::Points(80.0), (300.0, 150.0))] {
+        let p = compile(
+            &format!("<!DOCTYPE html><html><body><img id=\"a\" style=\"{style}\" src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100'/>\"></body></html>"),
+            CompileOptions {
+                best_effort: true,
+                site: Some(("/site".into(), "/site".into())),
+                resolve_image: Some(Rc::new(|src: &str| Some(src.to_string()))),
+                image_size: Some(Rc::new(lilyframe_compiler::site::image_size)),
+                ..CompileOptions::default()
+            },
+        );
+        let n = node(&p, "a");
+        assert_eq!((n.style.width, n.natural.as_deref().copied(), n.style.aspect_ratio), (width, Some(natural), -2.0), "{style}");
     }
 }
 
