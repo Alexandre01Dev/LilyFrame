@@ -17652,7 +17652,7 @@ fn a_column_height_makes_rows_of_columns() {
 /// the relative one is in the first two columns. Without it the child stays 25 by 400 in the first column; so does
 /// that child when it is absolute too, broken after the box that laid it out (`-022`). An empty
 /// absolute box 30 high, 80 below the top of a block 90 high, is cut as an empty block is (`-001`): 20 at the first
-/// column's end, 10 at the second's top.
+/// column's end, 10 at the second's top, with `break-inside: avoid` or `break-before: column` too (`-004`).
 #[test]
 fn an_absolute_box_is_broken_between_columns_on_its_own() {
     use crate::flex::{Multicol, multicol_flags};
@@ -17702,11 +17702,16 @@ fn an_absolute_box_is_broken_between_columns_on_its_own() {
     low.layout.display = Display::Block;
     low.layout.position = Position::Absolute;
     low.layout.inset.top = Length::Points(80.0);
-    let (mut page, _) = document();
-    let operations = [insert(None, root), insert(Some(0), container), insert(Some(1), tall), insert(Some(2), low)];
-    let ids = apply(&mut page, &operations, "");
-    let rects = rects_of(&page, &ids);
-    assert_eq!(rects[2..], [(0.0, 0.0, 25.0, 90.0), (0.0, 0.0, 35.0, 100.0)]);
+    // `break-inside: avoid` and `break-before: column` do not apply to it (`-004`): cut there all the same.
+    for flags in [0, multicol_flags::AVOID_BREAK_INSIDE, multicol_flags::BREAK_BEFORE] {
+        let mut low = low.clone();
+        low.multicol = (flags != 0).then_some(Multicol { flags, ..Multicol::default() });
+        let (mut page, _) = document();
+        let operations = [insert(None, root.clone()), insert(Some(0), container.clone()), insert(Some(1), tall.clone()), insert(Some(2), low)];
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        assert_eq!(rects[2..], [(0.0, 0.0, 25.0, 90.0), (0.0, 0.0, 35.0, 100.0)], "{flags}");
+    }
 }
 
 /// A split box's own height past its content is broken between the columns as an empty block's is (Blink fragments a
@@ -17736,6 +17741,49 @@ fn a_split_box_s_own_height_runs_on_into_the_next_columns() {
         let ids = apply(&mut page, &operations, "");
         let rects = rects_of(&page, &ids);
         assert_eq!(rects[1..], [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 25.0, 0.0), (100.0, 0.0, 25.0, 10.0)]);
+    }
+}
+
+/// A float alone in its band moves between columns as a block does (CSS Fragmentation 3; WPT css-break `float-000`,
+/// `float-001`): in two columns 50 wide and 150 high, a float 100 high that avoids breaks after a block 100 high goes to
+/// the second column's top and the empty float after it below it, its child pulled up 40 with it; in columns 100 high,
+/// a float 200 high is broken in both, the empty float cleared after it at the second's end.
+#[test]
+fn a_float_alone_in_its_band_moves_between_columns() {
+    use crate::flex::{Clear, Float, Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let float_of = |height: f64, flags: u32| {
+        let mut float = static_block(50.0, height);
+        float.layout.float = Float::Left;
+        float.multicol = (flags != 0).then_some(Multicol { flags, ..Multicol::default() });
+        float
+    };
+    let mut pulled = column_block(Some(40.0));
+    pulled.layout.margin.top = Length::Points(-40.0);
+    for (height, first, avoid) in [(150.0, Some(100.0), multicol_flags::AVOID_BREAK_INSIDE), (100.0, None, 0)] {
+        let mut container = static_block(100.0, height);
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), container)];
+        if let Some(first) = first {
+            operations.push(insert(Some(1), column_block(Some(first))));
+        }
+        let tall = operations.len();
+        operations.push(insert(Some(1), float_of(if first.is_some() { 100.0 } else { 200.0 }, avoid)));
+        operations.push(insert(Some(tall), column_block(Some(if first.is_some() { 60.0 } else { 160.0 }))));
+        let mut empty = float_of(0.0, 0);
+        empty.layout.clear = Clear::Left;
+        operations.push(insert(Some(1), empty));
+        operations.push(insert(Some(tall + 2), pulled.clone()));
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        if first.is_some() {
+            assert_eq!(rects[2..], [(0.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 60.0), (50.0, 100.0, 50.0, 0.0), (50.0, 60.0, 50.0, 40.0)]);
+        } else {
+            assert_eq!(rects[2..], [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 100.0, 100.0), (50.0, 100.0, 50.0, 0.0), (50.0, 60.0, 50.0, 40.0)]);
+        }
     }
 }
 
