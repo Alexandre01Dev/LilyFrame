@@ -2984,7 +2984,7 @@ impl Compilation {
         // Registered custom properties (CSS Properties and Values API 1 §6.2): their values in the keyframe, and the
         // element's declarations that read them applied again, so that what they move is interpolated.
         let mut moved: Vec<String> = Vec::new();
-        let mut own: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
+        let mut own = crate::computed::CustomValues::new();
         for d in declarations.iter().filter(|d| d.property.starts_with("--")) {
             let Some(r) = self.cascade.registered.get(&d.property).cloned() else { continue };
             if !r.syntax.interpolates() {
@@ -2992,7 +2992,8 @@ impl Compilation {
             }
             let resolved = crate::values::resolve_math(&self.resolve_units(d.value.trim(), k.font_size, self.root_font_size, &k));
             if let Some(v) = r.syntax.compute(&resolved) {
-                own.insert(d.property.clone(), Some(v));
+                let taint = k.custom.value(&d.property).map(|v| v.taint).unwrap_or_default();
+                own.insert(d.property.clone(), Some(crate::computed::CustomValue { text: v.into(), taint }));
                 moved.push(d.property.clone());
             }
         }

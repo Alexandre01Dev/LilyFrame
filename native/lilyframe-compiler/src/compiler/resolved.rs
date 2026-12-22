@@ -156,7 +156,7 @@ impl Compilation {
     pub(super) fn resolved_custom(&mut self, element: ElementId, pseudo: Option<&str>, name: &str) -> Option<String> {
         self.with_resolved(element, pseudo, |it, c, _| {
             let (value, layer) = c.custom.find(name)?;
-            let value = if super::apply::has_substitution(value) { it.substitute_static(value, layer, 0)? } else { value.to_string() };
+            let value = if super::apply::has_substitution(&value.text) { it.substitute_static_any(&value.text, layer, 0)?.0 } else { value.text.to_string() };
             Some(value.trim().to_string())
         })??
     }

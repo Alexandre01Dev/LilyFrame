@@ -61,15 +61,45 @@ pub struct CompiledScrollbar {
     pub hidden: bool,
 }
 
+/// What a value holds of the page's attributes (CSS Values 5, `attr()` security): an address made of one would let a
+/// style sheet send a field's value to its server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Taint {
+    /// Nothing.
+    #[default]
+    Clean,
+    /// An attribute's value, in no function that takes an address.
+    Attribute,
+    /// An attribute's value in a function that takes an address, or one that has such a function: only a custom property
+    /// keeps it, invalid at computed-value time in any other.
+    Address,
+}
+
+/// A custom property's value.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CustomValue {
+    pub text: Box<str>,
+    pub taint: Taint,
+}
+
+impl CustomValue {
+    pub fn new(text: &str) -> CustomValue {
+        CustomValue { text: text.into(), taint: Taint::Clean }
+    }
+}
+
+/// What an element declares of them: a value, or None where it made the property invalid (`initial`, or `inherit` of a
+/// property its parent does not have).
+pub type CustomValues = BTreeMap<String, Option<CustomValue>>;
+
 /// An element's custom properties (`--name: value`): what it declares itself over what it inherits, the inherited ones
 /// shared rather than copied. VS Code's workbench declares some 700 `--vscode-*` colours on one element; copied into
 /// every element under it that declares one more, and compared value by value at each restyle, they took a third of a
 /// click's time.
 #[derive(Clone, Debug, Default)]
 pub struct CustomProperties {
-    /// The element's own declarations: a value, or None where it made the property invalid (`initial`, or `inherit`
-    /// of a property its parent does not have).
-    own: BTreeMap<String, Option<String>>,
+    /// The element's own declarations.
+    own: CustomValues,
     inherited: Option<Rc<CustomProperties>>,
     /// How many layers there are under this one.
     depth: u16,
@@ -80,24 +110,29 @@ pub struct CustomProperties {
 impl CustomProperties {
     /// A property's value as it was declared: the nearest layer that declares it.
     pub fn get(&self, name: &str) -> Option<&str> {
+        self.find(name).map(|(v, _)| &*v.text)
+    }
+
+    /// `get`, with what the value holds of the attributes.
+    pub fn value(&self, name: &str) -> Option<&CustomValue> {
         self.find(name).map(|(v, _)| v)
     }
 
     /// `get`, with the layer that declares it: the `var()` of the value are that element's (CSS Variables 1 §3: a custom
     /// property inherits as computed, so `:root { --a: var(--b) }` keeps the root's `--b` under an element that
     /// declares its own).
-    pub fn find(&self, name: &str) -> Option<(&str, &CustomProperties)> {
+    pub fn find(&self, name: &str) -> Option<(&CustomValue, &CustomProperties)> {
         let mut layer = self;
         loop {
             if let Some(v) = layer.own.get(name) {
-                return v.as_deref().map(|v| (v, layer));
+                return v.as_ref().map(|v| (v, layer));
             }
             layer = layer.inherited.as_deref()?;
         }
     }
 
     /// The properties `own` declares over `inherited` (a chain deeper than 16 is flattened into one layer: `base`).
-    pub fn over(inherited: &Rc<CustomProperties>, own: BTreeMap<String, Option<String>>) -> CustomProperties {
+    pub fn over(inherited: &Rc<CustomProperties>, own: CustomValues) -> CustomProperties {
         if inherited.is_empty() {
             return CustomProperties { own, ..CustomProperties::default() };
         }
@@ -120,14 +155,14 @@ impl CustomProperties {
     }
 
     /// Every layer's declarations in one, the nearest winning; each value computed where it is declared (`find`).
-    fn flattened(&self) -> BTreeMap<String, Option<String>> {
+    fn flattened(&self) -> CustomValues {
         let mut out = self.inherited.as_ref().map(|i| i.flattened()).unwrap_or_default();
         out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.as_ref().and_then(|v| crate::compiler::computed_where_declared(v, self)))));
         out
     }
 
     /// The layer's own declarations and the layer it is over (for interning: `Compilation::custom_layer`).
-    pub fn own(&self) -> &BTreeMap<String, Option<String>> {
+    pub fn own(&self) -> &CustomValues {
         &self.own
     }
 
@@ -924,8 +959,9 @@ mod split_tests {
 mod custom_tests {
     use super::*;
 
-    fn own(n: usize) -> BTreeMap<String, Option<String>> {
-        BTreeMap::from([(format!("--n{n}"), Some(n.to_string())), ("--last".to_owned(), Some(n.to_string()))])
+    fn own(n: usize) -> CustomValues {
+        let value = CustomValue::new(&n.to_string());
+        BTreeMap::from([(format!("--n{n}"), Some(value.clone())), ("--last".to_owned(), Some(value))])
     }
 
     /// Past 16 layers, those over one layer share its declarations in one, and every property is still found.
