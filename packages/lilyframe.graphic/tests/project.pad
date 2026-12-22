@@ -1,0 +1,7 @@
+project graphic.tests {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe.graphic { path = ".." }
+    }
+}

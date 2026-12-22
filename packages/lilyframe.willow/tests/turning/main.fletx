@@ -1,0 +1,25 @@
+include std.dom;
+import graphic.shader.{Color};
+import graphic.willow.paint.{Paint};
+import lilyframe.willow.{Box, Camera, Group, Light, Plane, Scene, Sphere};
+
+const orange = Paint(color: Color(0.9, 0.4, 0.2));
+const floor = Paint(color: Color(0.5, 0.6, 0.55), roughness: 0.9);
+
+export fun App(): Node {
+    state angle = 0.0;
+    state isOver = false;
+    state clicks = 0;
+    return <div>
+        <Scene label="A box that turns over a floor" className="scene" onFrame={fun(dt: Float) { angle += dt; }}>
+            <Camera at={[0.0, 1.8, 4.5]} look={[0.0, 0.4, 0.0]}/>
+            <Light at={[3.0, 5.0, 2.0]}/>
+            <Plane size={8.0} material={floor}/>
+            <Group at={[0.0, 0.8, 0.0]} turn={[0.0, angle, 0.0]} onHover={fun(over: Bool) { isOver = over; }} onClick={fun(hit: Any) { clicks += 1; }}>
+                <Box size={if (isOver) 1.2 else 1.0} material={orange}/>
+                <Sphere at={[1.2, 0.0, 0.0]} size={0.5}/>
+            </Group>
+        </Scene>
+        <p id="said">{if (isOver) "over" else "not over"}, {clicks} clicks</p>
+    </div>;
+}

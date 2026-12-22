@@ -1,0 +1,18 @@
+/// One small light for each point of `place`, that rises and turns.
+export shader Spark(time: Float, warm: Color = #ff9a4d, cold: Color = #4d8dff) {
+    attribute place: Vec2
+    vary speed: Float
+    vertex {
+        speed = fract(place.x * 91.7 + place.y * 37.3)
+        const age = fract(time * mix(0.05, 0.25, speed) + place.y)
+        const turn = time * (speed - 0.5) + place.x * 2.0 * PI
+        const reach = mix(0.1, 0.95, place.x)
+        const around = vec2(cos(turn), sin(turn)) * reach * vec2(1.0, 0.35)
+        position = position * mix(1.6, 0.3, age) + vec3(around.x, around.y + mix(-0.8, 0.9, age), 0.0)
+    }
+    pixel {
+        const light = 1.0 - smoothstep(0.0, 1.0, length(uv * 2.0 - 1.0))
+        color = mix(cold, warm, speed)
+        color.a = light * 0.12
+    }
+}

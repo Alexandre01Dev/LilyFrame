@@ -1,0 +1,123 @@
+// graphic.willow.maths: matrices of 4 by 4, sixteen numbers column after column, computed into one that exists.
+import std.math.{cos, sin, sqrt};
+
+/// What the scene computes with, in plain Froglet. A host that has faster matrices extends it and gives it to the
+/// Scene: the numbers are the same, only who computes them changes. A matrix is an `Any`: a List<Float> here, the
+/// host's own array there.
+export class Maths {
+    init() { }
+
+    /// A new matrix, that changes nothing.
+    fun matrix(): Any {
+        return [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    }
+
+    /// One number of a matrix, or of the numbers of a Channel.
+    fun get(numbers: Any, index: Int): Float {
+        return (numbers as List<Float>)[index];
+    }
+
+    /// Numbers that do not change, as the host reads them best.
+    fun numbers(values: List<Float>): Any {
+        return values;
+    }
+
+    /// How far the ball around (x, y, z) is from the eye once `matrix` has moved it, squared; -1 when it is out of
+    /// sight. `sight` is six sides (a x + b y + c z + d, positive inside), then the place of the eye.
+    fun reach(matrix: Any, x: Float, y: Float, z: Float, radius: Float, sight: Any): Float {
+        const m = matrix as List<Float>;
+        const s = sight as List<Float>;
+        const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+        const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+        const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+        // How much larger the matrix makes the longest thing.
+        var most = 0.0;
+        for (c in 0..3) {
+            most = max(most, m[c * 4] * m[c * 4] + m[c * 4 + 1] * m[c * 4 + 1] + m[c * 4 + 2] * m[c * 4 + 2]);
+        }
+        const around = 0.0 - radius * sqrt(most);
+        for (i in 0..6) {
+            if (s[i * 4] * wx + s[i * 4 + 1] * wy + s[i * 4 + 2] * wz + s[i * 4 + 3] < around) {
+                return -1.0;
+            }
+        }
+        const ex = wx - s[24];
+        const ey = wy - s[25];
+        const ez = wz - s[26];
+        return ex * ex + ey * ey + ez * ez;
+    }
+
+    fun fill(into: Any, values: List<Float>) {
+        const o = into as List<Float>;
+        for (i in 0..16) {
+            o[i] = values[i];
+        }
+    }
+
+    /// `left` after `right`. `into` may be one of the two.
+    fun product(into: Any, left: Any, right: Any) {
+        const a = left as List<Float>;
+        const b = right as List<Float>;
+        List<Float> t = [];
+        for (c in 0..4) {
+            const x = b[c * 4];
+            const y = b[c * 4 + 1];
+            const z = b[c * 4 + 2];
+            const w = b[c * 4 + 3];
+            for (r in 0..4) {
+                t.add(a[r] * x + a[4 + r] * y + a[8 + r] * z + a[12 + r] * w);
+            }
+        }
+        this.fill(into, t);
+    }
+
+    /// The matrix that undoes `of`; false, and `into` as it was, when there is none.
+    fun inverse(into: Any, of: Any): Bool {
+        const m = of as List<Float>;
+        const a = m[0] * m[5] - m[1] * m[4];
+        const b = m[0] * m[6] - m[2] * m[4];
+        const c = m[0] * m[7] - m[3] * m[4];
+        const d = m[1] * m[6] - m[2] * m[5];
+        const e = m[1] * m[7] - m[3] * m[5];
+        const f = m[2] * m[7] - m[3] * m[6];
+        const g = m[8] * m[13] - m[9] * m[12];
+        const h = m[8] * m[14] - m[10] * m[12];
+        const i = m[8] * m[15] - m[11] * m[12];
+        const j = m[9] * m[14] - m[10] * m[13];
+        const k = m[9] * m[15] - m[11] * m[13];
+        const l = m[10] * m[15] - m[11] * m[14];
+        const q = a * l - b * k + c * j + d * i - e * h + f * g;
+        if (q == 0.0 || !(q - q == 0.0)) {
+            return false;
+        }
+        List<Float> t = [
+            m[5] * l - m[6] * k + m[7] * j, m[2] * k - m[1] * l - m[3] * j,
+            m[13] * f - m[14] * e + m[15] * d, m[10] * e - m[9] * f - m[11] * d,
+            m[6] * i - m[4] * l - m[7] * h, m[0] * l - m[2] * i + m[3] * h,
+            m[14] * c - m[12] * f - m[15] * b, m[8] * f - m[10] * c + m[11] * b,
+            m[4] * k - m[5] * i + m[7] * g, m[1] * i - m[0] * k - m[3] * g,
+            m[12] * e - m[13] * c + m[15] * a, m[9] * c - m[8] * e - m[11] * a,
+            m[5] * h - m[4] * j - m[6] * g, m[0] * j - m[1] * h + m[2] * g,
+            m[13] * b - m[12] * d - m[14] * a, m[8] * d - m[9] * b + m[10] * a];
+        for (n in 0..16) {
+            t[n] = t[n] / q;
+        }
+        this.fill(into, t);
+        return true;
+    }
+
+    /// The size, then the turns around x, y and z in radians, then the place.
+    fun place(into: Any, x: Float, y: Float, z: Float, turnX: Float, turnY: Float, turnZ: Float, sizeX: Float, sizeY: Float, sizeZ: Float) {
+        const a = cos(turnX);
+        const b = sin(turnX);
+        const c = cos(turnY);
+        const d = sin(turnY);
+        const e = cos(turnZ);
+        const f = sin(turnZ);
+        this.fill(into, [
+            c * e * sizeX, c * f * sizeX, 0.0 - d * sizeX, 0.0,
+            (b * d * e - a * f) * sizeY, (b * d * f + a * e) * sizeY, b * c * sizeY, 0.0,
+            (a * d * e + b * f) * sizeZ, (a * d * f - b * e) * sizeZ, a * c * sizeZ, 0.0,
+            x, y, z, 1.0]);
+    }
+}

@@ -1,0 +1,7 @@
+project particles {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe.graphic { path = "../.." }
+    }
+}

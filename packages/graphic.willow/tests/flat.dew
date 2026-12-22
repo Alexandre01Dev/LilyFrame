@@ -1,0 +1,4 @@
+/// A shader that is not the one of Paint.
+export shader Flat() {
+    pixel { color = white }
+}

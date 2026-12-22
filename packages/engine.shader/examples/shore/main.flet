@@ -1,0 +1,107 @@
+// A small game with no page, no tag and no LilyFrame: a boat's light around an island. The arrows move it.
+import engine.shader.{EngineShader};
+import graphic.shader.{Vec2};
+import shore.{Shore};
+import std.math.{cos, sin};
+
+extern "engine" {
+    fun engine_set_threading_mode(mode: Int32)
+    fun engine_init(): Int32
+    fun window_create(width: Int32, height: Int32, title: String, mode: Int32): Int32
+    fun window_should_close(window: Int32): Int32
+    fun window_poll_events()
+    fun window_get_time(): Float32
+    fun window_clear(window: Int32)
+    fun window_swap_buffers(window: Int32)
+    fun window_destroy(window: Int32)
+    fun render_make_context_current(window: Int32): Int32
+    fun set_clear_color(window: Int32, red: Float32, green: Float32, blue: Float32, alpha: Float32)
+    fun glfw_get_key(window: Int32, key: Int32): Int32
+    fun buffer_create(ref numbers: List<Float32>, count: Int32, window: Int32): UInt32
+    fun index_buffer_create(ref numbers: List<UInt32>, count: Int32, window: Int32): UInt32
+    fun vertex_layout_create(buffer: UInt32, ref attributes: List<Int32>, count: Int32, window: Int32): UInt32
+    fun vertex_layout_set_index_buffer(layout: UInt32, indices: UInt32, window: Int32)
+    fun vertex_layout_bind(layout: UInt32, window: Int32)
+    fun create_pipeline_ex(blend: Int32, depthTest: Bool, depthWrite: Bool, depthFunc: Int32, polygonMode: Int32, cull: Int32, window: Int32): UInt32
+    fun bind_pipeline(pipeline: UInt32, window: Int32)
+    fun draw_elements(mode: Int32, count: Int32, type: UInt32, offset: UInt64, window: Int32)
+}
+
+const side = 160;
+
+/// A flat square of 4 by 4, that the shader lifts.
+fun field(window: Int32): UInt32 {
+    List<Float32> points = [];
+    List<UInt32> order = [];
+    for (y in 0..side + 1) {
+        for (x in 0..side + 1) {
+            points.add(Float(x) / Float(side) * 4.0 - 2.0);
+            points.add(0.0);
+            points.add(Float(y) / Float(side) * 4.0 - 2.0);
+        }
+    }
+    for (y in 0..side) {
+        for (x in 0..side) {
+            const a = y * (side + 1) + x;
+            for (n in [a, a + side + 1, a + 1, a + 1, a + side + 1, a + side + 2]) {
+                order.add(n);
+            }
+        }
+    }
+    // Attribute 0, three numbers, a point every three numbers, from the first, one for each point.
+    List<Int32> position = [0, 3, 3, 0, 0];
+    UInt32 layout = vertex_layout_create(buffer_create(ref points, points.length, window), ref position, 1, window);
+    vertex_layout_set_index_buffer(layout, index_buffer_create(ref order, order.length, window), window);
+    return layout;
+}
+
+/// Seen from above and behind, at 3.2 from the middle.
+fun camera(): List<Float> {
+    const near = 0.1;
+    const far = 20.0;
+    const c = cos(0.8);
+    const s = sin(0.8);
+    const deep = (far + near) / (near - far);
+    List<Float> all = [
+        1.5, 0.0, 0.0, 0.0,
+        0.0, 1.5 * c, deep * s, -1.0 * s,
+        0.0, -1.5 * s, deep * c, -1.0 * c,
+        0.0, 0.0, -3.2 * deep + 2.0 * far * near / (near - far), 3.2];
+    return all;
+}
+
+fun main() {
+    engine_set_threading_mode(1);
+    if (engine_init() == 0) {
+        throw Error("shore", "The engine does not start.");
+    }
+    Int32 window = window_create(800, 800, "Shore", 0);
+    render_make_context_current(window);
+    set_clear_color(window, 0.07, 0.12, 0.16, 1.0);
+    const layout = field(window);
+    const pipeline = create_pipeline_ex(0, true, true, 0, 6914, 0, window);
+    const shore = Shore(time: 0.0);
+    const drawn = EngineShader(shore, window);
+    drawn.camera = camera();
+    var last: Float = window_get_time();
+    while (window_should_close(window) == 0) {
+        window_poll_events();
+        const now: Float = window_get_time();
+        const step = (now - last) * 1.2;
+        last = now;
+        shore.time = now;
+        const x = shore.boat.x + step * Float(glfw_get_key(window, 262) - glfw_get_key(window, 263));
+        const y = shore.boat.y + step * Float(glfw_get_key(window, 264) - glfw_get_key(window, 265));
+        shore.boat = Vec2(Float(clamp(x, -2.0, 2.0)), Float(clamp(y, -2.0, 2.0)));
+        window_clear(window);
+        bind_pipeline(pipeline, window);
+        drawn.bind();
+        vertex_layout_bind(layout, window);
+        draw_elements(4, side * side * 6, 5125, 0, window);
+        window_swap_buffers(window);
+    }
+    drawn.close();
+    window_destroy(window);
+}
+
+main();

@@ -1,0 +1,203 @@
+// graphic.willow.form: the points of a thing, and the simple forms.
+import std.math.{cos, sin, sqrt};
+import graphic.shader.{Vec3};
+
+/// Numbers for each point, or for each instance.
+export class Channel {
+    /// `position`, `normal`, `uv`, or an attribute of the shader.
+    var name: String;
+    /// A List<Float>, or the host's own array.
+    var numbers: Any;
+    /// How many numbers a point takes, 1 to 4.
+    var size: Int;
+    /// 0: one for each point. 1: one for each instance.
+    var each: Int;
+
+    init(name: String, numbers: Any, size: Int = 3, each: Int = 0) {
+        this.name = name;
+        this.numbers = numbers;
+        this.size = size;
+        this.each = each;
+    }
+}
+
+/// ```froglet
+/// const form = Form([Channel("position", [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])]);
+/// ```
+export class Form {
+    var channels: List<Channel>;
+    /// Three for each triangle, which turns counterclockwise seen from its front. Empty: the points in order.
+    var indices: List<Int>;
+    /// Each point is drawn as a square whose size the shader says, and not three by three as triangles.
+    var isPoints: Bool = false;
+    /// Goes up when the numbers change: call `changed()`.
+    var version: Int = 1;
+    /// A ball around every point. What is out of view is found with it.
+    var center: Vec3;
+    var radius: Float;
+
+    init(channels: List<Channel>, indices: List<Int>? = null, center: Vec3? = null, radius: Float? = null) {
+        this.channels = channels;
+        this.indices = indices ?? List<Int>();
+        this.center = center ?? Vec3(0.0, 0.0, 0.0);
+        this.radius = radius ?? 0.0;
+        if (radius == null) {
+            this.measure();
+        }
+    }
+
+    fun channel(name: String): Channel? {
+        for (each in this.channels) {
+            if (each.name == name) {
+                return each;
+            }
+        }
+        return null;
+    }
+
+    /// Says that the numbers are no longer the same.
+    fun changed() {
+        this.version += 1;
+        this.measure();
+    }
+
+    /// The ball around the points. The numbers of a host's array are not read: give `center` and `radius` with them.
+    fun measure() {
+        const found = this.channel("position");
+        if (found == null) {
+            return;
+        }
+        const channel = found as Channel;
+        if (!(channel.numbers is List<Float>)) {
+            return;
+        }
+        const numbers = channel.numbers as List<Float>;
+        const size = channel.size;
+        if (numbers.length < size || size < 1) {
+            return;
+        }
+        List<Float> low = [0.0, 0.0, 0.0];
+        List<Float> high = [0.0, 0.0, 0.0];
+        for (axis in 0..Int(min(size, 3))) {
+            var least = numbers[axis];
+            var most = numbers[axis];
+            for (i in 0..numbers.length / size) {
+                const value = numbers[i * size + axis];
+                if (value < least) { least = value; }
+                if (value > most) { most = value; }
+            }
+            low[axis] = least;
+            high[axis] = most;
+        }
+        this.center = Vec3((low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5, (low[2] + high[2]) * 0.5);
+        const x = high[0] - low[0];
+        const y = high[1] - low[1];
+        const z = high[2] - low[2];
+        this.radius = sqrt(x * x + y * y + z * z) * 0.5;
+    }
+}
+
+/// `positions` holds three numbers for each point.
+export fun points(positions: List<Float>): Form {
+    const form = Form([Channel("position", positions)]);
+    form.isPoints = true;
+    return form;
+}
+
+/// A flat square of `squares` by `squares`, seen from above. (0, 0) of its uv is the far left.
+export fun plane(width: Float = 1.0, depth: Float = 1.0, squares: Int = 1): Form {
+    List<Float> positions = [];
+    List<Float> normals = [];
+    List<Float> uvs = [];
+    List<Int> indices = [];
+    const n = Int(clamp(squares, 1, 1000));
+    for (j in 0..n + 1) {
+        for (i in 0..n + 1) {
+            const u = Float(i) / Float(n);
+            const v = Float(j) / Float(n);
+            add(positions, (u - 0.5) * width, 0.0, (v - 0.5) * depth);
+            add(normals, 0.0, 1.0, 0.0);
+            uvs.add(u);
+            uvs.add(v);
+        }
+    }
+    squaresOf(indices, 0, n, n);
+    return formOf(positions, normals, uvs, indices);
+}
+
+/// A box with its middle at (0, 0, 0). Each face has the whole of the uv.
+export fun box(width: Float = 1.0, height: Float = 1.0, depth: Float = 1.0): Form {
+    List<Float> positions = [];
+    List<Float> normals = [];
+    List<Float> uvs = [];
+    List<Int> indices = [];
+    // Each face: where it looks, then its right and its up.
+    List<List<Float>> faces = [
+        [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0.0, 0.0, -1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0], [-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0], [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]];
+    for (f in faces) {
+        const start = positions.length / 3;
+        for (j in 0..2) {
+            for (i in 0..2) {
+                const right = Float(i) - 0.5;
+                const up = 0.5 - Float(j);
+                add(positions, (f[0] * 0.5 + f[3] * right + f[6] * up) * width, (f[1] * 0.5 + f[4] * right + f[7] * up) * height,
+                    (f[2] * 0.5 + f[5] * right + f[8] * up) * depth);
+                add(normals, f[0], f[1], f[2]);
+                uvs.add(Float(i));
+                uvs.add(Float(j));
+            }
+        }
+        squaresOf(indices, start, 1, 1);
+    }
+    return formOf(positions, normals, uvs, indices);
+}
+
+/// A ball. `rings` is how many bands it has from top to bottom; there are twice as many around.
+export fun ball(radius: Float = 0.5, rings: Int = 16): Form {
+    List<Float> positions = [];
+    List<Float> normals = [];
+    List<Float> uvs = [];
+    List<Int> indices = [];
+    const n = Int(clamp(rings, 2, 200));
+    const pi = 3.141592653589793;
+    for (j in 0..n + 1) {
+        const down = Float(j) / Float(n) * pi;
+        for (i in 0..n * 2 + 1) {
+            const around = Float(i) / Float(n * 2) * 2.0 * pi;
+            const x = 0.0 - cos(around) * sin(down);
+            const y = cos(down);
+            const z = sin(around) * sin(down);
+            add(positions, x * radius, y * radius, z * radius);
+            add(normals, x, y, z);
+            uvs.add(Float(i) / Float(n * 2));
+            uvs.add(Float(j) / Float(n));
+        }
+    }
+    squaresOf(indices, 0, n * 2, n);
+    return formOf(positions, normals, uvs, indices);
+}
+
+fun add(to: List<Float>, x: Float, y: Float, z: Float) {
+    to.add(x);
+    to.add(y);
+    to.add(z);
+}
+
+/// The triangles of a net of `across` by `down` squares, whose points are written row after row.
+fun squaresOf(indices: List<Int>, start: Int, across: Int, down: Int) {
+    for (j in 0..down) {
+        for (i in 0..across) {
+            const a = start + j * (across + 1) + i;
+            const b = a + across + 1;
+            for (each in [a, b, a + 1, a + 1, b, b + 1]) {
+                indices.add(each);
+            }
+        }
+    }
+}
+
+fun formOf(positions: List<Float>, normals: List<Float>, uvs: List<Float>, indices: List<Int>): Form {
+    return Form([Channel("position", positions), Channel("normal", normals), Channel("uv", uvs, size: 2)], indices);
+}

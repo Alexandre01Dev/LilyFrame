@@ -1,0 +1,12 @@
+/// A soft light around what is bright, over the picture itself.
+export effect Soften(radius: Float = 3.0, strength: Float = 0.8) {
+    pixel {
+        var sum = vec4(0.0)
+        for x in -2..3 {
+            for y in -2..3 {
+                sum += picture(uv + vec2(x, y) * radius / size)
+            }
+        }
+        color = picture(uv) + sum / 25.0 * strength
+    }
+}

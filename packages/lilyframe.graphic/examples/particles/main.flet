@@ -1,0 +1,46 @@
+// 20,000 particles in one call, into a texture, then softened onto the canvas. No scene and no tag.
+include std.dom;
+include "index.html" as page;
+import std.math.{floor};
+include lilyframe.graphic;
+import spark.{Spark};
+import soften.{Soften};
+
+Int particles = 20000;
+
+fun start() {
+    const gl: Graphic? = openGl(document.getElementById("screen"));
+    if (gl == null) {
+        return;
+    }
+    const note = document.getElementById("note");
+    if (note != null) {
+        note.textContent = "${particles} particles, one call";
+    }
+    List<Float> places = [];
+    for (i in 0..particles) {
+        // Two numbers spread evenly between 0 and 1, whatever their count.
+        const x = Float(i) * 0.7548776662466927;
+        const y = Float(i) * 0.5698402909980532;
+        places.add(x - floor(x));
+        places.add(y - floor(y));
+    }
+    const quad = gl.geometry();
+    quad.floats("position", [-0.012, -0.012, 0.0, 0.012, -0.012, 0.0, 0.012, 0.012, 0.0, -0.012, 0.012, 0.0]);
+    quad.floats("uv", [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], size: 2);
+    quad.floats("place", places, size: 2, each: 1);
+    quad.indices([0, 1, 2, 0, 2, 3]);
+    const picture = gl.target(scale: 0.5, depth: false);
+    const spark = Spark(time: 0.0);
+    const soften = Soften();
+    gl.loop(fun(dt: Float) {
+        spark.time += dt;
+        gl.into(picture);
+        gl.clear(0.0, 0.0, 0.0);
+        gl.draw(quad, spark, instances: particles, blend: Blend.Add, depth: false);
+        gl.into(null);
+        gl.pass(soften, picture: picture);
+    });
+}
+
+start();

@@ -1,0 +1,160 @@
+// The .glb reader on a file made here, then on the same file spoiled. No spoiled file may do more than throw an Error.
+import std.math.{abs};
+import graphic.shader.{Color, Vec3};
+import graphic.willow.draws.{Mix};
+import graphic.willow.form.{Channel, Form};
+import graphic.willow.lit.{Painted};
+import graphic.willow.paint.{Material, Paint};
+import graphic.willow.bytes.{Bytes};
+import graphic.willow.glb.{Model, Image, readGlb};
+import graphic.willow.json.{Json, readJson};
+import graphic.willow.{Mesh, Thing};
+
+var passed = 0;
+var total = 0;
+
+fun check(name: String, good: Bool, seen: Any = "") {
+    total += 1;
+    if (good) { passed += 1; } else { print("FAIL ${name}: ${seen}"); }
+}
+
+fun close(a: Float, b: Float): Bool {
+    return abs(a - b) < 0.00001;
+}
+
+fun word(to: List<Int>, value: Int) {
+    to.add(value % 256);
+    to.add(value / 256 % 256);
+    to.add(value / 65536 % 256);
+    to.add(value / 16777216 % 256);
+}
+
+/// A file from its description and its bytes.
+fun file(text: String, data: List<Int>): List<Int> {
+    List<Int> json = [];
+    for (byte in toUtf8(text)) { json.add(Int(byte)); }
+    while (json.length % 4 != 0) { json.add(32); }
+    List<Int> out = [103, 108, 84, 70];
+    word(out, 2);
+    word(out, 28 + json.length + data.length);
+    word(out, json.length);
+    word(out, 1313821514);
+    for (byte in json) { out.add(byte); }
+    word(out, data.length);
+    word(out, 5130562);
+    for (byte in data) { out.add(byte); }
+    return out;
+}
+
+// One triangle: (0, 0, 0), (2, 0, 0), (0, 0, -1), then its indices 0 1 2 as 16 bits, then four bytes of a picture.
+List<Int> data = [];
+for (value in [0, 0, 0, 1073741824, 0, 0, 0, 0, 3212836864]) { word(data, value); }
+for (byte in [0, 0, 1, 0, 2, 0, 0, 0]) { data.add(byte); }
+for (byte in [137, 80, 78, 71]) { data.add(byte); }
+
+const right = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"translation\":[1,2,3],\"rotation\":[0,0,0.7071067811865476,0.7071067811865476],\"scale\":[2,2,2],\"children\":[1]},{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0,0,0.5],\"metallicFactor\":0,\"baseColorTexture\":{\"index\":0}},\"alphaMode\":\"BLEND\",\"doubleSided\":true}],\"textures\":[{\"source\":0}],\"images\":[{\"mimeType\":\"image/png\",\"bufferView\":2}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,-1],\"max\":[2,0,0]},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":44,\"byteLength\":4}],\"buffers\":[{\"byteLength\":48}],\"animations\":[{}]}";
+
+const model = readGlb(Bytes(file(right, data)));
+const top = model.root.children[0];
+check("where the node stands", top.at.x == 1.0 && top.at.y == 2.0 && top.at.z == 3.0 && top.size.x == 2.0);
+check("a quarter turn around z", close(top.turn.z, 1.5707963) && close(top.turn.x, 0.0) && close(top.turn.y, 0.0), top.turn.z);
+const mesh = top.children[0].children[0] as Mesh;
+const points = (mesh.form.channel("position") as Channel).numbers as List<Float>;
+check("the points", points == [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, -1.0] || (points.length == 9 && points[3] == 2.0 && points[8] == -1.0), points);
+check("the indices", mesh.form.indices.length == 3 && mesh.form.indices[2] == 2);
+const normals = (mesh.form.channel("normal") as Channel).numbers as List<Float>;
+check("normals made from the triangle", close(normals[1], 1.0) && close(normals[0], 0.0), normals);
+check("the ball", close(mesh.form.center.x, 1.0) && close(mesh.form.radius, 1.118033988749895), mesh.form.radius);
+const paint = mesh.material as Paint;
+check("the paint", paint.mix == Mix.Over && paint.twoSided && close(paint.look.tone.a, 0.5) && paint.look.tone.r == 1.0);
+check("the picture", model.pictures.length == 1 && model.pictures[0].length == 4 && model.pictures[0].type == "image/png");
+check("what is left out is said", model.left.length == 1 && model.left[0] == "animations", model.left);
+
+// Spoiled descriptions: each must be refused with a reason, and never read outside the file.
+fun refused(name: String, bytes: List<Int>): Bool {
+    try {
+        readGlb(Bytes(bytes));
+    } catch (e: Error) {
+        if (e.code == "glb") { return true; }
+        print("  ${name}: ${e.code} ${e.message}");
+        return false;
+    }
+    print("  ${name}: accepted");
+    return false;
+}
+
+const spoils = [
+    ["more points than the file", "\"componentType\":5126,\"count\":3", "\"componentType\":5126,\"count\":4"],
+    ["a count that wraps", "\"componentType\":5126,\"count\":3", "\"componentType\":5126,\"count\":4611686018427387904"],
+    ["a negative count", "\"componentType\":5126,\"count\":3", "\"componentType\":5126,\"count\":-3"],
+    ["no point", "\"componentType\":5126,\"count\":3", "\"componentType\":5126,\"count\":0"],
+    ["a view before the file", "\"byteOffset\":36", "\"byteOffset\":-36"],
+    ["a view after the file", "\"byteOffset\":36", "\"byteOffset\":44"],
+    ["an enormous view", "\"byteLength\":36", "\"byteLength\":9223372036854775807"],
+    ["a step too small", "\"byteLength\":36", "\"byteLength\":36,\"byteStride\":4"],
+    ["a kind of number that does not exist", "5126", "5127"],
+    ["indices that are not whole", "\"componentType\":5123", "\"componentType\":5126"],
+    ["a view that does not exist", "\"bufferView\":0", "\"bufferView\":9"],
+    ["an accessor that does not exist", "\"POSITION\":0", "\"POSITION\":7"],
+    ["points in another file", "\"buffer\":0,\"byteLength\":36", "\"buffer\":1,\"byteLength\":36"],
+    ["a node that holds itself", "\"children\":[1]", "\"children\":[0]"],
+    ["a node held twice", "\"children\":[1]", "\"children\":[1,1]"],
+    ["a node that does not exist", "\"children\":[1]", "\"children\":[5]"],
+    ["a picture outside the file", "\"byteOffset\":44,\"byteLength\":4", "\"byteOffset\":44,\"byteLength\":400"],
+    ["an extension it needs", "\"asset\":", "\"extensionsRequired\":[\"KHR_draco_mesh_compression\"],\"asset\":"],
+    ["no scene", "\"scenes\":[{\"nodes\":[0]}],", ""],
+    ["no size", "\"min\":[0,0,-1],", ""],
+    ["not JSON", "\"asset\":", "asset:"]];
+for (spoil in spoils) {
+    const text = right.replace(spoil[1], spoil[2]);
+    check(spoil[0], text != right && refused(spoil[0], file(text, data)));
+}
+List<Int> wrongPoint = [];
+for (byte in data) { wrongPoint.add(byte); }
+wrongPoint[40] = 200;
+check("a triangle that names a point that does not exist", refused("point", file(right, wrongPoint)));
+
+// The file cut anywhere, and any byte of its lengths changed.
+const whole = file(right, data);
+var cut = 0;
+for (length in 0..40) {
+    List<Int> part = [];
+    for (i in 0..length) { part.add(whole[i]); }
+    if (refused("cut at ${length}", part)) { cut += 1; }
+}
+check("cut anywhere in its first 40 bytes", cut == 40, cut);
+var survived = 0;
+for (at in 0..20) {
+    for (value in [0, 1, 127, 255]) {
+        List<Int> changed = [];
+        for (byte in whole) { changed.add(byte); }
+        changed[at] = value;
+        try { readGlb(Bytes(changed)); survived += 1; } catch (e: Error) { if (e.code == "glb") { survived += 1; } else { print("  byte ${at} = ${value}: ${e.code} ${e.message}"); } }
+    }
+}
+check("any byte of the header changed", survived == 80, survived);
+
+// The JSON alone.
+fun jsonOf(text: String): Json? {
+    List<Int> list = [];
+    for (byte in toUtf8(text)) { list.add(Int(byte)); }
+    return readJson(Bytes(list), 0, list.length);
+}
+fun numberOf(text: String): Float {
+    const found = jsonOf(text);
+    return if (found == null) -1.0 else (found as Json).float;
+}
+check("numbers", numberOf(" -12.5e-1 ") == -1.25 && numberOf("0.7071067811865476") == 0.7071067811865476 && numberOf("1E3") == 1000.0, numberOf("0.7071067811865476"));
+check("an enormous number stays enormous", (jsonOf("1e300") as Json).int == 9007199254740991);
+check("a string", (jsonOf("[\"a\\\"b\\né\"]") as Json).items[0].text == "a\"b\né");
+var good = 0;
+const wrongs = ["", "{", "[1,", "[1,]", "{\"a\"}", "{\"a\":}", "{a:1}", "\"a", "01x", "1.", "-", "1e", "tru", "nul", "[1] 2", "1e999", "\"a\nb\""];
+for (wrong in wrongs) {
+    if (jsonOf(wrong) == null) { good += 1; } else { print("  read: ${wrong}"); }
+}
+check("what is not JSON is refused", good == wrongs.length, good);
+var deep = "";
+for (i in 0..100) { deep = deep + "["; }
+for (i in 0..100) { deep = deep + "]"; }
+check("too deep is refused", jsonOf(deep) == null && jsonOf("[[[[1]]]]") != null);
+print("${passed} of ${total} checks passed");

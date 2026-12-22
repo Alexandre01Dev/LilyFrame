@@ -1,0 +1,527 @@
+// graphic.willow.glb: a .glb file as things. The file is taken for hostile: every place is checked before it is read,
+// every size has a limit, and no address in it is ever followed.
+import std.math.{atan2, pow, sqrt};
+import graphic.shader.{Color, Texture, Vec3};
+import graphic.willow.bytes.{Bytes, floatAt};
+import graphic.willow.draws.{Mix};
+import graphic.willow.form.{Channel, Form};
+import graphic.willow.json.{Json, readJson};
+import graphic.willow.lit.{Painted};
+import graphic.willow.paint.{Paint};
+import graphic.willow.{Mesh, Thing};
+
+/// A picture held in the file, which the host decodes and gives to the paints that show it.
+export class Image {
+    var start: Int;
+    var length: Int;
+    /// `image/png` or `image/jpeg`.
+    var type: String;
+    var paints: List<Paint> = [];
+
+    init(start: Int, length: Int, type: String) {
+        this.start = start;
+        this.length = length;
+        this.type = type;
+    }
+
+    fun show(texture: Texture?) {
+        for (paint in this.paints) {
+            paint.look.picture = texture;
+        }
+    }
+}
+
+export class Model {
+    var root: Thing;
+    var pictures: List<Image> = [];
+    /// What the file holds and this reader leaves out, once each: "animations", "skins"...
+    var left: List<String> = [];
+
+    init() {
+        this.root = Thing();
+    }
+}
+
+const mostBytes = 268435456;
+const mostThings = 20000;
+const mostNumbers = 30000000;
+
+/// ```froglet
+/// const model = readGlb(Bytes(bytes));
+/// scene.root.add(model.root);
+/// ```
+/// Throws an Error whose message says what is wrong with the file.
+export fun readGlb(bytes: Bytes): Model {
+    const length = bytes.length();
+    if (length > mostBytes) {
+        throw Error("glb", "The file is larger than 256 MiB.");
+    }
+    if (length < 20 || wordAt(bytes, 0) != 1179937895) {
+        throw Error("glb", "This is not a .glb file.");
+    }
+    if (wordAt(bytes, 4) != 2) {
+        throw Error("glb", "Only version 2 of .glb is read, and this is version ${wordAt(bytes, 4)}.");
+    }
+    const jsonLength = wordAt(bytes, 12);
+    if (wordAt(bytes, 16) != 1313821514 || jsonLength > length - 20) {
+        throw Error("glb", "The file is cut: its description is not whole.");
+    }
+    const json = readJson(bytes, 20, jsonLength);
+    if (json == null) {
+        throw Error("glb", "The description in the file is not JSON, or is too deep or too long.");
+    }
+    var start = 0;
+    var size = 0;
+    const next = 20 + jsonLength;
+    if (next + 8 <= length && wordAt(bytes, next + 4) == 5130562) {
+        start = next + 8;
+        size = Int(min(wordAt(bytes, next), length - start));
+    }
+    return Reader(bytes, json as Json, start, size).model();
+}
+
+fun wordAt(bytes: Bytes, at: Int): Int {
+    return bytes.at(at) + bytes.at(at + 1) * 256 + bytes.at(at + 2) * 65536 + bytes.at(at + 3) * 16777216;
+}
+
+/// Where the numbers of an accessor are.
+class Numbers {
+    var start: Int = 0;
+    var count: Int = 0;
+    var size: Int = 0;
+    var step: Int = 0;
+    var kind: Int = 0;
+    var isPart: Bool = false;
+
+    init() { }
+}
+
+class Reader {
+    var bytes: Bytes;
+    var json: Json;
+    var start: Int;
+    var size: Int;
+    var out: Model;
+    var things: Int = 0;
+    var numbers: Int = 0;
+    var paints: Map<Int, Paint> = {};
+    var forms: Map<Int, Form> = {};
+    var pictures: Map<Int, Image> = {};
+    /// The nodes already put somewhere: each has one place, so a node cannot hold itself.
+    var used: Map<Int, Bool> = {};
+
+    init(bytes: Bytes, json: Json, start: Int, size: Int) {
+        this.bytes = bytes;
+        this.json = json;
+        this.start = start;
+        this.size = size;
+        this.out = Model();
+    }
+
+    fun fail(why: String): Error {
+        return Error("glb", why);
+    }
+
+    fun leave(what: String) {
+        if (!this.out.left.contains(what)) {
+            this.out.left.add(what);
+        }
+    }
+
+    /// The part `index` of a list of the description.
+    fun part(list: String, index: Int): Json {
+        const all = this.json.get(list);
+        const found = if (all == null || index < 0) null else (all as Json).at(index);
+        if (found == null) {
+            throw this.fail("The file names ${list}[${index}], which it does not have.");
+        }
+        return found as Json;
+    }
+
+    fun model(): Model {
+        for (extension in listOf(this.json, "extensionsRequired")) {
+            throw this.fail("The file needs ${extension.text}, which is not read here.");
+        }
+        for (name in ["animations", "skins", "cameras"]) {
+            const items = listOf(this.json, name);
+            if (items.length > 0) {
+                this.leave(name);
+            }
+        }
+        const scenes = listOf(this.json, "scenes");
+        if (scenes.length == 0) {
+            throw this.fail("The file has no scene.");
+        }
+        for (node in listOf(this.part("scenes", whole(this.json, "scene", 0)), "nodes")) {
+            this.out.root.add(this.thing(node.int, 0));
+        }
+        return this.out;
+    }
+
+    fun thing(index: Int, depth: Int): Thing {
+        const node = this.part("nodes", index);
+        this.things += 1;
+        if (this.things > mostThings) {
+            throw this.fail("The file has more than ${mostThings} things.");
+        }
+        if (depth > 64 || this.used.containsKey(index)) {
+            throw this.fail("Node ${index} is held twice, by itself, or more than 64 deep.");
+        }
+        this.used[index] = true;
+        const thing = Thing();
+        this.stand(thing, node);
+        if (node.has("mesh")) {
+            const primitives = listOf(this.part("meshes", whole(node, "mesh", -1)), "primitives");
+            for (i in 0..primitives.length) {
+                const mesh = this.mesh(whole(node, "mesh", -1), i, primitives[i]);
+                if (mesh != null) {
+                    thing.add(mesh as Mesh);
+                }
+            }
+        }
+        for (child in listOf(node, "children")) {
+            thing.add(this.thing(child.int, depth + 1));
+        }
+        return thing;
+    }
+
+    /// Where a node stands. A matrix that slants is straightened: a thing has a place, a turn and a size.
+    fun stand(thing: Thing, node: Json) {
+        const m = floatsOf(node, "matrix");
+        if (m.length == 16) {
+            const x = lengthOf(m, 0);
+            const y = lengthOf(m, 4);
+            const z = lengthOf(m, 8);
+            const turned = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+            const sizeX = if (turned < 0.0) 0.0 - x else x;
+            thing.at = Vec3(m[12], m[13], m[14]);
+            thing.size = Vec3(sizeX, y, z);
+            if (x > 0.0 && y > 0.0 && z > 0.0) {
+                thing.turn = turnOf(m[0] / sizeX, m[1] / sizeX, m[2] / sizeX, m[6] / y, m[10] / z);
+            }
+            return;
+        }
+        const at = floatsOf(node, "translation");
+        const size = floatsOf(node, "scale");
+        const q = floatsOf(node, "rotation");
+        if (at.length == 3) {
+            thing.at = Vec3(at[0], at[1], at[2]);
+        }
+        if (size.length == 3) {
+            thing.size = Vec3(size[0], size[1], size[2]);
+        }
+        if (q.length == 4) {
+            thing.turn = turnOf(1.0 - 2.0 * (q[1] * q[1] + q[2] * q[2]), 2.0 * (q[0] * q[1] + q[3] * q[2]), 2.0 * (q[0] * q[2] - q[3] * q[1]),
+                2.0 * (q[1] * q[2] + q[3] * q[0]), 1.0 - 2.0 * (q[0] * q[0] + q[1] * q[1]));
+        }
+    }
+
+    fun mesh(mesh: Int, index: Int, primitive: Json): Mesh? {
+        if (whole(primitive, "mode", 4) != 4) {
+            this.leave("lines and points");
+            return null;
+        }
+        const targets = listOf(primitive, "targets");
+        if (targets.length > 0) {
+            this.leave("morph targets");
+        }
+        // The same mesh in two places shares its numbers.
+        const key = mesh * 100000 + index;
+        if (index >= 100000) {
+            throw this.fail("Mesh ${mesh} has too many parts.");
+        }
+        var form = this.forms.get(key);
+        if (form == null) {
+            form = this.form(primitive);
+            this.forms[key] = form as Form;
+        }
+        return Mesh(form as Form, this.paint(whole(primitive, "material", -1)));
+    }
+
+    fun form(primitive: Json): Form {
+        const attributes = primitive.get("attributes");
+        if (attributes == null || !(attributes as Json).has("POSITION")) {
+            throw this.fail("A mesh has no points.");
+        }
+        const names = attributes as Json;
+        const place = this.find(whole(names, "POSITION", -1), "VEC3");
+        List<Channel> channels = [Channel("position", this.read(place))];
+        List<Int> indices = [];
+        if (primitive.has("indices")) {
+            const find = this.find(whole(primitive, "indices", -1), "SCALAR");
+            if (find.kind != 5121 && find.kind != 5123 && find.kind != 5125) {
+                throw this.fail("The indices of a mesh are not whole numbers.");
+            }
+            for (i in 0..find.count) {
+                const point = this.wholeAt(find, find.start + i * find.step);
+                if (point >= place.count) {
+                    throw this.fail("A triangle names point ${point} of ${place.count}.");
+                }
+                indices.add(point);
+            }
+        }
+        const count = if (indices.length > 0) indices.length else place.count;
+        if (count % 3 != 0) {
+            throw this.fail("A mesh ends in the middle of a triangle.");
+        }
+        if (names.has("NORMAL")) {
+            channels.add(Channel("normal", this.read(this.sized(whole(names, "NORMAL", -1), "VEC3", place.count))));
+        } else {
+            const points = this.plain(place);
+            channels[0] = Channel("position", points);
+            channels.add(Channel("normal", normalsOf(points, indices)));
+        }
+        if (names.has("TEXCOORD_0")) {
+            channels.add(Channel("uv", this.read(this.sized(whole(names, "TEXCOORD_0", -1), "VEC2", place.count)), size: 2));
+        }
+        // The ball is measured here: a host's array is not read point after point.
+        const low = floatsOf(this.part("accessors", whole(names, "POSITION", -1)), "min");
+        const high = floatsOf(this.part("accessors", whole(names, "POSITION", -1)), "max");
+        if (low.length != 3 || high.length != 3) {
+            throw this.fail("A mesh does not say how large it is.");
+        }
+        const x = high[0] - low[0];
+        const y = high[1] - low[1];
+        const z = high[2] - low[2];
+        return Form(channels, indices, center: Vec3((low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5, (low[2] + high[2]) * 0.5), radius: sqrt(x * x + y * y + z * z) * 0.5);
+    }
+
+    fun sized(index: Int, shape: String, count: Int): Numbers {
+        const found = this.find(index, shape);
+        if (found.count != count) {
+            throw this.fail("A mesh has ${count} points and ${found.count} normals or uvs.");
+        }
+        return found;
+    }
+
+    /// Checks that the whole of an accessor is in the file, before anything of it is read.
+    fun find(index: Int, shape: String): Numbers {
+        const accessor = this.part("accessors", index);
+        const found = Numbers();
+        if (textOf(accessor, "type") != shape) {
+            throw this.fail("accessors[${index}] is a ${textOf(accessor, "type")} where a ${shape} is needed.");
+        }
+        if (accessor.has("sparse") || !accessor.has("bufferView")) {
+            throw this.fail("accessors[${index}] is sparse or empty, which is not read here.");
+        }
+        found.size = match (shape) { "VEC3" => 3, "VEC2" => 2, _ => 1 };
+        found.kind = whole(accessor, "componentType", 0);
+        found.isPart = truth(accessor, "normalized");
+        found.count = whole(accessor, "count", 0);
+        const bytes = match (found.kind) { 5126 => 4, 5125 => 4, 5123 => 2, 5121 => 1, _ => 0 };
+        if (bytes == 0) {
+            throw this.fail("accessors[${index}] has numbers of a kind that is not read here (${found.kind}).");
+        }
+        const view = this.part("bufferViews", whole(accessor, "bufferView", -1));
+        if (whole(view, "buffer", 0) != 0 || this.size == 0) {
+            throw this.fail("The numbers of a mesh are in another file, and no address is followed.");
+        }
+        const viewStart = whole(view, "byteOffset", 0);
+        const viewSize = whole(view, "byteLength", 0);
+        const offset = whole(accessor, "byteOffset", 0);
+        const own = found.size * bytes;
+        found.step = if (whole(view, "byteStride", 0) == 0) own else whole(view, "byteStride", 0);
+        // Each alone first: a sum of two enormous numbers must not come back small.
+        for (each in [viewStart, viewSize, offset, found.count, found.step]) {
+            if (each < 0 || each > this.size) {
+                throw this.fail("accessors[${index}] is outside the file.");
+            }
+        }
+        if (found.count < 1 || found.step < own || viewStart + viewSize > this.size || offset + (found.count - 1) * found.step + own > viewSize) {
+            throw this.fail("accessors[${index}] is outside the file.");
+        }
+        this.numbers += found.count * found.size;
+        if (this.numbers > mostNumbers) {
+            throw this.fail("The file has more than ${mostNumbers} numbers.");
+        }
+        found.start = this.start + viewStart + offset;
+        return found;
+    }
+
+    fun read(found: Numbers): Any {
+        if (found.kind == 5126 && found.step == found.size * 4) {
+            return this.bytes.floats(found.start, found.count * found.size);
+        }
+        return this.plain(found);
+    }
+
+    fun plain(found: Numbers): List<Float> {
+        List<Float> out = [];
+        const width = match (found.kind) { 5123 => 2, 5121 => 1, _ => 4 };
+        const whole = if (!found.isPart) 1.0 else match (found.kind) { 5123 => 65535.0, 5121 => 255.0, _ => 1.0 };
+        for (i in 0..found.count) {
+            for (j in 0..found.size) {
+                const at = found.start + i * found.step + j * width;
+                out.add(if (found.kind == 5126) floatAt(this.bytes, at) else Float(this.wholeAt(found, at)) / whole);
+            }
+        }
+        return out;
+    }
+
+    fun wholeAt(found: Numbers, at: Int): Int {
+        return match (found.kind) {
+            5121 => this.bytes.at(at),
+            5123 => this.bytes.at(at) + this.bytes.at(at + 1) * 256,
+            _ => wordAt(this.bytes, at)
+        };
+    }
+
+    fun paint(index: Int): Paint {
+        const known = this.paints.get(index);
+        if (known != null) {
+            return known as Paint;
+        }
+        const paint = Paint(roughness: 1.0, metalness: 0.0);
+        this.paints[index] = paint;
+        if (index < 0) {
+            return paint;
+        }
+        const material = this.part("materials", index);
+        const look = paint.look;
+        const surface = material.get("pbrMetallicRoughness");
+        look.metal = 1.0;
+        if (surface != null) {
+            const s = surface as Json;
+            const color = floatsOf(s, "baseColorFactor");
+            if (color.length == 4) {
+                look.tone = Color(shown(color[0]), shown(color[1]), shown(color[2]), clamp(color[3], 0.0, 1.0));
+            }
+            look.rough = clamp(floatOf(s, "roughnessFactor", 1.0), 0.0, 1.0);
+            look.metal = clamp(floatOf(s, "metallicFactor", 1.0), 0.0, 1.0);
+            this.picture(s, "baseColorTexture", paint);
+            if (s.has("metallicRoughnessTexture")) {
+                this.leave("roughness pictures");
+            }
+        }
+        for (name in ["normalTexture", "occlusionTexture", "emissiveTexture"]) {
+            if (material.has(name)) {
+                this.leave("normal, shade and glow pictures");
+            }
+        }
+        const glow = floatsOf(material, "emissiveFactor");
+        if (glow.length == 3) {
+            look.shine = Color(shown(glow[0]), shown(glow[1]), shown(glow[2]));
+        }
+        paint.twoSided = truth(material, "doubleSided");
+        if (textOf(material, "alphaMode") == "BLEND") {
+            paint.mix = Mix.Over;
+        } else {
+            look.tone.a = 1.0;
+        }
+        return paint;
+    }
+
+    fun picture(surface: Json, name: String, paint: Paint) {
+        const chosen = surface.get(name);
+        if (chosen == null) {
+            return;
+        }
+        const texture = this.part("textures", whole(chosen as Json, "index", -1));
+        const index = whole(texture, "source", -1);
+        const known = this.pictures.get(index);
+        if (known != null) {
+            (known as Image).paints.add(paint);
+            return;
+        }
+        const image = this.part("images", index);
+        const type = textOf(image, "mimeType");
+        if (!image.has("bufferView") || (type != "image/png" && type != "image/jpeg")) {
+            // An address is not followed, and only the two kinds every browser and engine reads are given.
+            this.leave("pictures of another file or kind");
+            return;
+        }
+        const view = this.part("bufferViews", whole(image, "bufferView", -1));
+        const start = whole(view, "byteOffset", 0);
+        const length = whole(view, "byteLength", 0);
+        if (start < 0 || length < 1 || start > this.size || length > this.size - start || whole(view, "buffer", 0) != 0) {
+            throw this.fail("images[${index}] is outside the file.");
+        }
+        const picture = Image(this.start + start, length, type);
+        picture.paints.add(paint);
+        this.pictures[index] = picture;
+        this.out.pictures.add(picture);
+    }
+}
+
+/// A part of a color as a screen has it.
+fun shown(value: Float): Float {
+    return pow(clamp(value, 0.0, 1.0), 1.0 / 2.2);
+}
+
+fun lengthOf(m: List<Float>, at: Int): Float {
+    return sqrt(m[at] * m[at] + m[at + 1] * m[at + 1] + m[at + 2] * m[at + 2]);
+}
+
+/// The turns around x, y and z of a matrix, from the first column and what x gives of the third row.
+fun turnOf(xx: Float, xy: Float, xz: Float, yz: Float, zz: Float): Vec3 {
+    const down = Float(clamp(0.0 - xz, -1.0, 1.0));
+    const across = sqrt(Float(max(1.0 - down * down, 0.0)));
+    return Vec3(atan2(yz, zz), atan2(down, across), atan2(xy, xx));
+}
+
+/// For a mesh without normals: each point looks the way of the triangles around it.
+fun normalsOf(points: List<Float>, indices: List<Int>): List<Float> {
+    List<Float> out = [];
+    for (i in 0..points.length) {
+        out.add(0.0);
+    }
+    const count = if (indices.length > 0) indices.length else points.length / 3;
+    for (t in 0..count / 3) {
+        const i = (if (indices.length > 0) indices[t * 3] else t * 3) * 3;
+        const j = (if (indices.length > 0) indices[t * 3 + 1] else t * 3 + 1) * 3;
+        const k = (if (indices.length > 0) indices[t * 3 + 2] else t * 3 + 2) * 3;
+        const ux = points[j] - points[i];
+        const uy = points[j + 1] - points[i + 1];
+        const uz = points[j + 2] - points[i + 2];
+        const vx = points[k] - points[i];
+        const vy = points[k + 1] - points[i + 1];
+        const vz = points[k + 2] - points[i + 2];
+        for (at in [i, j, k]) {
+            out[at] += uy * vz - uz * vy;
+            out[at + 1] += uz * vx - ux * vz;
+            out[at + 2] += ux * vy - uy * vx;
+        }
+    }
+    for (i in 0..out.length / 3) {
+        const long = lengthOf(out, i * 3);
+        for (axis in 0..3) {
+            out[i * 3 + axis] = if (long > 0.0) out[i * 3 + axis] / long else if (axis == 1) 1.0 else 0.0;
+        }
+    }
+    return out;
+}
+
+fun listOf(json: Json, name: String): List<Json> {
+    const found = json.get(name);
+    return if (found == null) List<Json>() else (found as Json).items;
+}
+
+fun floatsOf(json: Json, name: String): List<Float> {
+    List<Float> out = [];
+    for (each in listOf(json, name)) {
+        const value = each.float;
+        // An infinity in the text is not a number a scene can use.
+        out.add(if (value - value == 0.0) value else 0.0);
+    }
+    return out;
+}
+
+fun floatOf(json: Json, name: String, otherwise: Float): Float {
+    const found = json.get(name);
+    return if (found == null) otherwise else (found as Json).float;
+}
+
+fun whole(json: Json, name: String, otherwise: Int): Int {
+    const found = json.get(name);
+    return if (found == null) otherwise else (found as Json).int;
+}
+
+fun truth(json: Json, name: String): Bool {
+    const found = json.get(name);
+    return found != null && (found as Json).bool;
+}
+
+fun textOf(json: Json, name: String): String {
+    const found = json.get(name);
+    return if (found == null) "" else (found as Json).text;
+}

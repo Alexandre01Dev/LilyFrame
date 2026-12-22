@@ -1,0 +1,44 @@
+// graphic.willow.draws: what a scene gives a host to draw, as plain data. The format is a page of LilyFrame's
+// docs/webgl-scene.md.
+import graphic.shader.{Shader, Vec3};
+import graphic.willow.form.{Form};
+
+export enum Mix { Solid, Over, Add }
+
+/// One form drawn with one shader. It is used again for the next frame: read it, do not keep it.
+export class Draw {
+    var form: Form;
+    var shader: Shader;
+    /// From the thing to the world.
+    var model: Any;
+    var instances: Int = 1;
+    var mix: Mix;
+    /// False for what is transparent. Depth is always tested.
+    var writesDepth: Bool = true;
+    var twoSided: Bool = false;
+    /// Where it comes in the list: the number of its program, and how far it is from the eye, squared.
+    var program: Int = 0;
+    var far: Float;
+
+    init(form: Form, shader: Shader, model: Any) {
+        this.form = form;
+        this.shader = shader;
+        this.model = model;
+        this.mix = Mix.Solid;
+        this.far = 0.0;
+    }
+}
+
+export class Frame {
+    var width: Int = 0;
+    var height: Int = 0;
+    /// From the world to the picture, with depth from -1 to 1.
+    var camera: Any;
+    var eye: Vec3;
+    var draws: List<Draw> = [];
+
+    init(camera: Any) {
+        this.camera = camera;
+        this.eye = Vec3(0.0, 0.0, 0.0);
+    }
+}

@@ -1,0 +1,28 @@
+/// How high the ground is at a place.
+fun ground(at: Vec2): Float {
+    const hill = 1.1 - length(at) * 0.75
+    return hill + sin(at.x * 5.0) * 0.12 + sin(at.y * 7.0 + at.x * 2.0) * 0.08 - 0.45
+}
+
+fun wave(at: Vec2, time: Float): Float {
+    return sin(at.x * 6.0 + time * 1.7) * 0.02 + sin(at.y * 9.0 - time * 1.2) * 0.015
+}
+
+/// An island in the sea. The boat stands at `boat`: a light follows it.
+export shader Shore(time: Float, boat: Vec2 = vec2(1.6, 0.0)) {
+    vertex {
+        const land = ground(position.xz)
+        position.y = max(land, wave(position.xz, time))
+    }
+    pixel {
+        const at = world.xz
+        const land = ground(at)
+        const water = smoothstep(0.02, -0.02, land - wave(at, time))
+        const sand = mix(#d9c08c, #4f7a3a, smoothstep(0.1, 0.25, land))
+        const sea = mix(#1d5f7a, #7fc4c0, smoothstep(-0.5, 0.0, land))
+        const foam = smoothstep(0.06, 0.0, abs(land - wave(at, time))) * water
+        const lamp = smoothstep(0.45, 0.0, length(at - boat))
+        color = mix(sand, sea, water) + white * foam * 0.4 + #ffb45a * lamp * 0.6
+        color.a = 1.0
+    }
+}

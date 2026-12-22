@@ -1,0 +1,90 @@
+// The two ways a scene can compute its matrices give the same numbers: plain Froglet, and the page runtime.
+include std.dom;
+import graphic.willow.maths.{Maths};
+import lilyframe.willow.host.{PageMaths};
+
+fun far(maths: Maths, a: Any, other: Maths, b: Any): Float {
+    Float most = 0.0;
+    for (i in 0..16) {
+        const x: Float = maths.get(a, i);
+        const y: Float = other.get(b, i);
+        const gap: Float = if (x > y) x - y else y - x;
+        const size: Float = if (x < 0.0) -1.0 * x else x;
+        if (gap / (1.0 + size) > most) {
+            most = gap / (1.0 + size);
+        }
+    }
+    return most;
+}
+
+class Run {
+    var maths: Maths;
+    var one: Any;
+    var two: Any;
+    var both: Any;
+    var back: Any;
+
+    init(maths: Maths) {
+        this.maths = maths;
+        this.one = maths.matrix();
+        this.two = maths.matrix();
+        this.both = maths.matrix();
+        this.back = maths.matrix();
+    }
+
+    fun go(seed: Int): Bool {
+        const n = fun(k: Int): Float { return Float((seed * 7919 + k * 104729) % 2000) / 100.0 - 10.0; };
+        this.maths.place(this.one, n(1), n(2), n(3), n(4), n(5), n(6), 0.1 + Float(seed % 7), 0.5, 1.5);
+        this.maths.place(this.two, n(7), n(8), n(9), n(10), n(11), n(12), 1.0, 0.2 + Float(seed % 5), 1.0);
+        this.maths.product(this.both, this.one, this.two);
+        return this.maths.inverse(this.back, this.both);
+    }
+}
+
+export fun App(): Node {
+    const plain = Run(Maths());
+    const page = Run(PageMaths());
+    Float place = 0.0;
+    Float product = 0.0;
+    Float inverse = 0.0;
+    Bool same = true;
+    for (seed in 1..501) {
+        const a = plain.go(seed);
+        const b = page.go(seed);
+        same = same && a == b;
+        place = max(place, far(plain.maths, plain.one, page.maths, page.one));
+        product = max(product, far(plain.maths, plain.both, page.maths, page.both));
+        inverse = max(inverse, far(plain.maths, plain.back, page.maths, page.back));
+    }
+    // Six sides of a room, 20 wide, and an eye. A Float32Array rounds: a ball that just touches a side may be in for one
+    // and out for the other, so balls are taken in or out by the same amount for both only when they agree.
+    List<Float> room = [1.0, 0.0, 0.0, 10.0, -1.0, 0.0, 0.0, 10.0, 0.0, 1.0, 0.0, 10.0, 0.0, -1.0, 0.0, 10.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, -1.0, 10.0, 1.0, 2.0, 3.0];
+    const sight = page.maths.numbers(room);
+    Float reach = 0.0;
+    var seen = 0;
+    var unseen = 0;
+    var split = 0;
+    for (seed in 1..501) {
+        plain.go(seed);
+        page.go(seed);
+        const x = Float(seed % 11) - 5.0;
+        const a: Float = plain.maths.reach(plain.one, x, 1.0, -2.0, 0.5, room);
+        const b: Float = page.maths.reach(page.one, x, 1.0, -2.0, 0.5, sight);
+        if ((a < 0.0) != (b < 0.0)) {
+            split += 1;
+        } else {
+            if (a < 0.0) { unseen += 1; } else { seen += 1; }
+            const gap: Float = if (a > b) a - b else b - a;
+            reach = max(reach, gap / (1.0 + a * a));
+        }
+    }
+    const flat = plain.maths.matrix();
+    const alsoFlat = page.maths.matrix();
+    plain.maths.fill(flat, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    page.maths.fill(alsoFlat, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    const none = plain.maths.inverse(plain.back, flat) || page.maths.inverse(page.back, alsoFlat);
+    const said = "500 runs. place ${place < 0.0001} product ${product < 0.0001} inverse ${inverse < 0.001} answers ${same} flat ${none} reach ${reach < 0.0001 && split <= 1 && seen > 50 && unseen > 50}";
+    console.log(said);
+    console.log("largest gaps: ${place} ${product} ${inverse} ${reach}, ${seen} balls in sight, ${unseen} out, ${split} at the edge");
+    return <p id="said">{said}</p>;
+}

@@ -1,0 +1,62 @@
+/// A light of the scene. `from.w` is 0 for a sun, whose light comes from the way `from.xyz`, and 1 for a lamp at that
+/// place, whose light fades to nothing at `reach`.
+export struct Source {
+    from: Vec4
+    tint: Vec3
+    reach: Float
+}
+
+const MOST = 8
+
+/// The lights of a scene on what is already drawn: `color`, `normal`, `roughness` and `metalness` are read. Colors are
+/// those of a screen; the light is computed on what they really are, then put back.
+export shader Lit(sources: Source[8], count: Int = 0, ambient: Vec3 = vec3(0.1)) {
+    pixel {
+        const paint = pow(max(color.rgb, vec3(0.0)), vec3(2.2))
+        const facing = if (front) normal else -normal
+        const rough = max(roughness * roughness, 0.003)
+        const gloss = mix(vec3(0.04), paint, metalness)
+        const matte = paint * (1.0 - metalness)
+        const seen = max(dot(facing, view), 0.0001)
+        const half = rough * 0.5
+        var light = ambient * (matte + gloss * 0.5)
+        for i in 0..MOST {
+            if i >= count { break }
+            const gap = sources[i].from.xyz - world * sources[i].from.w
+            const way = normalize(gap)
+            const lit = max(dot(facing, way), 0.0)
+            const middle = normalize(way + view)
+            const turn = max(dot(facing, middle), 0.0)
+            const spread = turn * turn * (rough * rough - 1.0) + 1.0
+            const facets = rough * rough / (spread * spread)
+            const hidden = (lit * (1.0 - half) + half) * (seen * (1.0 - half) + half)
+            const edge = pow(1.0 - max(dot(view, middle), 0.0), 5.0)
+            const mirror = (gloss + (vec3(1.0) - gloss) * edge) * facets / hidden * 0.25
+            const near = clamp(1.0 - length(gap) / max(sources[i].reach, 0.0001), 0.0, 1.0)
+            const fade = mix(1.0, near * near, sources[i].from.w)
+            light += (matte + mirror) * sources[i].tint * lit * fade
+        }
+        color.rgb = pow(clamp(light, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2))
+    }
+}
+
+/// What a thing of the scene looks like when nothing else is said.
+export shader Painted(tone: Color = white, picture: Texture, rough: Float = 0.6, metal: Float = 0.0, shine: Color = black, sources: Source[8], count: Int = 0, ambient: Vec3 = vec3(0.1)) {
+    pixel {
+        color = tone * texture(picture, uv)
+        roughness = rough
+        metalness = metal
+        glow = shine
+    }
+    Lit(sources: sources, count: count, ambient: ambient)
+}
+
+/// Points of one color, `width` pixels wide.
+export shader Dots(tone: Color = white, width: Float = 3.0) {
+    vertex {
+        pointSize = width
+    }
+    pixel {
+        color = tone
+    }
+}

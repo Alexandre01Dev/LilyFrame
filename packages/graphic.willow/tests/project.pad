@@ -1,0 +1,7 @@
+project willow.core {
+    include std
+    startup = "main.flet"
+    dependencies {
+        graphic.willow { path = ".." }
+    }
+}

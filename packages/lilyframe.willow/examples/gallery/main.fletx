@@ -1,0 +1,55 @@
+include std.dom;
+import graphic.shader.{Color, Shader, Vec3};
+import graphic.willow.{Thing};
+import graphic.willow.draws.{Mix};
+import graphic.willow.form.{ball, points};
+import graphic.willow.paint.{Material, Paint};
+import lilyframe.graphic.{Graphic};
+import lilyframe.willow.{Box, Camera, Effect, Group, Light, Mesh, Model, Plane, Points, Scene, Sphere};
+import waves.{Ripple, Vignette};
+import std.math.{cos, sin};
+
+const glass = Paint(color: Color(0.5, 0.8, 1.0, 0.35), roughness: 0.1, mix: Mix.Over);
+const steel = Paint(color: Color(0.8, 0.82, 0.85), roughness: 0.25, metalness: 0.9);
+const floor = Paint(color: Color(0.35, 0.4, 0.38), roughness: 0.9);
+const sea = Ripple(time: 0.0);
+const dark = Vignette();
+const cloud = points(ring());
+const swing = Thing();
+
+fun ring(): List<Float> {
+    List<Float> out = [];
+    for (i in 0..600) {
+        const a = Float(i) * 0.0104719755 * 5.0;
+        out.add(cos(a) * (1.6 + Float(i % 7) * 0.03));
+        out.add(Float(i % 40) * 0.05);
+        out.add(sin(a) * (1.6 + Float(i % 11) * 0.03));
+    }
+    return out;
+}
+
+export fun App(): Node {
+    state turned = 0.0;
+    state shows = true;
+    state pressed = "nothing";
+    return <div>
+        <Scene className="scene" label="A chair, a ball of glass, a ball of steel, a square of sea and a ring of points" ambient={[0.25, 0.27, 0.3]} onFrame={fun(dt: Float) { swing.turn.y += dt; sea.time += dt * 2.0; }} fallback={<p id="fallback">No WebGL2 here</p>}>
+            <Camera at={[0.0, 2.2, 5.5]} look={[0.0, 0.6, 0.0]}/>
+            <Light at={[3.0, 5.0, 2.0]}/>
+            <Light kind="lamp" at={[-1.5, 1.2, 1.0]} color={[1.0, 0.6, 0.3]} strength={2.0} reach={4.0}/>
+            <Plane size={9.0} material={floor}/>
+            <Group turn={[0.0, turned, 0.0]} onDrag={fun(x: Float, y: Float) { turned += x * 0.01; }}>
+                <Model src="chair.glb"/>
+            </Group>
+            <Sphere at={[1.7, 0.6, 0.6]} rings={24} material={steel} onClick={fun(hit: Any) { pressed = "steel"; }}/>
+            {if (shows) <Sphere at={[-1.7, 0.6, 0.6]} rings={24} material={glass} onClick={fun(hit: Any) { pressed = "glass"; }}/>}
+            <Plane at={[0.0, 0.05, 2.0]} size={1.6} squares={40} shader={sea}/>
+            <Group thing={swing}>
+                <Points form={cloud} color={[1.0, 0.95, 0.6]} dot={4.0}/>
+            </Group>
+            <Effect shader={dark}/>
+        </Scene>
+        <button id="glass" onClick={fun(e: Event) { shows = !shows; }}>glass</button>
+        <p id="said">{pressed}</p>
+    </div>;
+}

@@ -1,0 +1,7 @@
+project graphic.willow {
+    version     = "0.1.0"
+    froglet     = "0.1"
+    description = "A scene without a page or an engine: things, camera, lights and materials, given as a list of draws"
+    license     = "AGPL-3.0-only"
+    include std
+}

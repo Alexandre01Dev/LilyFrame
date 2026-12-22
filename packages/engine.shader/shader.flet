@@ -1,0 +1,189 @@
+// engine.shader: a shader of graphic.shader in FrogEngine.
+//
+//     import engine.shader.{EngineShader};
+//     import world.{World};                       // a .dew file
+//
+//     const world = World(time: 0.0);
+//     const ground = EngineShader(world, window);
+//     // each frame, before the engine's draw call:
+//     world.time += dt;
+//     ground.camera = camera;                     // 16 numbers, column after column
+//     ground.bind();
+//
+// OpenGL reads the GLSL; Vulkan reads the SPIR-V; Metal and Direct3D 12 get it translated by the engine. Direct3D 11
+// refuses every shader but the engine's own, so EngineShader throws there.
+import graphic.shader.{Program, Shader, Spirv, Target, Texture, TextureSlot, Uniform, UniformWriter};
+
+extern "engine" {
+    fun engine_backend_kind(): Int32
+    fun create_shader_spirv(vertex: String, pixel: String, ref vertexWords: List<UInt32>, vertexCount: Int32, ref pixelWords: List<UInt32>, pixelCount: Int32, window: Int32): Int32
+    fun use_shader(shader: Int32, window: Int32)
+    fun delete_shader(shader: Int32, window: Int32)
+    fun shader_bind_uniform_block(shader: Int32, name: String, place: UInt32, window: Int32)
+    fun create_uniform_buffer(size: UInt32, place: UInt32, window: Int32): UInt32
+    fun update_uniform_buffer(buffer: UInt32, ref data: List<UInt32>, size: UInt32, window: Int32)
+    fun delete_uniform_buffer(buffer: UInt32, window: Int32)
+    fun texture_bind(texture: UInt32, slot: Int32, window: Int32)
+    fun texture_set_uniform(shader: Int32, name: String, slot: Int32, window: Int32)
+}
+
+extern "c" fun copyBits(ref to: List<UInt32>, ref from: List<Float32>, bytes: UInt64) as "memcpy"
+
+/// A picture the engine holds, given by its number, as `texture_create` returns it.
+export class EngineTexture extends Texture {
+    var id: UInt32;
+
+    init(id: UInt32) {
+        super();
+        this.id = id;
+    }
+}
+
+/// The numbers of a shader as the card reads them: numbers with a point and whole ones stand side by side.
+class Numbers extends UniformWriter {
+    var floats: List<Float32> = [];
+    var wholes: Map<Int, Int> = {};
+    var bits: List<UInt32> = [];
+    var pictures: Map<Int, EngineTexture> = {};
+
+    init(bytes: Int) {
+        super();
+        this.floats.resize(bytes / 4, 0.0);
+        this.bits.resize(bytes / 4, 0);
+    }
+
+    override fun float(place: Int, value: Float) {
+        this.floats[place / 4] = value;
+    }
+
+    override fun int(place: Int, value: Int) {
+        this.wholes[place / 4] = value;
+    }
+
+    override fun texture(index: Int, value: Texture?) {
+        if (value != null) {
+            this.pictures[index] = value as EngineTexture;
+        }
+    }
+
+    fun list(place: Int, values: List<Float>) {
+        for (i in 0..values.length) {
+            this.float(place + i * 4, values[i]);
+        }
+    }
+
+    /// The block, ready to be sent.
+    fun gathered(): List<UInt32> {
+        copyBits(ref this.bits, ref this.floats, this.bits.length * 4);
+        for (place, value in this.wholes) {
+            this.bits[place] = if (value < 0) value + 4294967296 else value;
+        }
+        return this.bits;
+    }
+}
+
+/// A shader with one program, made for one window of the engine.
+export class EngineShader {
+    var shader: Shader;
+    var window: Int32;
+    /// The engine's number of the program: 0 once closed.
+    var handle: Int32 = 0;
+    /// From the world to the picture, and from the thing to the world: 16 numbers each, column after column.
+    var camera: List<Float>;
+    var model: List<Float>;
+    /// Where the camera is, in the world: three numbers.
+    var eye: List<Float>;
+    var program: Program;
+    var numbers: Numbers;
+    var buffer: UInt32 = 0;
+
+    init(shader: Shader, window: Int32) {
+        this.shader = shader;
+        this.window = window;
+        this.camera = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        this.model = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        this.eye = [0.0, 0.0, 0.0];
+        const passes = shader.passes();
+        if (passes.length != 1) {
+            throw Error("EngineShader", "${passes[0].name} is an effect of ${passes.length} passes: this package draws shaders of one.");
+        }
+        const program = passes[0];
+        this.program = program;
+        this.numbers = Numbers(program.blockSize);
+        const target = targetOf(engine_backend_kind());
+        const words: Spirv? = program.spirvFor(target);
+        List<UInt32> vertex = [];
+        List<UInt32> pixel = [];
+        if (words != null) {
+            vertex = unsigned(words.vertex());
+            pixel = unsigned(words.pixel());
+        } else if (target != Target.OpenGl) {
+            throw Error("EngineShader", "${program.name} holds GLSL written by hand and no SPIR-V: only OpenGL draws it.");
+        }
+        this.handle = create_shader_spirv(program.vertex(Target.OpenGl), program.pixel(Target.OpenGl), ref vertex, vertex.length, ref pixel, pixel.length, window);
+        if (this.handle <= 0) {
+            throw Error("EngineShader", "The engine refuses ${program.name}: its own log says why.");
+        }
+        if (program.blockSize > 0) {
+            shader_bind_uniform_block(this.handle, program.block, program.blockBinding, window);
+            this.buffer = create_uniform_buffer(program.blockSize, program.blockBinding, window);
+        }
+        for (i in 0..program.textures.length) {
+            texture_set_uniform(this.handle, program.textures[i].name, program.textures[i].binding, window);
+        }
+    }
+
+    /// The shader and its values are what the engine's next draw uses. Call it again after a value has changed.
+    fun bind() {
+        const numbers = this.numbers;
+        this.shader.write(numbers, 0);
+        for (uniform in this.program.uniforms) {
+            if (uniform.name == "dewCamera") {
+                numbers.list(uniform.place, this.camera);
+            } else if (uniform.name == "dewModel") {
+                numbers.list(uniform.place, this.model);
+            } else if (uniform.name == "dewEye") {
+                numbers.list(uniform.place, this.eye);
+            }
+        }
+        use_shader(this.handle, this.window);
+        if (this.buffer != 0) {
+            List<UInt32> bits = numbers.gathered();
+            update_uniform_buffer(this.buffer, ref bits, this.program.blockSize, this.window);
+        }
+        for (index, picture in numbers.pictures) {
+            texture_bind(picture.id, this.program.textures[index].binding, this.window);
+        }
+    }
+
+    fun close() {
+        if (this.handle == 0) {
+            return;
+        }
+        delete_shader(this.handle, this.window);
+        if (this.buffer != 0) {
+            delete_uniform_buffer(this.buffer, this.window);
+        }
+        this.handle = 0;
+        this.buffer = 0;
+    }
+}
+
+fun unsigned(words: List<Int>): List<UInt32> {
+    List<UInt32> out = [];
+    for (word in words) {
+        out.add(word);
+    }
+    return out;
+}
+
+/// The backends by the numbers of the engine: 0 OpenGL, 1 Vulkan, 2 Metal, 3 Direct3D 12.
+fun targetOf(kind: Int): Target {
+    return match (kind) {
+        0 => Target.OpenGl,
+        1 => Target.Vulkan,
+        2 => Target.Metal,
+        3 => Target.Direct3d12,
+        _ => throw Error("EngineShader", "The engine draws with a backend this package does not know.")
+    };
+}

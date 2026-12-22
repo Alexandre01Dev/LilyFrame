@@ -1,0 +1,245 @@
+// graphic.willow.json: the JSON in a .glb file, read from its bytes. 64 levels, a million values and 32 MiB at most.
+import std.math.{pow};
+import graphic.willow.bytes.{Bytes};
+
+/// A value of the text. What it is not, it says with nothing: 0, "", false, no items.
+export class Json {
+    var text: String = "";
+    var float: Float;
+    /// The number cut towards 0. A larger one than 2 to the 53 is 9007199254740991, with its sign.
+    var int: Int = 0;
+    var bool: Bool = false;
+    var items: List<Json> = [];
+    var names: List<String> = [];
+
+    init() {
+        this.float = 0.0;
+    }
+
+    /// The member of an object: the last one of that name.
+    fun get(name: String): Json? {
+        for (i in 0..this.names.length) {
+            const at = this.names.length - 1 - i;
+            if (this.names[at] == name) {
+                return this.items[at];
+            }
+        }
+        return null;
+    }
+
+    fun has(name: String): Bool {
+        return this.names.contains(name);
+    }
+
+    fun at(index: Int): Json? {
+        return if (index < 0 || index >= this.items.length) null else this.items[index];
+    }
+}
+
+/// The value written in `length` bytes from `start`, or null when they are not one JSON value.
+export fun readJson(bytes: Bytes, start: Int, length: Int): Json? {
+    if (length > 33554432) {
+        return null;
+    }
+    const reader = JsonReader(bytes, start, start + length);
+    const value = reader.value(0);
+    reader.blanks();
+    return if (reader.isWrong || reader.at < reader.end) null else value;
+}
+
+class JsonReader {
+    var bytes: Bytes;
+    var at: Int;
+    var end: Int;
+    var count: Int = 0;
+    var isWrong: Bool = false;
+
+    init(bytes: Bytes, at: Int, end: Int) {
+        this.bytes = bytes;
+        this.at = at;
+        this.end = end;
+    }
+
+    /// The next byte, or 0 after the last. A 0 in the text is refused by whoever meets it.
+    fun peek(): Int {
+        return if (this.at < this.end) this.bytes.at(this.at) else 0;
+    }
+
+    fun blanks() {
+        while (this.at < this.end) {
+            const c = this.bytes.at(this.at);
+            if (c != 32 && c != 10 && c != 13 && c != 9) {
+                return;
+            }
+            this.at += 1;
+        }
+    }
+
+    fun take(c: Int): Bool {
+        this.blanks();
+        if (this.peek() != c) {
+            return false;
+        }
+        this.at += 1;
+        return true;
+    }
+
+    fun value(depth: Int): Json {
+        const out = Json();
+        this.blanks();
+        this.count += 1;
+        if (depth > 64 || this.count > 1000000) {
+            this.isWrong = true;
+        }
+        if (this.isWrong) {
+            return out;
+        }
+        const c = this.peek();
+        if (c == 123) {
+            this.at += 1;
+            this.members(out, depth, 125, true);
+        } else if (c == 91) {
+            this.at += 1;
+            this.members(out, depth, 93, false);
+        } else if (c == 34) {
+            out.text = this.string();
+        } else if (c == 45 || (c >= 48 && c <= 57)) {
+            this.number(out);
+        } else if (this.word([116, 114, 117, 101])) {
+            out.bool = true;
+        } else if (!this.word([102, 97, 108, 115, 101]) && !this.word([110, 117, 108, 108])) {
+            this.isWrong = true;
+        }
+        return out;
+    }
+
+    fun members(out: Json, depth: Int, close: Int, isObject: Bool) {
+        if (this.take(close)) {
+            return;
+        }
+        while (!this.isWrong) {
+            if (isObject) {
+                this.blanks();
+                if (this.peek() != 34) {
+                    this.isWrong = true;
+                    return;
+                }
+                out.names.add(this.string());
+                if (!this.take(58)) {
+                    this.isWrong = true;
+                    return;
+                }
+            }
+            out.items.add(this.value(depth + 1));
+            if (this.take(close)) {
+                return;
+            }
+            if (!this.take(44)) {
+                this.isWrong = true;
+            }
+        }
+    }
+
+    fun word(letters: List<Int>): Bool {
+        if (this.at + letters.length > this.end) {
+            return false;
+        }
+        for (i in 0..letters.length) {
+            if (this.bytes.at(this.at + i) != letters[i]) {
+                return false;
+            }
+        }
+        this.at += letters.length;
+        return true;
+    }
+
+    fun string(): String {
+        this.at += 1;
+        var from = this.at;
+        List<String> parts = [];
+        while (this.at < this.end) {
+            const c = this.bytes.at(this.at);
+            if (c < 32) {
+                break;
+            }
+            if (c == 34 || c == 92) {
+                parts.add(this.bytes.text(from, this.at - from));
+                this.at += 1;
+                if (c == 34) {
+                    return parts.join("");
+                }
+                const sign = this.peek();
+                this.at += 1;
+                // Names and kinds are all that is read from a file: a letter written \uXXXX is not one of them.
+                parts.add(match (sign) { 34 => "\"", 92 => "\\", 47 => "/", 110 => "\n", 116 => "\t", 114 => "\r", _ => "?" });
+                if (sign == 117) {
+                    this.at += 4;
+                }
+                from = this.at;
+            } else {
+                this.at += 1;
+            }
+        }
+        this.isWrong = true;
+        return "";
+    }
+
+    /// The digits from here, added to `value`; `count` says how many there were.
+    fun digits(value: Float): Float {
+        var out = value;
+        while (this.peek() >= 48 && this.peek() <= 57) {
+            out = out * 10.0 + Float(this.peek() - 48);
+            this.at += 1;
+        }
+        return out;
+    }
+
+    fun number(out: Json) {
+        const minus = this.peek() == 45;
+        if (minus) {
+            this.at += 1;
+        }
+        var from = this.at;
+        var value = this.digits(0.0);
+        var power = 0;
+        if (this.at == from) {
+            this.isWrong = true;
+            return;
+        }
+        if (this.peek() == 46) {
+            this.at += 1;
+            from = this.at;
+            value = this.digits(value);
+            power = from - this.at;
+            if (power == 0) {
+                this.isWrong = true;
+                return;
+            }
+        }
+        if (this.peek() == 101 || this.peek() == 69) {
+            this.at += 1;
+            const down = this.peek() == 45;
+            if (down || this.peek() == 43) {
+                this.at += 1;
+            }
+            from = this.at;
+            const written = min(this.digits(0.0), 400.0);
+            if (this.at == from) {
+                this.isWrong = true;
+                return;
+            }
+            power += if (down) 0 - Int(written) else Int(written);
+        }
+        if (power != 0) {
+            value = if (power < 0) value / pow(10.0, Float(0 - power)) else value * pow(10.0, Float(power));
+        }
+        // An infinity, or what is no number, is nothing a scene can use.
+        if (!(value - value == 0.0)) {
+            this.isWrong = true;
+            return;
+        }
+        out.float = if (minus) 0.0 - value else value;
+        const near = Int(min(value, 9007199254740991.0));
+        out.int = if (minus) 0 - near else near;
+    }
+}

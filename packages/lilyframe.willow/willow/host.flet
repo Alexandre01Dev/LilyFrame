@@ -1,0 +1,60 @@
+// lilyframe.willow.host: what a page gives the core: faster matrices, and the bytes of a file without a copy.
+include std.webgl;
+import graphic.willow.bytes.{Bytes};
+import graphic.willow.maths.{Maths};
+
+/// The matrices of the scene, computed by the page runtime in Float32Arrays, which the card takes as they are.
+export class PageMaths extends Maths {
+    init() {
+        super();
+    }
+
+    override fun matrix(): Any {
+        return Float32Array([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    }
+
+    override fun get(numbers: Any, index: Int): Float {
+        return if (numbers is List<Float>) (numbers as List<Float>)[index] else (numbers as Float32Array).get(index);
+    }
+
+    override fun numbers(values: List<Float>): Any {
+        return Float32Array(values);
+    }
+
+    override fun reach(matrix: Any, x: Float, y: Float, z: Float, radius: Float, sight: Any): Float {
+        return matrixReach(matrix as Float32Array, x, y, z, radius, sight as Float32Array);
+    }
+
+    override fun fill(into: Any, values: List<Float>) {
+        (into as Float32Array).setAll(values);
+    }
+
+    override fun product(into: Any, left: Any, right: Any) {
+        matrixProduct(into as Float32Array, left as Float32Array, right as Float32Array);
+    }
+
+    override fun inverse(into: Any, of: Any): Bool {
+        return matrixInverse(into as Float32Array, of as Float32Array);
+    }
+
+    override fun place(into: Any, x: Float, y: Float, z: Float, turnX: Float, turnY: Float, turnZ: Float, sizeX: Float, sizeY: Float, sizeZ: Float) {
+        matrixPlace(into as Float32Array, x, y, z, turnX, turnY, turnZ, sizeX, sizeY, sizeZ);
+    }
+}
+
+export class PageBytes extends Bytes {
+    var array: Uint8Array;
+
+    init(array: Uint8Array) {
+        super(List<Int>());
+        this.array = array;
+    }
+
+    override fun length(): Int {
+        return this.array.length;
+    }
+
+    override fun at(index: Int): Int {
+        return this.array.get(index);
+    }
+}

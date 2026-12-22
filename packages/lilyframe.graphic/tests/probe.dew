@@ -1,0 +1,30 @@
+/// One color everywhere.
+export shader Fill(tint: Color) {
+    pixel { color = tint }
+}
+
+/// The place in the picture: more red to the right, more green to the bottom.
+export shader Place() {
+    pixel { color = rgb(uv.x, uv.y, 0.0) }
+}
+
+export shader Shown(image: Texture) {
+    pixel { color = texture(image, uv) }
+}
+
+/// Four squares in one call: `offset` is the instance's own.
+export shader Spread(tint: Color = #ffffff) {
+    attribute offset: Vec2
+    vertex { position = vec3(position.xy * 0.25 + offset, 0.0) }
+    pixel { color = tint }
+}
+
+/// The picture before it, its red and its blue exchanged.
+export effect Exchanged() {
+    pixel { color = rgba(color.b, color.g, color.r, color.a) }
+}
+
+/// Two passes read one after the other: each gives half of what it reads.
+export effect Half() {
+    pixel { color = rgba(picture(uv).rgb * 0.5, 1.0) }
+}

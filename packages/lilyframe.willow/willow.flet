@@ -1,0 +1,709 @@
+// lilyframe.willow: a scene of graphic.willow written as tags, drawn by lilyframe.graphic.
+//
+//     return <Scene onFrame={fun(dt: Float) { angle += dt; }}>
+//         <Camera at={[0.0, 1.5, 4.0]}/>
+//         <Light at={[3.0, 5.0, 2.0]}/>
+//         <Box turn={[0.0, angle, 0.0]} material={Paint(color: Color(0.9, 0.4, 0.2))}/>
+//     </Scene>;
+//
+// A tag is a function that gives an empty node, and the scene's canvas holds those nodes: a browser shows nothing of
+// them. A tag whose value follows a state is therefore replaced by std.ui as any node is, and the Stage reads the tags
+// again. Forms, programs and pictures are kept from one reading to the next.
+include std.dom;
+import std.ui.{flush};
+include std.webgl;
+include graphic.willow as core;
+import graphic.willow.{Hit};
+import graphic.shader.{Color, Shader, Vec3};
+import graphic.willow.draws.{Draw, Frame, Mix};
+import graphic.willow.form.{Channel, Form, ball, box, plane};
+include graphic.willow.glb as glb;
+import graphic.willow.lit.{Dots};
+import graphic.willow.paint.{Material, Paint};
+import lilyframe.graphic.{openGl, Blend, DrawTarget, Geometry, Graphic, Picture, Shape};
+import lilyframe.willow.host.{PageBytes, PageMaths};
+
+/// What a tag stands for. `path` is its place among the tags: it stays when the tag is replaced by its next self.
+class Tag {
+    var thing: core.Thing? = null;
+    var camera: core.Camera? = null;
+    var effect: Shader? = null;
+    var file: String = "";
+    var path: String = "";
+    var node: Element? = null;
+    var onHover: Any? = null;
+    var onClick: Any? = null;
+    var onDrag: Any? = null;
+
+    init() {
+    }
+}
+
+const mark = "data-willow";
+const mostBytes = 67108864;
+var made = 0;
+/// The tags no scene has read yet, by the number their node carries. The Stage that reads one takes it.
+var tags: Map<String, Tag> = {};
+/// The simple forms, by what they were asked: a Box made anew each frame keeps its buffers.
+var forms: Map<String, Form> = {};
+
+fun put(tag: Tag, children: List<Node>? = null): Node {
+    made += 1;
+    tags["${made}"] = tag;
+    const node = document.createElement("template");
+    node.setAttribute(mark, "${made}");
+    tag.node = node;
+    if (children != null) {
+        for (child in children) {
+            node.appendChild(child);
+        }
+    }
+    return node;
+}
+
+/// A tag replaced twice between two pictures is read by no scene: once there are many, those that left the page go.
+fun forgetGone() {
+    if (tags.length < 1000) {
+        return;
+    }
+    List<String> gone = [];
+    for (id, tag in tags) {
+        const node: Element? = tag.node;
+        if (node == null || node.closest("body") == null) {
+            gone.add(id);
+        }
+    }
+    for (id in gone) {
+        tags.remove(id);
+    }
+}
+
+fun vec(name: String, numbers: List<Float>?, otherwise: Float): Vec3 {
+    if (numbers == null) {
+        return Vec3(otherwise, otherwise, otherwise);
+    }
+    if (numbers.length != 3) {
+        throw Error("willow", "'${name}' takes three numbers, not ${numbers.length}.");
+    }
+    return Vec3(numbers[0], numbers[1], numbers[2]);
+}
+
+fun put3(thing: core.Thing, at: List<Float>?, turn: List<Float>?, size: Float) {
+    thing.at = vec("at", at, 0.0);
+    thing.turn = vec("turn", turn, 0.0);
+    thing.size = Vec3(size, size, size);
+}
+
+fun meshTag(form: Form, at: List<Float>?, turn: List<Float>?, size: Float, material: Material?, shader: Shader?, onHover: Any?, onClick: Any?, onDrag: Any?): Node {
+    const tag = Tag();
+    const mesh = core.Mesh(form, material ?? (if (shader == null) null else Material(shader)));
+    put3(mesh, at, turn, size);
+    tag.thing = mesh;
+    tag.onHover = onHover;
+    tag.onClick = onClick;
+    tag.onDrag = onDrag;
+    return put(tag);
+}
+
+fun kept(name: String, make: fun(): Form): Form {
+    const known = forms.get(name);
+    if (known != null) {
+        return known as Form;
+    }
+    const form = make();
+    forms[name] = form;
+    return form;
+}
+
+// ==== the tags ====
+
+/// `look` is where it looks, `angle` how much it sees from bottom to top, in radians.
+export fun Camera(at: List<Float>? = null, look: List<Float>? = null, angle: Float = 0.8, near: Float = 0.1, far: Float = 100.0): Node {
+    const tag = Tag();
+    tag.camera = core.Camera(if (at == null) Vec3(0.0, 1.0, 4.0) else vec("at", at, 0.0), vec("look", look, 0.0), angle, near, far);
+    return put(tag);
+}
+
+/// `kind`: `sun` shines from its place towards the middle, the same everywhere; `lamp` around itself, up to `reach`.
+export fun Light(kind: String = "sun", at: List<Float>? = null, color: List<Float>? = null, strength: Float = 1.0, reach: Float = 10.0): Node {
+    if (kind != "sun" && kind != "lamp") {
+        throw Error("willow", "A Light is a 'sun' or a 'lamp', not a '${kind}'.");
+    }
+    const tag = Tag();
+    tag.thing = core.Light(kind == "sun", vec("color", color, 1.0), strength, reach, if (at == null) null else vec("at", at, 0.0));
+    return put(tag);
+}
+
+/// What it holds moves with it. A state in `turn` makes the group and what it holds again at each change. For what moves
+/// at every picture, give it a `thing` of yours and change that one in `onFrame`: nothing is made again.
+///
+/// ```froglet
+/// const arm = Thing();
+/// // <Scene onFrame={fun(dt: Float) { arm.turn.y += dt; }}> <Group thing={arm}> ... </Group> </Scene>
+/// ```
+export fun Group(children: List<Node>, at: List<Float>? = null, turn: List<Float>? = null, size: Float? = null, thing: core.Thing? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
+    const tag = Tag();
+    const group: core.Thing = thing ?? core.Thing();
+    if (at != null) {
+        group.at = vec("at", at, 0.0);
+    }
+    if (turn != null) {
+        group.turn = vec("turn", turn, 0.0);
+    }
+    if (size != null) {
+        group.size = Vec3(size, size, size);
+    }
+    tag.thing = group;
+    tag.onHover = onHover;
+    tag.onClick = onClick;
+    tag.onDrag = onDrag;
+    return put(tag, children);
+}
+
+/// `shape` is its width, height and depth, before `size`.
+export fun Box(at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, shape: List<Float>? = null, material: Material? = null, shader: Shader? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
+    const by = vec("shape", shape, 1.0);
+    const form = kept("box ${by.x} ${by.y} ${by.z}", fun(): Form { return box(by.x, by.y, by.z); });
+    return meshTag(form, at, turn, size, material, shader, onHover, onClick, onDrag);
+}
+
+/// `size` is its width. `rings`: how fine it is.
+export fun Sphere(at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, rings: Int = 16, material: Material? = null, shader: Shader? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
+    const form = kept("ball ${rings}", fun(): Form { return ball(0.5, rings); });
+    return meshTag(form, at, turn, size, material, shader, onHover, onClick, onDrag);
+}
+
+/// It lies flat. `squares`: in how many it is cut on each side, for a shader that moves its points.
+export fun Plane(at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, squares: Int = 1, material: Material? = null, shader: Shader? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
+    const form = kept("plane ${squares}", fun(): Form { return plane(1.0, 1.0, squares); });
+    return meshTag(form, at, turn, size, material, shader, onHover, onClick, onDrag);
+}
+
+/// Any form. Make it once and keep it: another Form is other buffers.
+export fun Mesh(form: Form, at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, material: Material? = null, shader: Shader? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
+    return meshTag(form, at, turn, size, material, shader, onHover, onClick, onDrag);
+}
+
+/// Points that no light reaches: `form` is what `points(...)` gives, made once and kept. `dot` is their width in pixels.
+export fun Points(form: Form, at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, color: List<Float>? = null, dot: Float = 3.0, material: Material? = null, shader: Shader? = null): Node {
+    const tone = vec("color", color, 1.0);
+    const plain: Shader? = if (material != null) null else shader ?? Dots(tone: Color(tone.x, tone.y, tone.z), width: dot);
+    return meshTag(form, at, turn, size, material, plain, null, null, null);
+}
+
+/// A .glb file, read once for the scene. It shows nothing until it has come.
+export fun Model(src: String, at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
+    const tag = Tag();
+    const thing = core.Thing();
+    put3(thing, at, turn, size);
+    tag.thing = thing;
+    tag.file = src;
+    tag.onHover = onHover;
+    tag.onClick = onClick;
+    tag.onDrag = onDrag;
+    return put(tag);
+}
+
+/// A shader over the whole picture. Several are drawn one after the other.
+export fun Effect(shader: Shader): Node {
+    const tag = Tag();
+    tag.effect = shader;
+    return put(tag);
+}
+
+/// The canvas. `onFrame` is called before each picture with the seconds since the last one; without it a picture is
+/// drawn only when something has changed. `label` says to who does not see it what it shows. `fallback` stands there
+/// when the browser has no WebGL2. `onDraw` draws your own things after the scene's.
+export fun Scene(children: List<Node>, label: String = "", className: String = "", ambient: List<Float>? = null, own: Bool = false, onFrame: Any? = null, onDraw: Any? = null, fallback: Node? = null): Node {
+    const canvas = document.createElement("canvas");
+    if (className != "") {
+        canvas.setAttribute("class", className);
+    }
+    if (label != "") {
+        canvas.setAttribute("role", "img");
+        canvas.setAttribute("aria-label", label);
+    }
+    const gl = openGl(canvas, own);
+    if (gl == null) {
+        return fallback ?? canvas;
+    }
+    for (child in children) {
+        canvas.appendChild(child);
+    }
+    const stage = Stage(canvas, gl as Graphic, onFrame, onDraw);
+    if (ambient != null) {
+        stage.scene.ambient = vec("ambient", ambient, 0.0);
+    }
+    stage.start();
+    return canvas;
+}
+
+// ==== the stage ====
+
+/// The buffers of a form on the card, and the version of the numbers they hold.
+class Loaded {
+    var form: Form;
+    var geometry: Geometry;
+    var version: Int;
+    /// The last reading of the tags that found the form in the scene.
+    var reading: Int = 0;
+
+    init(form: Form, geometry: Geometry, version: Int) {
+        this.form = form;
+        this.geometry = geometry;
+        this.version = version;
+    }
+}
+
+/// A .glb file: null until it has come, and the things that wait for it.
+class Filed {
+    var root: core.Thing? = null;
+    var waiting: List<core.Thing> = [];
+
+    init() {
+    }
+}
+
+class Stage {
+    var canvas: Element;
+    var gl: Graphic;
+    var scene: core.Scene;
+    var onFrame: Any?;
+    var onDraw: Any?;
+    /// The tags of this scene, as the last reading found them.
+    var mine: Map<String, Tag> = {};
+    var effects: List<Shader> = [];
+    /// In a list: on a page, a Map takes no object as its key.
+    var loaded: List<Loaded> = [];
+    var reading: Int = 0;
+    var files: Map<String, Filed> = {};
+    /// Where the scene is drawn when effects follow it, and the second picture they need between two of them.
+    var pictures: List<DrawTarget> = [];
+    var isStale: Bool = true;
+    var hears: Bool = false;
+    var drags: Bool = false;
+    /// The pointer, in pixels of the picture, and the tag it is over.
+    var isOver: Bool = false;
+    var x: Float;
+    var y: Float;
+    var over: String = "";
+    var held: String = "";
+    var hasMoved: Bool = false;
+    var drop: Any? = null;
+
+    init(canvas: Element, gl: Graphic, onFrame: Any?, onDraw: Any?) {
+        this.canvas = canvas;
+        this.gl = gl;
+        this.scene = core.Scene(PageMaths());
+        this.onFrame = onFrame;
+        this.onDraw = onDraw;
+        this.x = 0.0;
+        this.y = 0.0;
+    }
+
+    fun start() {
+        onContent(this.canvas, fun() {
+            this.isStale = true;
+            forgetGone();
+            this.gl.wake();
+        });
+        onScreen(this.canvas, fun(seen: Bool) {
+            if (!seen && this.canvas.closest("body") == null) {
+                this.rest();
+            }
+        });
+        this.listen();
+        if (this.onFrame == null) {
+            this.gl.still(fun(dt: Float) { this.draw(dt); });
+        } else {
+            this.gl.loop(fun(dt: Float) { this.draw(dt); });
+        }
+    }
+
+    // ---- the tags ----
+
+    /// Reads the tags the canvas holds, and forgets those that left it.
+    fun read() {
+        this.isStale = false;
+        for (id, tag in this.mine) {
+            const thing = tag.thing;
+            if (thing != null) {
+                (thing as core.Thing).leave();
+            }
+        }
+        const before = this.mine;
+        this.mine = Map<String, Tag>();
+        this.effects = List<Shader>();
+        this.hears = false;
+        this.drags = false;
+        this.gather(this.canvas, this.scene.root, "", before);
+        // A finger that drags a thing must not scroll the page.
+        this.canvas.style.setProperty("touch-action", if (this.drags) "none" else "auto");
+        this.release();
+    }
+
+    fun gather(node: Element, parent: core.Thing, path: String, before: Map<String, Tag>) {
+        var count = 0;
+        for (child in node.children) {
+            const id = child.getAttribute(mark);
+            if (id == null) {
+                continue;
+            }
+            const known: Tag? = before.get(id) ?? tags.get(id);
+            if (known == null) {
+                continue;
+            }
+            const tag: Tag = known;
+            tags.remove(id);
+            tag.path = "${path}/${count}";
+            count += 1;
+            this.mine[id] = tag;
+            this.hears = this.hears || tag.onHover != null;
+            this.drags = this.drags || tag.onDrag != null;
+            const camera = tag.camera;
+            if (camera != null) {
+                this.scene.camera = camera;
+            }
+            const effect = tag.effect;
+            if (effect != null) {
+                this.effects.add(effect);
+            }
+            const thing = tag.thing;
+            if (thing != null) {
+                parent.add(thing);
+                if (tag.file != "") {
+                    this.load(tag.file, thing);
+                }
+                this.gather(child, thing, tag.path, before);
+            }
+        }
+    }
+
+    /// Gives back the buffers of the forms that no thing of the scene has any more.
+    fun release() {
+        this.reading += 1;
+        this.keep(this.scene.root);
+        List<Loaded> still = [];
+        for (loaded in this.loaded) {
+            if (loaded.reading == this.reading) {
+                still.add(loaded);
+            } else {
+                loaded.geometry.free();
+            }
+        }
+        this.loaded = still;
+    }
+
+    fun keep(thing: core.Thing) {
+        if (thing is core.Mesh) {
+            const known: Loaded? = this.known((thing as core.Mesh).form);
+            if (known != null) {
+                known.reading = this.reading;
+            }
+        }
+        for (child in thing.children) {
+            this.keep(child);
+        }
+    }
+
+    fun known(form: Form): Loaded? {
+        for (loaded in this.loaded) {
+            if (loaded.form == form) {
+                return loaded;
+            }
+        }
+        return null;
+    }
+
+    /// The canvas has left the page: what the scene holds on the card is given back. It is made again if the canvas
+    /// comes back.
+    fun rest() {
+        for (loaded in this.loaded) {
+            loaded.geometry.free();
+        }
+        this.loaded = List<Loaded>();
+        for (picture in this.pictures) {
+            picture.free();
+        }
+        this.pictures = List<DrawTarget>();
+    }
+
+    // ---- files ----
+
+    fun load(path: String, into: core.Thing) {
+        if (into.children.length > 0) {
+            return;
+        }
+        const known = this.files.get(path);
+        if (known != null) {
+            const filed = known as Filed;
+            const root = filed.root;
+            if (root == null) {
+                filed.waiting.add(into);
+            } else {
+                into.add(copyOf(root));
+            }
+            return;
+        }
+        const filed = Filed();
+        filed.waiting.add(into);
+        this.files[path] = filed;
+        loadBytes(path, mostBytes, fun(bytes: Uint8Array?) {
+            this.open(path, filed, bytes);
+        });
+    }
+
+    fun open(path: String, filed: Filed, bytes: Uint8Array?) {
+        if (bytes == null) {
+            console.error("lilyframe.willow: the model '${path}' cannot be read, or is larger than 64 MiB.");
+            return;
+        }
+        try {
+            const model: glb.Model = glb.readGlb(PageBytes(bytes));
+            for (each in model.pictures) {
+                imageOf(bytes.part(each.start, each.length), each.type, fun(image: Any?) {
+                    if (image != null) {
+                        each.show(this.gl.image(image));
+                        this.gl.wake();
+                    }
+                });
+            }
+            if (model.left.length > 0) {
+                console.log("lilyframe.willow: '${path}' holds what is not shown: ${model.left.join(", ")}.");
+            }
+            filed.root = model.root;
+            for (thing in filed.waiting) {
+                thing.add(copyOf(model.root));
+            }
+            filed.waiting.clear();
+            this.gl.wake();
+        } catch (e: Error) {
+            console.error("lilyframe.willow: the model '${path}' cannot be shown. ${e.message}");
+        }
+    }
+
+    // ---- a picture ----
+
+    fun draw(dt: Float) {
+        const step = this.onFrame;
+        if (step != null) {
+            const before = made;
+            const call = step as fun(Float): Void;
+            call(dt);
+            // What its states changed is put in place at once, and seen in this picture.
+            flush();
+            this.isStale = this.isStale || made != before;
+        }
+        if (this.isStale) {
+            this.read();
+        }
+        const gl = this.gl;
+        const frame = this.scene.frame(gl.width, gl.height);
+        const hasEffects = this.effects.length > 0;
+        if (hasEffects) {
+            while (this.pictures.length < Int(min(this.effects.length, 2))) {
+                this.pictures.add(gl.target());
+            }
+            gl.into(this.pictures[0]);
+        }
+        gl.clear(0.0, 0.0, 0.0, 0.0);
+        gl.camera = frame.camera as Float32Array;
+        gl.eye.setAll([frame.eye.x, frame.eye.y, frame.eye.z]);
+        for (draw in frame.draws) {
+            gl.model = draw.model as Float32Array;
+            gl.web.depthMask(draw.writesDepth);
+            gl.draw(this.buffersOf(draw.form), draw.shader, draw.instances, blendOf(draw.mix), true, !draw.twoSided);
+        }
+        gl.web.depthMask(true);
+        const extra = this.onDraw;
+        if (extra != null) {
+            const call = extra as fun(Graphic): Void;
+            call(gl);
+        }
+        if (hasEffects) {
+            this.finish();
+        }
+        if (this.hears) {
+            this.point();
+        }
+    }
+
+    /// The effects, each on what the one before gave.
+    fun finish() {
+        const gl = this.gl;
+        for (i in 0..this.effects.length) {
+            const isLast = i == this.effects.length - 1;
+            gl.into(if (isLast) null else this.pictures[(i + 1) % 2]);
+            gl.pass(this.effects[i], this.pictures[i % 2]);
+        }
+    }
+
+    fun buffersOf(form: Form): Geometry {
+        const loaded: Loaded? = this.known(form);
+        if (loaded != null) {
+            if (loaded.version != form.version) {
+                this.fill(loaded.geometry, form);
+                loaded.version = form.version;
+            }
+            return loaded.geometry;
+        }
+        const geometry = this.gl.geometry();
+        this.fill(geometry, form);
+        this.loaded.add(Loaded(form, geometry, form.version));
+        return geometry;
+    }
+
+    fun fill(geometry: Geometry, form: Form) {
+        for (channel in form.channels) {
+            geometry.floats(channel.name, channel.numbers, channel.size, channel.each);
+        }
+        if (form.indices.length > 0) {
+            geometry.indices(form.indices);
+        }
+        geometry.shape = if (form.isPoints) Shape.Points else Shape.Triangles;
+    }
+
+    // ---- the pointer ----
+
+    fun listen() {
+        const canvas = this.canvas;
+        canvas.addEventListener("pointermove", fun(happened: Event) {
+            if (this.hears && this.held == "") {
+                this.follow(happened);
+                this.gl.wake();
+            }
+        });
+        canvas.addEventListener("pointerleave", fun(happened: Event) {
+            this.isOver = false;
+            if (this.hears) {
+                this.gl.wake();
+            }
+        });
+        // What is held is followed over the whole page, until the pointer goes up.
+        const drag = fun(happened: Event) {
+            const x = this.x;
+            const y = this.y;
+            this.follow(happened);
+            this.hasMoved = true;
+            const tag: Tag? = this.at(this.held);
+            if (tag != null && tag.onDrag != null) {
+                const call = tag.onDrag as fun(Float, Float): Void;
+                call(this.x - x, this.y - y);
+            }
+        };
+        canvas.addEventListener("pointerdown", fun(happened: Event) {
+            this.follow(happened);
+            this.hasMoved = false;
+            const hit: core.Hit? = this.scene.under(this.x, this.y);
+            const tag: Tag? = if (hit == null) null else this.ownerOf(hit.mesh, fun(each: Tag): Bool { return each.onDrag != null; });
+            if (tag != null) {
+                this.held = tag.path;
+                document.addEventListener("pointermove", drag);
+                document.addEventListener("pointerup", this.drop as fun(Event): Void);
+                document.addEventListener("pointercancel", this.drop as fun(Event): Void);
+            }
+        });
+        this.drop = fun(happened: Event) {
+            this.held = "";
+            document.removeEventListener("pointermove", drag);
+            document.removeEventListener("pointerup", this.drop as fun(Event): Void);
+            document.removeEventListener("pointercancel", this.drop as fun(Event): Void);
+        };
+        canvas.addEventListener("click", fun(happened: Event) {
+            this.follow(happened);
+            if (this.hasMoved) {
+                this.hasMoved = false;
+                return;
+            }
+            const hit = this.scene.under(this.x, this.y);
+            if (hit == null) {
+                return;
+            }
+            const tag = this.ownerOf((hit as core.Hit).mesh, fun(each: Tag): Bool { return each.onClick != null; });
+            if (tag != null) {
+                tellHit((tag as Tag).onClick, hit as Hit);
+            }
+        });
+    }
+
+    fun follow(happened: Event) {
+        const place = this.canvas.getBoundingClientRect();
+        this.isOver = true;
+        this.x = Float(happened.clientX - place.left) * Float(this.gl.width) / Float(max(place.width, 1));
+        this.y = Float(happened.clientY - place.top) * Float(this.gl.height) / Float(max(place.height, 1));
+    }
+
+    /// The nearest tag around `mesh` that `wants` it.
+    fun ownerOf(mesh: core.Thing, wants: fun(Tag): Bool): Tag? {
+        for (id, tag in this.mine) {
+            if (tag.thing == mesh && wants(tag)) {
+                return tag;
+            }
+        }
+        const around: core.Thing? = mesh.parent;
+        return if (around == null) null else this.ownerOf(around, wants);
+    }
+
+    fun at(path: String): Tag? {
+        for (id, tag in this.mine) {
+            if (tag.path == path) {
+                return tag;
+            }
+        }
+        return null;
+    }
+
+    /// Says to the tag the pointer left that it did, and to the one it is over now.
+    fun point() {
+        const hit = if (this.isOver) this.scene.under(this.x, this.y) else null;
+        const tag = if (hit == null) null else this.ownerOf((hit as core.Hit).mesh, fun(each: Tag): Bool { return each.onHover != null; });
+        const path = if (tag == null) "" else (tag as Tag).path;
+        if (path == this.over) {
+            return;
+        }
+        const last = if (this.over == "") null else this.at(this.over);
+        this.over = path;
+        if (last != null && (last as Tag).onHover != null) {
+            const call = (last as Tag).onHover as fun(Bool): Void;
+            call(false);
+        }
+        if (tag != null) {
+            const call = (tag as Tag).onHover as fun(Bool): Void;
+            call(true);
+        }
+    }
+}
+
+fun blendOf(mix: Mix): Blend {
+    return match (mix) { Mix.Over => Blend.Over, Mix.Add => Blend.Add, _ => Blend.None };
+}
+
+/// A page's function that takes a Hit, or any value: the machine that runs bytecode holds a function to its written type.
+fun tellHit(told: Any?, hit: Hit) {
+    if (told is fun(Any): Void) {
+        const call = told as fun(Any): Void;
+        call(hit);
+    } else {
+        const call = told as fun(Hit): Void;
+        call(hit);
+    }
+}
+
+/// The same things again, with the same forms and materials: one file can stand at several places.
+fun copyOf(thing: core.Thing): core.Thing {
+    var out = core.Thing();
+    if (thing is core.Mesh) {
+        const mesh = thing as core.Mesh;
+        const next = core.Mesh(mesh.form, mesh.material);
+        next.instances = mesh.instances;
+        out = next;
+    }
+    out.at = thing.at;
+    out.turn = thing.turn;
+    out.size = thing.size;
+    out.isShown = thing.isShown;
+    for (child in thing.children) {
+        out.add(copyOf(child));
+    }
+    return out;
+}

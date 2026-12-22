@@ -1,0 +1,14 @@
+// engine.shader: the shaders of graphic.shader (a .dew file, or GLSL written by hand) in FrogEngine, for games. It calls
+// the engine's C functions and draws nothing itself: a game has no page, no tag and no LilyFrame here. The engine's
+// library is the game's own: this package does not carry one.
+project engine.shader {
+    version     = "0.1.0"
+    froglet     = "0.1"
+    description = "DEW shaders in FrogEngine: one shader, the engine picks the text or the SPIR-V its backend reads"
+    license     = "AGPL-3.0-only"
+    include std
+    capabilities ffi
+    native engine {
+        osx-arm64 = "native/libengine.dylib"
+    }
+}

@@ -1,0 +1,491 @@
+// graphic.willow: a scene of things, seen by a camera, that ends in an ordered list of draws. It knows no page, no
+// WebGL, no engine, no file and no network: a host draws the list. The format of the list is a page of LilyFrame's
+// docs/webgl-scene.md.
+import std.math.{sqrt, tan};
+import graphic.shader.{Program, Shader, Vec3, Vec4};
+import graphic.willow.draws.{Draw, Frame, Mix};
+import graphic.willow.form.{Form, Channel};
+import graphic.willow.lit.{Source};
+import graphic.willow.maths.{Maths};
+import graphic.willow.paint.{Lights, Material, Paint};
+
+/// Something with a place. What it holds moves with it.
+export class Thing {
+    var at: Vec3;
+    /// Around x, then y, then z, in radians.
+    var turn: Vec3;
+    var size: Vec3;
+    var isShown: Bool = true;
+    var parent: Thing? = null;
+    var children: List<Thing> = [];
+    /// From the thing to the world, as the last frame had it. Null before the first.
+    var world: Any? = null;
+
+    init(at: Vec3? = null, turn: Vec3? = null, size: Vec3? = null) {
+        this.at = at ?? Vec3(0.0, 0.0, 0.0);
+        this.turn = turn ?? Vec3(0.0, 0.0, 0.0);
+        this.size = size ?? Vec3(1.0, 1.0, 1.0);
+    }
+
+    /// Puts `child` in this one, and takes it out of the one it was in.
+    fun add(child: Thing) {
+        if (this.isIn(child)) {
+            throw Error("willow", "A thing cannot be put in itself.");
+        }
+        child.leave();
+        child.parent = this;
+        this.children.add(child);
+    }
+
+    /// Is this one `other`, or somewhere in it?
+    fun isIn(other: Thing): Bool {
+        const parent = this.parent;
+        return this == other || (parent != null && (parent as Thing).isIn(other));
+    }
+
+    /// Takes this one out of the one it is in.
+    fun leave() {
+        const parent: Thing? = this.parent;
+        if (parent == null) {
+            return;
+        }
+        const others = parent.children;
+        for (i in 0..others.length) {
+            if (others[i] == this) {
+                others.removeAt(i);
+                break;
+            }
+        }
+        this.parent = null;
+    }
+}
+
+/// A form drawn with a material.
+export class Mesh extends Thing {
+    var form: Form;
+    var material: Material;
+    var instances: Int = 1;
+    var draw: Draw? = null;
+
+    init(form: Form, material: Material? = null, at: Vec3? = null, turn: Vec3? = null, size: Vec3? = null) {
+        super(at, turn, size);
+        this.form = form;
+        this.material = material ?? Paint();
+    }
+}
+
+/// A sun shines on everything the same way, from its place towards (0, 0, 0). A lamp shines around itself up to `reach`.
+export class Light extends Thing {
+    var isSun: Bool;
+    var color: Vec3;
+    var strength: Float;
+    var reach: Float;
+
+    init(isSun: Bool = true, color: Vec3? = null, strength: Float = 1.0, reach: Float = 10.0, at: Vec3? = null) {
+        super(at ?? Vec3(1.0, 2.0, 1.5));
+        this.isSun = isSun;
+        this.color = color ?? Vec3(1.0, 1.0, 1.0);
+        this.strength = strength;
+        this.reach = reach;
+    }
+}
+
+/// It stands at a place and looks at another. It is not a thing of the tree.
+export class Camera {
+    var at: Vec3;
+    var look: Vec3;
+    var up: Vec3;
+    /// How much it sees from bottom to top, in radians.
+    var angle: Float;
+    var near: Float;
+    var far: Float;
+
+    init(at: Vec3? = null, look: Vec3? = null, angle: Float = 0.8, near: Float = 0.1, far: Float = 100.0) {
+        this.at = at ?? Vec3(0.0, 1.0, 4.0);
+        this.look = look ?? Vec3(0.0, 0.0, 0.0);
+        this.up = Vec3(0.0, 1.0, 0.0);
+        this.angle = angle;
+        this.near = near;
+        this.far = far;
+    }
+}
+
+/// What is under a point of the picture.
+export class Hit {
+    var mesh: Mesh;
+    /// Where, in the world, and how far from the eye.
+    var at: Vec3;
+    var far: Float;
+
+    init(mesh: Mesh, at: Vec3, far: Float) {
+        this.mesh = mesh;
+        this.at = at;
+        this.far = far;
+    }
+}
+
+/// ```froglet
+/// const scene = Scene();
+/// scene.root.add(Light());
+/// scene.root.add(Mesh(box(), Paint(color: Color(0.9, 0.5, 0.2))));
+/// const frame = scene.frame(1280, 720);
+/// for (draw in frame.draws) { ... }
+/// ```
+export class Scene {
+    var root: Thing;
+    var camera: Camera;
+    /// The light that comes from everywhere.
+    var ambient: Vec3;
+    var maths: Maths;
+    var last: Frame;
+    var lights: Lights;
+    var own: Any;
+    var meshes: List<Mesh> = [];
+    var shining: List<Light> = [];
+    var programs: List<Program> = [];
+    /// The six sides of what the camera sees, a x + b y + c z + d with what is inside positive, then the eye.
+    var sight: Any;
+    /// One number for each draw, in the order the draws take.
+    var order: List<Int> = [];
+    var found: List<Draw> = [];
+    var back: Any;
+    var canSee: Bool = false;
+
+    init(maths: Maths? = null) {
+        this.maths = maths ?? Maths();
+        this.root = Thing();
+        this.camera = Camera();
+        this.ambient = Vec3(0.15, 0.15, 0.15);
+        this.last = Frame(this.maths.matrix());
+        this.lights = Lights();
+        this.own = this.maths.matrix();
+        this.sight = [0.0];
+        this.back = this.maths.matrix();
+    }
+
+    /// Works out one frame of `width` by `height` pixels. What it gives is used again by the next call.
+    fun frame(width: Int, height: Int): Frame {
+        const frame = this.last;
+        frame.width = width;
+        frame.height = height;
+        frame.draws.clear();
+        this.meshes.clear();
+        this.shining.clear();
+        this.canSee = false;
+        if (width < 1 || height < 1) {
+            return frame;
+        }
+        this.see(Float(width) / Float(height));
+        this.walk(this.root, null);
+        this.light();
+        for (mesh in this.meshes) {
+            this.give(mesh);
+        }
+        this.sort(frame.draws);
+        return frame;
+    }
+
+    /// The matrix of the camera, its eye, and the sides of what it sees.
+    fun see(ratio: Float) {
+        const camera = this.camera;
+        const eye = camera.at;
+        const back = unit(eye.x - camera.look.x, eye.y - camera.look.y, eye.z - camera.look.z, Vec3(0.0, 0.0, 1.0));
+        // Looking straight along `up`, any side will do.
+        const up = camera.up;
+        const right = unit(up.y * back.z - up.z * back.y, up.z * back.x - up.x * back.z, up.x * back.y - up.y * back.x, Vec3(1.0, 0.0, 0.0));
+        const top = Vec3(back.y * right.z - back.z * right.y, back.z * right.x - back.x * right.z, back.x * right.y - back.y * right.x);
+        const lens = 1.0 / tan(clamp(camera.angle, 0.001, 3.14) * 0.5);
+        const near = camera.near;
+        const far = camera.far;
+        this.maths.fill(this.own, [
+            right.x, top.x, back.x, 0.0, right.y, top.y, back.y, 0.0, right.z, top.z, back.z, 0.0,
+            0.0 - (right.x * eye.x + right.y * eye.y + right.z * eye.z), 0.0 - (top.x * eye.x + top.y * eye.y + top.z * eye.z),
+            0.0 - (back.x * eye.x + back.y * eye.y + back.z * eye.z), 1.0]);
+        const frame = this.last;
+        this.maths.fill(frame.camera, [
+            lens / ratio, 0.0, 0.0, 0.0, 0.0, lens, 0.0, 0.0,
+            0.0, 0.0, (far + near) / (near - far), -1.0, 0.0, 0.0, 2.0 * far * near / (near - far), 0.0]);
+        this.maths.product(frame.camera, frame.camera, this.own);
+        frame.eye = eye;
+        this.canSee = this.maths.inverse(this.back, frame.camera);
+        const m = frame.camera;
+        List<Float> sides = [];
+        for (row in 0..3) {
+            for (sign in [1.0, -1.0]) {
+                const a = this.maths.get(m, 3) + sign * this.maths.get(m, row);
+                const b = this.maths.get(m, 7) + sign * this.maths.get(m, 4 + row);
+                const c = this.maths.get(m, 11) + sign * this.maths.get(m, 8 + row);
+                const d = this.maths.get(m, 15) + sign * this.maths.get(m, 12 + row);
+                const length = max(sqrt(a * a + b * b + c * c), 0.000001);
+                for (each in [a, b, c, d]) {
+                    sides.add(each / length);
+                }
+            }
+        }
+        for (each in [eye.x, eye.y, eye.z]) {
+            sides.add(each);
+        }
+        this.sight = this.maths.numbers(sides);
+    }
+
+    fun walk(thing: Thing, parent: Any?) {
+        if (!thing.isShown) {
+            return;
+        }
+        const world = thing.world ?? this.maths.matrix();
+        thing.world = world;
+        const at = thing.at;
+        const turn = thing.turn;
+        const size = thing.size;
+        this.maths.place(world, at.x, at.y, at.z, turn.x, turn.y, turn.z, size.x, size.y, size.z);
+        if (parent != null) {
+            this.maths.product(world, parent, world);
+        }
+        if (thing is Mesh) {
+            this.meshes.add(thing as Mesh);
+        } else if (thing is Light) {
+            this.shining.add(thing as Light);
+        }
+        for (child in thing.children) {
+            this.walk(child, world);
+        }
+    }
+
+    /// Hands the lights to every material, suns first, eight at most.
+    fun light() {
+        const lights = this.lights;
+        lights.ambient = this.ambient;
+        lights.sources.clear();
+        for (suns in [true, false]) {
+            for (light in this.shining) {
+                if (light.isSun != suns || lights.sources.length >= 8) {
+                    continue;
+                }
+                const world = light.world as Any;
+                const tint = Vec3(light.color.x * light.strength, light.color.y * light.strength, light.color.z * light.strength);
+                const w = if (suns) 0.0 else 1.0;
+                lights.sources.add(Source(Vec4(this.maths.get(world, 12), this.maths.get(world, 13), this.maths.get(world, 14), w), tint, light.reach));
+            }
+        }
+        // Things that share a material often follow each other.
+        Material? last = null;
+        for (mesh in this.meshes) {
+            const material = mesh.material;
+            if (material != last) {
+                material.lit(lights);
+                last = material;
+            }
+        }
+    }
+
+    /// Adds the draw of a mesh to the frame, unless the camera cannot see it.
+    fun give(mesh: Mesh) {
+        const form = mesh.form;
+        const world = mesh.world as Any;
+        const material = mesh.material;
+        const center = form.center;
+        // Instances may stand anywhere, and only the shader knows where: they are always in sight.
+        const radius = if (mesh.instances == 1) form.radius else 1000000000000000000.0;
+        const far = this.maths.reach(world, center.x, center.y, center.z, radius, this.sight);
+        // Also false for a place that is not a number.
+        if (!(far >= 0.0 && far < 1000000000000000000000000000000.0)) {
+            return;
+        }
+        const shader = material.shader;
+        const known: Draw? = mesh.draw;
+        const draw: Draw = known ?? Draw(form, shader, world);
+        if (known == null || draw.shader != shader) {
+            draw.shader = shader;
+            draw.program = this.programOf(draw);
+            mesh.draw = draw;
+        }
+        draw.form = form;
+        draw.model = world;
+        draw.instances = mesh.instances;
+        draw.mix = material.mix;
+        draw.writesDepth = draw.mix == Mix.Solid;
+        draw.twoSided = material.twoSided;
+        draw.far = far;
+        this.last.draws.add(draw);
+    }
+
+    /// Solid things first, grouped by program, nearest first; then the transparent ones, farthest first. Each draw
+    /// becomes one whole number that says all of that, and numbers sort without a call for each pair.
+    fun sort(draws: List<Draw>) {
+        const count = draws.length;
+        if (count < 2) {
+            return;
+        }
+        if (count > 65536 || this.programs.length > 2048) {
+            draws.sort(before);
+            return;
+        }
+        var most = 0.0;
+        for (draw in draws) {
+            most = max(most, draw.far);
+        }
+        const step = if (most > 0.0) 16777215.0 / most else 0.0;
+        const order = this.order;
+        order.clear();
+        this.found.clear();
+        for (i in 0..count) {
+            const draw = draws[i];
+            const far = Int(draw.far * step);
+            // From the left: transparent or not, 11 bits of program, 24 of distance, 16 of place in the list.
+            const key = if (draw.writesDepth) draw.program * 16777216 + far else 34359738368 + 16777215 - far;
+            order.add(key * 65536 + i);
+            this.found.add(draw);
+        }
+        order.sort();
+        draws.clear();
+        for (key in order) {
+            draws.add(this.found[key % 65536]);
+        }
+    }
+
+    fun programOf(draw: Draw): Int {
+        const program = draw.shader.program();
+        for (i in 0..this.programs.length) {
+            if (this.programs[i] == program) {
+                return i;
+            }
+        }
+        this.programs.add(program);
+        return this.programs.length - 1;
+    }
+
+    /// The nearest mesh under a point of the last frame, in its pixels from the top left. The points a shader moves and
+    /// the places of instances are not known here: the form is taken as it is.
+    fun under(x: Float, y: Float): Hit? {
+        if (!this.canSee) {
+            return null;
+        }
+        const across = x / Float(this.last.width) * 2.0 - 1.0;
+        const up = 1.0 - y / Float(this.last.height) * 2.0;
+        const from = this.through(this.back, across, up, -1.0);
+        const to = this.through(this.back, across, up, 1.0);
+        var best = 2.0;
+        Mesh? found = null;
+        const undo = this.own;
+        for (mesh in this.meshes) {
+            if (mesh.form.isPoints || !this.maths.inverse(undo, mesh.world as Any)) {
+                continue;
+            }
+            const least = this.meet(mesh.form, this.through(undo, from.x, from.y, from.z), this.through(undo, to.x, to.y, to.z), mesh.material.twoSided, best);
+            if (least < best) {
+                best = least;
+                found = mesh;
+            }
+        }
+        if (found == null) {
+            return null;
+        }
+        const at = Vec3(from.x + (to.x - from.x) * best, from.y + (to.y - from.y) * best, from.z + (to.z - from.z) * best);
+        const eye = this.last.eye;
+        const dx = at.x - eye.x;
+        const dy = at.y - eye.y;
+        const dz = at.z - eye.z;
+        return Hit(found as Mesh, at, sqrt(dx * dx + dy * dy + dz * dz));
+    }
+
+    fun through(matrix: Any, x: Float, y: Float, z: Float): Vec3 {
+        const m = this.maths;
+        const w = m.get(matrix, 3) * x + m.get(matrix, 7) * y + m.get(matrix, 11) * z + m.get(matrix, 15);
+        return Vec3(
+            (m.get(matrix, 0) * x + m.get(matrix, 4) * y + m.get(matrix, 8) * z + m.get(matrix, 12)) / w,
+            (m.get(matrix, 1) * x + m.get(matrix, 5) * y + m.get(matrix, 9) * z + m.get(matrix, 13)) / w,
+            (m.get(matrix, 2) * x + m.get(matrix, 6) * y + m.get(matrix, 10) * z + m.get(matrix, 14)) / w);
+    }
+
+    /// Where the line from `a` to `b` first meets the form, from 0 to 1; `best` when it does not, or later.
+    fun meet(form: Form, a: Vec3, b: Vec3, bothSides: Bool, best: Float): Float {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dz = b.z - a.z;
+        // The ball first: most forms are nowhere near the line.
+        const c = form.center;
+        const long = max(dx * dx + dy * dy + dz * dz, 0.000000000001);
+        const along = clamp(((c.x - a.x) * dx + (c.y - a.y) * dy + (c.z - a.z) * dz) / long, 0.0, 1.0);
+        const gx = a.x + dx * along - c.x;
+        const gy = a.y + dy * along - c.y;
+        const gz = a.z + dz * along - c.z;
+        if (gx * gx + gy * gy + gz * gz > form.radius * form.radius * 1.0001) {
+            return best;
+        }
+        const found: Channel? = form.channel("position");
+        if (found == null || found.size < 3) {
+            return best;
+        }
+        const channel = found as Channel;
+        const numbers = channel.numbers;
+        const size = channel.size;
+        const indices = form.indices;
+        const count = if (indices.length > 0) indices.length else this.pointsOf(form, channel);
+        const m = this.maths;
+        var least = best;
+        for (t in 0..count / 3) {
+            const p = (if (indices.length > 0) indices[t * 3] else t * 3) * size;
+            const q = (if (indices.length > 0) indices[t * 3 + 1] else t * 3 + 1) * size;
+            const r = (if (indices.length > 0) indices[t * 3 + 2] else t * 3 + 2) * size;
+            const px = m.get(numbers, p);
+            const py = m.get(numbers, p + 1);
+            const pz = m.get(numbers, p + 2);
+            const ex = m.get(numbers, q) - px;
+            const ey = m.get(numbers, q + 1) - py;
+            const ez = m.get(numbers, q + 2) - pz;
+            const fx = m.get(numbers, r) - px;
+            const fy = m.get(numbers, r + 1) - py;
+            const fz = m.get(numbers, r + 2) - pz;
+            const hx = dy * fz - dz * fy;
+            const hy = dz * fx - dx * fz;
+            const hz = dx * fy - dy * fx;
+            const flat = ex * hx + ey * hy + ez * hz;
+            if (flat == 0.0 || (flat < 0.0 && !bothSides)) {
+                continue;
+            }
+            const sx = a.x - px;
+            const sy = a.y - py;
+            const sz = a.z - pz;
+            const u = (sx * hx + sy * hy + sz * hz) / flat;
+            if (u < 0.0 || u > 1.0) {
+                continue;
+            }
+            const kx = sy * ez - sz * ey;
+            const ky = sz * ex - sx * ez;
+            const kz = sx * ey - sy * ex;
+            const v = (dx * kx + dy * ky + dz * kz) / flat;
+            if (v < 0.0 || u + v > 1.0) {
+                continue;
+            }
+            const at = (fx * kx + fy * ky + fz * kz) / flat;
+            if (at >= 0.0 && at < least) {
+                least = at;
+            }
+        }
+        return least;
+    }
+
+    fun pointsOf(form: Form, channel: Channel): Int {
+        const numbers = channel.numbers;
+        return if (numbers is List<Float>) (numbers as List<Float>).length / channel.size else 0;
+    }
+}
+
+/// The order of Scene.sort, for a scene too large for it.
+fun before(a: Draw, b: Draw): Int {
+    if (a.writesDepth != b.writesDepth) {
+        return if (a.writesDepth) -1 else 1;
+    }
+    if (a.writesDepth && a.program != b.program) {
+        return if (a.program < b.program) -1 else 1;
+    }
+    if (a.far == b.far) {
+        return 0;
+    }
+    return if ((a.far < b.far) == a.writesDepth) -1 else 1;
+}
+
+fun unit(x: Float, y: Float, z: Float, otherwise: Vec3): Vec3 {
+    const length = sqrt(x * x + y * y + z * z);
+    return if (length < 0.0000001) otherwise else Vec3(x / length, y / length, z / length);
+}

@@ -1,0 +1,52 @@
+// graphic.willow.bytes: the bytes of a file, and the numbers in them.
+import std.math.{pow};
+
+/// The bytes of a file. A host that has them in an array of its own extends it, and gives the numbers of a mesh
+/// without a copy in Froglet.
+export class Bytes {
+    var list: List<Int>;
+
+    init(list: List<Int>) {
+        this.list = list;
+    }
+
+    fun length(): Int {
+        return this.list.length;
+    }
+
+    fun at(index: Int): Int {
+        return this.list[index];
+    }
+
+    /// Text in UTF-8.
+    fun text(start: Int, length: Int): String {
+        List<UInt8> bytes = [];
+        for (i in start..start + length) {
+            bytes.add(byteOf(this.at(i)));
+        }
+        return fromUtf8(bytes);
+    }
+
+    /// `count` numbers of 32 bits, one after the other: a List<Float>, or the host's own array.
+    fun floats(start: Int, count: Int): Any {
+        List<Float> out = [];
+        for (i in 0..count) {
+            out.add(floatAt(this, start + i * 4));
+        }
+        return out;
+    }
+}
+
+fun byteOf(value: Int): UInt8 {
+    return value;
+}
+
+/// The number of 32 bits at a place. What is infinite or no number at all is 0: it may not reach a matrix.
+export fun floatAt(bytes: Bytes, at: Int): Float {
+    const high = bytes.at(at + 3);
+    const third = bytes.at(at + 2);
+    const power = (high % 128) * 2 + third / 128;
+    const part = Float((third % 128) * 65536 + bytes.at(at + 1) * 256 + bytes.at(at)) / 8388608.0;
+    const size = if (power == 255) 0.0 else if (power == 0) part * pow(2.0, -126.0) else (1.0 + part) * pow(2.0, Float(power - 127));
+    return if (high >= 128) 0.0 - size else size;
+}

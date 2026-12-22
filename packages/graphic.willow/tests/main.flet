@@ -1,0 +1,186 @@
+// The core of Willow without a card: every number is known by hand or by another way.
+import graphic.shader.{Color, Shader, Vec3};
+import flat.{Flat};
+import graphic.willow.draws.{Draw, Frame, Mix};
+import graphic.willow.form.{Channel, Form, ball, box, plane, points};
+import graphic.willow.maths.{Maths};
+import graphic.willow.paint.{Material, Paint};
+import graphic.shader.{Vec4};
+import graphic.willow.lit.{Painted, Source};
+include graphic.willow as core;
+import graphic.willow.{Camera, Hit, Light, Mesh, Scene, Thing};
+import std.math.{abs, sqrt};
+
+var passed = 0;
+var total = 0;
+
+fun check(name: String, good: Bool, seen: Any = "") {
+    total += 1;
+    if (good) {
+        passed += 1;
+    } else {
+        print("FAIL ${name}: ${seen}");
+    }
+}
+
+fun close(a: Float, b: Float): Bool {
+    return abs(a - b) < 0.000001;
+}
+
+fun same(a: Any, b: List<Float>): Bool {
+    const maths = Maths();
+    for (i in 0..16) {
+        if (!close(maths.get(a, i), b[i])) { return false; }
+    }
+    return true;
+}
+
+fun order(frame: Frame, names: Map<String, Draw?>): String {
+    var out = "";
+    for (draw in frame.draws) {
+        for (name, each in names) {
+            if (each == draw) { out = out + name; }
+        }
+    }
+    return out;
+}
+
+// Matrices.
+const m = Maths();
+const a = m.matrix();
+m.place(a, 1.0, 2.0, 3.0, 0.3, -0.4, 0.5, 2.0, 3.0, 4.0);
+const undo = m.matrix();
+check("a matrix has an inverse", m.inverse(undo, a));
+const one = m.matrix();
+m.product(one, a, undo);
+check("with its inverse it changes nothing", same(one, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]), one);
+m.place(a, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5707963267948966, 1.0, 1.0, 1.0);
+check("a quarter turn around z takes x to y", close(m.get(a, 0), 0.0) && close(m.get(a, 1), 1.0));
+m.place(a, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0);
+check("a flat matrix has no inverse", !m.inverse(undo, a));
+
+// Forms: every triangle turns counterclockwise seen from outside, and every normal looks outside.
+for (name, form in {"box": box(2.0, 3.0, 4.0), "ball": ball(1.5, 8), "plane": plane(2.0, 2.0, 3)}) {
+    const p = (form.channel("position") as Channel).numbers as List<Float>;
+    const n = (form.channel("normal") as Channel).numbers as List<Float>;
+    var wrong = 0;
+    for (t in 0..form.indices.length / 3) {
+        const i = form.indices[t * 3] * 3;
+        const j = form.indices[t * 3 + 1] * 3;
+        const k = form.indices[t * 3 + 2] * 3;
+        const ux = p[j] - p[i];
+        const uy = p[j + 1] - p[i + 1];
+        const uz = p[j + 2] - p[i + 2];
+        const vx = p[k] - p[i];
+        const vy = p[k + 1] - p[i + 1];
+        const vz = p[k + 2] - p[i + 2];
+        const x = uy * vz - uz * vy;
+        const y = uz * vx - ux * vz;
+        const z = ux * vy - uy * vx;
+        const facing = x * (n[i] + n[j] + n[k]) + y * (n[i + 1] + n[j + 1] + n[k + 1]) + z * (n[i + 2] + n[j + 2] + n[k + 2]);
+        // The poles of a ball hold triangles of no size.
+        if (facing < 0.0 || (name != "ball" && facing == 0.0)) { wrong += 1; }
+    }
+    check("the triangles of a ${name} look outside", wrong == 0, wrong);
+}
+check("the ball around a box", close(box(2.0, 3.0, 4.0).radius, 2.692582403567252), box(2.0, 3.0, 4.0).radius);
+
+// A scene: a red box in front, a blue one behind, one behind the camera, a glass one between.
+const scene = Scene();
+scene.camera.at = Vec3(0.0, 0.0, 10.0);
+const red = Mesh(box(), Paint(color: Color(1.0, 0.0, 0.0)), at: Vec3(0.0, 0.0, 2.0));
+const blue = Mesh(box(), Paint(color: Color(0.0, 0.0, 1.0)), at: Vec3(0.0, 0.0, -2.0));
+const hidden = Mesh(box(), Paint(), at: Vec3(0.0, 0.0, 30.0));
+const glass = Mesh(box(), Paint(mix: Mix.Over), at: Vec3(0.0, 0.0, 3.0));
+const fog = Mesh(box(), Paint(mix: Mix.Over), at: Vec3(0.0, 0.0, -4.0));
+for (each in [blue, glass, hidden, fog, red]) {
+    scene.root.add(each);
+}
+var frame = scene.frame(800, 400);
+Map<String, Draw?> names = {"r": red.draw, "b": blue.draw, "g": glass.draw, "f": fog.draw};
+check("solid nearest first, then transparent farthest first, and nothing behind the eye", order(frame, names) == "rbfg", order(frame, names));
+check("what is transparent writes no depth", (red.draw as Draw).writesDepth && !(glass.draw as Draw).writesDepth);
+
+// The camera: the middle of the world is the middle of the picture, and depth goes from -1 to 1.
+const c = frame.camera;
+const w = m.get(c, 15);
+check("the middle", close(m.get(c, 12) / w, 0.0) && close(m.get(c, 13) / w, 0.0));
+const near = 10.0 - scene.camera.near;
+const far = 10.0 - scene.camera.far;
+check("depth at the near side", close((m.get(c, 10) * near + m.get(c, 14)) / (m.get(c, 11) * near + m.get(c, 15)), -1.0));
+check("depth at the far side", close((m.get(c, 10) * far + m.get(c, 14)) / (m.get(c, 11) * far + m.get(c, 15)), 1.0));
+
+// Under the pointer.
+const hit = scene.under(400.0, 200.0);
+check("the glass box is first under the middle", hit != null && (hit as Hit).mesh == glass);
+check("its front is at z = 3.5, 6.5 from the eye", hit != null && close((hit as Hit).at.z, 3.5) && close((hit as Hit).far, 6.5));
+glass.leave();
+frame = scene.frame(800, 400);
+const next = scene.under(400.0, 200.0);
+check("then the red one", next != null && (next as Hit).mesh == red);
+check("nothing in the corner", scene.under(5.0, 5.0) == null);
+check("a thing taken out is not drawn", frame.draws.length == 3, frame.draws.length);
+
+// A thing moves with the one that holds it.
+const group = Thing(at: Vec3(5.0, 0.0, 0.0), turn: Vec3(0.0, 0.0, 1.5707963267948966));
+group.add(red);
+red.at = Vec3(1.0, 0.0, 0.0);
+scene.root.add(group);
+frame = scene.frame(800, 400);
+check("moved and turned with its group", close(m.get(red.world as Any, 12), 5.0) && close(m.get(red.world as Any, 13), 1.0));
+group.isShown = false;
+check("a hidden group hides what it holds", scene.frame(800, 400).draws.length == 2);
+var refused = false;
+try { red.add(group); } catch (e: Error) { refused = true; }
+check("a thing cannot be put in what it holds", refused);
+
+// Lights: suns first, eight at most.
+for (i in 0..10) {
+    scene.root.add(Light(isSun: i == 9, at: Vec3(Float(i), 1.0, 0.0), strength: 2.0));
+}
+scene.frame(800, 400);
+const look = (blue.material as Paint).look;
+check("eight lights at most", look.count == 8 && look.sources.length == 8, look.count);
+check("the sun is first", look.sources[0].from.w == 0.0 && look.sources[0].from.x == 9.0 && look.sources[1].from.w == 1.0);
+check("no picture, no draw", scene.frame(0, 400).draws.length == 0);
+
+// Points are drawn, and the pointer passes through them.
+glass.leave();
+group.leave();
+const cloud = Mesh(points([0.0, 0.0, 0.0, 1.0, 1.0, 0.0]));
+scene.root.add(cloud);
+frame = scene.frame(800, 400);
+check("points are in the list", frame.draws.contains(frame.draws[frame.draws.length - 1]) && cloud.form.isPoints && cloud.form.radius > 0.7);
+const behind: Hit? = scene.under(400.0, 200.0);
+check("and never under the pointer", behind == null || (behind as Hit).mesh != cloud);
+
+// A crowd: solid by program then nearest first, transparent farthest first, up to the fineness of the sort.
+fun misplaced(a: Draw, b: Draw): Bool {
+    if (a.writesDepth != b.writesDepth) { return b.writesDepth; }
+    if (a.writesDepth && a.program != b.program) { return a.program > b.program; }
+    return if (a.writesDepth) a.far > b.far + 0.01 else a.far < b.far - 0.01;
+}
+
+const crowd = Scene();
+crowd.camera.at = Vec3(0.0, 0.0, 60.0);
+for (i in 0..300) {
+    const mix = if (i % 3 == 0) Mix.Over else Mix.Solid;
+    var material = Material(Flat(), mix);
+    if (i % 2 == 0) { material = Paint(mix: mix); }
+    crowd.root.add(Mesh(box(), material, at: Vec3(Float(i * 37 % 41) - 20.0, Float(i * 53 % 23) - 11.0, Float(i * 71 % 59) - 30.0)));
+}
+const sorted = crowd.frame(800, 800).draws;
+var badly = 0;
+for (i in 1..sorted.length) {
+    if (misplaced(sorted[i - 1], sorted[i])) { badly += 1; }
+}
+check("a crowd is in order", sorted.length > 200 && badly == 0 && crowd.programs.length == 2, "${sorted.length} drawn, ${badly} badly placed, ${crowd.programs.length} programs");
+crowd.root.at = Vec3(sqrt(-1.0), 0.0, 0.0);
+check("a place that is not a number is not drawn", crowd.frame(800, 800).draws.length == 0);
+
+// A class named through its module is that class, on a page too: lilyframe.willow copies the things of a model by it.
+fun isMesh(thing: core.Thing): Bool {
+    return thing is core.Mesh;
+}
+check("a group is not a mesh", !isMesh(Thing()) && isMesh(cloud));
+print("${passed} of ${total} checks passed");

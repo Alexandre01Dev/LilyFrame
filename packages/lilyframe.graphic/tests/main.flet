@@ -1,0 +1,146 @@
+// What lilyframe.graphic draws, one small canvas for each thing. read.js reads the pixels back and says what is wrong.
+include std.dom;
+include std.webgl;
+include "index.html" as page;
+import graphic.shader.{Color, GlslShader, shaderFromGlsl};
+include lilyframe.graphic;
+import probe.{Exchanged, Fill, Half, Place, Shown, Spread};
+
+const handVertex = [
+    "#version 300 es",
+    "in vec3 position;",
+    "void main() { gl_Position = vec4(position, 1.0); }",
+].join("\n");
+const handPixel = [
+    "#version 300 es",
+    "precision highp float;",
+    "uniform vec3 tint;",
+    "uniform float parts[3];",
+    "out vec4 shown;",
+    "void main() { shown = vec4(tint * (parts[0] + parts[1] + parts[2]), 1.0); }",
+].join("\n");
+
+/// A canvas with a name under it.
+fun canvas(name: String): Element {
+    const box = document.createElement("div");
+    const made = document.createElement("canvas");
+    made.id = name;
+    box.appendChild(made);
+    const label = document.createElement("span");
+    label.textContent = name;
+    box.appendChild(label);
+    document.body.appendChild(box);
+    return made;
+}
+
+/// The whole picture: its top left is (0, 0) of `uv`.
+fun whole(gl: Graphic): Geometry {
+    const square = gl.geometry();
+    square.floats("position", [-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0]);
+    square.floats("uv", [0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0], size: 2);
+    square.indices([0, 1, 2, 0, 2, 3]);
+    return square;
+}
+
+fun scene(name: String, own: Bool, draw: fun(Graphic, Geometry): Void) {
+    const gl: Graphic? = openGl(canvas(name), own: own);
+    if (gl == null) {
+        console.error("no WebGL2 for ${name}");
+        return;
+    }
+    const square = whole(gl);
+    gl.still(fun(dt: Float) {
+        gl.clear(0.0, 0.0, 0.0);
+        draw(gl, square);
+    });
+    kept.add(gl);
+}
+
+List<Graphic> kept = [];
+
+fun start() {
+    const red = Fill(Color(1.0, 0.0, 0.0));
+    const place = Place();
+    scene("fill", false, fun(gl: Graphic, square: Geometry) { gl.draw(square, red); });
+    // A page cannot read a canvas of its own context once it is shown, so the pixel is read while it is drawn.
+    scene("own", true, fun(gl: Graphic, square: Geometry) {
+        if (gl.draw(square, red)) {
+            const pixel = gl.readPixels(gl.width / 2, gl.height / 2, 1, 1);
+            gl.canvas.setAttribute("data-pixel", "${pixel.get(0)} ${pixel.get(1)} ${pixel.get(2)}");
+        }
+    });
+    scene("place", false, fun(gl: Graphic, square: Geometry) { gl.draw(square, place); });
+
+    const shown = Shown();
+    scene("pixels", false, fun(gl: Graphic, square: Geometry) {
+        if (shown.image == null) {
+            // Red then green on the first row, blue then white on the second.
+            const picture = gl.pixels(2, 2, Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]));
+            shown.image = picture;
+        }
+        gl.draw(square, shown);
+    });
+    const empty = Shown();
+    scene("no-image", false, fun(gl: Graphic, square: Geometry) { gl.draw(square, empty); });
+
+    List<DrawTarget> targets = [];
+    const again = Shown();
+    scene("target", false, fun(gl: Graphic, square: Geometry) {
+        if (targets.length == 0) {
+            targets.add(gl.target());
+        }
+        gl.into(targets[0]);
+        gl.clear(0.0, 0.0, 0.0);
+        gl.draw(square, place);
+        gl.into(null);
+        again.image = targets[0];
+        gl.draw(square, again);
+    });
+    const exchanged = Exchanged();
+    scene("effect", false, fun(gl: Graphic, square: Geometry) {
+        if (targets.length == 1) {
+            targets.add(gl.target(depth: false));
+        }
+        const target = targets[targets.length - 1];
+        gl.into(target);
+        gl.clear(0.0, 0.0, 0.0);
+        gl.draw(square, place, depth: false);
+        gl.into(null);
+        gl.pass(exchanged, picture: target);
+    });
+    const half = Half();
+    scene("two-effects", false, fun(gl: Graphic, square: Geometry) {
+        const one = gl.target(depth: false);
+        const two = gl.target(depth: false);
+        gl.into(one);
+        gl.clear(1.0, 1.0, 1.0);
+        gl.into(two);
+        gl.pass(half, picture: one);
+        gl.into(null);
+        gl.pass(half, picture: two);
+        one.free();
+        two.free();
+    });
+
+    const spread = Spread();
+    scene("instances", false, fun(gl: Graphic, square: Geometry) {
+        square.floats("offset", [-0.5, 0.5, 0.5, 0.5, -0.5, -0.5, 0.5, -0.5], size: 2, each: 1);
+        gl.draw(square, spread, instances: 4);
+    });
+    const veil = Fill(Color(1.0, 1.0, 1.0, 0.5));
+    scene("over", false, fun(gl: Graphic, square: Geometry) {
+        gl.draw(square, red, depth: false);
+        gl.draw(square, veil, blend: Blend.Over, depth: false);
+    });
+    scene("add", false, fun(gl: Graphic, square: Geometry) {
+        gl.draw(square, veil, depth: false);
+        gl.draw(square, veil, blend: Blend.Add, depth: false);
+    });
+
+    const hand: GlslShader = shaderFromGlsl(vertex: handVertex, pixel: handPixel, name: "hand");
+    hand.setAll("tint", [0.2, 0.4, 0.8]);
+    hand.setAll("parts", [0.25, 0.5, 0.25]);
+    scene("by-hand", false, fun(gl: Graphic, square: Geometry) { gl.draw(square, hand); });
+}
+
+start();

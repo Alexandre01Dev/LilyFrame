@@ -1,0 +1,55 @@
+// graphic.willow.paint: what a mesh is drawn with.
+import graphic.shader.{Color, Shader, Texture, Vec3, Vec4};
+import graphic.willow.draws.{Mix};
+import graphic.willow.lit.{Painted, Source};
+
+/// The lights that reach the frame, as a shader takes them: the first eight, suns first.
+export class Lights {
+    var sources: List<Source> = [];
+    var ambient: Vec3;
+
+    init() {
+        this.ambient = Vec3(0.15, 0.15, 0.15);
+    }
+}
+
+/// Any shader, and how it is put over what is already drawn. A shader of your own that wants the lights of the scene
+/// uses the piece `Lit` and says here where they go:
+///
+/// ```froglet
+/// class Sea extends Material {
+///     var sea: Ocean;
+///     init(sea: Ocean) { super(sea); this.sea = sea; }
+///     override fun lit(lights: Lights) { this.sea.sources = lights.sources; this.sea.count = lights.sources.length; }
+/// }
+/// ```
+export class Material {
+    var shader: Shader;
+    var mix: Mix;
+    var twoSided: Bool;
+
+    init(shader: Shader, mix: Mix? = null, twoSided: Bool = false) {
+        this.shader = shader;
+        this.mix = mix ?? Mix.Solid;
+        this.twoSided = twoSided;
+    }
+
+    /// Called once a frame, before the draws are given.
+    fun lit(lights: Lights) { }
+}
+
+/// The material of a thing that has no shader of its own.
+export class Paint extends Material {
+    var look: Painted;
+
+    init(color: Color? = null, roughness: Float = 0.6, metalness: Float = 0.0, glow: Color? = null, picture: Texture? = null, mix: Mix? = null, twoSided: Bool = false) {
+        super(Painted(tone: color ?? Color(1.0, 1.0, 1.0), picture: picture, rough: roughness, metal: metalness, shine: glow ?? Color(0.0, 0.0, 0.0)), mix, twoSided);
+        this.look = this.shader as Painted;
+    }
+
+    override fun lit(lights: Lights) {
+        this.look.sources = lights.sources;
+        this.look.count = lights.sources.length;
+        this.look.ambient = lights.ambient;
+    }
+}
