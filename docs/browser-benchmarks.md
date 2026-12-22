@@ -39,6 +39,23 @@ started on one tab. Our total includes the page process kept ready for the next 
 Quote: **no** (one run each). A core of the machine was also kept busy by a forgotten test during these runs; it changes
 times, hardly memory.
 
+The build of that evening (rounds 8 to 11, 2026-12-22, one run each, the same method): example.com **126**, Hacker News
+**121**, speedtest.net **232**, GitHub 220; but Frog 243, react.dev 217 and youtube.com 299, more than in the column
+"main". Quote: **no**. One run does not tell a gain from chance: these pages' figures move by 10 to 20 MB from one run to
+the next.
+
+V8's own memory on a YouTube film's page after three scrolls of the wheel, two runs of each browser, 2026-12-22 (MB):
+
+| | Ours | Brave |
+|---|---|---|
+| Used, of what V8 holds | 230 of 286 to 290 | 194 to 240 of 268 to 287 |
+| After a full collection | 185 of 191 | 185 to 201 of 188 to 206 |
+| The page's process | 570 (61 of them its surfaces) | 633 to 666, without its graphics process |
+| The page's process at rest | 442 | 637 to 669 |
+
+The page's own objects are what fills the heap, in both: nothing was left to win in V8's settings. Quote: **no** (two
+runs).
+
 The aims set for the project are not reached: 100 MB for light pages, 200 MB at the peak of a speed test.
 
 Against other browsers, on the same machine but on other days and with other builds of ours:
@@ -162,28 +179,32 @@ letters read once, and the process of a page made ahead having drawn a frame bef
 
 The whole of a long article is there sooner too, from the press: France 1570 then 1208, Frog 767 then 675.
 
-What the change gives alone, without the network nor the scripts: a saved page read, matched with its style sheets and
-made into boxes ("made"), then laid out ("laid out"), median of 8 processes with the two builds in turn, in
-milliseconds and in millions of instructions (the instructions move by less than 1 % from one run to the next, whatever
-else the machine does; load 8 to 16):
+What a change gives alone, without the network nor the scripts: a saved page read, matched with its style sheets and
+made into boxes ("made"), then laid out ("laid out"), in a process that opens it for the first time. Three builds in
+turn, three rounds, the median in milliseconds; 2026-12-22, 21:55, load 8 to 10. "Before" is the build before the pages'
+styles were shared by the elements alike, then the build with it (`5a06d1ec`), then the one of `644d9c49`:
 
-| Page | Made, ms | Laid out, ms | Made, M instructions | Laid out, M instructions |
-|---|---|---|---|---|
-| fr.wikipedia.org/wiki/France | 469 → **331** | 225 → **190** | 4417 → 3042 | 2717 → 2343 |
-| en.wikipedia.org/wiki/Frog | 207 → **166** | 117 → **99** | 1936 → 1547 | 1293 → 1126 |
-| lemonde.fr | 93 → **68** | 46 → **40** | 918 → 668 | 608 → 545 |
-| github.com/facebook/react | 28 → **22** | 15 → **13** | 262 → 208 | 151 → 135 |
-| react.dev | 27 → **22** | 20 → **19** | 268 → 223 | 436 → 425 |
-| apple.com | 22 → **18** | 12 → **11** | 219 → 179 | 117 → 106 |
-| developer.mozilla.org, CSS | 13 → **11** | 17 → 17 | 126 → 111 | 210 → 204 |
-| news.ycombinator.com | 11 → **9** | 14 → **13** | 101 → 80 | 146 → 132 |
-| youtube.com, home | 7.9 → 7.3 | 1.1 → 1.0 | 88 → 83 | 8 → 8 |
+| Page | Made, before | `5a06d1ec` | `644d9c49` | Laid out, before | `5a06d1ec` | `644d9c49` |
+|---|---|---|---|---|---|---|
+| fr.wikipedia.org/wiki/France | 724 | 512 | **499** | 389 | 329 | **327** |
+| en.wikipedia.org/wiki/Frog | 312 | 251 | **251** | 186 | 162 | **154** |
+| lemonde.fr | 151 | 136 | **117** | 58 | 49 | **40** |
+| github.com/facebook/react | 127 | 120 | **116** | 47 | 44 | **32** |
+| youtube.com, home | 114 | 108 | 112 | 1.7 | 1.3 | 1.4 |
+| react.dev | 101 | 98 | **83** | 35 | 33 | **27** |
+| apple.com | 67 | 59 | **57** | 17 | 16 | **12** |
+| developer.mozilla.org, CSS | 51 | 36 | **35** | 41 | 38 | **27** |
+| news.ycombinator.com | 14 | 11 | **11** | 22 | 20 | **14** |
 
-(YouTube's HTML is nearly empty: its scripts make the page.) The pictures of these nine pages, each at two places of its
-length, are the same to the pixel with both builds; Hacker News's differed by its scroll bar fading, as one build differs
-from itself. Command: `FROGLIGHT_BENCH=6
-froglight --batch <plan> --size 1280x800`, the plan naming the saved pages; the figures are each process's first opening. Quote: **yes** for this table, **with its
-date** for the one above.
+(YouTube's HTML is nearly empty: its scripts make the page; reading its style sheets is what takes the time.) Command:
+`FROGLIGHT_BENCH=6 froglight --batch <plan> --size 1280x800`, the plan naming the saved pages. Quote: **yes**.
+
+**Corrected on 2026-12-22.** An earlier version of this table gave far smaller times for react.dev, GitHub, Apple, MDN,
+Le Monde and Hacker News (22 ms for react.dev, 22 ms for GitHub). Those saved pages had been opened without their style
+sheets: `/x.css` was looked for at the root of the folder of the whole recording, not of the site it came from. The
+pages are now saved with each address naming its file, and have the elements the live pages have (2,040 for react.dev,
+2,144 for GitHub, 3,570 for Le Monde, 57,197 for France). The figures taken on the live pages, and the comparisons with
+Brave, were never concerned.
 
 Tried and not kept: not waiting for the fonts at all while a page is compiled (it waits for them 40 ms at most, all
 together). From the HTML to the first picture, median of 4 each: lemonde.fr 245 against 300, apple.com 236 against 263,
@@ -204,7 +225,8 @@ visits each, the two ways in turn (2026-12-22, build of `509e2754`):
 A page's HTML came whole 5 to 95 ms after its 3,000th tag on this connection, which leaves too little to gain. A slow
 connection was not measured.
 
-Without the network (saved pages served from the machine), two builds of 2026-12-22, the time to the first frame:
+Without the network (saved pages served from the machine), two builds of 2026-12-22, the time to the first frame. **Not
+to quote**: these pages too were opened without their style sheets (see the correction above):
 
 | Page (ms) | Morning's build | Evening's build |
 |---|---|---|
@@ -215,7 +237,38 @@ Without the network (saved pages served from the machine), two builds of 2026-12
 | en.wikipedia.org/wiki/Frog | 645 | 619 |
 | news.ycombinator.com | 223 | 234 |
 
-Quote: **with its date** (median of 4 runs, both builds in turn; the last pages did not gain).
+Median of 4 runs, both builds in turn; the last pages did not gain.
+
+## The letters of a first picture
+
+macOS draws each letter the first time a page shows it, at its size and its quarter of a pixel, and a first picture has
+several hundred of them. They were drawn one by one, on one core. They are now asked for together before the picture is
+made: drawn on several cores, then sent to the graphics card a row at a time.
+
+The time to make the first picture's shapes ("quads made"), on saved pages without the network, 2026-12-22, 22:50. The
+three builds in turn, five rounds, the median [the least] in milliseconds, then millions of instructions of the process:
+
+| Page | Before (`5a06d1ec`) | Rounds 8 to 10, letters one by one | Letters together |
+|---|---|---|---|
+| fr.wikipedia.org/wiki/France | 61.1 [55.5], 490 M | 55.9 [51.4], 488 M | **32.1** [30.5], 419 M |
+| en.wikipedia.org/wiki/Frog | 58.2 [55.7], 494 M | 54.9 [52.2], 494 M | **38.0** [36.6], 618 M |
+| github.com/facebook/react | 47.6 [44.8], 435 M | 46.8 [44.7], 433 M | **28.9** [27.5], 387 M |
+| developer.mozilla.org | 45.4 [40.6], 317 M | 39.7 [37.6], 318 M | **25.8** [24.3], 284 M |
+| www.apple.com | 40.6 [27.0], 336 M | 26.6 [26.2], 329 M | 26.1 [24.9], 457 M |
+| www.lemonde.fr | 39.7 [28.9], 269 M | 28.9 [26.0], 255 M | **20.7** [19.6], 162 M |
+| news.ycombinator.com | 32.0 [21.9], 142 M | 20.4 [18.6], 135 M | **10.2** [8.1], 105 M |
+| react.dev | 24.5 [23.2], 439 M | 24.8 [22.1], 439 M | **14.3** [13.6], 305 M |
+| youtube.com, no film listed | 0.3 | 0.3 | 0.3 |
+
+Apple does not gain, and it and Frog take more instructions than before, spread over several cores. Laying the pages out
+takes the same time in the three builds. The first build's times are the least steady (Apple 27 to 41). A check of the
+code was compiled beside this measure for about a minute of its four. Quote: **with its date**, as a time of this one
+step, not of a page's opening.
+
+**Corrected on 2026-12-22.** The first version of this table (Frog 15.1 then 7.8, react.dev 12.8 then 13.0) was of the
+same pages opened without their style sheets, as the table of saved pages above. The pictures of the two builds, compared
+on the pages as they are, at their top and 2,400 px lower: the same but for the page's scroll bar, which is fading when
+the picture is taken and differs as much between two runs of one build (99.8 % of the pixels at least).
 
 ## Scrolling
 
@@ -246,6 +299,29 @@ JavaScript and 37 % our work for it. Brave has not been measured the same way ye
 Withdrawn: every earlier figure for this page (78 to 83 frames a second, 31 to 47, "0 frames", waits of 2.5 s). The tool
 read two clocks that differ by 9 seconds on this machine (`CLOCK_MONOTONIC` goes on while the Mac sleeps,
 `mach_absolute_time` does not).
+
+A fourth surface between a page's process and the window (`644d9c49`, 2026-12-22). The page drew into one of three and
+waited when the window still held two of them. The two builds in turn, on mains, frames a second, the median [least to
+greatest]:
+
+| What moves | Three surfaces | Four |
+|---|---|---|
+| A YouTube film's page, scrolled | 47 [43 to 63] | **97** [89 to 109] |
+| A long list, scrolled | 70 | **107** |
+| A CSS animation without end | 75 | **118** |
+| An element moved by `requestAnimationFrame` | 75 | **120** |
+| A page scrolled by its script | 69 | **121** |
+
+It costs 16 MB of surfaces while something moves (45 to 61 MB), none at rest: 30 MB on YouTube and 15 on the list, as
+before. The whole process of YouTube's page was larger with it in three runs (531 then 588 MB at the end of the scroll,
+416 then 445 at rest), and nearly all of the difference is in V8's heap (179 to 189 MB, then 192 to 207), which a surface
+does not touch: more of the page was scrolled through, or chance. Three runs do not say which. Quote: the frames, **with
+their date**; the memory, **no**.
+
+A page nothing moves in, in five tabs open at once (Wikipedia, react.dev, GitHub, Hacker News, Apple), each page's
+process in per cent of one core over 20 s, 2026-12-22: three of the five took 12.8 to 13.1 % each in the build of
+`5a06d1ec` with rounds 8 to 11, and take 0.0 to 0.1 % in `644d9c49`; the window's process 0.1 to 0.3 %. A page out of
+sight now sleeps until something of it is due. Quote: **with its date** (one run of each build).
 
 ## Scripts, WebGL, films, network
 
