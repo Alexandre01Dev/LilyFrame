@@ -1,0 +1,53 @@
+/// What lily.connector.toml says of the project's flows: when each one runs. The rest of the file is the launcher's.
+import core.scan.{splitLines};
+
+export const DECLARED = "lily.connector.toml";
+
+fun sectionOf(line: String): String {
+    String trimmed = line.trim();
+    if (!trimmed.startsWith("[")) { return ""; }
+    Int end = trimmed.indexOf("]");
+    return if (end < 0) "" else trimmed.substring(1, end - 1).trim();
+}
+
+/// The value of `key = "value"`, or an empty text when the line is something else.
+fun valueOf(line: String, key: String): String {
+    Int equal = line.indexOf("=");
+    if (equal < 0 || line.substring(0, equal).trim() != key) { return ""; }
+    String rest = line.substring(equal + 1).trim();
+    if (!rest.startsWith("\"")) { return ""; }
+    Int end = rest.substring(1).indexOf("\"");
+    return if (end < 0) "" else rest.substring(1, end);
+}
+
+/// When a flow runs: `page`, `every 10m`, `at 07:30`, or `hand` when nothing says it.
+export fun whenOf(text: String, flow: String): String {
+    var here = false;
+    for (line in splitLines(text)) {
+        String section = sectionOf(line);
+        if (section != "") { here = section == "flow." + flow; }
+        if (here && valueOf(line, "when") != "") { return valueOf(line, "when"); }
+    }
+    return "hand";
+}
+
+/// The file with a flow's `when` written, its other lines untouched.
+export fun withWhen(text: String, flow: String, when: String): String {
+    List<String> lines = splitLines(text);
+    var start = -1;
+    for (i, line in lines.enumerate()) {
+        String section = sectionOf(line);
+        if (start >= 0 && section != "") { break; }
+        if (section == "flow." + flow) { start = i; }
+        if (start >= 0 && valueOf(line, "when") != "") {
+            lines[i] = line.replace("\"" + valueOf(line, "when") + "\"", "\"" + when + "\"");
+            return lines.join("\n");
+        }
+    }
+    if (start >= 0) {
+        lines[start] = lines[start] + "\nwhen = \"${when}\"";
+        return lines.join("\n");
+    }
+    String before = text.trim();
+    return (if (before == "") "" else before + "\n\n") + "[flow.${flow}]\nwhen = \"${when}\"\n";
+}

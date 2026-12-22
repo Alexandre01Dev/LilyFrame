@@ -1,8 +1,9 @@
 /// The operations of the editor. The canvas, the panels, the code view and the assistant all change the project through
 /// these and nothing else: an operation is checked, becomes text edits, and is refused as a whole when it cannot be
 /// done. An operation never writes a file: it changes a copy of the project, whose log is what is applied and undone.
-import core.scan.{charAt, slice, startsAt, isWord, isLetter, isBlank, skipBlanks, wordEnd, skipBalanced, skipString, indentAt, startsLine, endsLine, lineStart, lineEnd, splitOn, splitLines, reindent, indexFrom, kebab, isUpper};
+import core.scan.{charAt, slice, startsAt, isWord, isLetter, isBlank, skipBlanks, wordEnd, skipBalanced, skipString, indentAt, startsLine, endsLine, lineStart, lineEnd, splitOn, splitLines, reindent, indexFrom, kebab, isUpper, leadingInt};
 import core.edits.{TextEdit, edit, difference};
+import core.logic.{Logic, Routine, Body, addStep, removeStep, moveStep, setSlot, isWhole};
 import core.markup.{Screen, Mark, Attribute, Component, Link, StyleUse, styleUse, markupText, parseMarkup};
 import core.sheet.{Sheet, Block, Declaration, Token, parseSheet, setDeclaration, addStyle, setToken, insertMember, tokenAt, tokenUses};
 import core.registry.{Registry, Property};
@@ -10,7 +11,8 @@ import core.project.{Project, NodeRef, nodeRef, nodeName, Anchor, Span, outerSpa
 
 export class Operation {
     /// insert, remove, move, duplicate, wrap, unwrap, text, attribute, variant, style, new-style, own-style, token,
-    /// rename-token, extract, page, source.
+    /// rename-token, extract, page, source; and on the logic: step-add, step-remove, step-move, step-set, happening.
+    /// For those, `sheet` is the file, `parent` the body, `index` the place in it, `step` the step.
     var kind: String = "";
     /// The node (or the nodes) it is about: `src/home.fletx#12`.
     var node: String = "";
@@ -18,6 +20,7 @@ export class Operation {
     /// Where an insertion or a move goes: the parent and the place among its children.
     var parent: String = "";
     var index: Int = 0;
+    var step: Int = 0;
     /// The attribute, the property, the token, the style, the component or the page.
     var name: String = "";
     /// Null takes the thing away.
@@ -66,11 +69,99 @@ export fun perform(draft: Project, op: Operation): List<Anchor> {
     else if (kind == "rename-token") { renameToken(draft, op); }
     else if (kind == "extract") { selected.add(extractComponent(draft, op)); }
     else if (kind == "page") { selected.add(newPage(draft, op)); }
+    else if (kind == "step-add") {
+        draft.change(op.sheet, addStep(draft.logic(op.sheet), bodyNumber(op.parent), op.index, op.value ?? ""));
+        bringModules(draft, op.sheet, op.value ?? "");
+    }
+    else if (kind == "step-remove") { draft.change(op.sheet, removeStep(draft.logic(op.sheet), op.step)); }
+    else if (kind == "step-move") { draft.change(op.sheet, moveStep(draft.logic(op.sheet), op.step, bodyNumber(op.parent), op.index)); }
+    else if (kind == "step-set") {
+        draft.change(op.sheet, setSlot(draft.logic(op.sheet), op.step, op.name, op.value ?? ""));
+        bringModules(draft, op.sheet, op.value ?? "");
+    }
+    else if (kind == "happening") { selected = setHappening(draft, op); }
     else if (kind == "source") {
         if (draft.has(op.sheet)) { draft.change(op.sheet, difference(draft.text(op.sheet), op.value ?? "")); } else { draft.create(op.sheet, op.value ?? ""); }
     }
     else { throw Error("unknown", kind); }
     return selected;
+}
+
+fun bodyNumber(text: String): Int {
+    return leadingInt(text) ?? throw Error("no-steps", text);
+}
+
+/// Adds a step to what an element does when something happens to it (`onClick`), written when it did nothing.
+fun setHappening(draft: Project, op: Operation): List<Anchor> {
+    NodeRef spot = nodeRef(op.node);
+    Mark mark = draft.mark(op.node);
+    if (mark.kind != "element") { throw Error("not-element", mark.kind); }
+    String code = (op.value ?? "").trim();
+    if (code != "" && !isWhole(code)) { throw Error("bad-code", code); }
+    Anchor at = draft.anchor(spot.path, mark.start);
+    for (r in draft.logic(spot.path).routines) {
+        if (r.mark != mark.id || r.name != op.name) { continue; }
+        if (r.body < 0) { throw Error("named-elsewhere", r.target); }
+        if (code == "") { return [at]; }
+        Logic logic = draft.logic(spot.path);
+        draft.change(spot.path, addStep(logic, r.body, logic.bodies[r.body].steps.length, code));
+        bringModules(draft, spot.path, code);
+        return [at];
+    }
+    Int after = if (mark.attributes.length > 0) mark.attributes.last.end else mark.nameEnd;
+    String indent = indentAt(draft.text(spot.path), mark.start);
+    Bool short = !code.contains("\n") && code.length < 60;
+    String held = if (code == "") " " else if (short) " " + code + " " else "\n" + indent + "    " + reindent(code, "", indent + "    ") + "\n" + indent;
+    draft.change(spot.path, [edit(after, 0, " ${op.name}={fun(e: Event) {${held}}}")]);
+    bringModules(draft, spot.path, code);
+    return [at];
+}
+
+/// What the modules of a flow are written as when code calls them: `json.` needs its include, `get(` its import.
+fun bringModules(draft: Project, path: String, written: String) {
+    String code = "{" + written + "}";
+    Bool named = false;
+    for (l in draft.screen(path).links) { if (l.alias == "json") { named = true; } }
+    if (!named && usesName(code, "json") && code.contains("json.")) {
+        // std.json is not in the pages the self-compiled Froglet writes: the project's own reader stands in for it.
+        String reader = if (draft.has(draft.sources + "flows/data.flet")) "flows.data" else "std.json";
+        bringLine(draft, path, reader, "include ${reader} as json;");
+    }
+    for (name in ["send", "setTimeout", "setInterval", "onMessage", "document", "console"]) {
+        if (usesName(code, name) && !draft.text(path).contains("fun ${name}(")) { bringLine(draft, path, "std.dom", "include std.dom;"); }
+    }
+    String steps = draft.sources + "flows/steps.flet";
+    if (!draft.has(steps) || path == steps) { return; }
+    for (r in draft.logic(steps).routines) {
+        if (r.kind != "function" || r.inside >= 0 || r.name == "ready" || !code.contains(r.name + "(") || !usesName(code, r.name)) { continue; }
+        bringName(draft, path, "flows.steps", r.name);
+    }
+}
+
+fun bringLine(draft: Project, path: String, module: String, line: String) {
+    List<Link> links = draft.screen(path).links;
+    for (l in links) {
+        if (l.target == module) { return; }
+    }
+    Int at = if (links.length > 0) lineStart(draft.text(path), links[0].start) else 0;
+    draft.change(path, [edit(at, 0, line + "\n" + (if (links.length == 0) "\n" else ""))]);
+}
+
+fun bringName(draft: Project, path: String, module: String, name: String) {
+    List<Link> links = draft.screen(path).links;
+    for (l in links) {
+        if (l.target != module) { continue; }
+        if (l.names.contains(name)) { return; }
+        Int close = indexFrom(draft.text(path), "}", l.start);
+        draft.change(path, [edit(close, 0, ", " + name)]);
+        return;
+    }
+    String line = "import ${module}.{${name}};\n";
+    if (links.length == 0) {
+        draft.change(path, [edit(0, 0, line + "\n")]);
+    } else {
+        draft.change(path, [edit(lineEnd(draft.text(path), links.last.end) + 1, 0, line)]);
+    }
 }
 
 fun targets(op: Operation): List<String> {

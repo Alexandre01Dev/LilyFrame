@@ -1,0 +1,835 @@
+/// The logic of a file read as steps: what the blocks and the flows of the editor show. The code is the only truth.
+/// Nothing is kept beside it: the steps are read from it each time, and a change to a step is a change to its text.
+import core.scan.{charAt, slice, startsAt, isWord, isDigit, isLetter, isUpper, isBlank, skipBlanks, wordEnd, skipBalanced, skipString, skipComment, indentAt, lineStart, lineEnd, startsLine, endsLine, reindent, indexFrom};
+import core.markup.{Screen, Mark, Attribute, Component, markupEnd};
+import core.edits.{TextEdit, edit, applyEdits};
+
+/// A piece of a step that can be changed alone: a condition, a value, an argument.
+export class Slot {
+    var name: String = "";
+    var start: Int = 0;
+    var end: Int = 0;
+    var text: String = "";
+
+    init(name: String, text: String, start: Int, end: Int) {
+        var a = start;
+        var b = end;
+        while (a < b && isBlank(text.substring(a, 1))) { a += 1; }
+        while (b > a && isBlank(text.substring(b - 1, 1))) { b -= 1; }
+        this.name = name;
+        this.start = a;
+        this.end = b;
+        this.text = slice(text, a, b);
+    }
+}
+
+/// Steps one after the other: what a function, a branch or a loop holds. `start` and `end` are inside its braces.
+export class Body {
+    var id: Int = 0;
+    /// do, yes, no, each, then, failed.
+    var name: String = "";
+    var start: Int = 0;
+    var end: Int = 0;
+    /// The step that holds it, or -1 for a routine's own.
+    var owner: Int;
+    /// A single statement without braces, or the `if` of an `else if`: nothing can be added beside it.
+    var bare: Bool = false;
+    var steps: List<Int> = [];
+
+    init(id: Int, name: String, owner: Int) {
+        this.id = id;
+        this.name = name;
+        this.owner = owner;
+    }
+}
+
+export class Step {
+    var id: Int = 0;
+    /// make, set, state, derived, if, each, while, call, answer, show, effect, try, function, note, code.
+    var kind: String = "";
+    /// What it makes or sets, or the function it names.
+    var name: String = "";
+    var type: String = "";
+    /// The function it calls, when all it does (or the value it makes) is one call.
+    var calls: String = "";
+    var start: Int = 0;
+    var end: Int = 0;
+    var slots: List<Slot> = [];
+    var bodies: List<Int> = [];
+    /// The body it stands in, and its place there.
+    var body: Int = 0;
+    var place: Int = 0;
+
+    init(id: Int, body: Int, start: Int) {
+        this.id = id;
+        this.body = body;
+        this.start = start;
+    }
+
+    fun slot(name: String): Slot? {
+        for (s in this.slots) {
+            if (s.name == name) { return s; }
+        }
+        return null;
+    }
+
+    fun arguments(): List<Slot> {
+        return this.slots.filter((s: Slot) -> s.name.startsWith("argument")).collect();
+    }
+}
+
+/// A piece of logic with a name: a function, or what an element does when something happens to it.
+export class Routine {
+    /// function, happening.
+    var kind: String = "";
+    /// The function's name, or the attribute (`onClick`).
+    var name: String = "";
+    var parameters: String = "";
+    var returns: String = "";
+    var start: Int = 0;
+    var end: Int = 0;
+    /// -1 when the attribute only names a function; `target` is then that name.
+    var body: Int;
+    var target: String = "";
+    /// The element it belongs to, for a happening.
+    var mark: Int;
+    /// The routine it is written inside, or -1.
+    var inside: Int;
+    var note: String = "";
+
+    init(kind: String, name: String, start: Int) {
+        this.kind = kind;
+        this.name = name;
+        this.start = start;
+        this.body = -1;
+        this.mark = -1;
+        this.inside = -1;
+    }
+}
+
+export class Logic {
+    var text: String = "";
+    var bodies: List<Body> = [];
+    var steps: List<Step> = [];
+    var routines: List<Routine> = [];
+
+    init(text: String) {
+        this.text = text;
+    }
+
+    fun routine(name: String): Routine? {
+        for (r in this.routines) {
+            if (r.kind == "function" && r.name == name) { return r; }
+        }
+        return null;
+    }
+
+    /// The routine a body belongs to, or null.
+    fun routineOf(body: Int): Routine? {
+        var at = body;
+        while (this.bodies[at].owner >= 0) { at = this.steps[this.bodies[at].owner].body; }
+        for (r in this.routines) {
+            if (r.body == at) { return r; }
+        }
+        return null;
+    }
+
+    /// The steps a body holds, those of its branches too.
+    fun all(body: Int): List<Step> {
+        List<Step> out = [];
+        for (id in this.bodies[body].steps) {
+            Step step = this.steps[id];
+            out.add(step);
+            for (b in step.bodies) {
+                for (inner in this.all(b)) { out.add(inner); }
+            }
+        }
+        return out;
+    }
+}
+
+/// The offset after the statement that starts at `i`: its `;`, or the end of what holds it. Markup is stepped over: its
+/// text is free to hold a quote or a semicolon.
+fun statementEnd(text: String, i: Int, to: Int): Int {
+    var at = i;
+    var before = "";
+    while (at < to) {
+        String c = text.substring(at, 1);
+        if (isBlank(c)) {
+            at += 1;
+            continue;
+        }
+        if (c == ";") { return at + 1; }
+        if (c == "\"") {
+            at = skipString(text, at);
+            before = "\"";
+            continue;
+        }
+        if (c == "/" && skipComment(text, at) > at) {
+            at = skipComment(text, at);
+            continue;
+        }
+        if (c == "<" && opensMarkup(text, at, before)) {
+            at = markupEnd(text, at);
+            before = ">";
+            continue;
+        }
+        if (c == "(" || c == "[" || c == "{") {
+            at = closing(text, at);
+            before = ")";
+            continue;
+        }
+        if (isWord(c)) {
+            Int end = wordEnd(text, at);
+            before = slice(text, at, end);
+            at = end;
+            continue;
+        }
+        before = c;
+        at += 1;
+    }
+    return to;
+}
+
+fun opensMarkup(text: String, i: Int, before: String): Bool {
+    return isLetter(charAt(text, i + 1)) && ["", "=", "(", ",", ">", "?", ":", "return", "else", "&", "|"].contains(before);
+}
+
+/// As skipBalanced, stepping over the markup that code may hold.
+fun closing(text: String, i: Int): Int {
+    var at = i + 1;
+    var before = "(";
+    while (at < text.length) {
+        String c = text.substring(at, 1);
+        if (isBlank(c)) {
+            at += 1;
+            continue;
+        }
+        if (c == ")" || c == "]" || c == "}") { return at + 1; }
+        if (c == "\"") {
+            at = skipString(text, at);
+            before = "\"";
+            continue;
+        }
+        if (c == "/" && skipComment(text, at) > at) {
+            at = skipComment(text, at);
+            continue;
+        }
+        if (c == "<" && opensMarkup(text, at, before)) {
+            at = markupEnd(text, at);
+            before = ">";
+            continue;
+        }
+        if (c == "(" || c == "[" || c == "{") {
+            at = closing(text, at);
+            before = ")";
+            continue;
+        }
+        if (isWord(c)) {
+            Int end = wordEnd(text, at);
+            before = slice(text, at, end);
+            at = end;
+            continue;
+        }
+        before = c;
+        at += 1;
+    }
+    return text.length;
+}
+
+/// Where each argument between two offsets starts and ends: the commas that stand in no bracket and no string.
+fun argumentSpans(text: String, from: Int, to: Int): List<Slot> {
+    List<Slot> out = [];
+    if (slice(text, from, to).trim() == "") { return out; }
+    var start = from;
+    var at = from;
+    while (at < to) {
+        String c = text.substring(at, 1);
+        if (c == ",") {
+            out.add(Slot("argument${out.length}", text, start, at));
+            start = at + 1;
+        }
+        if (c == "\"") {
+            at = skipString(text, at);
+        } else if (c == "(" || c == "[" || c == "{") {
+            at = closing(text, at);
+        } else {
+            at += 1;
+        }
+    }
+    out.add(Slot("argument${out.length}", text, start, to));
+    return out;
+}
+
+/// The end of a dotted name (`json.parse`, `loaves.add`) that starts at `i`, or `i`.
+fun pathEnd(text: String, i: Int): Int {
+    if (!isLetter(charAt(text, i)) && charAt(text, i) != "_") { return i; }
+    var at = wordEnd(text, i);
+    while (charAt(text, at) == "." && (isLetter(charAt(text, at + 1)) || charAt(text, at + 1) == "$")) { at = wordEnd(text, at + 1); }
+    return at;
+}
+
+class LogicReader {
+    var text: String = "";
+    var logic: Logic;
+    var routine: Int;
+
+    init(text: String) {
+        this.text = text;
+        this.logic = Logic(text);
+        this.routine = -1;
+    }
+
+    fun body(name: String, owner: Int, start: Int, end: Int, bare: Bool): Int {
+        Body made = Body(this.logic.bodies.length, name, owner);
+        made.start = start;
+        made.end = end;
+        made.bare = bare;
+        this.logic.bodies.add(made);
+        if (owner >= 0) { this.logic.steps[owner].bodies.add(made.id); }
+        this.read(made);
+        return made.id;
+    }
+
+    /// The steps between the braces of a body.
+    fun read(body: Body) {
+        var i = skipBlanks(this.text, body.start);
+        while (i < body.end) {
+            i = this.statement(i, body);
+            i = skipBlanks(this.text, i);
+        }
+    }
+
+    fun add(body: Body, start: Int, kind: String): Step {
+        Step made = Step(this.logic.steps.length, body.id, start);
+        made.kind = kind;
+        made.place = body.steps.length;
+        this.logic.steps.add(made);
+        body.steps.add(made.id);
+        return made;
+    }
+
+    /// The block at `i` (its braces, or a single statement); answers the offset after it.
+    fun block(name: String, step: Step, i: Int, limit: Int): Int {
+        if (charAt(this.text, i) == "{") {
+            Int end = closing(this.text, i);
+            this.body(name, step.id, i + 1, end - 1, false);
+            return end;
+        }
+        Int end = this.oneEnd(i, limit);
+        this.body(name, step.id, i, end, true);
+        return end;
+    }
+
+    /// The end of one statement without braces around it, an `if` with its `else` included.
+    fun oneEnd(i: Int, limit: Int): Int {
+        String word = slice(this.text, i, wordEnd(this.text, i));
+        if (word != "if" && word != "for" && word != "while") { return statementEnd(this.text, i, limit); }
+        Int open = skipBlanks(this.text, i + word.length);
+        var at = skipBlanks(this.text, closing(this.text, open));
+        at = if (charAt(this.text, at) == "{") closing(this.text, at) else this.oneEnd(at, limit);
+        Int next = skipBlanks(this.text, at);
+        if (word == "if" && next < limit && slice(this.text, next, wordEnd(this.text, next)) == "else") {
+            Int other = skipBlanks(this.text, next + 4);
+            return if (charAt(this.text, other) == "{") closing(this.text, other) else this.oneEnd(other, limit);
+        }
+        return at;
+    }
+
+    fun statement(i: Int, body: Body): Int {
+        String c = charAt(this.text, i);
+        if (c == ";" || c == "}" || c == ")") { return i + 1; }
+        if (c == "/" && skipComment(this.text, i) > i) {
+            Step note = this.add(body, i, "note");
+            note.end = skipComment(this.text, i);
+            while (note.end < body.end) {
+                Int next = skipBlanks(this.text, note.end);
+                if (!startsAt(this.text, next, "//") || !startsLine(this.text, next)) { break; }
+                note.end = skipComment(this.text, next);
+            }
+            note.slots.add(Slot("note", this.text, i, note.end));
+            return note.end;
+        }
+        Int end = wordEnd(this.text, i);
+        String word = slice(this.text, i, end);
+        Int next = skipBlanks(this.text, end);
+        String after = charAt(this.text, next);
+        if (word == "if" && after == "(") { return this.branch(i, next, body); }
+        if (word == "while" && after == "(") {
+            Step step = this.add(body, i, "while");
+            Int closed = closing(this.text, next);
+            step.slots.add(Slot("condition", this.text, next + 1, closed - 1));
+            step.end = this.block("each", step, skipBlanks(this.text, closed), body.end);
+            return step.end;
+        }
+        if (word == "for" && after == "(") {
+            Step step = this.add(body, i, "each");
+            Int closed = closing(this.text, next);
+            Int split = indexFrom(this.text, " in ", next);
+            if (split > 0 && split < closed) {
+                step.slots.add(Slot("item", this.text, next + 1, split));
+                step.slots.add(Slot("list", this.text, split + 4, closed - 1));
+                step.name = step.slots[0].text;
+            }
+            step.end = this.block("each", step, skipBlanks(this.text, closed), body.end);
+            return step.end;
+        }
+        if (word == "effect" && after == "{") {
+            Step step = this.add(body, i, "effect");
+            step.end = this.block("do", step, next, body.end);
+            return step.end;
+        }
+        if (word == "try" && after == "{") {
+            Step step = this.add(body, i, "try");
+            step.end = this.block("do", step, next, body.end);
+            Int other = skipBlanks(this.text, step.end);
+            if (startsAt(this.text, other, "catch")) {
+                Int open = indexFrom(this.text, "{", other);
+                if (open > 0) { step.end = this.block("failed", step, open, body.end); }
+            }
+            return step.end;
+        }
+        if (word == "fun" && isLetter(after)) { return this.inner(i, next, body); }
+        return this.simple(i, word, body);
+    }
+
+    fun branch(i: Int, open: Int, body: Body): Int {
+        Step step = this.add(body, i, "if");
+        Int closed = closing(this.text, open);
+        step.slots.add(Slot("condition", this.text, open + 1, closed - 1));
+        step.end = this.block("yes", step, skipBlanks(this.text, closed), body.end);
+        Int other = skipBlanks(this.text, step.end);
+        if (other < body.end && slice(this.text, other, wordEnd(this.text, other)) == "else") {
+            step.end = this.block("no", step, skipBlanks(this.text, other + 4), body.end);
+        }
+        return step.end;
+    }
+
+    /// A function written inside another.
+    fun inner(i: Int, name: Int, body: Body): Int {
+        Step step = this.add(body, i, "function");
+        step.name = slice(this.text, name, wordEnd(this.text, name));
+        Int outer = this.routine;
+        Routine made = Routine("function", step.name, i);
+        made.inside = outer;
+        this.routine = this.logic.routines.length;
+        this.logic.routines.add(made);
+        Int open = skipBlanks(this.text, wordEnd(this.text, name));
+        step.end = this.signature(made, open);
+        this.routine = outer;
+        return step.end;
+    }
+
+    /// `(…): Type { … }`, from its parenthesis: fills the routine and answers the offset after it.
+    fun signature(made: Routine, open: Int): Int {
+        Int closed = closing(this.text, open);
+        made.parameters = slice(this.text, open + 1, closed - 1).trim();
+        var brace = closed;
+        while (brace < this.text.length && this.text.substring(brace, 1) != "{") { brace += 1; }
+        made.returns = slice(this.text, closed, brace).replace(":", "").trim();
+        made.end = closing(this.text, brace);
+        made.body = this.body("do", -1, brace + 1, made.end - 1, false);
+        return made.end;
+    }
+
+    fun simple(i: Int, word: String, body: Body): Int {
+        Int end = statementEnd(this.text, i, body.end);
+        Int last = if (charAt(this.text, end - 1) == ";") end - 1 else end;
+        Int next = skipBlanks(this.text, i + word.length);
+        if (word == "return") {
+            Bool shows = charAt(this.text, next) == "<" && isLetter(charAt(this.text, next + 1));
+            Step step = this.add(body, i, if (shows) "show" else "answer");
+            step.end = end;
+            if (!shows) {
+                step.slots.add(Slot("value", this.text, next, last));
+                this.value(step, step.slots[0]);
+            }
+            return end;
+        }
+        Int equal = this.equalSign(i, last);
+        if (["state", "derived", "const", "var"].contains(word) && isLetter(charAt(this.text, next))) {
+            Step step = this.add(body, i, if (word == "state" || word == "derived") word else "make");
+            step.end = end;
+            Int nameEnd = wordEnd(this.text, next);
+            step.name = slice(this.text, next, nameEnd);
+            step.type = if (word == "const" || word == "var") word else "";
+            step.slots.add(Slot("name", this.text, next, nameEnd));
+            if (equal > 0) {
+                if (skipBlanks(this.text, nameEnd) < equal) { step.slots.add(Slot("type", this.text, skipBlanks(this.text, nameEnd) + 1, equal)); }
+                Slot value = Slot("value", this.text, equal + 1, last);
+                step.slots.add(value);
+                this.value(step, value);
+            }
+            return end;
+        }
+        if (equal > 0) { return this.assignment(i, equal, last, end, body); }
+        Slot whole = Slot("code", this.text, i, last);
+        Step step = this.add(body, i, "code");
+        step.end = end;
+        step.slots.add(whole);
+        this.value(step, whole);
+        if (step.calls != "") { step.kind = "call"; }
+        return end;
+    }
+
+    /// `Type name = value`, `name = value`, `name += value`.
+    fun assignment(i: Int, equal: Int, last: Int, end: Int, body: Body): Int {
+        var left = equal;
+        while (left > i && isBlank(this.text.substring(left - 1, 1))) { left -= 1; }
+        String sign = this.text.substring(left - 1, 1);
+        Bool joined = left == equal && "+-*/%".contains(sign);
+        if (joined) {
+            left -= 1;
+            while (left > i && isBlank(this.text.substring(left - 1, 1))) { left -= 1; }
+        }
+        var nameStart = left;
+        while (nameStart > i && isWord(this.text.substring(nameStart - 1, 1))) { nameStart -= 1; }
+        Bool typed = !joined && nameStart > i && isBlank(this.text.substring(nameStart - 1, 1));
+        Step step = this.add(body, i, if (typed) "make" else "set");
+        step.end = end;
+        step.name = slice(this.text, if (typed) nameStart else i, left);
+        if (typed) {
+            step.slots.add(Slot("type", this.text, i, nameStart));
+            step.type = step.slots[0].text;
+        }
+        if (joined) { step.type = sign + "="; }
+        step.slots.add(Slot("name", this.text, if (typed) nameStart else i, left));
+        Slot value = Slot("value", this.text, equal + 1, last);
+        step.slots.add(value);
+        this.value(step, value);
+        return end;
+    }
+
+    /// The `=` that assigns, outside every bracket and string; -1 when there is none.
+    fun equalSign(from: Int, to: Int): Int {
+        var at = from;
+        while (at < to) {
+            String c = this.text.substring(at, 1);
+            if (c == "\"") {
+                at = skipString(this.text, at);
+                continue;
+            }
+            if (c == "(" || c == "[" || c == "{") {
+                at = closing(this.text, at);
+                continue;
+            }
+            if (c == "=") {
+                String next = charAt(this.text, at + 1);
+                String before = charAt(this.text, at - 1);
+                if (next == "=" || next == ">") {
+                    at += 2;
+                    continue;
+                }
+                if (!"!<>".contains(before)) { return at; }
+            }
+            at += 1;
+        }
+        return -1;
+    }
+
+    /// When a value is one call, its name, its arguments and the steps of the functions it is given.
+    fun value(step: Step, value: Slot) {
+        Int name = pathEnd(this.text, value.start);
+        if (name == value.start || charAt(this.text, name) != "(" || closing(this.text, name) != value.end) { return; }
+        step.calls = slice(this.text, value.start, name);
+        for (a in argumentSpans(this.text, name + 1, value.end - 1)) {
+            step.slots.add(a);
+            if (startsAt(this.text, a.start, "fun(")) {
+                Int brace = this.lambdaBrace(a.start);
+                if (brace > 0 && brace < a.end) { this.body("then", step.id, brace + 1, closing(this.text, brace) - 1, false); }
+            }
+        }
+    }
+
+    /// The `{` of the `fun(…): Type { … }` at `i`.
+    fun lambdaBrace(i: Int): Int {
+        var at = closing(this.text, i + 3);
+        while (at < this.text.length && this.text.substring(at, 1) != "{") {
+            if (this.text.substring(at, 1) == ";" || this.text.substring(at, 1) == ",") { return -1; }
+            at += 1;
+        }
+        return at;
+    }
+}
+
+/// The words of the `///` lines just above `start`.
+fun noteAbove(text: String, start: Int): String {
+    List<String> out = [];
+    var at = lineStart(text, start);
+    while (at > 0) {
+        Int from = lineStart(text, at - 1);
+        String line = slice(text, from, at).trim();
+        if (!line.startsWith("///")) { break; }
+        out.add(line.substring(3).trim());
+        at = from;
+    }
+    out = out[::-1];
+    return out.join(" ");
+}
+
+export fun parseLogic(screen: Screen): Logic {
+    LogicReader reader = LogicReader(screen.text);
+    for (c in screen.components) {
+        Routine made = Routine("function", c.name, c.start);
+        made.note = noteAbove(screen.text, c.start);
+        reader.routine = reader.logic.routines.length;
+        reader.logic.routines.add(made);
+        made.parameters = c.parameters;
+        made.returns = c.returns;
+        made.end = c.end;
+        made.body = reader.body("do", -1, c.bodyStart, c.end - 1, false);
+    }
+    reader.routine = -1;
+    for (m in screen.marks) {
+        if (!m.isTag()) { continue; }
+        for (a in m.attributes) {
+            if (!a.name.startsWith("on") || !isUpper(charAt(a.name, 2)) || a.kind != "code") { continue; }
+            Routine made = Routine("happening", a.name, a.start);
+            made.end = a.end;
+            made.mark = m.id;
+            reader.logic.routines.add(made);
+            Int from = skipBlanks(screen.text, a.valueStart);
+            if (startsAt(screen.text, from, "fun(")) {
+                Int brace = reader.lambdaBrace(from);
+                made.parameters = slice(screen.text, from + 4, closing(screen.text, from + 3) - 1).trim();
+                made.body = reader.body("do", -1, brace + 1, closing(screen.text, brace) - 1, false);
+            } else {
+                made.target = a.value.trim();
+            }
+        }
+    }
+    return reader.logic;
+}
+
+// ==== What a value says ====
+
+/// The text of a plain string (`"bread"`), or null for any other value: a name, a sum, a text with `${…}`.
+export fun plainText(value: String): String? {
+    if (!value.startsWith("\"") || skipString(value, 0) != value.length || value.length < 2) { return null; }
+    List<String> out = [];
+    var i = 1;
+    while (i < value.length - 1) {
+        String c = value.substring(i, 1);
+        if (c == "$" && charAt(value, i + 1) == "{") { return null; }
+        if (c == "\\") {
+            String next = charAt(value, i + 1);
+            out.add(if (next == "n") "\n" else if (next == "t") "\t" else next);
+            i += 2;
+            continue;
+        }
+        out.add(c);
+        i += 1;
+    }
+    return out.join("");
+}
+
+export record Comparison { left: String, sign: String, right: String }
+
+/// `count > 9` in its three parts; null when a condition says more than that.
+export fun comparison(condition: String): Comparison? {
+    var at = 0;
+    var sign = "";
+    var place = 0;
+    while (at < condition.length) {
+        String c = condition.substring(at, 1);
+        if (c == "\"") {
+            at = skipString(condition, at);
+            continue;
+        }
+        if (c == "(" || c == "[" || c == "{") {
+            at = closing(condition, at);
+            continue;
+        }
+        String two = slice(condition, at, at + 2);
+        if (two == "&&" || two == "||" || two == "??" || two == "=>") { return null; }
+        if (["==", "!=", "<=", ">=", "<", ">"].contains(two) || c == "<" || c == ">") {
+            if (sign != "") { return null; }
+            sign = if (two == "==" || two == "!=" || two == "<=" || two == ">=") two else c;
+            place = at;
+            at += sign.length;
+            continue;
+        }
+        at += 1;
+    }
+    if (sign == "") { return null; }
+    String left = slice(condition, 0, place).trim();
+    String right = slice(condition, place + sign.length, condition.length).trim();
+    return if (left == "" || right == "") null else Comparison(left: left, sign: sign, right: right);
+}
+
+/// The names a step can use: what is remembered, given, or made before it.
+export fun namesAt(logic: Logic, body: Int, place: Int): List<String> {
+    List<String> out = [];
+    var at = body;
+    var before = place;
+    while (true) {
+        Body now = logic.bodies[at];
+        for (i in 0..before) {
+            if (i >= now.steps.length) { break; }
+            Step step = logic.steps[now.steps[i]];
+            if (["make", "state", "derived"].contains(step.kind) && !out.contains(step.name)) { out.add(step.name); }
+        }
+        if (now.owner >= 0) {
+            Step owner = logic.steps[now.owner];
+            if (owner.kind == "each" && !out.contains(owner.name)) { out.add(owner.name); }
+            for (a in owner.arguments()) { if (a.text.startsWith("fun(") && logic.bodies[at].start > a.start && logic.bodies[at].start < a.end) { addParameters(out, slice(a.text, 4, closing(a.text, 3) - 1)); } }
+            at = owner.body;
+            before = owner.place;
+            continue;
+        }
+        Routine? found = null;
+        for (r in logic.routines) { if (r.body == at) { found = r; } }
+        if (found == null) { return out; }
+        Routine routine = found as Routine;
+        addParameters(out, routine.parameters);
+        if (routine.inside >= 0) {
+            at = logic.routines[routine.inside].body;
+            before = 1000;
+            continue;
+        }
+        if (routine.kind == "happening") {
+            // What an element does can use everything its component remembers.
+            for (r in logic.routines) {
+                if (r.kind == "function" && r.inside < 0 && r.start < routine.start && r.end > routine.start) {
+                    for (id in logic.bodies[r.body].steps) {
+                        Step step = logic.steps[id];
+                        if (["make", "state", "derived"].contains(step.kind) && !out.contains(step.name)) { out.add(step.name); }
+                    }
+                    addParameters(out, r.parameters);
+                }
+            }
+        }
+        return out;
+    }
+    return out;
+}
+
+fun addParameters(out: List<String>, parameters: String) {
+    for (p in argumentSpans(parameters, 0, parameters.length)) {
+        String name = slice(p.text, 0, wordEnd(p.text, 0));
+        if (name != "" && !out.contains(name)) { out.add(name); }
+    }
+}
+
+// ==== Changes ====
+
+fun bodyOf(logic: Logic, id: Int): Body {
+    if (id < 0 || id >= logic.bodies.length) { throw Error("no-steps", str(id)); }
+    return logic.bodies[id];
+}
+
+fun stepOf(logic: Logic, id: Int): Step {
+    if (id < 0 || id >= logic.steps.length) { throw Error("no-step", str(id)); }
+    return logic.steps[id];
+}
+
+/// Whether a piece of code closes what it opens and stays inside its place.
+export fun isWhole(code: String): Bool {
+    // The blank at the end tells a bracket that closes from a text that runs out.
+    return code.trim() != "" && closing("(" + code + ") ", 0) == code.length + 2;
+}
+
+/// `code` written as the step number `place` of a body.
+export fun addStep(logic: Logic, id: Int, place: Int, code: String): List<TextEdit> {
+    Body body = bodyOf(logic, id);
+    if (body.bare) { throw Error("no-place", ""); }
+    if (!isWhole(code)) { throw Error("bad-code", code); }
+    String text = logic.text;
+    String outer = indentAt(text, body.start - 1);
+    String indent = outer + "    ";
+    if (body.steps.length == 0 || !slice(text, body.start, body.end).contains("\n")) {
+        // One line, or nothing yet: the steps get a line each.
+        List<String> lines = body.steps.map((s: Int) -> slice(text, logic.steps[s].start, logic.steps[s].end));
+        List<String> all = [];
+        for (i in 0..(lines.length + 1)) {
+            if (i == clamped(place, lines.length)) { all.add(reindent(code.trim(), "", indent)); }
+            if (i < lines.length) { all.add(lines[i]); }
+        }
+        return [edit(body.start, body.end - body.start, "\n" + all.map((l: String) -> indent + l).join("\n") + "\n" + outer)];
+    }
+    if (place >= body.steps.length) {
+        Step last = logic.steps[body.steps.last];
+        indent = indentAt(text, last.start);
+        return [edit(last.end, 0, "\n" + indent + reindent(code.trim(), "", indent))];
+    }
+    Step next = logic.steps[body.steps[clamped(place, body.steps.length)]];
+    indent = indentAt(text, next.start);
+    return [edit(next.start, 0, reindent(code.trim(), "", indent) + "\n" + indent)];
+}
+
+fun clamped(value: Int, most: Int): Int {
+    return if (value < 0) 0 else if (value > most) most else value;
+}
+
+/// The text a step takes with it when it goes: its whole lines when it is alone on them.
+fun stepSpan(text: String, step: Step): TextEdit {
+    if (startsLine(text, step.start) && endsLine(text, step.end)) {
+        Int from = lineStart(text, step.start);
+        Int to = lineEnd(text, step.end);
+        return edit(from, (if (to < text.length) to + 1 else to) - from, "");
+    }
+    var to = step.end;
+    while (charAt(text, to) == " ") { to += 1; }
+    return edit(step.start, to - step.start, "");
+}
+
+export fun removeStep(logic: Logic, id: Int): List<TextEdit> {
+    Step step = stepOf(logic, id);
+    if (bodyOf(logic, step.body).bare) { throw Error("no-place", ""); }
+    return [stepSpan(logic.text, step)];
+}
+
+/// Moves a step to a place of a body; the places are those before the move.
+export fun moveStep(logic: Logic, id: Int, to: Int, place: Int): List<TextEdit> {
+    Step step = stepOf(logic, id);
+    Body target = bodyOf(logic, to);
+    if (bodyOf(logic, step.body).bare) { throw Error("no-place", ""); }
+    if (target.start > step.start && target.end < step.end) { throw Error("inside-itself", ""); }
+    if (step.body == to && (place == step.place || place == step.place + 1)) { return List<TextEdit>(); }
+    String text = logic.text;
+    String code = reindent(slice(text, step.start, step.end), indentAt(text, step.start), "");
+    List<TextEdit> adds = addStep(logic, to, place, code);
+    if (adds[0].length > 0) {
+        // The body is written again whole: a step of that very line cannot also be cut from it.
+        if (step.body == to) { throw Error("one-line", ""); }
+        return [adds[0], stepSpan(text, step)];
+    }
+    return [stepSpan(text, step), adds[0]];
+}
+
+/// Writes a slot of a step again.
+export fun setSlot(logic: Logic, id: Int, name: String, value: String): List<TextEdit> {
+    Step step = stepOf(logic, id);
+    Slot slot = step.slot(name) ?? throw Error("no-slot", name);
+    if (name == "note") {
+        String indent = indentAt(logic.text, step.start);
+        String lines = value.trim().replace("\n", "\n" + indent + "// ");
+        return [edit(slot.start, slot.end - slot.start, "// " + lines)];
+    }
+    if (!isWhole(value) || (name != "code" && statementEnd(value, 0, value.length) < value.trim().length)) { throw Error("bad-code", value); }
+    return [edit(slot.start, slot.end - slot.start, value.trim())];
+}
+
+// ==== Following a run ====
+
+/// The text of a flow that tells what it does as it does it: `studio-at` before each step, `studio-saw` with what a
+/// step made, `studio-way` for the branch taken. Only a test run uses it.
+export fun traced(logic: Logic): String {
+    List<TextEdit> edits = [];
+    for (body in logic.bodies) {
+        if (body.bare || body.owner < 0) { continue; }
+        edits.add(edit(body.start, 0, " send(\"studio-way\", \"${body.owner} ${body.name}\");"));
+    }
+    for (step in logic.steps) {
+        if (logic.bodies[step.body].bare || ["note", "function", "show", "state", "derived", "effect"].contains(step.kind)) { continue; }
+        Slot? value = step.slot("value");
+        if (step.kind == "answer" && value != null && (value as Slot).text != "") {
+            edits.add(edit(step.start, step.end - step.start, "send(\"studio-at\", \"${step.id}\"); const studioOut${step.id} = ${(value as Slot).text}; send(\"studio-saw\", \"${step.id} \" + str(studioOut${step.id})); return studioOut${step.id};"));
+            continue;
+        }
+        edits.add(edit(step.start, 0, "send(\"studio-at\", \"${step.id}\"); "));
+        if ((step.kind == "make" || step.kind == "set") && value != null) { edits.add(edit(step.end, 0, " send(\"studio-saw\", \"${step.id} \" + str(${step.name}${if (step.calls == "json.parse") ".written()" else ""}));")); }
+    }
+    String out = applyEdits(logic.text, edits);
+    return if (logic.text.contains("include std.dom;")) out else "include std.dom;\n" + out;
+}

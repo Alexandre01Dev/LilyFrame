@@ -1,0 +1,141 @@
+/// The nodes and the wires of a piece of logic, placed from its steps: the same code always gives the same picture, and
+/// nothing about it is written anywhere. Steps go from left to right; the ways of a condition go one above the other;
+/// what is repeated, or done later, hangs under its step.
+import core.logic.{Logic, Body, Step};
+
+export const NODE_W = 212;
+export const NODE_H = 60;
+const GAP_X = 58;
+const GAP_Y = 30;
+
+/// A node: a step, -1 for what starts it all, or -2 for an empty way, where `body` waits for its first step.
+export record Spot { step: Int, body: Int, x: Int, y: Int }
+
+/// A wire, and where a step dropped on it goes: a body and a place in it, or -1 when none can go there.
+export record Thread { x1: Int, y1: Int, x2: Int, y2: Int, label: String, body: Int, place: Int, back: Bool, down: Bool }
+
+record Loose { x: Int, y: Int, label: String, body: Int, place: Int, down: Bool }
+
+export class Wiring {
+    var spots: List<Spot> = [];
+    var threads: List<Thread> = [];
+    var width: Int = 0;
+    var height: Int = 0;
+}
+
+class Plotter {
+    var logic: Logic;
+    var out: Wiring;
+    /// How far right and down the body placed last went.
+    var right: Int = 0;
+    var bottom: Int = 0;
+
+    init(logic: Logic) {
+        this.logic = logic;
+        this.out = Wiring();
+    }
+
+    fun join(from: List<Loose>, x: Int, y: Int) {
+        for (l in from) {
+            this.out.threads.add(Thread(x1: l.x, y1: l.y, x2: x, y2: y + NODE_H / 2, label: l.label, body: l.body, place: l.place, back: false, down: l.down));
+        }
+    }
+
+    fun spot(step: Int, body: Int, x: Int, y: Int) {
+        this.out.spots.add(Spot(step: step, body: body, x: x, y: y));
+        if (x + NODE_W > this.out.width) { this.out.width = x + NODE_W; }
+        if (y + NODE_H > this.out.height) { this.out.height = y + NODE_H; }
+    }
+
+    /// Places a body from `x`, `y`, joined to what comes before it; answers the ends left open.
+    fun lay(body: Body, left: Int, y: Int, before: List<Loose>): List<Loose> {
+        var x = left;
+        List<Loose> open = before;
+        var bottom = y + NODE_H;
+        var right = left;
+        if (body.steps.length == 0) {
+            this.join(open, x, y);
+            this.spot(-2, body.id, x, y);
+            this.right = x + NODE_W;
+            this.bottom = bottom;
+            return [Loose(x: x + NODE_W, y: y + NODE_H / 2, label: "", body: -1, place: 0, down: false)];
+        }
+        for (i, id in body.steps.enumerate()) {
+            Step step = this.logic.steps[id];
+            this.join(open, x, y);
+            this.spot(id, body.id, x, y);
+            Int after = if (body.bare) -1 else body.id;
+            Int middle = y + NODE_H / 2;
+            right = x + NODE_W;
+            List<Loose> next = [];
+            if (step.kind == "if" || step.kind == "try") {
+                var top = y;
+                for (rank, b in step.bodies.enumerate()) {
+                    Body way = this.logic.bodies[b];
+                    Loose start = Loose(x: x + NODE_W, y: middle, label: way.name, body: if (way.bare || way.steps.length == 0) -1 else way.id, place: 0, down: false);
+                    for (end in this.lay(way, x + NODE_W + GAP_X, top, [start])) { next.add(end); }
+                    if (this.right > right) { right = this.right; }
+                    top = this.bottom + GAP_Y;
+                }
+                if (top - GAP_Y > bottom) { bottom = top - GAP_Y; }
+                if (step.kind == "if" && step.bodies.length == 1) {
+                    next.add(Loose(x: x + NODE_W / 2, y: y + NODE_H, label: "no", body: after, place: i + 1, down: true));
+                    if (y + NODE_H + GAP_Y > bottom) { bottom = y + NODE_H + GAP_Y; } else { bottom += GAP_Y; }
+                }
+            } else {
+                var low = y + NODE_H;
+                for (b in step.bodies) {
+                    Body inner = this.logic.bodies[b];
+                    Loose start = Loose(x: x + 26, y: y + NODE_H, label: inner.name, body: if (inner.bare || inner.steps.length == 0) -1 else inner.id, place: 0, down: true);
+                    List<Loose> ends = this.lay(inner, x + GAP_X, low + GAP_Y, [start]);
+                    if (step.kind == "each" || step.kind == "while") {
+                        for (end in ends) { this.out.threads.add(Thread(x1: end.x, y1: end.y, x2: x + NODE_W - 26, y2: y + NODE_H, label: "", body: end.body, place: end.place, back: true, down: false)); }
+                    }
+                    if (this.right > right) { right = this.right; }
+                    low = this.bottom;
+                }
+                if (low > bottom) { bottom = low; }
+                if (step.kind != "answer" && step.kind != "show") { next.add(Loose(x: x + NODE_W, y: middle, label: "", body: after, place: i + 1, down: false)); }
+            }
+            open = next;
+            x = right + GAP_X;
+        }
+        this.right = right;
+        this.bottom = bottom;
+        return open;
+    }
+}
+
+export fun wiringOf(logic: Logic, body: Int): Wiring {
+    Plotter plotter = Plotter(logic);
+    plotter.spot(-1, body, 0, 0);
+    Bool empty = logic.bodies[body].steps.length == 0;
+    List<Loose> first = [Loose(x: NODE_W, y: NODE_H / 2, label: "", body: if (empty) -1 else body, place: 0, down: false)];
+    List<Loose> open = plotter.lay(logic.bodies[body], NODE_W + GAP_X, 0, first);
+    if (!empty && open.length > 0) {
+        // Somewhere to add the next step.
+        Int x = plotter.right + GAP_X;
+        plotter.join(open.map((l: Loose) -> Loose(x: l.x, y: l.y, label: l.label, body: -1, place: 0, down: l.down)).collect(), x, 0);
+        plotter.spot(-2, body, x, 0);
+    }
+    return plotter.out;
+}
+
+/// The path of a wire, for an SVG.
+export fun threadPath(t: Thread): String {
+    if (t.back) {
+        Int low = t.y1 + NODE_H / 2 + 14;
+        return "M${t.x1} ${t.y1}h14q10 0 10 10V${low - 10}q0 10 -10 10H${t.x2 + 10}q-10 0 -10 -10V${t.y2 + 5}";
+    }
+    if (t.down) {
+        // Down from the step, then along to the next one, under what stands between them.
+        if (t.y2 > t.y1) { return "M${t.x1} ${t.y1}V${t.y2 - 10}q0 10 10 10H${t.x2 - 5}"; }
+        Int low = t.y1 + GAP_Y;
+        return "M${t.x1} ${t.y1}V${low - 10}q0 10 10 10H${t.x2 - 40}q10 0 10 -10V${t.y2 + 10}q0 -10 10 -10H${t.x2 - 5}";
+    }
+    Int bend = if (t.x2 - t.x1 > 90) 60 else (t.x2 - t.x1) / 2;
+    if (t.x2 - t.x1 > 120 && t.y1 != t.y2) {
+        return "M${t.x1} ${t.y1}H${t.x2 - 62}C${t.x2 - 30} ${t.y1} ${t.x2 - 34} ${t.y2} ${t.x2 - 5} ${t.y2}";
+    }
+    return "M${t.x1} ${t.y1}C${t.x1 + bend} ${t.y1} ${t.x2 - bend} ${t.y2} ${t.x2 - 5} ${t.y2}";
+}

@@ -1,5 +1,6 @@
 /// The open project: its source files as text, read into trees when they are asked for. Everything the editor shows
 /// comes from here, and every change goes through `change`, which keeps what undoes it.
+import core.logic.{Logic, parseLogic};
 import core.scan.{slice, splitOn, startsAt, charAt, isBlank};
 import core.edits.{TextEdit, edit, applyEdits, inverseEdits, mapOffset};
 import core.markup.{parseMarkup, Screen, Mark, Component, Link, StyleUse, styleUse};
@@ -70,6 +71,7 @@ export class Project {
     var files: Map<String, String> = {};
     var screens: Map<String, Screen> = {};
     var sheets: Map<String, Sheet> = {};
+    var logics: Map<String, Logic> = {};
     var registry: Registry;
     /// The changes made since `start`, and the anchors that follow them.
     var log: List<Part> = [];
@@ -87,6 +89,7 @@ export class Project {
         for (path, text in this.files) { other.files[path] = text; }
         for (path, screen in this.screens) { other.screens[path] = screen; }
         for (path, sheet in this.sheets) { other.sheets[path] = sheet; }
+        for (path, logic in this.logics) { other.logics[path] = logic; }
         other.sources = this.sources;
         return other;
     }
@@ -105,6 +108,7 @@ export class Project {
         this.files[path] = text;
         this.screens.remove(path);
         this.sheets.remove(path);
+        this.logics.remove(path);
     }
 
     fun screen(path: String): Screen {
@@ -120,6 +124,14 @@ export class Project {
         if (kept != null) { return kept as Sheet; }
         Sheet made = parseSheet(this.text(path));
         this.sheets[path] = made;
+        return made;
+    }
+
+    fun logic(path: String): Logic {
+        Logic? kept = this.logics.get(path);
+        if (kept != null) { return kept as Logic; }
+        Logic made = parseLogic(this.screen(path));
+        this.logics[path] = made;
         return made;
     }
 
@@ -153,6 +165,7 @@ export class Project {
         this.files.remove(path);
         this.screens.remove(path);
         this.sheets.remove(path);
+        this.logics.remove(path);
         this.done(Part(path: path, edits: none, undo: none, created: false, removed: true, text: text));
     }
 

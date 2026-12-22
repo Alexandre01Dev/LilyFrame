@@ -1,0 +1,219 @@
+import core.markup.{parseMarkup};
+import core.logic.{plainText, comparison, Comparison, namesAt, Logic, Step, Body, Routine, Slot, parseLogic, addStep, removeStep, moveStep, setSlot, traced};
+import core.wiring.{Wiring, Spot, Thread, wiringOf};
+import core.declared.{whenOf, withWhen};
+import core.edits.{TextEdit, applyEdits};
+import core.project.{Project};
+import core.registry.{Registry};
+import core.operations.{Operation, perform};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) { panic("${label}: got '${got}', want '${expected}'"); }
+}
+
+fun page(): String {
+    return [
+        "include std.dom;",
+        "",
+        "/// The order page.",
+        "/// It counts loaves.",
+        "export fun App(): Node {",
+        "    state count = 1;",
+        "    state loaves: List<Loaf> = [];",
+        "    derived total = count * 640;",
+        "    onMessage(fun(channel: String, payload: String): Void {",
+        "        if (channel == \"stock\") { left = json.parse(payload).get(\"count\").int; }",
+        "    });",
+        "    fun order(): Void {",
+        "        // Nothing to order: nothing to send.",
+        "        if (count == 0) { return; }",
+        "        else if (count > 9) {",
+        "            count = 9;",
+        "        }",
+        "        String sent = \"a; \\\"b\\\"\" + str(count);",
+        "        send(\"order\", sent);",
+        "        for (l in loaves) { l.count += 1; }",
+        "    }",
+        "    return <main><p>it's; \"odd</p><button onClick={fun(e: Event) { count += 1; order(); }}>More</button><a onClick={order}>x</a></main>;",
+        "}",
+        ""].join("\n");
+}
+
+fun told(logic: Logic, body: Int): String {
+    return logic.bodies[body].steps.map((id: Int) -> toldStep(logic, id)).join(" ");
+}
+
+fun toldStep(logic: Logic, id: Int): String {
+    Step s = logic.steps[id];
+    var out = s.kind;
+    if (s.name != "") { out += ":" + s.name; }
+    if (s.calls != "") { out += "!" + s.calls; }
+    for (b in s.bodies) { out += "[" + logic.bodies[b].name + " " + told(logic, b) + "]"; }
+    return out;
+}
+
+fun testRead() {
+    Logic l = parseLogic(parseMarkup(page()));
+    want("routines", l.routines.map((r: Routine) -> r.kind.substring(0, 1) + ":" + r.name + ":" + r.target).join(" "), "f:App: f:order: h:onClick: h:onClick:order");
+    want("note", l.routines[0].note, "The order page. It counts loaves.");
+    want("page", told(l, l.routines[0].body), "state:count state:loaves derived:total call!onMessage[then if[yes set:left]] function:order show");
+    want("order", told(l, l.routines[1].body), "note if[yes answer][no if[yes set:count]] make:sent call!send each:l[each set:l.count]");
+    want("click", told(l, l.routines[2].body), "set:count call!order");
+    Step make = l.steps[l.bodies[l.routines[1].body].steps[2]];
+    want("slots", make.slots.map((s: Slot) -> s.name + "=" + s.text).join("|"), "type=String|name=sent|value=\"a; \\\"b\\\"\" + str(count)");
+    Step call = l.steps[l.bodies[l.routines[1].body].steps[3]];
+    want("arguments", call.arguments().map((s: Slot) -> s.text).join("|"), "\"order\"|sent");
+}
+
+fun small(): String {
+    return "export fun go(a: Int): Int {\n    var b = a;\n    if (a > 2) {\n        b = 2;\n    }\n    return b;\n}\n";
+}
+
+fun changed(text: String, edits: List<TextEdit>): String {
+    return applyEdits(text, edits);
+}
+
+fun testAdd() {
+    Logic l = parseLogic(parseMarkup(small()));
+    want("middle", changed(small(), addStep(l, 0, 1, "say(b);")), small().replace("    if (a", "    say(b);\n    if (a"));
+    want("end", changed(small(), addStep(l, 0, 9, "say(b);")), small().replace("return b;\n", "return b;\n    say(b);\n"));
+    want("branch", changed(small(), addStep(l, 1, 0, "if (b == 1) {\n    say(b);\n}")), small().replace("        b = 2;", "        if (b == 1) {\n            say(b);\n        }\n        b = 2;"));
+    String line = "export fun App(): Node {\n    return <a onClick={fun(e: Event) { go(); }}>x</a>;\n}\n";
+    Logic one = parseLogic(parseMarkup(line));
+    Int click = one.routines[1].body;
+    want("one line", changed(line, addStep(one, click, 1, "say(1);")), "export fun App(): Node {\n    return <a onClick={fun(e: Event) {\n        go();\n        say(1);\n    }}>x</a>;\n}\n");
+}
+
+fun testMove() {
+    Logic l = parseLogic(parseMarkup(small()));
+    want("up", changed(small(), moveStep(l, 1, 0, 0)), "export fun go(a: Int): Int {\n    if (a > 2) {\n        b = 2;\n    }\n    var b = a;\n    return b;\n}\n");
+    want("into", changed(small(), moveStep(l, 0, 1, 1)), "export fun go(a: Int): Int {\n    if (a > 2) {\n        b = 2;\n        var b = a;\n    }\n    return b;\n}\n");
+    want("still", str(moveStep(l, 1, 0, 2).length), "0");
+    var refused = "";
+    try { moveStep(l, 1, 1, 0); } catch (e: Error) { refused = e.code; }
+    want("inside itself", refused, "inside-itself");
+    want("remove", changed(small(), removeStep(l, 1)), "export fun go(a: Int): Int {\n    var b = a;\n    return b;\n}\n");
+}
+
+fun testSet() {
+    Logic l = parseLogic(parseMarkup(small()));
+    want("condition", changed(small(), setSlot(l, 1, "condition", " a > 3 && b < 1 ")), small().replace("a > 2", "a > 3 && b < 1"));
+    for (bad in ["a > 3) {", "", "\"open", "1; stop()"]) {
+        var refused = "";
+        try { setSlot(l, 1, "condition", bad); } catch (e: Error) { refused = e.code; }
+        want("refused " + bad, refused, "bad-code");
+    }
+}
+
+fun testTrace() {
+    Logic l = parseLogic(parseMarkup(small()));
+    want("trace", traced(l), [
+        "include std.dom;",
+        "export fun go(a: Int): Int {",
+        "    send(\"studio-at\", \"0\"); var b = a; send(\"studio-saw\", \"0 \" + str(b));",
+        "    send(\"studio-at\", \"1\"); if (a > 2) { send(\"studio-way\", \"1 yes\");",
+        "        send(\"studio-at\", \"2\"); b = 2; send(\"studio-saw\", \"2 \" + str(b));",
+        "    }",
+        "    send(\"studio-at\", \"3\"); const studioOut3 = b; send(\"studio-saw\", \"3 \" + str(studioOut3)); return studioOut3;",
+        "}",
+        ""].join("\n"));
+}
+
+testRead();
+testAdd();
+testMove();
+testSet();
+testTrace();
+
+// ==== Through the operations ====
+
+fun opened(): Project {
+    Project p = Project(Registry());
+    p.put("src/home.fletx", page());
+    p.put("src/flows/steps.flet", "include std.dom;\n\nexport fun get(address: String): String {\n    return \"\";\n}\n");
+    return p;
+}
+
+fun testOperations() {
+    Project p = opened();
+    Operation add = Operation("step-add");
+    add.sheet = "src/home.fletx";
+    add.parent = str((p.logic("src/home.fletx").routine("order") as Routine).body);
+    add.index = 0;
+    add.value = "const stock = json.parse(get(\"http://127.0.0.1:9/stock\"));";
+    perform(p, add);
+    String text = p.text("src/home.fletx");
+    want("json", str(text.contains("include std.json as json;\n")), "true");
+    want("import", str(text.contains("import flows.steps.{get};\n")), "true");
+    want("step", str(text.contains("    fun order(): Void {\n        const stock = json.parse(get(\"http://127.0.0.1:9/stock\"));\n        // Nothing")), "true");
+    Operation tap = Operation("happening");
+    tap.node = "src/home.fletx#1";
+    tap.name = "onClick";
+    tap.value = "count += 1;";
+    perform(p, tap);
+    want("new happening", str(p.text("src/home.fletx").contains("<p onClick={fun(e: Event) { count += 1; }}>it's")), "true");
+    tap.value = "order();";
+    perform(p, tap);
+    want("second step", str(p.text("src/home.fletx").contains("<p onClick={fun(e: Event) {\n        count += 1;\n        order();\n    }}>it's")), "true");
+}
+
+testOperations();
+
+// ==== The picture of a flow ====
+
+fun testWiring() {
+    Logic l = parseLogic(parseMarkup([
+        "export fun go(a: String): String {",
+        "    if (a == \"\") {",
+        "        return \"no\";",
+        "    }",
+        "    for (i in 0..3) {",
+        "        say(i);",
+        "    }",
+        "    if (a == \"x\") { say(1); } else { }",
+        "    say(2);",
+        "}"].join("\n")));
+    Wiring w = wiringOf(l, 0);
+    want("spots", w.spots.map((x: Spot) -> "${x.step}/${x.body}@${x.x},${x.y}").join(" "), "-1/0@0,0 0/0@270,0 1/1@540,0 2/0@810,0 3/2@868,90 4/0@1138,0 5/3@1408,0 -2/4@1408,90 6/0@1678,0 -2/0@1948,0");
+    want("threads", w.threads.map((t: Thread) -> "${t.label}>${t.body}:${t.place}" + (if (t.back) "b" else "")).join(" "), ">0:0 yes>1:0 no>0:1 each>2:0 >2:1b >0:2 yes>3:0 no>-1:0 >3:1 >-1:0 >-1:0");
+    // Two nodes never stand on each other.
+    for (a in w.spots) {
+        for (b in w.spots) {
+            if (a.x == b.x && a.y == b.y && (a.step != b.step || a.body != b.body)) { panic("two nodes at one place"); }
+        }
+    }
+}
+
+fun testWhen() {
+    String text = "# mine\n[local.redis]\nimage = \"redis:7\"\n\n[flow.order]\nwhen = \"page\"  # asked by home\nsecrets = [\"KEY\"]\n";
+    want("when", whenOf(text, "order"), "page");
+    want("not said", whenOf(text, "stock"), "hand");
+    want("changed", withWhen(text, "order", "every 10m"), text.replace("\"page\"", "\"every 10m\""));
+    want("added", withWhen(text, "stock", "at 07:30"), text + "\n[flow.stock]\nwhen = \"at 07:30\"\n");
+    want("first", withWhen("", "stock", "page"), "[flow.stock]\nwhen = \"page\"\n");
+}
+
+testWiring();
+testWhen();
+
+// ==== Words for values ====
+
+fun said(condition: String): String {
+    Comparison? c = comparison(condition);
+    return if (c == null) "none" else (c as Comparison).left + "|" + (c as Comparison).sign + "|" + (c as Comparison).right;
+}
+
+fun testValues() {
+    want("plain", plainText("\"a \\\"b\\\" \\$ c\"") ?? "none", "a \"b\" $ c");
+    want("not plain", plainText("\"a\" + b") ?? "none", "none");
+    want("filled", plainText("\"a \${b}\"") ?? "none", "none");
+    want("greater", said("count > 9"), "count|>|9");
+    want("equal", said("a.get(\"x > y\").int == 2"), "a.get(\"x > y\").int|==|2");
+    want("two", said("a > 1 && b < 2"), "none");
+    want("one name", said("ready"), "none");
+    Logic l = parseLogic(parseMarkup(page()));
+    want("names in order", namesAt(l, (l.routine("order") as Routine).body, 9).join(","), "sent,count,loaves,total");
+    want("names of a click", namesAt(l, l.routines[2].body, 0).join(","), "e,count,loaves,total");
+}
+
+testValues();
