@@ -2808,7 +2808,8 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
 
 /// `flex-basis`, alone or in `flex`.
 fn basis(value: &str) -> Option<UiLength> {
-    if value == "content" { Some(UiLength::MaxContent) } else { size(value, true) }
+    // (The core sizes no flex basis by a calc-size().)
+    if value == "content" { Some(UiLength::MaxContent) } else { size(value, true).filter(|l| l.unit.0 <= UiLengthUnit::Clamp.0) }
 }
 
 /// A size (width, height, their minimum and maximum, flex-basis): a length or a percentage, calc() of both (document
@@ -2819,6 +2820,7 @@ fn size(value: &str, allow_auto: bool) -> Option<UiLength> {
         "max-content" | "-webkit-max-content" => Some(UiLength::MaxContent),
         "fit-content" | "-webkit-fit-content" => Some(UiLength::FitContent),
         "stretch" | "-webkit-fill-available" => Some(UiLength::Stretch),
+        _ if value.starts_with("calc-size(") => crate::values::calc_size(value, allow_auto),
         _ => box_length(value, allow_auto),
     }
 }

@@ -17,7 +17,7 @@
 
 use super::style::{
     Align, AlignContent, BaselineSource, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
-    Float, Justify, JustifyAlign, JustifyContent, Length, Overflow, Position, Style, WritingMode,
+    Float, Justify, JustifyAlign, JustifyContent, Length, Overflow, Position, SizeBasis, Style, WritingMode,
     contain, margin_trim, text_box,
 };
 use super::{
@@ -2853,7 +2853,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         true,
                         style.ratio_box(),
                     ));
-                    ratio_height = style.min_height.is_auto() && !scroll_container(&style);
+                    // (An `auto` in a `calc-size()` is the content's height the box is measured for.)
+                    let automatic = style.min_height.is_auto() || self.measuring == node && style.min_height.basis() == Some(Length::Auto);
+                    ratio_height = automatic && !scroll_container(&style);
                 }
                 (None, Some(value)) => {
                     let mut ratio_width = transfer(
@@ -3021,8 +3023,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             let style = style.to_mut();
             for length in [&mut style.height, &mut style.min_height, &mut style.max_height] {
-                if *length == Length::Stretch {
-                    *length = Length::Points((room - inner).max(0.0));
+                if stretches(*length) {
+                    *length = Length::Points(length.calculated((room - inner).max(0.0), cb_height));
                 }
             }
         }
@@ -3159,15 +3161,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 height = forced_height.map(|value| value.max(extra_height));
             }
         }
+        // A `calc-size()` of the height its content gives it, or its ratio: what holds is of no definite height.
+        let calculates = |length: Length| matches!(length, Length::CalcSize { .. });
+        let by_content = calculates(style.height) || height.is_none() && (calculates(style.min_height) || calculates(style.max_height));
+        let indefinite_height = indefinite_height || by_content;
+        if by_content {
+            height = self.calculated_height(
+                node,
+                depth,
+                &style,
+                (cb_width, cb_height),
+                (width, height),
+                forced_height,
+                (limit_width, limit_height),
+                extra_height,
+                collapse,
+            )?;
+        }
         // A content keyword as the minimum or maximum height (`min-content`, `max-content`, `fit-content`): the block
         // size the box's content gives it, as an automatic height would (CSS Sizing 3 §3.2, as Edge 158 resolves CSS
         // WG issue 3973: `height: 0; min-height: max-content` is its content's height).
-        let content_keyword = |length: Length| {
-            matches!(
-                length,
-                Length::MinContent | Length::MaxContent | Length::FitContent
-            )
-        };
+        let content_keyword = Length::of_content;
         // A table: its maximum height never shrinks it, its minimum is its content already (as Edge 158). An absolute
         // box's height between its insets is limited too (Edge 158, WPT css-position `position-absolute-fit-content`:
         // `top: 0; bottom: 0; max-height: fit-content` in a 200 high block, around a 100 high child, is 100 high).
@@ -3209,10 +3223,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let content = self.ws.records[laid? as usize].height;
             let mut value = value;
             if content_keyword(style.max_height) {
-                value = value.min(content);
+                value = value.min(calculated(style.max_height, content, cb_height, extra_height, &style));
             }
             if content_keyword(style.min_height) {
-                value = value.max(content);
+                // (An `auto` one is 0, but for a box with a ratio: CSS Sizing 4 §5.1.)
+                let none = style.min_height.basis() == Some(Length::Auto) && (style.aspect_ratio.is_none() || scroll_container(&style));
+                let content = if none { extra_height } else { content };
+                value = value.max(calculated(style.min_height, content, cb_height, extra_height, &style));
             }
             height = Some(value);
         }
@@ -4032,6 +4049,88 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         )
     }
 
+    /// The border-box height of a box whose `height` is a `calc-size()`, from the one its ratio or its container
+    /// (`height`) or else its content gives it; the content's where only a limit is one (`compute_core` limits it then).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn calculated_height(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        (width, height): (Option<f64>, Option<f64>),
+        forced_height: Option<f64>,
+        (limit_width, limit_height): (Option<f64>, Option<f64>),
+        extra: f64,
+        collapse: bool,
+    ) -> Result<Option<f64>, PassError> {
+        if self.measuring == node || forced_height.is_some() || style.display == Display::Table {
+            return Ok(height);
+        }
+        let given = match height {
+            Some(height) => height,
+            None => {
+                let outer = std::mem::replace(&mut self.measuring, node);
+                let laid = self.compute_core(
+                    node, depth, cb_width, cb_height, width, None, limit_width, limit_height, collapse, true,
+                );
+                self.measuring = outer;
+                self.ws.records[laid? as usize].height
+            }
+        };
+        let own = calculated(style.height, given, cb_height, extra, style);
+        Ok(Some(clamp_dimension(own, style, false, cb_height, extra)))
+    }
+
+    /// Whether an `auto` width fills the room the box has: a block-level box in a block's flow, or an absolute box
+    /// between two insets.
+    fn auto_fills(&self, node: u32, style: &Style) -> bool {
+        let source = self.source_of(node);
+        if style.position.out_of_flow() {
+            return !style.inset.left.is_auto() && !style.inset.right.is_auto();
+        }
+        !style.inline
+            && style.float == Float::None
+            && style.display != Display::Table
+            && !self.source.is_replaced(source)
+            && self
+                .source
+                .parent(source)
+                .is_none_or(|parent| !matches!(self.style(parent).display, Display::Flex | Display::Grid))
+    }
+
+    /// The border-box width a `calc-size()` gives a box; as a limit (`limits`), an `auto` one is 0, but for a box with a
+    /// ratio, its min-content width (CSS Sizing 4 §5.1).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn calculated_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        length: Length,
+        limits: bool,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        extra: f64,
+        room: Option<f64>,
+    ) -> Result<Option<f64>, PassError> {
+        let style = self.style(node);
+        let size = match length.basis() {
+            Some(Length::Auto) if limits && (style.aspect_ratio.is_none() || scroll_container(&style)) => Some(extra),
+            Some(Length::Auto) if limits => {
+                Some(self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)? + extra + scroll_gutter(&style))
+            }
+            Some(Length::Auto) => {
+                let ratio = style.aspect_ratio.is_some() && self.definite_height(node, &style, cb_width, cb_height).is_some();
+                let keyword = if room.is_some() && !ratio && self.auto_fills(node, &style) { Length::Stretch } else { Length::FitContent };
+                self.keyword_width(node, depth, keyword, (cb_width, cb_height), extra, room)?
+            }
+            Some(keyword) => self.keyword_width(node, depth, keyword, (cb_width, cb_height), extra, room)?,
+            None => None,
+        };
+        Ok(size.map(|size| calculated(length, size, cb_width, extra, &style)))
+    }
+
     /// The border-box width a size keyword gives a box: its min-content or max-content width, its fit-content width
     /// within `room`, or `room` itself (`stretch`; none without a definite room).
     fn keyword_width(
@@ -4043,6 +4142,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         extra: f64,
         room: Option<f64>,
     ) -> Result<Option<f64>, PassError> {
+        if matches!(keyword, Length::CalcSize { .. }) {
+            return self.calculated_width(node, depth, keyword, false, (cb_width, cb_height), extra, room);
+        }
         let style = self.style(node);
         let gutter = scroll_gutter(&style);
         // A box with a ratio and a definite height: its intrinsic widths are the width the ratio gives (CSS Sizing 4
@@ -4114,7 +4216,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         room: Option<f64>,
     ) -> Result<(Option<f64>, Option<f64>), PassError> {
         let (min, max) = (style.min_width, style.max_width);
-        let low = if min.is_keyword() {
+        let low = if matches!(min, Length::CalcSize { .. }) {
+            self.calculated_width(node, depth, min, true, cbs, extra, room)?
+        } else if min.is_keyword() {
             self.keyword_width(node, depth, min, cbs, extra, room)?
         } else {
             None
@@ -4451,7 +4555,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let asked_minimum = minimum;
         // A min-content or max-content width contributes that size to both intrinsic sizes.
-        let minimum = match (row, if row { style.width } else { style.height }) {
+        let own = if row { style.width } else { style.height };
+        let minimum = match (row, own.basis().unwrap_or(own)) {
             (true, Length::MinContent) => true,
             (true, Length::MaxContent) => false,
             _ => minimum,
@@ -4487,6 +4592,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             extra
         };
+        if matches!(own, Length::CalcSize { .. }) {
+            result = calculated(own, result, None, edges, &style);
+        }
         result = clamp_dimension(result, &style, row, reference, edges);
         // Not a compressible replaced box's min-content contribution: its keyword minimum is resolved as if its
         // content were its borders and padding alone, and its maximum is not read (Chromium
@@ -4504,7 +4612,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     Length::FitContent if asked_minimum => Length::MinContent,
                     length => length,
                 };
-                if keyword.is_keyword() {
+                if matches!(keyword, Length::CalcSize { .. }) {
+                    *limit = self.calculated_width(node, depth, keyword, true, (cb_width, cb_height), extra, None)?;
+                } else if keyword.is_keyword() {
                     *limit = self.keyword_width(node, depth, keyword, (cb_width, cb_height), extra, None)?;
                 }
             }
@@ -4729,11 +4839,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // `keyword-sizes-on-flex-item-002`: a column's item with `width: max-content` around two words is one line
         // high, 30, whatever the column's width; Chromium lays the item out at its resolved inline size,
         // `ResolveInlineLengthInternal`, `layout/length_utils.cc`).
-        let keyword_width = if !row
-            && matches!(
-                style.width,
-                Length::MinContent | Length::MaxContent | Length::FitContent
-            ) {
+        let keyword_width = if !row && style.width.of_content() {
             let margins = sum(style.margin.resolve(self.edge_basis(node, cb_width)), true);
             let room = cb_width.map(|width| (width - margins).max(0.0));
             self.keyword_width(node, depth, style.width, (cb_width, cb_height), extra_width, room)?
@@ -5404,13 +5510,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cross: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(child);
+        let minimum = if row { style.min_width } else { style.min_height };
+        let Some(basis) = minimum.basis() else {
+            return self.minimum_main_of(child, depth, row, minimum, cb_width, cb_height, cross);
+        };
+        let size = self.minimum_main_of(child, depth, row, basis, cb_width, cb_height, cross)?;
+        let extra = extra_of(&style, row, cb_width);
+        Ok(calculated(minimum, size, if row { cb_width } else { cb_height }, extra, &style))
+    }
+
+    /// [`Self::minimum_main`] of a minimum that is no `calc-size()`.
+    #[allow(clippy::too_many_arguments)]
+    fn minimum_main_of(
+        &mut self,
+        child: u32,
+        depth: usize,
+        row: bool,
+        minimum: Length,
+        cb_width: Option<f64>,
+        cb_height: Option<f64>,
+        cross: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let style = self.style(child);
         let extra = extra_of(&style, row, cb_width);
         let reference = if row { cb_width } else { cb_height };
-        let minimum = if row {
-            style.min_width
-        } else {
-            style.min_height
-        };
         if let Some(explicit) = dimension(minimum, reference, extra, &style) {
             return Ok(explicit.max(self.table_item_floor(child, depth, row, cb_width, cb_height, cross)?));
         }
@@ -7097,9 +7220,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 cross_free = line_cross - item_cross - sum(item.margins, !row);
             } else if align.stretches()
                 && !auto_cross
-                && (if row { style.height } else { style.width }).is_auto()
+                && let own = (if row { style.height } else { style.width })
+                && (own.is_auto() || own.basis() == Some(Length::Auto))
             {
-                let stretched = (line_cross - sum(item.margins, !row)).max(0.0);
+                let mut stretched = (line_cross - sum(item.margins, !row)).max(0.0);
+                if !own.is_auto() {
+                    stretched = calculated(own, stretched, frame.cb_height.filter(|_| row), extra_of(style, !row, frame.cb_width), style);
+                }
                 let indefinite = frame.indefinite_main
                     && !item.definite_basis
                     && self.reads_percent_height(item.node);
@@ -10241,14 +10368,27 @@ fn within(value: f64, (low, high): (Option<f64>, Option<f64>)) -> f64 {
 
 /// A size of the box reads the room its containing block leaves (`fit-content`, `stretch`): its layout depends on it.
 fn reads_room(style: &Style, row: bool) -> bool {
-    let reads = |length: Length| matches!(length, Length::FitContent | Length::Stretch);
+    let reads = |length: Length| matches!(length, Length::FitContent | Length::Stretch | Length::CalcSize { .. });
     if row {
         reads(style.width) || reads(style.min_width) || reads(style.max_width)
     } else {
-        style.height == Length::Stretch
-            || style.min_height == Length::Stretch
-            || style.max_height == Length::Stretch
+        stretches(style.height) || stretches(style.min_height) || stretches(style.max_height)
     }
+}
+
+/// `stretch`, or a `calc-size()` of it.
+fn stretches(length: Length) -> bool {
+    matches!(length, Length::Stretch | Length::CalcSize { basis: SizeBasis::Stretch, .. })
+}
+
+/// What a `calc-size()` makes of the border-box size its basis gives a box (`size` itself for any other length): its
+/// `size` is the content box's, or the border box's under `box-sizing: border-box`.
+fn calculated(length: Length, size: f64, reference: Option<f64>, extra: f64, style: &Style) -> f64 {
+    if !matches!(length, Length::CalcSize { .. }) {
+        return size;
+    }
+    let inner = if style.box_sizing == BoxSizing::ContentBox { extra } else { 0.0 };
+    (length.calculated((size - inner).max(0.0), reference) + inner).max(extra)
 }
 
 fn clamp_dimension(

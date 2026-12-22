@@ -552,6 +552,7 @@ impl UiLengthUnit {
     pub const Min: Self = Self(8);
     pub const Max: Self = Self(9);
     pub const Clamp: Self = Self(10);
+    pub const Size: Self = Self(11);
 }
 
 /// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 45: 976 bytes).

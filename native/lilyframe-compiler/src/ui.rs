@@ -41,6 +41,13 @@ impl UiLength {
     pub fn Clamp(least: f32, percent: f32, most: f32) -> UiLength {
         Self::bounded(UiLengthUnit::Clamp, least, percent, most)
     }
+    /// `calc-size()` of a size keyword (document ABI 52, `LF_UI_LENGTH_SIZE`), `basis` its number (auto 0, min-content,
+    /// max-content, fit-content, stretch): of the size it gives, `size * times + px + percent%`, or with a `bound` the
+    /// min() (1) or the max() (2) of `size * times + px` and of `percent` pixels.
+    pub fn CalcSize(basis: u32, bound: u32, times: f32, px: f32, percent: f32) -> UiLength {
+        let value = f64::from_bits(u64::from(px.to_bits()) << 32 | u64::from(times.to_bits()));
+        UiLength { unit: UiLengthUnit(UiLengthUnit::Size.0 | basis << 8 | bound << 12), reserved: percent.to_bits(), value }
+    }
     fn bounded(unit: UiLengthUnit, px: f32, percent: f32, limit: f32) -> UiLength {
         let value = f64::from_bits(u64::from(limit.to_bits()) << 32 | u64::from(px.to_bits()));
         UiLength { unit, reserved: percent.to_bits(), value }

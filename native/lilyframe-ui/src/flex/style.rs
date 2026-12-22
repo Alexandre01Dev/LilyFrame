@@ -24,6 +24,34 @@ pub enum Length {
     /// `min()`, `max()` or `clamp()` of a percentage and lengths (document ABI 51), all floats as Chromium evaluates
     /// them: what [`Bound`] makes of `px` plus `percent` (0–100) of the reference and `limit`, below 0 as `Calc`.
     Bounded { bound: Bound, px: f32, percent: f32, limit: f32, nonnegative: bool },
+    /// `calc-size()` (CSS Values 5 §10.4, document ABI 52), for sizes and their limits only: a size keyword, `basis`,
+    /// and what is made of the size it gives (`Length::calculated`). Its floats are `times` of that size, `px` and
+    /// `percent` (0–100 of the containing block's), or the second bound of a `min()` or a `max()`, in pixels.
+    CalcSize { basis: SizeBasis, bound: SizeBound, times: f32, px: f32, percent: f32 },
+}
+
+// (A style holds dozens of them.)
+const _: () = assert!(std::mem::size_of::<Length>() == 16);
+
+/// The size keyword of a [`Length::CalcSize`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeBasis {
+    Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
+}
+
+/// What a [`Length::CalcSize`] makes of its basis's size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeBound {
+    /// `size * times + px + percent`.
+    None,
+    /// `min(size * times + px, percent px)`.
+    Min,
+    /// `max(size * times + px, percent px)`.
+    Max,
 }
 
 /// How a [`Length::Bounded`] is bounded.
@@ -53,6 +81,7 @@ impl Length {
         match self {
             Length::Percent(_) => true,
             Length::Calc { percent, .. } | Length::Bounded { percent, .. } => percent != 0.0,
+            Length::CalcSize { bound: SizeBound::None, percent, .. } => percent != 0.0,
             _ => false,
         }
     }
@@ -72,12 +101,42 @@ impl Length {
         matches!(self, Length::Auto)
     }
 
-    /// One of the intrinsic size keywords.
+    /// One of the intrinsic size keywords, or a `calc-size()` of one.
     pub fn is_keyword(self) -> bool {
         matches!(
             self,
-            Length::MinContent | Length::MaxContent | Length::FitContent | Length::Stretch
+            Length::MinContent | Length::MaxContent | Length::FitContent | Length::Stretch | Length::CalcSize { .. }
         )
+    }
+
+    /// A size its box's content gives: `min-content`, `max-content`, `fit-content`, or a `calc-size()` of a keyword.
+    pub(crate) fn of_content(self) -> bool {
+        matches!(self, Length::MinContent | Length::MaxContent | Length::FitContent | Length::CalcSize { .. })
+    }
+
+    /// The size keyword a `calc-size()` is of; None for any other length.
+    pub(crate) fn basis(self) -> Option<Length> {
+        let Length::CalcSize { basis, .. } = self else { return None };
+        Some(match basis {
+            SizeBasis::Auto => Length::Auto,
+            SizeBasis::MinContent => Length::MinContent,
+            SizeBasis::MaxContent => Length::MaxContent,
+            SizeBasis::FitContent => Length::FitContent,
+            SizeBasis::Stretch => Length::Stretch,
+        })
+    }
+
+    /// What a `calc-size()` makes of `size`, its keyword's, never below 0 (a percentage of an unknown `reference` is 0);
+    /// `size` itself for any other length.
+    pub(crate) fn calculated(self, size: f64, reference: Option<f64>) -> f64 {
+        let Length::CalcSize { bound, times, px, percent, .. } = self else { return size };
+        let (size, percent) = (size * f64::from(times) + f64::from(px), f64::from(percent));
+        layout_unit(match bound {
+            SizeBound::None => size + percent / 100.0 * reference.unwrap_or(0.0),
+            SizeBound::Min => size.min(percent),
+            SizeBound::Max => size.max(percent),
+        })
+        .max(0.0)
     }
 
     /// The number carried by the length; `Auto` carries 0, as in C#. A math function carries the size of its parts (0
@@ -88,6 +147,9 @@ impl Length {
             Length::Calc { px, percent, .. } => f64::from(px.abs()) + f64::from(percent.abs()),
             Length::Bounded { px, percent, limit, .. } => {
                 f64::from(px.abs()) + f64::from(percent.abs()) + f64::from(limit.abs())
+            }
+            Length::CalcSize { times, px, percent, .. } => {
+                f64::from(times.abs()) + f64::from(px.abs()) + f64::from(percent.abs())
             }
             _ => 0.0,
         }
@@ -1271,6 +1333,13 @@ impl Style {
                     percent: single(percent),
                     limit: single(limit),
                     nonnegative,
+                },
+                Length::CalcSize { basis, bound, times, px, percent } => Length::CalcSize {
+                    basis,
+                    bound,
+                    times: single(times),
+                    px: single(px),
+                    percent: single(percent),
                 },
                 other => other,
             }

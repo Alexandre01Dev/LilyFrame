@@ -380,6 +380,8 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
     assert_eq!(UiLengthUnit::Calc.0, 7);
     assert!(header.contains("#define LF_UI_LENGTH_MIN 8u") && header.contains("#define LF_UI_LENGTH_MAX 9u"));
     assert!(header.contains("#define LF_UI_LENGTH_CLAMP 10u"));
+    assert!(header.contains("#define LF_UI_LENGTH_SIZE 11u"));
+    assert_eq!(UiLengthUnit::Size.0, 11);
     assert_eq!((UiLengthUnit::Min.0, UiLengthUnit::Max.0, UiLengthUnit::Clamp.0), (8, 9, 10));
     assert!(header.contains("#define LF_UI_PAINT_FLAG_OUTLINE (1u << 0)"));
     assert_eq!(UiPaintFlags::Outline.0, 1);

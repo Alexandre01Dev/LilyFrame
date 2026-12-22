@@ -171,7 +171,7 @@ impl Fingerprint {
     }
 
     fn length(&mut self, length: &flex::Length) {
-        use flex::Length::{Auto, Bounded, Calc, FitContent, MaxContent, MinContent, Percent, Points, Stretch};
+        use flex::Length::{Auto, Bounded, Calc, CalcSize, FitContent, MaxContent, MinContent, Percent, Points, Stretch};
         self.variant(length);
         match *length {
             Points(value) | Percent(value) => self.number(value),
@@ -186,6 +186,12 @@ impl Fingerprint {
                 self.number(percent.into());
                 self.number(limit.into());
                 self.word(nonnegative.into());
+            }
+            CalcSize { basis, bound, times, px, percent } => {
+                self.word(basis as u64 | (bound as u64) << 8);
+                self.number(times.into());
+                self.number(px.into());
+                self.number(percent.into());
             }
             Auto | MinContent | MaxContent | FitContent | Stretch => {}
         }

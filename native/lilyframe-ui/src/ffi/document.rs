@@ -16,7 +16,7 @@ use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overla
 use crate::flex::Direction;
 use crate::flex::{ClipMarginEdge, OverflowClipMargin, ScrollbarGutter, MATH_PARAMS, MathKind, MathStyle, math_flags};
 use crate::flex::Multicol;
-use crate::flex::{BaselineEdge, BaselineSource, InlineBaseline};
+use crate::flex::{BaselineEdge, BaselineSource, InlineBaseline, SizeBasis, SizeBound};
 use crate::flex::{
     Align, AlignContent, Bound, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
@@ -442,6 +442,13 @@ const LENGTH_CALC: u32 = 7;
 const LENGTH_MIN: u32 = 8;
 const LENGTH_MAX: u32 = 9;
 const LENGTH_CLAMP: u32 = 10;
+/// Document ABI 52: `calc-size()` of a size keyword (`Length::CalcSize`), a size's or a limit's: in the unit's bits 8 to
+/// 11 its basis (0 auto, 1 min-content, 2 max-content, 3 fit-content, 4 stretch), in bits 12 to 15 its bound (0 none,
+/// 1 min(), 2 max()); `times` and `px` as IEEE singles in `value`'s bits, low half first, `percent` in `reserved`.
+const LENGTH_SIZE: u32 = 11;
+const SIZE_BASES: [SizeBasis; 5] =
+    [SizeBasis::Auto, SizeBasis::MinContent, SizeBasis::MaxContent, SizeBasis::FitContent, SizeBasis::Stretch];
+const SIZE_BOUNDS: [SizeBound; 3] = [SizeBound::None, SizeBound::Min, SizeBound::Max];
 
 const SCENE_INSERT: u32 = 1;
 const SCENE_REMOVE: u32 = 2;
@@ -2553,6 +2560,13 @@ fn size(raw: &RawLength) -> Option<Length> {
         LENGTH_MAX_CONTENT => Length::MaxContent,
         LENGTH_FIT_CONTENT => Length::FitContent,
         LENGTH_STRETCH => Length::Stretch,
+        unit if unit & 0xFF == LENGTH_SIZE && unit >> 16 == 0 => {
+            let bits = raw.value.to_bits();
+            let (times, px) = (f32::from_bits(bits as u32), f32::from_bits((bits >> 32) as u32));
+            let percent = f32::from_bits(raw.reserved);
+            let (basis, bound) = (*SIZE_BASES.get(unit as usize >> 8 & 0xF)?, *SIZE_BOUNDS.get(unit as usize >> 12)?);
+            return [times, px, percent].iter().all(|n| n.is_finite()).then_some(Length::CalcSize { basis, bound, times, px, percent });
+        }
         _ => return length(raw).map(Length::non_negative),
     };
     if raw.reserved != 0 {
@@ -3226,6 +3240,11 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 },
                 reserved: percent.to_bits(),
                 value: f64::from_bits(u64::from(limit.to_bits()) << 32 | u64::from(px.to_bits())),
+            },
+            Length::CalcSize { basis, bound, times, px, percent } => RawLength {
+                unit: LENGTH_SIZE | (basis as u32) << 8 | (bound as u32) << 12,
+                reserved: percent.to_bits(),
+                value: f64::from_bits(u64::from(px.to_bits()) << 32 | u64::from(times.to_bits())),
             },
             keyword => RawLength {
                 unit: match keyword {

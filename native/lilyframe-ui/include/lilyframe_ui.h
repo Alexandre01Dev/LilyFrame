@@ -862,6 +862,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_LENGTH_MIN 8u             /* min(a + %, b) */
 #define LF_UI_LENGTH_MAX 9u             /* max(a + %, b) */
 #define LF_UI_LENGTH_CLAMP 10u          /* clamp(a, %, b) */
+/* ABI 52, sizes and their limits only: calc-size() of a size keyword. The unit is LF_UI_LENGTH_SIZE, or-ed with
+ * the keyword (bits 8 to 11: 0 auto, 1 min-content, 2 max-content, 3 fit-content, 4 stretch) and with a bound
+ * (bits 12 to 15: 0 none, 1 min(), 2 max()); value's 64 bits are two floats, times in the low half and px in the
+ * high one, reserved is a third, p. Of the size the keyword gives: size * times + px + p %, min(size * times + px,
+ * p px) or max(size * times + px, p px), never below 0. */
+#define LF_UI_LENGTH_SIZE 11u
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
@@ -939,7 +945,7 @@ typedef struct lf_ui_node_ref {
  * the px part in value, the percentage part's float bits in reserved. */
 typedef struct lf_ui_length {
     uint32_t unit;          /* offset 0: LF_UI_LENGTH_* */
-    uint32_t reserved;      /* offset 4: zero, but the percentage's float bits for LF_UI_LENGTH_CALC to _CLAMP */
+    uint32_t reserved;      /* offset 4: zero, but the percentage's float bits for LF_UI_LENGTH_CALC to _SIZE */
     double value;           /* offset 8 */
 } lf_ui_length;             /* size 16 */
 

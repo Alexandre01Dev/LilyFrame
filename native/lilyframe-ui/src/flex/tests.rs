@@ -4202,6 +4202,47 @@ fn a_flex_item_s_keyword_minimum_wins_over_its_maximum() {
     }
 }
 
+/// `calc-size()` (CSS Values 5 §10.4, document ABI 52) sizes a box by what it makes of its keyword's size (Chromium 152,
+/// WPT css-values `calc-size/*`): in a block 200 wide, a box around one of 60 by 30.
+#[test]
+fn a_calc_size_is_made_of_its_keyword_s_size() {
+    let of = |basis, times: f32, px: f32| Length::CalcSize { basis, bound: SizeBound::None, times, px, percent: 0.0 };
+    let laid = |style: Style| {
+        let mut tree = FlexTree::new(block(Style { width: p(200.0), ..Style::default() }));
+        let boxed = tree.add(NodeId::ROOT, block(style)).unwrap();
+        tree.add(boxed, block(Style { width: p(60.0), height: p(30.0), ..Style::default() })).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        (bounds(&layout, boxed).width, bounds(&layout, boxed).height)
+    };
+    let style = Style::default;
+    assert_eq!(laid(Style { width: of(SizeBasis::Auto, 1.0, -50.0), ..style() }), (150.0, 30.0));
+    assert_eq!(laid(Style { width: of(SizeBasis::FitContent, 2.0, 5.0), ..style() }), (125.0, 30.0));
+    assert_eq!(laid(Style { height: of(SizeBasis::Auto, 0.5, 0.0), ..style() }), (200.0, 15.0));
+    assert_eq!(laid(Style { height: of(SizeBasis::MaxContent, -1.0, 10.0), ..style() }), (200.0, 0.0));
+    let at_most = Length::CalcSize { basis: SizeBasis::Auto, bound: SizeBound::Min, times: 1.0, px: 0.0, percent: 20.0 };
+    assert_eq!(laid(Style { height: at_most, ..style() }), (200.0, 20.0));
+    // A limit: `auto` is 0 without a ratio, the content's size with one.
+    assert_eq!(laid(Style { width: p(10.0), min_width: of(SizeBasis::MinContent, 1.0, 1.0), ..style() }), (61.0, 30.0));
+    assert_eq!(laid(Style { height: p(10.0), min_height: of(SizeBasis::Auto, 1.0, 12.0), ..style() }), (200.0, 12.0));
+    assert_eq!(laid(Style { min_height: of(SizeBasis::MaxContent, 1.0, 12.0), ..style() }), (200.0, 42.0));
+    assert_eq!(laid(Style { max_height: of(SizeBasis::MaxContent, 0.5, 0.0), ..style() }), (200.0, 15.0));
+    let ratio = Style { aspect_ratio: Some(4.0), width: p(40.0), ..style() };
+    assert_eq!(laid(Style { min_height: of(SizeBasis::Auto, 1.0, -5.0), ..ratio }), (40.0, 25.0));
+    assert_eq!(laid(Style { height: of(SizeBasis::Auto, 1.0, 50.0), min_height: p(0.0), ..ratio }), (40.0, 60.0));
+    // `size` is the content box's, or the border box's.
+    let padded = Style { padding: EdgeLengths { top: p(10.0), ..EdgeLengths::ZERO }, height: of(SizeBasis::Auto, 2.0, 0.0), ..style() };
+    assert_eq!(laid(padded), (200.0, 70.0));
+    assert_eq!(laid(Style { box_sizing: BoxSizing::BorderBox, ..padded }), (200.0, 80.0));
+
+    // A flex item's automatic minimum, and the size its line stretches it to.
+    let mut tree = FlexTree::new(container(0.0, 100.0));
+    let item = tree.add(NodeId::ROOT, block(Style { min_width: of(SizeBasis::Auto, 1.0, 20.0), ..style() })).unwrap();
+    tree.add(item, block(Style { width: p(80.0), ..style() })).unwrap();
+    let stretched = tree.add(NodeId::ROOT, block(Style { height: of(SizeBasis::Auto, 0.5, 0.0), ..style() })).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!((bounds(&layout, item).width, bounds(&layout, stretched).height), (100.0, 50.0));
+}
+
 /// A table: `style` around one cell that holds a block `width` x `height`; the table's id.
 fn table_item(tree: &mut FlexTree, style: Style, (width, height): (Length, Length)) -> NodeId {
     let table = tree

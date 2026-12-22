@@ -448,6 +448,92 @@ pub fn calc_length(value: &str) -> Option<UiLength> {
     }
 }
 
+/// `calc-size()` (CSS Values 5 §10.4) with its units in pixels: of a length, that calculation; of a size keyword, the
+/// core's `LF_UI_LENGTH_SIZE` (document ABI 52). None for what it does not hold (a function of `size` but one min() or
+/// max() around it all), and for `auto` where it is not `allowed`.
+pub fn calc_size(value: &str, allowed: bool) -> Option<UiLength> {
+    // (Each basis nested in another is written where the outer calculation says `size`, which may be several times:
+    // `with_size` bounds what that makes.)
+    const MAX_NESTED: usize = 8;
+    let split = |value: &str| -> Option<(String, String)> {
+        let inner = value.strip_prefix("calc-size(")?.strip_suffix(')')?;
+        let parts = crate::selector::split_top_level(inner, b',');
+        let [basis, calculation] = parts.as_slice() else { return None };
+        Some((basis.trim().to_string(), calculation.trim().to_string()))
+    };
+    let (mut basis, mut calculation) = split(value)?;
+    for _ in 0..MAX_NESTED {
+        if !basis.starts_with("calc-size(") {
+            break;
+        }
+        let (inner, of) = split(&basis)?;
+        calculation = with_size(&calculation, &format!("({of})"))?;
+        basis = inner;
+    }
+    let keyword = match basis.as_str() {
+        "auto" if allowed => 0,
+        "min-content" | "-webkit-min-content" => 1,
+        "max-content" | "-webkit-max-content" => 2,
+        "fit-content" | "-webkit-fit-content" => 3,
+        "stretch" | "-webkit-fill-available" => 4,
+        "any" => return calc_length(&format!("calc({})", with_size(&calculation, "0px")?)),
+        _ => {
+            let length = box_length(&basis, false).map(|_| format!("({basis})"))?;
+            return calc_length(&format!("calc({})", with_size(&calculation, &length)?));
+        }
+    };
+    // `size * times + px + percent`, read from its values at two sizes: a sum and products of them are nothing else.
+    let linear = |of: &str| -> Option<[f64; 3]> {
+        const FAR: f64 = 1024.0;
+        let at = |size: &str| pixels_and_percent(&format!("calc({})", with_size(of, size)?));
+        let functions = of.match_indices('(').any(|(i, _)| of[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-') && !of[..i].ends_with("calc"));
+        let ((px, percent), (far, _)) = (at("0px").filter(|_| !functions)?, at("1024px")?);
+        Some([(far - px) / FAR, px, percent])
+    };
+    let bound = ["min(", "max("].iter().position(|f| calculation.starts_with(f)).map(|i| (i as u32 + 1, &calculation[4..]));
+    let (bound, [times, px, percent]) = match bound {
+        None => (0, linear(&calculation)?),
+        Some((bound, inner)) => {
+            let parts = crate::selector::split_top_level(inner.strip_suffix(')')?, b',');
+            let [a, b] = parts.as_slice() else { return None };
+            let (mut a, mut b) = (linear(a.trim())?, linear(b.trim())?);
+            if a[0] == 0.0 {
+                std::mem::swap(&mut a, &mut b);
+            }
+            if b[0] != 0.0 || a[2] != 0.0 || b[2] != 0.0 {
+                return None;
+            }
+            (bound, [a[0], a[1], b[1]])
+        }
+    };
+    let parts = [times as f32, px as f32, percent as f32].map(|n| n + 0.0);
+    parts.iter().all(|n| n.is_finite()).then(|| UiLength::CalcSize(keyword, bound, parts[0], parts[1], parts[2]))
+}
+
+/// The longest calculation of a `calc-size()` with its `size` written out.
+const MAX_CALCULATION: usize = 16 * 1024;
+
+/// A `calc-size()`'s calculation, `with` in place of its `size`; None when that is longer than `MAX_CALCULATION`.
+fn with_size(calculation: &str, with: &str) -> Option<String> {
+    let b = calculation.as_bytes();
+    let word = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'('));
+    let mut out = String::with_capacity(calculation.len().min(MAX_CALCULATION));
+    let mut copied = 0;
+    for (i, _) in calculation.match_indices("size") {
+        if (i > 0 && b[i - 1] != b'(' && word(i - 1)) || word(i + 4) {
+            continue;
+        }
+        if out.len() + (i - copied) + with.len() > MAX_CALCULATION {
+            return None;
+        }
+        out.push_str(&calculation[copied..i]);
+        out.push_str(with);
+        copied = i + 4;
+    }
+    out.push_str(&calculation[copied..]);
+    (out.len() <= MAX_CALCULATION).then_some(out)
+}
+
 /// The pixels and the percentage of a math function of both that no length bounds (`calc(-50% + 320px)`), for a
 /// transformation: its matrix keeps the two apart, a `min()` or a `clamp()` with a percentage it cannot.
 pub fn pixels_and_percent(value: &str) -> Option<(f64, f64)> {

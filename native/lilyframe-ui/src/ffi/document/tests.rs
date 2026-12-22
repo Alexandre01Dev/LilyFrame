@@ -2464,6 +2464,39 @@ fn calc_lengths_round_trip_through_the_abi() {
     }
 }
 
+/// `calc-size()` of a size keyword (document ABI 52) decodes for a size and its limits alone, its keyword and its bound
+/// from the unit, and encodes back; an unknown one of either, a bit past them or a number that is not finite is malformed.
+#[test]
+fn calc_sizes_round_trip_through_the_abi() {
+    use crate::flex::{Length, SizeBasis, SizeBound};
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = |unit: u32, times: f32, px: f32, percent: f32| RawLength {
+        unit,
+        reserved: percent.to_bits(),
+        value: f64::from_bits(u64::from(px.to_bits()) << 32 | u64::from(times.to_bits())),
+    };
+    for (unit, basis, bound) in [
+        (11, SizeBasis::Auto, SizeBound::None),
+        (11 | 1 << 8, SizeBasis::MinContent, SizeBound::None),
+        (11 | 2 << 8, SizeBasis::MaxContent, SizeBound::Min),
+        (11 | 3 << 8, SizeBasis::FitContent, SizeBound::Max),
+        (11 | 4 << 8, SizeBasis::Stretch, SizeBound::None),
+    ] {
+        let unit = unit | (bound as u32) << 12;
+        let raw = RawStyle { width: raw(unit, 2.0, -5.0, 7.5), ..base };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!(style.layout.width, Length::CalcSize { basis, bound, times: 2.0, px: -5.0, percent: 7.5 });
+        assert_eq!(raw_style(&style).width, raw.width);
+    }
+    for unit in [11 | 5 << 8, 11 | 3 << 12, 11 | 1 << 16, 12] {
+        assert!(decode_style(&RawStyle { width: raw(unit, 1.0, 0.0, 0.0), ..base }, FIELD_ALL, semantic_fields::ALL).is_none(), "{unit}");
+    }
+    let sized = raw(11, 1.0, 0.0, 0.0);
+    assert!(decode_style(&RawStyle { width: raw(11, f32::NAN, 0.0, 0.0), ..base }, FIELD_ALL, semantic_fields::ALL).is_none());
+    assert!(decode_style(&RawStyle { row_gap: sized, ..base }, FIELD_ALL, semantic_fields::ALL).is_none());
+    assert!(decode_style(&RawStyle { margin: RawEdgeLengths { left: sized, ..base.margin }, ..base }, FIELD_ALL, semantic_fields::ALL).is_none());
+}
+
 /// `min()`, `max()` and `clamp()` of a percentage and lengths (document ABI 51) decode wherever a `calc()` does, the
 /// percentage from the float bits in `reserved` and the two lengths from `value`'s, and encode back; evaluated in
 /// floats, truncated to 1/64 px as Chromium's `LayoutUnit`, never below 0 but in a margin or an inset.
@@ -2524,7 +2557,7 @@ fn bounded_lengths_round_trip_through_the_abi() {
         RawStyle { width: bounded(8, f32::INFINITY, 1.0, 1.0), ..raw },
         RawStyle { width: bounded(9, 1.0, f32::NAN, 1.0), ..raw },
         RawStyle { width: bounded(10, 1.0, 1.0, f32::NEG_INFINITY), ..raw },
-        RawStyle { width: bounded(11, 1.0, 1.0, 1.0), ..raw },
+        RawStyle { width: bounded(12, 1.0, 1.0, 1.0), ..raw },
         // Not taken where a `calc()` is not.
         RawStyle { text_indent: bounded(8, 1.0, 1.0, 1.0), ..raw },
     ] {
@@ -2574,8 +2607,8 @@ fn size_keywords_round_trip_through_the_abi() {
             ..raw
         },
         RawStyle {
-            // Past the last unit (10, `clamp()`, document ABI 51).
-            width: keyword(11),
+            // Past the last unit (11, `calc-size()`, document ABI 52).
+            width: keyword(12),
             ..raw
         },
         RawStyle {
