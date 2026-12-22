@@ -2537,6 +2537,24 @@ impl Ready {
             scale,
         })
     }
+
+    /// How long a page host waits for its page before it rests: a navigation's own has it sooner.
+    #[cfg(unix)]
+    const RESTS_AFTER: Duration = Duration::from_millis(1500);
+
+    /// What making it took and nothing needs any more, given back: its scripts' garbage, the free memory.
+    #[cfg(unix)]
+    fn rest(&mut self, e: &Engine) {
+        if let Some(world) = self.world.as_mut() {
+            world.trim();
+        }
+        trim_gpu(e, self.window);
+        if let Some(trim_ws) = e.optional.engine_trim_working_set {
+            // SAFETY: the engine's export, on the loop's thread.
+            unsafe { trim_ws() };
+        }
+        sys::trim();
+    }
 }
 
 /// The engine's text, once it is started: as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel
@@ -2707,6 +2725,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         trace("engine initialized early");
         ready = Some(Ready::make(e, &args)?);
+        // (No page for a while: one made ahead of any navigation, which waits for minutes.)
+        #[cfg(unix)]
+        if let Some(ready) = ready.as_mut()
+            && !sys::stdin_within(Ready::RESTS_AFTER)
+        {
+            ready.rest(e);
+            trace("at rest until its page is known");
+        }
         let mut adopt = [0];
         if std::io::stdin().read_exact(&mut adopt).is_err() || adopt != *b"1" {
             return Ok(());
