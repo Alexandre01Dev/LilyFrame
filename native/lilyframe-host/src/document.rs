@@ -944,7 +944,10 @@ impl Document {
             match (number, strut.as_ref()) {
                 (Some(number), Some(s)) => {
                     set_strut(&mut style, number, Some(s));
-                    as_length(&mut style, unit);
+                    // (A line height of 0 is one, as a strut's below.)
+                    if !as_length(&mut style, unit) && s.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
+                        style.set_u32(576, unit);
+                    }
                 }
                 _ => set_strut(&mut style, 0, None),
             }

@@ -8210,4 +8210,24 @@ mod anchor_tests {
         let (tb, _) = view.doc.read_box(t).unwrap();
         assert_eq!((tb.x, tb.y), (140.0, 50.0));
     }
+
+    /// A line break in a line height of 0 adds none of its font's height to its line, as a text there: two lines of
+    /// 20 px are 40 px high (Chromium 152; WPT css-flexbox/alignment/flex-align-baseline-overflow-001).
+    #[test]
+    fn a_line_break_s_line_height_may_be_0() {
+        let page = "<!doctype html><html><head><style>body { margin: 0; font-size: 20px } i { display: inline-block; width: 20px; height: 20px }\
+            #z { line-height: 0 } #p { line-height: 0px } #n { line-height: 10px }</style></head><body>\
+            <div id=z><i></i><br><i></i></div><div id=p><i></i><br><i></i></div><div id=n><i></i><br><i></i></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-break-height-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        for id in ["z", "p", "n"] {
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            assert_eq!(view.doc.read_box(n).unwrap().0.height, 40.0, "{id}");
+        }
+    }
 }
