@@ -507,6 +507,18 @@ pub(crate) fn test_code_cache() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("lfjs-tests-code-cache-{}", std::process::id()));
         // SAFETY: set once, before this process's first world (every test makes its worlds through World::new).
         unsafe { std::env::set_var("LFJS_CODE_CACHE", &dir) };
+        // (Deleted with the process: 1,800 runs had left 3.3 GB in the temporary folder.)
+        #[cfg(unix)]
+        {
+            unsafe extern "C" {
+                fn atexit(f: extern "C" fn()) -> i32;
+            }
+            extern "C" fn delete() {
+                let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("lfjs-tests-code-cache-{}", std::process::id())));
+            }
+            // SAFETY: a function of this program, which touches nothing but that folder.
+            unsafe { atexit(delete) };
+        }
         dir
     })
     .clone()
