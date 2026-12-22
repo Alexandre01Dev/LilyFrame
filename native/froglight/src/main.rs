@@ -5491,7 +5491,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         let step = vo.step();
                         let mut page = held_page::HeldPage::new(e, window, &mut host, &mut renderer, vo, scroll, (fb_w, fb_h), scale);
                         let asker = lilyframe_host::scripts::JsWorld::asker(&*w);
-                        lilyframe_host::held::with_keeper(&mut page, asker, step, || s.frame(w, &mut view));
+                        lilyframe_host::held::with_keeper(&mut page, asker, step, || {
+                            s.frame(w, &mut view);
+                            // (What they changed laid out here too: on a long page as long as a script, the picture
+                            // scrolled meanwhile; the frame below finds it done.)
+                            view.reflow();
+                        });
                         page.trace();
                         if page.drawn > 0 {
                             // (The frame that ends this turn is drawn where the last of those was.)
