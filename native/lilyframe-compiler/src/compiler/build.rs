@@ -2914,7 +2914,8 @@ impl Compilation {
             }
         }
         if !moved.is_empty() {
-            k.custom = self.custom_layer(&k.custom, own);
+            // (In the element's own layer where it has one: what it declares from them moves with them.)
+            k.custom = if std::rc::Rc::ptr_eq(&k.custom, &parent.custom) { self.custom_layer(&k.custom, own) } else { self.custom_layer_with(&k.custom, own) };
             for d in dependents.iter().filter(|d| moved.iter().any(|m| d.value.contains(m.as_str()))) {
                 *fields |= fields_of(&d.property);
                 lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());

@@ -160,3 +160,22 @@ fn text_is_filled_and_stroked_where_its_alignment_and_baseline_put_it() {
     // stroked: the outline about the same ink, half the line's width out of it
     assert!(stroked[0] > 50.0 && (1..5).all(|i| (stroked[i] - plain[i]).abs() <= 1.0), "{stroked:?} {plain:?}");
 }
+
+/// The colours a canvas takes are CSS's (`lilyframe_css_color`), given back as a browser does; one it cannot read leaves
+/// the one before.
+#[test]
+fn a_canvas_takes_every_css_colour() {
+    let out = eval(
+        "var c = document.createElement('canvas'); c.width = 4; c.height = 4; var x = c.getContext('2d'); var o = [];
+         var say = (v) => { x.fillStyle = v; x.clearRect(0, 0, 4, 4); x.fillRect(0, 0, 4, 4); o.push(x.fillStyle + '=' + [...x.getImageData(1, 1, 1, 1).data].join(',')); };
+         say('hsla(0, 0%, 100%, 1)'); say('hsl(120 50% 50%)'); say('RebeccaPurple'); say('color-mix(in srgb, red, blue)'); say('#0f0'); say('nope'); say('var(--x)');
+         say('rgba(255, 0, 0, 0.5)'); say('currentcolor');
+         var g = x.createLinearGradient(0, 0, 4, 0), threw = ''; try { g.addColorStop(0, 'nope'); } catch (e) { threw = e.name; }
+         x.shadowColor = 'red'; x.fillStyle = g; o.push(threw, x.shadowColor, x.fillStyle === g); o.join('|')",
+    );
+    assert_eq!(
+        out,
+        "#ffffff=255,255,255,255|#40bf40=64,191,64,255|#663399=102,51,153,255|color-mix(in srgb, red, blue)=128,0,128,255|#00ff00=0,255,0,255|\
+         #00ff00=0,255,0,255|#00ff00=0,255,0,255|rgba(255, 0, 0, 0.5)=255,0,0,128|#000000=0,0,0,255|SyntaxError|#ff0000|true"
+    );
+}

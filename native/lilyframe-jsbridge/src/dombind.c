@@ -100,6 +100,7 @@ void lfimage_done(void);
  * its pixels as they show into out (1, else 0 and out untouched). */
 uint32_t lfimage_info(const uint8_t *source, size_t length, uint32_t base64, uint32_t *out);
 uint32_t lfimage_decode(const uint8_t *source, size_t length, uint32_t base64, uint8_t *out, size_t out_length);
+int64_t lfcanvas_color(const uint8_t *text, size_t len);
 uint32_t lfcanvas_fill(uint8_t *px, size_t px_len, uint32_t w, const double *path, size_t path_len, const double *spec, size_t spec_len);
 uint32_t lfcanvas_image(uint8_t *px, size_t px_len, uint32_t w, const uint8_t *src, size_t src_len, uint32_t sw, const double *spec, size_t spec_len);
 int64_t lfcanvas_text(const uint8_t *spec, size_t spec_len, uint32_t outline, double *out, size_t out_len);
@@ -1086,6 +1087,21 @@ FN(canvasText)
     return JS_NewFloat64(ctx, (double)n);
 }
 
+/* __dom.cssColor(text): a colour as 0xRRGGBBAA, -1 when it is none, -2 for currentcolor (src/canvas2d.rs: color). */
+FN(cssColor)
+{
+    (void)this_val;
+    size_t n = 0;
+    if (argc < 1 || !JS_IsString(argv[0]))
+        return JS_NewInt32(ctx, -1);
+    const char *text = JS_ToCStringLen(ctx, &n, argv[0]);
+    if (!text)
+        return JS_EXCEPTION;
+    int64_t c = lfcanvas_color((const uint8_t *)text, n);
+    JS_FreeCString(ctx, text);
+    return JS_NewFloat64(ctx, (double)c);
+}
+
 /* __dom.imageRoom(): the bytes the world may still take, which this engine does not tell: -1 (the canvas's cache of
  * decoded images keeps its fixed budget). */
 FN(imageRoom)
@@ -1376,6 +1392,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("imageRoom", 0, js_imageRoom),
     JS_CFUNC_DEF("canvasFill", 4, js_canvasFill),
     JS_CFUNC_DEF("canvasText", 3, js_canvasText),
+    JS_CFUNC_DEF("cssColor", 1, js_cssColor),
     JS_CFUNC_DEF("canvasImage", 5, js_canvasImage),
     JS_CFUNC_DEF("webgl", 2, js_webgl),
     JS_CFUNC_DEF("webglSetup", 0, js_webglSetup),

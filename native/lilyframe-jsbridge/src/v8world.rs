@@ -1827,6 +1827,13 @@ fn canvas_fill_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgument
     rv.set_bool(crate::canvas2d::flatten(path).is_some_and(|polygons| crate::canvas2d::fill(out, w, &polygons, spec)));
 }
 
+/// __dom.cssColor(text), as dombind.c's: a colour as 0xRRGGBBAA, -1 when it is none, -2 for currentcolor
+/// (src/canvas2d.rs: `color`).
+fn css_color_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let v = args.get(0);
+    rv.set_double(if v.is_string() { crate::canvas2d::color(&v.to_rust_string_lossy(scope)) as f64 } else { -1.0 });
+}
+
 /// __dom.canvasImage(px, width, src, srcWidth, spec), as dombind.c's: an image drawn into a canvas's bitmap
 /// (src/canvas2d.rs: `image`); true when drawn.
 fn canvas_image_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
@@ -3089,7 +3096,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
         "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
         "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room,
-        "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call, "canvasText" => canvas_text_call, "webgl" => webgl_call, "webglSetup" => webgl_setup, "mediaSetup" => media_setup);
+        "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call, "canvasText" => canvas_text_call, "cssColor" => css_color_call, "webgl" => webgl_call, "webglSetup" => webgl_setup, "mediaSetup" => media_setup);
     let dom = dom_of(scope);
     if !dom.is_null() {
         install_quick(scope, object, dom);

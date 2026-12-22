@@ -3,6 +3,7 @@
 
 mod apply;
 mod border_image;
+pub(crate) use apply::computed_where_declared;
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod compute;

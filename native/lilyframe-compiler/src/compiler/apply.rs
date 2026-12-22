@@ -128,7 +128,11 @@ impl Compilation {
             let registered = self.cascade.registered.get(&d.property).cloned();
             let now = match (lower_invariant(value).as_str(), &registered) {
                 ("initial", None) => None,
-                ("inherit" | "unset", None) => parent.custom.get(&d.property).map(str::to_string),
+                // (What it inherits, read through the layer: its value keeps the place it was declared at.)
+                ("inherit" | "unset", None) => {
+                    own.remove(&d.property);
+                    continue;
+                }
                 // A registered property (CSS Properties and Values API 1 §2): its initial value, or its parent's when it
                 // inherits; its value computed once the element's font is (`registered_values`).
                 ("initial", Some(r)) => r.initial.clone(),
@@ -154,7 +158,7 @@ impl Compilation {
                 }
             }
         }
-        if let Some(own) = own {
+        if let Some(own) = own.filter(|own| !own.is_empty()) {
             c.custom = self.custom_layer(&c.custom, own);
         }
         if is_root_element {
@@ -1840,12 +1844,16 @@ fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut d
 #[derive(Default)]
 struct Expansion {
     /// Each custom property expanded once at each depth (by name and depth: the same text then, as each depth is).
-    expanded: HashMap<(String, i32), Option<Rc<str>>>,
+    expanded: HashMap<(Declared, i32), Option<Rc<str>>>,
     /// The custom properties being expanded, outermost first: one met again is a cycle.
-    stack: Vec<String>,
+    stack: Vec<Declared>,
     /// The custom property a cycle was found at, while the expansion unwinds back to it (CSS Variables 1 §2.3).
-    cycle: Option<String>,
+    cycle: Option<Declared>,
 }
+
+/// A custom property where an element declares it: the layer's address, for the time of one substitution, and its name
+/// (`.a { --x: var(--y) }` under `:root { --y: var(--x); --x: 1px }` is no cycle).
+type Declared = (*const CustomProperties, String);
 
 /// `substitute_in`, each custom property expanded once at each depth, not once per reference: `--b: var(--c) var(--c)`
 /// over 32 levels was expanded 2^32 times. A custom property whose value cannot be (it refers to one that has none and
@@ -1911,18 +1919,19 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMu
         let piece: Rc<str> = if is_env {
             let defined = env(&name.to_ascii_lowercase());
             Rc::from(expand(defined.as_deref().or(fallback)?, custom, depth + 1, env, x)?)
-        } else if let Some(own) = custom.get(name) {
-            if x.stack.iter().any(|n| n == name) {
+        } else if let Some((own, layer)) = custom.find(name) {
+            let declared: Declared = (std::ptr::from_ref(layer), name.to_string());
+            if x.stack.contains(&declared) {
                 // A cycle: unwound back to `name` without any fallback on the way.
-                x.cycle = Some(name.to_string());
+                x.cycle = Some(declared);
                 return None;
             }
-            let key = (name.to_string(), depth + 1);
+            let key = (declared.clone(), depth + 1);
             let done = if let Some(done) = x.expanded.get(&key) {
                 done.clone()
             } else {
-                x.stack.push(name.to_string());
-                let done: Option<Rc<str>> = expand(own, custom, depth + 1, env, x).map(Rc::from);
+                x.stack.push(declared.clone());
+                let done: Option<Rc<str>> = expand(own, layer, depth + 1, env, x).map(Rc::from);
                 x.stack.pop();
                 x.expanded.insert(key, done.clone());
                 done
@@ -1932,7 +1941,7 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMu
                 None => {
                     match &x.cycle {
                         // Still inside the cycle: this custom property is one of it, its fallback not taken.
-                        Some(at) if at != name => return None,
+                        Some(at) if *at != declared => return None,
                         // Back where the cycle started: the var() that reached it is outside, its fallback taken.
                         Some(_) => x.cycle = None,
                         None => {}
@@ -2349,9 +2358,33 @@ impl Compilation {
             computed.insert(d.property.clone(), now);
         }
         if !computed.is_empty() {
-            c.custom = self.custom_layer(&c.custom, computed);
+            c.custom = self.custom_layer_with(&c.custom, computed);
         }
     }
+
+    /// An element's own layer with some of its values replaced: in the same layer, so that the values it declares beside
+    /// them read the new ones.
+    pub(crate) fn custom_layer_with(&mut self, layer: &Rc<CustomProperties>, values: BTreeMap<String, Option<String>>) -> Rc<CustomProperties> {
+        let mut own = layer.own().clone();
+        own.extend(values);
+        let inherited = layer.inherited().cloned().unwrap_or_default();
+        self.custom_layer(&inherited, own)
+    }
+}
+
+/// A custom property's value, its `var()` replaced in the layer that declares it, for a layer made of several
+/// (`CustomProperties::base`); as declared where it reads the environment, which has no place in the page and follows
+/// the window. None when it cannot be (invalid at computed-value time).
+pub fn computed_where_declared(value: &str, layer: &CustomProperties) -> Option<String> {
+    if !has_substitution(value) {
+        return Some(value.to_string());
+    }
+    let mut environment = false;
+    let computed = substitute_in(value, layer, 0, &mut |_| {
+        environment = true;
+        None
+    });
+    if environment { Some(value.to_string()) } else { computed.map(separate) }
 }
 
 /// `value` with the currentcolor inside its colour functions (`color-mix(in oklab, currentcolor 20%, transparent)`,

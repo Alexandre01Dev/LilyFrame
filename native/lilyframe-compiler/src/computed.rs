@@ -78,12 +78,19 @@ pub struct CustomProperties {
 }
 
 impl CustomProperties {
-    /// A property's value: the nearest layer that declares it.
+    /// A property's value as it was declared: the nearest layer that declares it.
     pub fn get(&self, name: &str) -> Option<&str> {
+        self.find(name).map(|(v, _)| v)
+    }
+
+    /// `get`, with the layer that declares it: the `var()` of the value are that element's (CSS Variables 1 §3: a custom
+    /// property inherits as computed, so `:root { --a: var(--b) }` keeps the root's `--b` under an element that
+    /// declares its own).
+    pub fn find(&self, name: &str) -> Option<(&str, &CustomProperties)> {
         let mut layer = self;
         loop {
             if let Some(v) = layer.own.get(name) {
-                return v.as_deref();
+                return v.as_deref().map(|v| (v, layer));
             }
             layer = layer.inherited.as_deref()?;
         }
@@ -112,10 +119,10 @@ impl CustomProperties {
         self.own.is_empty() && self.inherited.is_none()
     }
 
-    /// Every layer's declarations in one, the nearest winning.
+    /// Every layer's declarations in one, the nearest winning; each value computed where it is declared (`find`).
     fn flattened(&self) -> BTreeMap<String, Option<String>> {
         let mut out = self.inherited.as_ref().map(|i| i.flattened()).unwrap_or_default();
-        out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.as_ref().and_then(|v| crate::compiler::computed_where_declared(v, self)))));
         out
     }
 
