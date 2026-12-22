@@ -1,0 +1,234 @@
+/// What the canvas knows of a drawn page: where each node is, what is under the pointer, where a dragged node would
+/// land, and what its edges line up with. Every number is a pixel of the page, whatever the zoom.
+import core.wire.{Wire};
+import core.scan.{splitOn};
+
+export class Item {
+    /// The node that draws it, and the uses of components it stands for, the outermost first.
+    var name: String = "";
+    var uses: List<String> = [];
+    var x: Int = 0;
+    var y: Int = 0;
+    var w: Int = 0;
+    var h: Int = 0;
+    var parent: Int;
+    /// How it lays its children out: r row, c column, g grid, b block, n hidden.
+    var flow: String = "b";
+    var free: Bool = false;
+
+    init() {
+        this.parent = -1;
+    }
+
+    fun holds(px: Int, py: Int): Bool {
+        return px >= this.x && px < this.x + this.w && py >= this.y && py < this.y + this.h;
+    }
+
+    fun shows(node: String): Bool {
+        return this.name == node || this.uses.contains(node);
+    }
+}
+
+export class Layout {
+    var width: Int = 0;
+    var height: Int = 0;
+    var items: List<Item> = [];
+
+    /// The places a node is drawn at: several for what a loop repeats.
+    fun places(node: String): List<Int> {
+        List<Int> out = [];
+        for (i in 0..this.items.length) {
+            if (this.items[i].shows(node)) { out.add(i); }
+        }
+        return out;
+    }
+
+    fun first(node: String): Item? {
+        for (item in this.items) {
+            if (item.shows(node)) { return item; }
+        }
+        return null;
+    }
+
+    /// The deepest item under a point; what comes later in the page is above.
+    fun under(px: Int, py: Int): Int {
+        var found = -1;
+        for (i in 0..this.items.length) {
+            if (this.items[i].w > 0 && this.items[i].flow != "n" && this.items[i].holds(px, py)) { found = i; }
+        }
+        return found;
+    }
+
+    fun inside(item: Int, node: String): Bool {
+        var at = item;
+        while (at >= 0) {
+            if (this.items[at].shows(node)) { return true; }
+            at = this.items[at].parent;
+        }
+        return false;
+    }
+
+    fun childrenOf(item: Int): List<Int> {
+        List<Int> out = [];
+        for (i in 0..this.items.length) {
+            if (this.items[i].parent == item) { out.add(i); }
+        }
+        return out;
+    }
+}
+
+export fun readLayout(wire: Wire): Layout {
+    Layout out = Layout();
+    out.width = wire.number();
+    out.height = wire.number();
+    Int count = wire.number();
+    for (i in 0..count) {
+        Item item = Item();
+        item.name = wire.next();
+        String uses = wire.next();
+        if (uses != "") { item.uses = splitOn(uses, " "); }
+        item.x = wire.number();
+        item.y = wire.number();
+        item.w = wire.number();
+        item.h = wire.number();
+        item.parent = wire.number();
+        item.flow = wire.next();
+        item.free = wire.flag();
+        out.items.add(item);
+    }
+    return out;
+}
+
+/// The node a click on an item selects: its own, unless it was drawn by a component that is not opened; then the use of
+/// that component. `opened` lists the uses the user went into.
+export fun picked(layout: Layout, item: Int, page: String, opened: List<String>): String {
+    List<Int> chain = [];
+    var at = item;
+    while (at >= 0) {
+        chain.add(at);
+        at = layout.items[at].parent;
+    }
+    var best = "";
+    var i = chain.length - 1;
+    while (i >= 0) {
+        Item one = layout.items[chain[i]];
+        for (use_ in one.uses) {
+            best = use_;
+            if (!opened.contains(use_)) { return use_; }
+        }
+        if (one.name != "") { best = one.name; }
+        i -= 1;
+    }
+    return best;
+}
+
+/// Where a dragged node would go: into which item, before which of its children, and the line that shows it.
+export record Drop { item: Int, before: Int, x: Int, y: Int, w: Int, h: Int }
+
+/// `accepts` says whether an item can take children; `moved` is what is being dragged.
+export fun dropAt(layout: Layout, px: Int, py: Int, accepts: fun(Int): Bool, moved: List<String>): Drop? {
+    var at = layout.under(px, py);
+    while (at >= 0) {
+        var refused = !accepts(at);
+        for (m in moved) {
+            if (layout.inside(at, m)) { refused = true; }
+        }
+        Item item = layout.items[at];
+        // Near the edge of an item, the drop is beside it and not in it.
+        Int edge = if (item.flow == "r" || item.h < 24) 0 else 6;
+        Bool beside = item.parent >= 0 && (py < item.y + edge || py >= item.y + item.h - edge);
+        if (!refused && !beside) { break; }
+        at = item.parent;
+    }
+    if (at < 0) { return null; }
+    Item into = layout.items[at];
+    List<Int> children = [];
+    for (c in layout.childrenOf(at)) {
+        if (!layout.items[c].free && layout.items[c].w > 0) { children.add(c); }
+    }
+    Bool across = into.flow == "r" || into.flow == "g";
+    for (c in children) {
+        Item child = layout.items[c];
+        Bool sameLine = py < child.y + child.h;
+        if (across && sameLine && px < child.x + child.w / 2) { return Drop(item: at, before: c, x: child.x - 1, y: child.y, w: 2, h: child.h); }
+        if (!across && py < child.y + child.h / 2) { return Drop(item: at, before: c, x: into.x, y: child.y - 1, w: into.w, h: 2); }
+    }
+    if (children.length == 0) { return Drop(item: at, before: -1, x: into.x + 4, y: into.y + 4, w: (if (into.w > 8) into.w - 8 else into.w), h: 2); }
+    Item last = layout.items[children.last];
+    if (across) { return Drop(item: at, before: -1, x: last.x + last.w - 1, y: last.y, w: 2, h: last.h); }
+    return Drop(item: at, before: -1, x: into.x, y: last.y + last.h - 1, w: into.w, h: 2);
+}
+
+export record Snap { value: Int, line: Int }
+
+/// The nearest line within `reach` of an edge, or the edge as it is with line -1.
+export fun snapped(edge: Int, lines: List<Int>, reach: Int): Snap {
+    var best = edge;
+    var line = -1;
+    var far = reach + 1;
+    for (l in lines) {
+        Int away = if (l > edge) l - edge else edge - l;
+        if (away < far) {
+            far = away;
+            best = l;
+            line = l;
+        }
+    }
+    return Snap(value: best, line: line);
+}
+
+/// The vertical lines (left, middle, right) or the horizontal ones (top, middle, bottom) of the items a node lines up
+/// with: its parent and its neighbours.
+export fun linesFor(layout: Layout, item: Int, vertical: Bool): List<Int> {
+    List<Int> out = [];
+    Int above = layout.items[item].parent;
+    for (i in 0..layout.items.length) {
+        if (i == item || (i != above && layout.items[i].parent != above)) { continue; }
+        Item other = layout.items[i];
+        Int from = if (vertical) other.x else other.y;
+        Int size = if (vertical) other.w else other.h;
+        for (l in [from, from + size / 2, from + size]) {
+            if (!out.contains(l)) { out.add(l); }
+        }
+    }
+    return out;
+}
+
+/// The distances between two items, as lines with their length: beside, above and below, or from the inside to the
+/// four edges when one holds the other.
+export record Measure { x: Int, y: Int, length: Int, vertical: Bool }
+
+export fun measures(a: Item, b: Item): List<Measure> {
+    List<Measure> out = [];
+    Bool within = b.x <= a.x && b.y <= a.y && b.x + b.w >= a.x + a.w && b.y + b.h >= a.y + a.h;
+    Bool around = a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
+    if (within || around) {
+        Item inner = if (within) a else b;
+        Item outer = if (within) b else a;
+        Int cx = inner.x + inner.w / 2;
+        Int cy = inner.y + inner.h / 2;
+        add(out, outer.x, cy, inner.x - outer.x, false);
+        add(out, inner.x + inner.w, cy, outer.x + outer.w - inner.x - inner.w, false);
+        add(out, cx, outer.y, inner.y - outer.y, true);
+        add(out, cx, inner.y + inner.h, outer.y + outer.h - inner.y - inner.h, true);
+        return out;
+    }
+    Int midX = middleOf(a.x, a.w, b.x, b.w);
+    Int midY = middleOf(a.y, a.h, b.y, b.h);
+    if (b.x >= a.x + a.w) { add(out, a.x + a.w, midY, b.x - a.x - a.w, false); }
+    if (a.x >= b.x + b.w) { add(out, b.x + b.w, midY, a.x - b.x - b.w, false); }
+    if (b.y >= a.y + a.h) { add(out, midX, a.y + a.h, b.y - a.y - a.h, true); }
+    if (a.y >= b.y + b.h) { add(out, midX, b.y + b.h, a.y - b.y - b.h, true); }
+    return out;
+}
+
+fun add(out: List<Measure>, x: Int, y: Int, length: Int, vertical: Bool) {
+    if (length > 0) { out.add(Measure(x: x, y: y, length: length, vertical: vertical)); }
+}
+
+/// The middle of what two spans share, or of the first when they share nothing.
+fun middleOf(a: Int, aSize: Int, b: Int, bSize: Int): Int {
+    Int from = if (a > b) a else b;
+    Int to = if (a + aSize < b + bSize) a + aSize else b + bSize;
+    return if (to > from) (from + to) / 2 else a + aSize / 2;
+}

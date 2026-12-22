@@ -1,0 +1,72 @@
+/// Values as the settings read and write them: lengths, the four sides of a padding, colours.
+import core.scan.{splitOn, leadingInt, isBlank, skipBalanced, charAt};
+
+/// The words of a value, a function with its arguments being one: `0 2px rgba(0, 0, 0, 0.1)` has three.
+export fun wordsOf(value: String): List<String> {
+    List<String> out = [];
+    var from = -1;
+    var i = 0;
+    while (i <= value.length) {
+        String c = charAt(value, i);
+        if (c == "(") {
+            i = skipBalanced(value, i);
+            continue;
+        }
+        if (c == "" || isBlank(c)) {
+            if (from >= 0) { out.add(value.substring(from, i - from)); }
+            from = -1;
+        } else if (from < 0) {
+            from = i;
+        }
+        i += 1;
+    }
+    return out;
+}
+
+/// Top, right, bottom, left, as CSS reads one to four values.
+export fun sides(value: String): List<String> {
+    List<String> w = wordsOf(value);
+    if (w.length == 0) { return ["0", "0", "0", "0"]; }
+    if (w.length == 1) { return [w[0], w[0], w[0], w[0]]; }
+    if (w.length == 2) { return [w[0], w[1], w[0], w[1]]; }
+    if (w.length == 3) { return [w[0], w[1], w[2], w[1]]; }
+    return [w[0], w[1], w[2], w[3]];
+}
+
+/// The shortest form of four sides.
+export fun fromSides(s: List<String>): String {
+    if (s[3] != s[1]) { return s.join(" "); }
+    if (s[2] != s[0]) { return "${s[0]} ${s[1]} ${s[2]}"; }
+    if (s[1] != s[0]) { return "${s[0]} ${s[1]}"; }
+    return s[0];
+}
+
+/// What a person types in a field of lengths, as a value: `24` is `24px`, and what has a unit or a name stays.
+export fun asLength(typed: String): String {
+    String text = typed.trim();
+    if (text == "" || text == "0") { return text; }
+    var digits = true;
+    for (i in 0..text.length) {
+        if ("0123456789.-".indexOf(text.substring(i, 1)) < 0) { digits = false; }
+    }
+    return if (digits) text + "px" else text;
+}
+
+/// A length without its unit when that is a pixel, for a field.
+export fun asTyped(value: String): String {
+    if (!value.endsWith("px")) { return value; }
+    String number = value.substring(0, value.length - 2);
+    for (i in 0..number.length) {
+        if ("0123456789.-".indexOf(number.substring(i, 1)) < 0) { return value; }
+    }
+    return number;
+}
+
+/// The whole number of pixels of a computed length: `23.5px` is 23.
+export fun pixels(value: String): Int {
+    return leadingInt(value) ?? 0;
+}
+
+export fun isColour(value: String): Bool {
+    return value.startsWith("#") || value.startsWith("rgb") || value.startsWith("hsl");
+}

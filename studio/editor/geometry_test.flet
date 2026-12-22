@@ -1,0 +1,83 @@
+// The canvas's geometry and the values its settings write.
+import core.geometry.{Layout, Item, Drop, Snap, Measure, readLayout, picked, dropAt, snapped, linesFor, measures};
+import core.values.{sides, fromSides, asLength, asTyped, wordsOf, pixels};
+import core.wire.{Wire, pack};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) { panic("${label}:\n--- got\n${got}\n--- want\n${expected}"); }
+}
+
+/// A page 400 wide: a row of two boxes, then a column drawn by a component with two lines in it.
+fun page(): Layout {
+    List<String> out = ["400", "300", "6"];
+    for (row in [
+        ["p#0", "", "0", "0", "400", "300", "-1", "c", "0"],
+        ["p#1", "", "0", "0", "400", "100", "0", "r", "0"],
+        ["p#2", "", "10", "10", "100", "80", "1", "b", "0"],
+        ["p#3", "", "130", "10", "100", "80", "1", "b", "0"],
+        ["q#0", "p#4", "0", "100", "400", "200", "0", "c", "0"],
+        ["q#1", "", "20", "120", "200", "40", "4", "b", "0"]
+    ]) {
+        for (t in row) { out.add(t); }
+    }
+    return readLayout(Wire(pack(out)));
+}
+
+fun shown(d: Drop?): String {
+    if (d == null) { return "none"; }
+    Drop drop = d as Drop;
+    return "${drop.item} before ${drop.before} at ${drop.x},${drop.y} ${drop.w}x${drop.h}";
+}
+
+fun testUnder() {
+    Layout l = page();
+    want("deepest", str(l.under(20, 20)), "2");
+    want("page", str(l.under(300, 50)), "1");
+    want("outside", str(l.under(500, 50)), "-1");
+    List<String> none = [];
+    want("own", picked(l, 2, "p", none), "p#2");
+    want("component", picked(l, 5, "p", none), "p#4");
+    want("opened", picked(l, 5, "p", ["p#4"]), "q#1");
+}
+
+fun testDrop() {
+    Layout l = page();
+    fun(Int): Bool all = (i: Int) -> i != 2 && i != 3 && i != 5;
+    want("before the second", shown(dropAt(l, 135, 50, all, ["p#9"])), "1 before 3 at 129,10 2x80");
+    want("at the end", shown(dropAt(l, 380, 50, all, ["p#9"])), "1 before -1 at 229,10 2x80");
+    want("in the column", shown(dropAt(l, 50, 280, all, ["p#9"])), "4 before -1 at 0,159 400x2");
+    want("not in itself", shown(dropAt(l, 50, 280, all, ["p#4"])), "0 before -1 at 0,299 400x2");
+}
+
+fun testSnap() {
+    Layout l = page();
+    List<Int> lines = linesFor(l, 2, true);
+    want("lines", lines.map((n: Int) -> str(n)).join(" "), "0 200 400 130 180 230");
+    Snap s = snapped(126, lines, 6);
+    want("near", "${s.value} ${s.line}", "130 130");
+    Snap far = snapped(110, lines, 6);
+    want("far", "${far.value} ${far.line}", "110 -1");
+}
+
+fun testMeasures() {
+    Layout l = page();
+    want("beside", measures(l.items[2], l.items[3]).map((m: Measure) -> "${m.x},${m.y} ${m.length}").join(" | "), "110,50 20");
+    want("inside", measures(l.items[2], l.items[1]).map((m: Measure) -> "${m.x},${m.y} ${m.length}").join(" | "), "0,50 10 | 110,50 290 | 60,0 10 | 60,90 10");
+}
+
+fun testValues() {
+    want("sides", sides("26px edge").join(","), "26px,edge,26px,edge");
+    want("three", sides("1px 2px 3px").join(","), "1px,2px,3px,2px");
+    want("back", fromSides(["1px", "2px", "3px", "2px"]), "1px 2px 3px");
+    want("one", fromSides(["4px", "4px", "4px", "4px"]), "4px");
+    want("function", str(wordsOf("0 2px rgba(0, 0, 0, 0.1)").length), "3");
+    want("typed", asLength("24") + " " + asLength("50%") + " " + asLength("0") + " " + asLength("edge"), "24px 50% 0 edge");
+    want("shown", asTyped("24px") + " " + asTyped("1.5em"), "24 1.5em");
+    want("pixels", str(pixels("23.5px")), "23");
+}
+
+testUnder();
+testDrop();
+testSnap();
+testMeasures();
+testValues();
