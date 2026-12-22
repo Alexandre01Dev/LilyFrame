@@ -4979,7 +4979,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     s.trim_idle();
                 }
                 if let Some(w) = world.as_mut() {
-                    w.trim();
+                    w.trim_if_worth();
                 }
                 #[cfg(target_os = "macos")]
                 if let (Some(r), Some(c)) = (window_rest.as_mut(), compositor.as_ref()) {
@@ -5017,7 +5017,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if unseen && now.duration_since(collected_unseen) >= Duration::from_secs(30) {
                     collected_unseen = now;
                     if let Some(w) = world.as_mut() {
-                        w.trim();
+                        w.trim_if_worth();
                     }
                 }
                 #[cfg(target_os = "macos")]

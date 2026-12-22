@@ -108,6 +108,8 @@ pub struct Api {
     set_wake: Option<WakeSetter>,
     /// `lfjs_collect_soon`, optional: a collection that does not stop the page.
     collect_soon: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// `lfjs_trim_if_worth`, optional: `lfjs_trim`, when there is garbage enough.
+    trim_if_worth: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     /// `lfjs_trim`, optional idle memory compaction / GC hint.
     trim: Option<unsafe extern "C" fn(*mut c_void)>,
     /// `lfjs_heap_stats`, in bridges since a window's memory is read by scalpel (optional: an older bridge says
@@ -306,6 +308,7 @@ fn open(path: &Path) -> Result<Api, String> {
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
         collect_soon: sym(b"lfjs_collect_soon\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
+        trim_if_worth: sym(b"lfjs_trim_if_worth\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
         heap_used: sym(b"lfjs_heap_used\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
         heap_stats: sym(b"lfjs_heap_stats\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, HeapStatsFn>(p) }),
@@ -574,6 +577,15 @@ impl World {
         {
             // SAFETY: a live world on its owning thread, outside any host callback.
             unsafe { collect(self.js) };
+        }
+    }
+
+    /// `trim`, when the world let go of enough since the last one (at once under a bridge that cannot tell).
+    pub fn trim_if_worth(&mut self) {
+        match self.api.trim_if_worth {
+            // SAFETY: a live world on its owning thread, outside any host callback.
+            Some(trim) if !self.js.is_null() => _ = unsafe { trim(self.js) },
+            _ => self.trim(),
         }
     }
 

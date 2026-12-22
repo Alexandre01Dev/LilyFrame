@@ -6181,6 +6181,26 @@ fn the_bridges_functions_read_as_native_code_and_the_pages_as_their_source() {
     assert_eq!(w.eval("[Function.prototype.toString.name, Function.prototype.toString.length, Object.prototype.propertyIsEnumerable.call(Function.prototype, 'toString')].join()"), "toString,0,false");
 }
 
+/// A world at rest is trimmed again once it let go of enough, not at each rest.
+#[cfg(feature = "v8")]
+#[test]
+fn a_world_is_trimmed_again_when_it_is_worth_it() {
+    let w = World::new();
+    let trimmed = || unsafe { lfjs_trim_if_worth(w.js) };
+    let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
+    assert_eq!((trimmed(), trimmed()), (1, 0), "the first rest, then nothing new");
+    assert_eq!(numbers("kept", 300), "300");
+    assert_eq!((trimmed(), trimmed()), (1, 0));
+    let used = || unsafe { lfjs_heap_used(w.js) } >> 20;
+    let kept = used();
+    assert_eq!(numbers("few", 10), "10");
+    assert_eq!(trimmed(), 0, "a megabyte in thirty");
+    assert_eq!(numbers("thrown", 100), "100");
+    assert_eq!(w.eval("few = thrown = null; 'let go'"), "let go");
+    assert_eq!(trimmed(), 1);
+    assert!(used() <= kept + 1, "{kept} MB, then {} MB", used());
+}
+
 /// What the world's heap holds once it is at rest: V8's native contexts (none under QuickJS), and the bytes the world
 /// uses. (Six rests in a row: V8 keeps compiled code, which holds its realm, in caches it ages over several collections.)
 fn realms_and_bytes(w: &World) -> (f64, usize) {

@@ -266,6 +266,21 @@ pub unsafe extern "C" fn lfjs_trim(js: *mut Lfjs) {
     }
 }
 
+/// `lfjs_trim`, when the world let go of enough since the last one: a page that works a little at each of its rests is not
+/// stopped each time by two full collections. 1 if it was trimmed (always, under the other engines than V8).
+///
+/// # Safety
+/// `js` is a live world (or null), called on its owning thread outside a nested host callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_trim_if_worth(js: *mut Lfjs) -> c_int {
+    #[cfg(feature = "v8")]
+    if !js.is_null() && !unsafe { v8world::lilyjs_worth_trimming(js) } {
+        return 0;
+    }
+    unsafe { lfjs_trim(js) };
+    1
+}
+
 /// Asks for a collection of the world's heap that does not stop its page (a page always moving, which `lfjs_trim` waits
 /// for in vain): done in the next calls, under V8; nothing under the other engines, whose collections stop it.
 ///

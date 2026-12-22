@@ -101,6 +101,8 @@ pub struct World {
     /// (with the functions compiled meanwhile), or when the world ends.
     uncached: Vec<Uncached>,
     cache_hits: u32,
+    /// When the last trim was, and the bytes used after it.
+    trimmed: Option<(Instant, usize)>,
     isolate: v8::SharedIsolate,
 }
 
@@ -3398,6 +3400,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         dom: std::ptr::null_mut(),
         uncached: Vec::new(),
         cache_hits: 0,
+        trimmed: None,
         isolate: shared,
     }));
     let world = unsafe { &mut *w };
@@ -3475,6 +3478,28 @@ pub unsafe fn lilyjs_collect_soon(js: *mut Lfjs) {
     w.locker = None;
 }
 
+/// The garbage a trim is worth: an eighth of the heap, or what half a minute left. (YouTube's page, still, works a little
+/// every two seconds: it was stopped 270 ms every 2.3 s, for 2 to 5 MB.)
+const GARBAGE_WORTH: usize = 4 << 20;
+const TRIM_AGAIN: Duration = Duration::from_secs(30);
+
+/// Whether a heap trimmed to `kept` bytes `since` ago, that uses `used` now, is worth collecting.
+fn worth_trimming(used: usize, kept: usize, since: Duration) -> bool {
+    used >= kept.saturating_add(if since >= TRIM_AGAIN { GARBAGE_WORTH } else { GARBAGE_WORTH.max(kept / 8) })
+}
+
+/// Whether `lilyjs_trim` has something to give back: never trimmed, code caches to take, or garbage enough.
+pub unsafe fn lilyjs_worth_trimming(js: *mut Lfjs) -> bool {
+    let w = unsafe { &mut *(js as *mut World) };
+    if w.dead || w.depth > 0 {
+        return false;
+    }
+    let Some((at, kept)) = w.trimmed.filter(|_| w.uncached.is_empty()) else { return true };
+    let used = isolate_of(w).get_heap_statistics().used_heap_size();
+    w.locker = None;
+    worth_trimming(used, kept, at.elapsed())
+}
+
 pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
     if js.is_null() {
         return;
@@ -3510,6 +3535,7 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
         if let Some(before) = before {
             eprintln!("{}", heap_report(isolate, js as usize, before));
         }
+        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size()));
     }
     w.locker = None;
 }

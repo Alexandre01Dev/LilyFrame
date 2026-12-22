@@ -351,6 +351,12 @@ impl JsBridge {
         }
     }
 
+    pub fn trim_if_worth(&mut self) {
+        if let Inner::Js(w) = &mut self.0 {
+            w.trim_if_worth();
+        }
+    }
+
     pub fn collect_soon(&mut self) {
         if let Inner::Js(w) = &mut self.0 {
             w.collect_soon();
