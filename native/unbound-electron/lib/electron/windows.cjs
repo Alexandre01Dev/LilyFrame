@@ -254,6 +254,8 @@ class WebContents extends EventEmitter {
     };
     // The page's iframes the window loaded through this process (`frame-load`), in the order they were made.
     this._subframes = [];
+    // (Where its documents from the web are kept, the page's then its iframes': protocol.cjs's loadPage.)
+    this._documents = [];
     contents.set(this.id, this);
   }
 
@@ -265,6 +267,11 @@ class WebContents extends EventEmitter {
   _dropSubframes() {
     for (const f of this._subframes) f._detach();
     this._subframes = [];
+  }
+  /** The page shown is the one kept in `folder` (none: it is gone): the documents before it are read no more. */
+  _keepDocument(folder = null) {
+    for (const one of this._documents) if (one !== folder) lazy.protocol.dropDocument(one);
+    this._documents = folder ? [folder] : [];
   }
 
   // ---- Messages to the page ----
@@ -793,6 +800,7 @@ class WebContents extends EventEmitter {
     for (const p of this._execs.values()) p.reject(new Error('unbound-electron: the window closed'));
     this._execs.clear();
     this._dropSubframes();
+    this._keepDocument();
     contents.delete(this.id);
     this.emit('destroyed');
   }
@@ -1015,6 +1023,7 @@ class BrowserWindow extends EventEmitter {
     if (this._leaving === leaving) this._leaving = null;
     const aborted = navigation !== this._navigation || this._destroyed;
     if (aborted || loaded.failed) {
+      lazy.protocol.dropDocument(loaded.folder);
       const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
       const e = new Error(`${code} (${errno}) loading '${url}'`);
       e.code = code;
@@ -1030,6 +1039,7 @@ class BrowserWindow extends EventEmitter {
     }
     if (how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) {
       this._endAhead(ahead);
+      lazy.protocol.dropDocument(loaded.folder);
       return;
     }
     const resolved = remoteSite(loaded);
@@ -1048,6 +1058,7 @@ class BrowserWindow extends EventEmitter {
       this._respawning = true;
       this._kill();
     }
+    wc._keepDocument(loaded.folder);
     await this._spawn(resolved);
     return done;
   }
@@ -1626,6 +1637,7 @@ class BrowserWindow extends EventEmitter {
       },
     );
     if (gone() || loaded.failed) {
+      lazy.protocol.dropDocument(loaded.folder);
       const { errno, code } = gone() ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
       if (!wc._destroyed) emitNative(wc, 'did-fail-load', cancelable(), errno, code, url, false, frame.processId, frame.routingId);
       wc._subframes = wc._subframes.filter((f) => f !== frame);
@@ -1635,16 +1647,18 @@ class BrowserWindow extends EventEmitter {
     }
     frame._url = loaded.url;
     // (The folder that stands for its origin in the spool, as a page from the web's: its relative addresses its own.)
-    const mirror = lazy.protocol.spoolSite(loaded.url);
-    let root, base;
+    const mirror = lazy.protocol.spoolSite(loaded.url, loaded.folder);
+    let root, base, files;
+    if (loaded.folder) wc._documents.push(loaded.folder);
     if (mirror && isInside(loaded.file, mirror.root)) {
       ({ root, base } = mirror);
+      files = lazy.protocol.spoolSite(loaded.url).root;
     } else {
       root = path.dirname(loaded.file);
       base = new URL('.', loaded.url).href.replace(/\/$/, '');
     }
     emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
-    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, status: loaded.status });
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status });
   }
   /**
    * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
@@ -2522,7 +2536,7 @@ async function resolvePage(url, context = null) {
 
 /** The page of the web a window loaded (protocol.loadPage's answer) as resolvePage gives a page: the spool's mirror of its site. */
 function remoteSite(loaded) {
-  const mirror = lazy.protocol.spoolSite(loaded.url);
+  const mirror = lazy.protocol.spoolSite(loaded.url, loaded.folder);
   let rest = '';
   try {
     const u = new URL(loaded.url);
@@ -2530,7 +2544,8 @@ function remoteSite(loaded) {
   } catch {}
   if (mirror && isInside(loaded.file, mirror.root)) {
     const page = path.relative(mirror.root, loaded.file).split(path.sep).join('/') + rest;
-    return { site: mirror.root, page, file: loaded.file, schemeSite: { root: mirror.root, base: mirror.base }, network: true };
+    // (`files`: where its scripts, sheets and images are kept, the mirror every page shares: the same site.)
+    return { site: mirror.root, page, file: loaded.file, schemeSite: { root: mirror.root, base: mirror.base, files: lazy.protocol.spoolSite(loaded.url).root }, network: true };
   }
   // (A body the mirror could not hold at its place: its own folder, its relative addresses still asked by address.)
   return { site: path.dirname(loaded.file), page: path.basename(loaded.file) + rest, file: loaded.file, network: true };

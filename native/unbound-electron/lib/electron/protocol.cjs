@@ -224,11 +224,19 @@ function spoolFolder() {
   return spoolRoot;
 }
 
+let documents = 0;
+/** A document of the web's own folder in the spool (`spoolSite`'s `within`), and its end, once no page reads it. */
+const documentFolder = () => path.join(spoolFolder(), '.documents', String(++documents));
+function dropDocument(folder) {
+  if (folder && spoolRoot && path.dirname(folder) === path.join(spoolRoot, '.documents')) fs.rm(folder, { recursive: true, force: true }, () => {});
+}
+
 /**
  * The folder a scheme's host is mirrored in (`<spool>/<scheme>/<host>`: a page there reads its relative addresses
- * from it), and the address it stands for (`<scheme>://<host>`); null for an address it cannot hold.
+ * from it), and the address it stands for (`<scheme>://<host>`); null for an address it cannot hold. `within`: a folder
+ * of its own for a document, in place of the spool every page shares.
  */
-function spoolSite(url) {
+function spoolSite(url, within = null) {
   let u;
   try {
     u = new URL(url);
@@ -239,7 +247,7 @@ function spoolSite(url) {
   const host = u.host || '_';
   if (!/^[a-z][a-z0-9+.-]*$/i.test(scheme) || /[/\\]|^\.\.?$/.test(host)) return null;
   // (A port's colon, and an IPv6 address's, as a name Windows allows: `127.0.0.1!8080`.)
-  return { root: path.join(spoolFolder(), scheme, host.replace(/:/g, '!')), base: `${scheme}://${u.host}`, pathname: u.pathname, search: u.search };
+  return { root: path.join(within || spoolFolder(), scheme, host.replace(/:/g, '!')), base: `${scheme}://${u.host}`, pathname: u.pathname, search: u.search };
 }
 
 /**
@@ -248,9 +256,11 @@ function spoolSite(url) {
  * `options.query`, an address with a query has a file of its own beside the one its path names (`image~<hash>` for
  * `/image?id=2`, its extension kept): another resource, as a browser's cache keys it. Only a page's subresource takes
  * it: a document's address is read back from its place in the mirror (its query kept apart), so it keeps its path's.
+ * Two documents of one path (two searches, opened together) were then one file, the last one written, and both windows
+ * showed that one: a document is in a folder of its own (`options.within`).
  */
 function spool(url, bytes, options = {}) {
-  const site = spoolSite(url);
+  const site = spoolSite(url, options.within);
   if (!site) return null;
   let rel;
   try {
@@ -282,7 +292,7 @@ function spool(url, bytes, options = {}) {
   }
   const name = require('node:crypto').createHash('sha256').update(url).digest('hex').slice(0, 32) + path.extname(file);
   try {
-    return write(path.join(spoolFolder(), '.other', name));
+    return write(path.join(options.within || spoolFolder(), '.other', name));
   } catch {
     return null;
   }
@@ -1047,7 +1057,8 @@ async function resolveToFile(url, context = null) {
 /**
  * A window's page from the web (`loadURL('https://…')`): requested as a browser navigates (through the window's
  * session: its webRequest listeners, its interception of the scheme, its cookies), its redirects followed, its body
- * written where the spool mirrors its address. { file, url (the address it ended at), status, statusText }, or
+ * written where a mirror of its own has its address. { file, folder (that mirror's, `dropDocument` once the page is
+ * gone; none for a file of the disk), url (the address it ended at), status, statusText }, or
  * { failed: { errno, code } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105). An answer of any status is the page, as
  * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status),
  * resourceType ('mainFrame', or 'subFrame' for an iframe's document, whose WebFrameMain is the context's `frame`),
@@ -1083,9 +1094,10 @@ async function loadPage(url, context = {}, options = {}) {
   if (answer.failed) return { failed: answer.failed };
   const at = answer.url || url;
   if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {} };
-  const file = spool(at, answer.bytes);
+  const folder = documentFolder();
+  const file = spool(at, answer.bytes, { within: folder });
   if (!file) return { failed: network.failure('FAILED') };
-  return { file, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {} };
+  return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {} };
 }
 
 const session = {
@@ -1109,6 +1121,7 @@ module.exports = {
   respond,
   resolveToFile,
   loadPage,
+  dropDocument,
   spool,
   originOf(url) {
     return require('./network.cjs').originOf(url);

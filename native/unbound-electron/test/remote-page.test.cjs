@@ -433,7 +433,7 @@ test("a page from the web is kept where the spool mirrors its address, at the ad
     wc.on('did-redirect-navigation', (e, url) => redirects.push(url.replace(base, '')));
     const loaded = await internal.loadPage(base + '/', { webContents: wc }, { onRedirect: (to) => { redirects.push('hop ' + to.replace(base, '')); } });
     const missing = await internal.loadPage(base + '/missing', { webContents: wc });
-    const site = internal.spoolSite(loaded.url);
+    const site = internal.spoolSite(loaded.url, loaded.folder);
     wc._url = loaded.url;
     const answers = [];
     win._request({ t: 'cookie-set', url: loaded.url, cookie: 'fromPage=3; Path=/' }, (a) => answers.push(a));
@@ -456,6 +456,36 @@ test("a page from the web is kept where the spool mirrors its address, at the ad
   // (The page's script sets a cookie, may not replace an HttpOnly one, and reads its own origin's only.)
   assert.deepEqual(out.answers, ['1', '1', 'seen=1; fromPage=3', '1']);
   assert.deepEqual(out.prevented, ['/app/other'], "will-navigate is told the address, read against the page's");
+});
+
+test('two documents of one path, opened together, are each their own; one that is gone is kept no more', () => {
+  const out = probe(`
+    const fs = require('node:fs');
+    const { BrowserWindow } = require('electron');
+    const internal = require(${INTERNAL});
+    const base = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>' + req.url + '</p>'); });
+    const wc = new BrowserWindow({ show: false }).webContents;
+    const pages = await Promise.all(['one', 'two'].map((q) => internal.loadPage(base + '/search?q=' + q, { webContents: wc })));
+    const read = () => pages.map((p) => { try { return fs.readFileSync(p.file, 'utf8'); } catch { return null; } });
+    const both = read();
+    // (Each at its address: where it is in its own mirror.)
+    const places = pages.map((p) => p.file.slice(internal.spoolSite(p.url, p.folder).root.length));
+    wc._keepDocument(pages[0].folder);
+    wc._keepDocument(pages[1].folder);
+    await new Promise((ok) => setTimeout(ok, 200));
+    const second = read();
+    const other = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'unbound-not-a-document-'));
+    internal.dropDocument(other);
+    wc._keepDocument();
+    await new Promise((ok) => setTimeout(ok, 200));
+    const kept = fs.existsSync(other);
+    fs.rmdirSync(other);
+    return { both, places, second, none: read(), kept };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.both, ['<p>/search?q=one</p>', '<p>/search?q=two</p>']);
+  assert.deepEqual(out.places, ['/search', '/search']);
+  assert.deepEqual(out.second, [null, '<p>/search?q=two</p>']);
+  assert.deepEqual([out.none, out.kept], [[null, null], true], 'and no other folder is ever removed');
 });
 
 test("an iframe of a page from the web is a subframe as Electron has it: its events, mainFrame.frames, webRequest's subFrame, its own cookies", () => {

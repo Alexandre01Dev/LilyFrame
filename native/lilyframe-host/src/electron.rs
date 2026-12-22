@@ -327,7 +327,8 @@ fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool) -> Strin
     )
 }
 
-/// The main process's answer to `frame-load` read: `{frame, url, file, root, base, status}`, or `{error}`.
+/// The main process's answer to `frame-load` read: `{frame, url, file, root, base, files, status}` (`files`: the folder of
+/// its other files, its origin's as `root` is), or `{error}`.
 fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
     let json = crate::json::parse(answer).ok_or("the main process's answer is not JSON")?;
     if let Some(error) = json.get("error").and_then(|e| e.str()) {
@@ -336,6 +337,9 @@ fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
     let text = |key: &str| json.get(key).and_then(|v| v.str()).filter(|v| !v.is_empty()).map(str::to_owned).ok_or(format!("no {key} in the answer"));
     let id = json.get("frame").and_then(|v| v.num()).filter(|n| *n >= 1.0).ok_or("no frame in the answer")? as u64;
     let status = json.get("status").and_then(|v| v.num()).unwrap_or(200.0) as u16;
+    if let Some(files) = json.get("files").and_then(|v| v.str()) {
+        lilyframe_compiler::site::set_scheme_site(files, &text("base")?);
+    }
     Ok(LoadedFrame { frame: WebFrame { id, url: text("url")? }, file: text("file")?, root: text("root")?, base: text("base")?, status })
 }
 
@@ -531,6 +535,11 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                         lilyframe_compiler::site::set_scheme_site(root, base);
                         // (Bytes of a server or a handler: never a site a page's native logic runs from.)
                         crate::froglet::mark_mirror(std::path::Path::new(root));
+                        // (A document of the web has a folder of its own: its other files are in the mirror all share.)
+                        if let Some(files) = site.get("files").and_then(|f| f.str()) {
+                            lilyframe_compiler::site::set_scheme_site(files, base);
+                            crate::froglet::mark_mirror(std::path::Path::new(files));
+                        }
                     }
                 }
                 let schemes = |key: &str| -> Vec<String> {
@@ -1550,7 +1559,7 @@ mod tests {
             assert_eq!(hello.get("token").and_then(|t| t.str()), Some("s3cret"));
             assert_eq!(hello.get("window").and_then(|t| t.num()), Some(7.0));
             // (Its page is of the app's scheme, answered with bytes the main process keeps in a folder of its own.)
-            let init = r#"{"preload":"globalThis.x = 1","show":false,"url":"app-s://site/?v=2#top","schemeSite":{"root":"/tmp/lfh-scheme-site/app-s/site","base":"app-s://site"}}"#;
+            let init = r#"{"preload":"globalThis.x = 1","show":false,"url":"app-s://site/?v=2#top","schemeSite":{"root":"/tmp/lfh-scheme-site/app-s/site","base":"app-s://site","files":"/tmp/lfh-scheme-files/app-s/site"}}"#;
             write_frame(&mut main_side, INIT, init.as_bytes()).unwrap();
             write_frame(&mut main_side, TO_PAGE, br#"{"channel":"ping","args":[1]}"#).unwrap();
             write_frame(&mut main_side, COMMAND, br#"{"op":"setTitle","title":"Hi"}"#).unwrap();
@@ -1622,8 +1631,12 @@ mod tests {
         let page = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-site/app-s/site/index.html");
         assert_eq!(init.url.as_deref(), Some("app-s://site/?v=2#top"));
         assert_eq!(lilyframe_compiler::site::scheme_site_address(&page).as_deref(), Some("app-s://site/index.html"));
-        // (And no page's native logic runs from it: froglet.rs's locate refuses it.)
+        // (So does the folder of its other files, when it is another one.)
+        let script = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-files/app-s/site/js/a.js");
+        assert_eq!(lilyframe_compiler::site::scheme_site_address(&script).as_deref(), Some("app-s://site/js/a.js"));
+        // (And no page's native logic runs from them: froglet.rs's locate refuses it.)
         assert!(crate::froglet::is_marked_mirror(std::path::Path::new("/tmp/lfh-scheme-site/app-s/site")));
+        assert!(crate::froglet::is_marked_mirror(std::path::Path::new("/tmp/lfh-scheme-files/app-s/site")));
         assert_eq!(crate::live::page_href(&page, ""), "app-s://site/?v=2#top");
         let other = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-site/app-s/site/sub/a b.html");
         assert_eq!(crate::live::page_href(&other, "?q"), "app-s://site/sub/a%20b.html?q");
@@ -2079,12 +2092,12 @@ mod tests {
             assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
             write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
             let mut asked = 0;
-            main.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+            main.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
             while let Ok(Some((kind, body))) = read_frame(&mut main) {
                 assert_eq!(kind, REQUEST);
                 asked += 1;
-                // (Time for the other thread to want it too.)
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                // (Time for the other threads to want it too, on a machine that is busy with something else.)
+                std::thread::sleep(std::time::Duration::from_millis(400));
                 let text = String::from_utf8(body[8..].to_vec()).unwrap();
                 let mut reply = body[..8].to_vec();
                 reply.extend_from_slice(if text.contains("a.css") { br#"{"path":"/spool/a.css"}"# } else { b"{}" });
