@@ -250,7 +250,7 @@ impl Compilation {
         node.blend = p.mix_blend;
         // Its clip-path, as an element's: VsCompiled's active tab draws its shoulder as an ::after whose shadow
         // clip-path: inset(0) cuts (it spread square past it).
-        node.clip_path = p.clip_path.as_deref().cloned().map(Box::new);
+        node.clip_path = p.clip_path.as_deref().or_else(|| p.positioned_clip()).cloned().map(Box::new);
         node.border_shape = super::build::border_shape_of(p, &mut node).or_else(|| super::build::corner_shape_of(p, &mut node));
         // Its group opacity and its filter, as an element's (the audit's diagnosis of VsCompiled's edges).
         node.group_opacity = group_opacity;

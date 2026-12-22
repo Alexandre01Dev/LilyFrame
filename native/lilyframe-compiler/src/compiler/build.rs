@@ -429,8 +429,10 @@ impl Compilation {
         }
         // Where a form control finds its baseline in its line (document ABI 45), as Blink's user agent style sets it.
         style.baseline_flags = super::finish::baseline_flags_of(&self.dom, element, &c);
+        // `position-area`: its insets and self-alignment in the area of its containing block its anchor cuts out.
+        let anchor = super::finish::position_area(&c, &mut style);
         if top_layer != 0 {
-            super::finish::layered_insets(&mut style, c.anchor.as_deref());
+            super::finish::layered_insets(&mut style, anchor.as_deref());
         }
         let mut node = Node::new(style);
         node.top_layer = top_layer;
@@ -476,9 +478,9 @@ impl Compilation {
             node.text_overflow = c.text_overflow_ellipsis
                 && node.style.overflow != UiOverflow::Visible
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
-            node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
+            node.clip_path = if none { None } else { c.clip_path.as_deref().or_else(|| c.positioned_clip()).cloned().map(Box::new) };
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
-            node.anchor = c.anchor.as_deref().filter(|a| !none && !a.is_empty()).map(|a| Box::new(a.clone()));
+            node.anchor = anchor.as_deref().filter(|a| !none && !a.is_empty()).map(|a| Box::new(a.clone()));
             node.blend = if none { 0 } else { c.mix_blend };
             // Its own bars (scrollbar-width, scrollbar-color, ::-webkit-scrollbar), on a box that scrolls.
             let scrolls = |o: &str| matches!(o, "auto" | "scroll" | "overlay");

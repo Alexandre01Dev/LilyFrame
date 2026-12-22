@@ -746,9 +746,11 @@ impl Compilation {
                 c.list_markers = c.list_style_type != "none" || c.list_style_image.is_some();
             }
             "clip" => {
-                // CSS 2 §11.1.2: an absolutely positioned box shows only the rectangle; one of no area (the visually
-                // hidden pattern) shows nothing of it; another is not drawn clipped yet.
-                c.clip_empty = false;
+                // CSS 2 §11.1.2: an absolutely positioned box shows only the rectangle, its edges from the border box's
+                // top and left (auto: the border box's edge); one of no area (the visually hidden pattern) shows nothing
+                // of it; another is drawn, and the pointer finds nothing outside it, as clip-path: rect() is
+                // (`Computed::positioned_clip`; Chromium hit-tests a point outside the rectangle past the box too).
+                (c.clip_empty, c.clip_rect) = (false, None);
                 if wide || value == "auto" {
                     return;
                 }
@@ -776,7 +778,13 @@ impl Compilation {
                 let (top, right, bottom, left) = (side(0), side(1), side(2), side(3));
                 c.clip_empty = matches!((right, left), (Some(r), Some(l)) if r <= l) || matches!((bottom, top), (Some(b), Some(t)) if b <= t);
                 if !c.clip_empty {
-                    not_drawn.insert("clip: rect() of some area (drawn unclipped)".into());
+                    let edge = |side: Option<f64>| side.map_or("auto".to_string(), |v| format!("{v}px"));
+                    let finite = [top, right, bottom, left].iter().all(|side| side.is_none_or(f64::is_finite));
+                    let shape = format!("rect({} {} {} {})", edge(top), edge(right), edge(bottom), edge(left));
+                    c.clip_rect = finite.then(|| crate::clip_path::ClipPath::parse(&shape, None)).flatten().map(std::rc::Rc::new);
+                    if c.clip_rect.is_none() {
+                        not_drawn.insert("clip: rect() of some area (drawn unclipped)".into());
+                    }
                 }
             }
             "transition" => {

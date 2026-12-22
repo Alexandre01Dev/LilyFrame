@@ -1,6 +1,7 @@
 //! CSS anchor positioning (CSS Anchor Positioning 1): what an element names itself (`anchor-name`), which anchor its
 //! functions default to (`position-anchor`), its insets and sizes that read an anchor's box (`anchor()`,
-//! `anchor-size()`), and the flips it tries when it overflows (`position-try-fallbacks`).
+//! `anchor-size()`), the area of its containing block it is laid out in (`position-area`), and the flips it tries
+//! when it overflows (`position-try-fallbacks`).
 //!
 //! The compiler has no layout: it keeps each such inset or size as a rule (an edge or a size of the anchor, a fraction
 //! along it, plus a length), compiles the declaration's fallback (the function's own, else `auto`), and the host
@@ -30,6 +31,9 @@ pub struct AnchorSpec {
     pub rules: Vec<AnchorRule>,
     /// `position-try-fallbacks`, each a flip: bit 0 flip-block, bit 1 flip-inline (bit 2 flip-start is not kept).
     pub fallbacks: Vec<u8>,
+    /// `position-area`, its keywords as written: made rules and self-alignment when the element's node is built
+    /// (`compiler::finish::position_area`), never in its record.
+    pub area: Option<String>,
 }
 
 impl AnchorSpec {
@@ -100,6 +104,8 @@ pub enum Anchored {
     Names(Vec<String>),
     Target(Option<String>),
     Fallbacks(Vec<u8>),
+    /// `position-area`'s keywords, none for `none`.
+    Area(Option<String>),
     /// A rule and the value compiled meanwhile (the function's fallback, else auto).
     Rule(AnchorRule, String),
 }
@@ -123,6 +129,10 @@ pub fn declaration(property: &str, value: &str) -> Option<Anchored> {
             "auto" | "none" => Some(Anchored::Target(None)),
             v if dashed(v) => Some(Anchored::Target(Some(v.to_string()))),
             _ => None,
+        },
+        "position-area" => match value {
+            "none" => Some(Anchored::Area(None)),
+            v => area(v, false).map(|_| Anchored::Area(Some(v.split_whitespace().collect::<Vec<_>>().join(" ")))),
         },
         "position-try-fallbacks" | "position-try" => {
             if value == "none" {
@@ -151,6 +161,51 @@ pub fn declaration(property: &str, value: &str) -> Option<Anchored> {
             let p = anchored_property(property)?;
             rule(p, value).map(|(r, fallback)| Anchored::Rule(r, fallback))
         }
+    }
+}
+
+/// A `position-area`'s tracks in a horizontal-tb containing block (`rtl` its direction): the columns, then the rows it
+/// spans, each a mask of 1 (left, top), 2 (center) and 4 (right, bottom). One keyword of one axis spans all of the
+/// other, one of either axis (`center`, `start`...) is both; of two such, the first is the block axis's. None when it
+/// is not one.
+pub fn area(value: &str, rtl: bool) -> Option<[u8; 2]> {
+    let (start, end) = if rtl { (4u8, 1u8) } else { (1, 4) };
+    // A keyword's axis (0 x, 1 y, 2 either) and its tracks along x and along y.
+    let keyword = |word: &str| -> Option<(usize, u8, u8)> {
+        let word = word.strip_prefix("self-").unwrap_or(word);
+        let (span, word) = match word.strip_prefix("span-") {
+            Some(rest) => (true, rest.strip_prefix("self-").unwrap_or(rest)),
+            None => (false, word),
+        };
+        let with = |track: u8| if span { track | 2 } else { track };
+        Some(match word {
+            "all" if span => (2, 7, 7),
+            "center" if !span => (2, 2, 2),
+            "left" => (0, with(1), 0),
+            "right" => (0, with(4), 0),
+            "x-start" | "inline-start" => (0, with(start), 0),
+            "x-end" | "inline-end" => (0, with(end), 0),
+            "top" | "y-start" | "block-start" => (1, 0, with(1)),
+            "bottom" | "y-end" | "block-end" => (1, 0, with(4)),
+            "start" => (2, with(start), with(1)),
+            "end" => (2, with(end), with(4)),
+            _ => return None,
+        })
+    };
+    let words: Vec<&str> = value.split_whitespace().collect();
+    match words[..] {
+        [one] => Some(match keyword(one)? {
+            (0, x, _) => [x, 7],
+            (1, _, y) => [7, y],
+            (_, x, y) => [x, y],
+        }),
+        [first, second] => match (keyword(first)?, keyword(second)?) {
+            ((0, x, _), (1 | 2, _, y)) | ((1 | 2, _, y), (0, x, _)) => Some([x, y]),
+            ((1, _, y), (2, x, _)) | ((2, x, _), (1, _, y)) => Some([x, y]),
+            ((2, _, y), (2, x, _)) => Some([x, y]),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -264,7 +319,34 @@ mod tests {
         assert!(declaration("top", "anchor(bottom) + 4px").is_none());
         let Some(Anchored::Fallbacks(f)) = declaration("position-try-fallbacks", "flip-block, flip-block flip-inline") else { panic!() };
         assert_eq!(f, vec![1, 3]);
-        let spec = AnchorSpec { names: vec!["--a".into()], target: Some("--b".into()), rules: vec![r], fallbacks: f };
+        let spec = AnchorSpec { names: vec!["--a".into()], target: Some("--b".into()), rules: vec![r], fallbacks: f, area: None };
         assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), Some(spec));
+    }
+
+    /// `position-area`'s keywords, as Chromium 158 reads them (WPT css-anchor-position `position-area-align-justify`).
+    #[test]
+    fn an_area_spans_tracks_of_both_axes() {
+        assert_eq!(area("top left", false), Some([1, 1]));
+        assert_eq!(area("left top", false), Some([1, 1]));
+        assert_eq!(area("top center", false), Some([2, 1]));
+        assert_eq!(area("top span-left", false), Some([3, 1]));
+        assert_eq!(area("span-bottom right", false), Some([4, 6]));
+        assert_eq!(area("span-all", false), Some([7, 7]));
+        assert_eq!(area("center", false), Some([2, 2]));
+        // One keyword of one axis: all of the other.
+        assert_eq!(area("bottom", false), Some([7, 4]));
+        assert_eq!(area("span-x-start", true), Some([6, 7]));
+        // Logical: block axis first, the inline start on the right in rtl.
+        assert_eq!(area("start end", false), Some([4, 1]));
+        assert_eq!(area("block-end inline-start", true), Some([4, 4]));
+        assert_eq!(area("start", true), Some([4, 1]));
+        assert_eq!(area("span-self-start span-self-end", false), Some([6, 3]));
+        for invalid in ["left right", "top bottom", "span-center", "all", "top left center", "", "middle"] {
+            assert_eq!(area(invalid, false), None, "{invalid}");
+        }
+        let Some(Anchored::Area(Some(kept))) = declaration("position-area", "top   span-left") else { panic!() };
+        assert_eq!(kept, "top span-left");
+        assert!(matches!(declaration("position-area", "none"), Some(Anchored::Area(None))));
+        assert!(declaration("position-area", "left right").is_none());
     }
 }

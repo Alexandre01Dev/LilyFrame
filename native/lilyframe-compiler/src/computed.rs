@@ -302,6 +302,9 @@ pub struct RareComputed {
     /// side, not its container's.
     pub self_sides: u8,
     pub clip_empty: bool,
+    /// clip: rect() of some area, as the clip-path rect() of its edges (not inherited): drawn on an absolutely
+    /// positioned box (`positioned_clip`).
+    pub clip_rect: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     /// A clip-path that leaves nothing of the box (inset(50%), the visually hidden pattern; a polygon of no area).
     pub clip_path_empty: bool,
     /// mask-image's layers as written (commas between them), and each other mask property's list (not inherited; None:
@@ -536,6 +539,7 @@ impl RareComputed {
             justify_self_side: None,
             self_sides: 0,
             clip_empty: false,
+            clip_rect: None,
             clip_path_empty: false,
             mask_image: None,
             mask_size: None,
@@ -660,6 +664,12 @@ impl Computed {
     /// clip: rect() of no area on an absolutely positioned box (CSS 2 §11.1.2; Bootstrap's visually hidden text).
     pub fn clipped_away(&self) -> bool {
         self.clip_empty && (self.position == "absolute" || self.position == "fixed")
+    }
+
+    /// clip: rect() of some area on an absolutely positioned box, as the clip-path it draws and hits as (CSS 2 §11.1.2;
+    /// CSS Masking 1 §6.1: it applies to absolutely positioned boxes only); a clip-path of the box's own is what is drawn.
+    pub fn positioned_clip(&self) -> Option<&crate::clip_path::ClipPath> {
+        self.clip_rect.as_deref().filter(|_| self.position == "absolute" || self.position == "fixed")
     }
 
     pub fn has(&self, flag: i32) -> bool {

@@ -319,6 +319,79 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
 
 /// The insets of a box of the top layer: an axis with none of its own (nor any its `anchor` gives it) at the page's
 /// start, where Blink's static position of such a box is, not after the page's last box.
+/// `position-area` (CSS Anchor Positioning 1 §3) on an absolutely positioned box with a default anchor, in a
+/// horizontal-tb containing block: the area of its containing block the anchor's edges cut out is where its insets
+/// start from, an `auto` one 0, each edge on the anchor a rule (`anchor::AnchorRule`), and its `normal` self-alignment
+/// goes toward the anchor: `end` in the tracks before it, `start` in those after it, `center` in its own; across all
+/// three it is centered on the anchor (`anchor-center`: between two rules at its center when its size is definite).
+/// As Chromium 158 (WPT css-anchor-position `position-area-align-justify`: in a 300 square, an anchor at 100 to 200
+/// on both axes and insets 10 15 20 25, a box 10 square at `top span-left` is at 175, 70). An axis whose insets read an
+/// anchor already keeps them. Returns the element's spec, its area made rules.
+pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
+    let mut spec = c.anchor.clone()?;
+    let Some(value) = spec.area.clone() else { return Some(spec) };
+    let rtl = c.direction == "rtl";
+    let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some() && c.writing_mode == "horizontal-tb";
+    let tracks = crate::anchor::area(&value, rtl).filter(|_| applies);
+    let own = std::rc::Rc::make_mut(&mut spec);
+    own.area = None;
+    let Some(tracks) = tracks else { return Some(spec) };
+    let px = |length: UiLength| if length.unit == UiLengthUnit::Points { length.value } else { 0.0 };
+    for (axis, mask) in tracks.into_iter().enumerate() {
+        // Rule properties: 0 left, 1 top, 2 right, 3 bottom.
+        let (start, end) = (axis as u8, axis as u8 + 2);
+        if own.rules.iter().any(|rule| rule.property == start || rule.property == end) {
+            continue;
+        }
+        let insets = &mut s.inset;
+        let (start_inset, end_inset) = if axis == 0 { (&mut insets.left, &mut insets.right) } else { (&mut insets.top, &mut insets.bottom) };
+        let definite = (if axis == 0 { s.width } else { s.height }).unit == UiLengthUnit::Points;
+        let (first, last) = (mask.trailing_zeros(), 7 - mask.leading_zeros());
+        let rule = |property: u8, along: f64, offset: f64| crate::anchor::AnchorRule { property, name: None, along, offset };
+        if mask == 7 && definite {
+            own.rules.push(rule(start, 0.5, 0.0));
+            own.rules.push(rule(end, 0.5, 0.0));
+        } else {
+            if first == 0 {
+                if start_inset.unit == UiLengthUnit::Auto {
+                    *start_inset = UiLength::Points(0.0);
+                }
+            } else {
+                own.rules.push(rule(start, if first == 1 { 0.0 } else { 1.0 }, px(*start_inset)));
+            }
+            if last == 2 {
+                if end_inset.unit == UiLengthUnit::Auto {
+                    *end_inset = UiLength::Points(0.0);
+                }
+            } else {
+                own.rules.push(rule(end, if last == 1 { 1.0 } else { 0.0 }, px(*end_inset)));
+            }
+        }
+        // Toward the anchor: physical along x, the core's justify-self logical (its start on the right in rtl).
+        let (before, after) = if axis == 0 && rtl { (false, true) } else { (true, false) };
+        let toward = match mask {
+            1 | 3 => Some(before),
+            4 | 6 => Some(after),
+            _ => None,
+        };
+        if axis == 0 && matches!(UiJustify(s.justify_self.0 & 0xff), UiJustify::Auto | UiJustify::Normal) {
+            s.justify_self = match toward {
+                Some(true) => UiJustify::End,
+                Some(false) => UiJustify::Start,
+                None => UiJustify::Center,
+            };
+        }
+        if axis == 1 && matches!(s.align_self, UiAlign::Auto | UiAlign::Normal) {
+            s.align_self = match toward {
+                Some(true) => UiAlign::FlexEnd,
+                Some(false) => UiAlign::FlexStart,
+                None => UiAlign::Center,
+            };
+        }
+    }
+    Some(spec)
+}
+
 pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::AnchorSpec>) {
     let anchored = |axis: [u8; 2]| anchor.is_some_and(|a| a.rules.iter().any(|r| axis.contains(&r.property)));
     if s.inset.left == UiLength::Auto && s.inset.right == UiLength::Auto && !anchored([0, 2]) {

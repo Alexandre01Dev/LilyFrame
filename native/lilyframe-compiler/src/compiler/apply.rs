@@ -503,7 +503,7 @@ impl Compilation {
             value = value[8..].to_string();
         }
         // Anchor positioning: kept as the element's spec; an inset or size read from an anchor compiles its fallback.
-        let anchored = if matches!(property.as_str(), "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try")
+        let anchored = if matches!(property.as_str(), "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try")
             || (value.contains("anchor") && crate::anchor::anchored_property(&property).is_some())
         {
             crate::anchor::declaration(&property, &value)
@@ -521,6 +521,10 @@ impl Compilation {
             }
             Some(crate::anchor::Anchored::Fallbacks(flips)) => {
                 Rc::make_mut(c.anchor.get_or_insert_default()).fallbacks = flips;
+                return;
+            }
+            Some(crate::anchor::Anchored::Area(area)) => {
+                Rc::make_mut(c.anchor.get_or_insert_default()).area = area;
                 return;
             }
             Some(crate::anchor::Anchored::Rule(rule, fallback)) => {

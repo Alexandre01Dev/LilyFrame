@@ -35,9 +35,45 @@ fn an_anchored_inset_compiles_its_fallback_and_keeps_its_rule() {
     assert!(p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).unwrap().anchor.is_none());
 }
 
+/// `position-area` on an absolute box with a default anchor: its insets start at the area's edges, those on the anchor
+/// rules, and `normal` alignment goes toward the anchor (Chromium 158, WPT css-anchor-position
+/// `position-area-align-justify`). Without a default anchor, or on a box in flow, it does nothing.
+#[test]
+fn a_position_area_makes_rules_and_alignment() {
+    use lilyframe_compiler::ui::{UiAlign, UiJustify};
+    // The rules (property, along, offset), the left and top insets and the self-alignments of #a.
+    let a = |css: &str| {
+        let p = compiled(css);
+        let n = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a");
+        assert!(n.anchor.as_deref().is_none_or(|spec| spec.area.is_none()), "{css}");
+        let rules: Vec<(u8, f64, f64)> = n.anchor.as_deref().map_or(Vec::new(), |spec| spec.rules.iter().map(|r| (r.property, r.along, r.offset)).collect());
+        (rules, n.style.inset.left, n.style.inset.top, n.style.justify_self, n.style.align_self)
+    };
+    // top span-left: from the containing block's left to the anchor's right, from its top to the anchor's top.
+    let (rules, left, top, justify, align) = a("#a { position: absolute; position-anchor: --b; position-area: top span-left; right: 15px; bottom: 20px; width: 10px }");
+    assert_eq!(rules, vec![(2, 1.0, 15.0), (3, 0.0, 20.0)]);
+    assert_eq!((left, top, justify, align), (UiLength::Points(0.0), UiLength::Points(0.0), UiJustify::End, UiAlign::FlexEnd));
+    // bottom center: the anchor's columns, from its bottom down; explicit alignment kept.
+    let (rules, _, _, justify, align) = a("#a { position: fixed; position-anchor: --b; position-area: bottom center; align-self: center }");
+    assert_eq!(rules, vec![(0, 0.0, 0.0), (2, 1.0, 0.0), (1, 1.0, 0.0)]);
+    assert_eq!((justify, align), (UiJustify::Center, UiAlign::Center));
+    // span-all, its size definite: centered on the anchor.
+    let (rules, ..) = a("#a { position: absolute; position-anchor: --b; position-area: span-all; width: 10px; height: 10px }");
+    assert_eq!(rules, vec![(0, 0.5, 0.0), (2, 0.5, 0.0), (1, 0.5, 0.0), (3, 0.5, 0.0)]);
+    // rtl: the left track is the inline end, toward the anchor its start.
+    let (_, _, _, justify, _) = a("#a { position: absolute; direction: rtl; position-anchor: --b; position-area: left }");
+    assert_eq!(justify, UiJustify::Start);
+    // No default anchor, or not absolutely positioned: nothing.
+    for css in ["#a { position: absolute; position-area: top left }", "#a { position-anchor: --b; position-area: top left }"] {
+        let (rules, left, ..) = a(css);
+        assert!(rules.is_empty(), "{css}");
+        assert_eq!(left, UiLength::Auto, "{css}");
+    }
+}
+
 #[test]
 fn supports_answers_as_anchor_positioning_is_kept() {
-    for condition in ["(top: anchor(top))", "(width: anchor-size(width))", "(top: calc(anchor(top) + 4px))", "(anchor-name: --a)", "(position-anchor: --a)", "(position-try-fallbacks: flip-block)"] {
+    for condition in ["(top: anchor(top))", "(width: anchor-size(width))", "(top: calc(anchor(top) + 4px))", "(anchor-name: --a)", "(position-anchor: --a)", "(position-try-fallbacks: flip-block)", "(position-area: top span-left)"] {
         assert!(supports(condition), "{condition}");
     }
     for condition in ["(margin-top: anchor(top))", "(top: anchor(left))", "(anchor-name: a)"] {
