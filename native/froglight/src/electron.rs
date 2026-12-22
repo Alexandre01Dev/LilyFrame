@@ -89,6 +89,16 @@ fn asks_maximized(before: Option<(i32, i32, i32, i32)>, bounds: (i32, i32, i32, 
     before != Some(bounds) || asked.is_none_or(|t| now.saturating_duration_since(t) >= MAXIMIZED_EVERY)
 }
 
+/// Whether the window is asked where it is: at each frame, but a page host's own (`hosts`), never shown: four times a
+/// second. (Its place is asked of the system's window server: 13 % of the main thread of a page that played a small
+/// film, against 2 % for its layout and its painting, sampled on 2026-12-22.)
+fn asks_place(hosts: bool, asked: Option<Instant>, now: Instant) -> bool {
+    !hosts || asked.is_none_or(|t| now.saturating_duration_since(t) >= PLACE_EVERY)
+}
+
+/// The longest a page host goes without asking where its window is, and which screen it is on.
+pub const PLACE_EVERY: Duration = Duration::from_millis(250);
+
 /// What the loop must do after the main process's commands.
 #[derive(Default)]
 pub struct Outcome {
@@ -131,6 +141,9 @@ pub struct ElectronWindow {
     seen: Option<Seen>,
     /// When the window was last asked whether it is maximized (`asks_maximized`).
     maximized_asked: Option<Instant>,
+    /// When the window was last asked where it is (`asks_place`), and what it said.
+    place_asked: Option<Instant>,
+    place: (i32, i32),
     visible: bool,
     fullscreen: bool,
     title: Option<String>,
@@ -295,6 +308,8 @@ impl ElectronWindow {
             calls: Calls::load(),
             seen: None,
             maximized_asked: None,
+            place_asked: None,
+            place: (0, 0),
             visible: start.show && !never_show,
             fullscreen: false,
             title: None,
@@ -367,12 +382,15 @@ impl ElectronWindow {
     }
 
     /// The window's bounds in screen points (x, y, width, height).
-    fn bounds(&self, e: &Engine, window: i32) -> (i32, i32, i32, i32) {
-        let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
+    fn bounds(&mut self, e: &Engine, window: i32) -> (i32, i32, i32, i32) {
+        let ((mut x, mut y), mut w, mut h) = (self.place, 0, 0);
+        let now = Instant::now();
+        let asks = asks_place(self.focus_override.is_some(), self.place_asked, now);
         // SAFETY: a live window; out-parameters.
         unsafe {
-            if let Some(get) = self.calls.get_position {
+            if let Some(get) = self.calls.get_position.filter(|_| asks) {
                 get(window, &mut x, &mut y);
+                (self.place_asked, self.place) = (Some(now), (x, y));
             }
             (e.window_get_size)(window, &mut w, &mut h);
         }
@@ -913,7 +931,7 @@ fn visual_zoom_command(cmd: &Json) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAXIMIZED_EVERY, Overlay, StartOptions, TitleBar, asks_maximized, bounds_command, is_view_command, visual_zoom_command};
+    use super::{MAXIMIZED_EVERY, Overlay, PLACE_EVERY, StartOptions, TitleBar, asks_maximized, asks_place, bounds_command, is_view_command, visual_zoom_command};
     use crate::window_motion::Asked;
     use lilyframe_host::app_window::{AppManifest, AppWindow, Controls};
     use lilyframe_host::json;
@@ -929,6 +947,17 @@ mod tests {
         assert!(asks_maximized(Some(at), (0, 0, 800, 600), Some(now), now + ms(8)), "moved");
         assert!(asks_maximized(Some(at), at, Some(now), now + MAXIMIZED_EVERY), "a while later");
         assert!(asks_maximized(Some(at), at, None, now), "not asked since it opened (full screen)");
+    }
+
+    /// Where a window is: asked at each frame of a window, four times a second of a page host's, never shown.
+    #[test]
+    fn a_page_host_seldom_asks_where_its_window_is() {
+        let now = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        assert!(asks_place(false, Some(now), now), "a window's, at each frame");
+        assert!(asks_place(true, None, now), "never asked");
+        assert!(!asks_place(true, Some(now), now + ms(8)));
+        assert!(asks_place(true, Some(now), now + PLACE_EVERY), "a while later");
     }
 
     /// unbound-electron's setBounds command: the sides given (rounded), Electron's animate only when true.

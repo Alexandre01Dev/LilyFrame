@@ -3458,6 +3458,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // Since the start: the frames presented, and the frames laid out that came out as the picture on screen (not drawn
     // again), said at --exit-after.
     let (mut presented_frames, mut unchanged_frames) = (0u64, 0u64);
+    let (mut screen_asked, mut on_screen) = (None::<Instant>, None);
     let trace_changes = std::env::var_os("FROGLIGHT_TRACE_CHANGES").is_some();
     let mut presented_list: Option<DrawList> = None;
     // Frames become rare (a caret blinking, nothing else): the layer's spare drawables are given back once, between two
@@ -5093,7 +5094,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         // The screen the window is on, every window's (screen.rs): the page's at its zoom, its views' pages' unzoomed.
-        let on_screen = screen::Screen::of(e, window);
+        // (A page host's window is never shown: asked as seldom as its place, `electron::PLACE_EVERY`.)
+        if args.view_out.is_none() || screen_asked.is_none_or(|t| t.elapsed() >= electron::PLACE_EVERY) {
+            (screen_asked, on_screen) = (Some(Instant::now()), screen::Screen::of(e, window));
+        }
         let screen_changed = screen::give(&mut view, on_screen, pixels_per_unit, scale);
         if let (Some(v), Some(s)) = (view_pages.as_mut(), on_screen) {
             v.set_screen(s.css(pixels_per_unit, pixels_per_unit));
