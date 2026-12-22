@@ -1856,6 +1856,9 @@ fn froglight_main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
     media::start();
+    if std::env::var_os("FROGLIGHT_TRACE_START").is_some() {
+        lilyframe_host::trace::set_mark(trace);
+    }
     trace("main entered");
     let raw: Vec<String> = process_args();
     // scalpel's process reader on Windows (proc_server.rs): nothing of a window, the engine or the page is loaded.
@@ -2444,10 +2447,15 @@ fn compile_warm(args: &Args) -> Option<impl FnOnce() + Send + 'static> {
 #[cfg(target_os = "macos")]
 const WARM: &str = "warm.html";
 
-/// The same page laid out and drawn in a list nobody shows, on the page's own thread with the engine's fonts: only in a
-/// host started ahead of any navigation (`--warm`), which has the time.
+/// The pixels the warm page is drawn into: what is out of them costs the GPU nothing, its programs are the same.
 #[cfg(target_os = "macos")]
-fn lay_out_warm(e: &'static Engine, window: i32, args: &Args, scale: f32) {
+const WARM_SURFACE: (i32, i32) = (512, 512);
+
+/// The same page laid out and drawn into a small surface nobody shows, on the page's own thread with the engine's fonts:
+/// only in a host started ahead of any navigation (`--warm`), which has the time. (Drawn, not only listed: the system
+/// compiles the GPU's programs, the first upload to the glyphs' atlas's included, when a frame first uses them.)
+#[cfg(target_os = "macos")]
+fn lay_out_warm(e: &'static Engine, window: i32, renderer: &mut renderer::Renderer, args: &Args, scale: f32) {
     let Some(site) = args.site.as_deref().filter(|s| std::path::Path::new(s).join(WARM).is_file()) else { return };
     let (width, height) = args.size.unwrap_or((1280, 800));
     lilyframe_host::set_screen_scale(f64::from(scale));
@@ -2456,6 +2464,18 @@ fn lay_out_warm(e: &'static Engine, window: i32, args: &Args, scale: f32) {
     let mut list = DrawList::new();
     host.images.begin_frame();
     let _ = opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, width as f32, height as f32), scale);
+    let mut surfaces = view_surface::Pool::default();
+    // (Of a page host's own kind: a program is compiled for what it draws into. The page may be known by now.)
+    if !sys::input_ready()
+        && let Ok(Some(fbo)) = surfaces.acquire(WARM_SURFACE.0, WARM_SURFACE.1)
+    {
+        // SAFETY: the engine's export, its context current on this thread, a framebuffer of that size.
+        unsafe { (e.engine_bind_render_target)(fbo, WARM_SURFACE.0, WARM_SURFACE.1) };
+        renderer.output = Some(fbo);
+        renderer.draw(e, &list, WARM_SURFACE.0, WARM_SURFACE.1, scale, 0xFFFF_FFFF);
+        renderer.output = None;
+        view_surface::finish();
+    }
     let images = std::mem::replace(&mut host.images, ImageStore::new(Default::default()));
     lilyframe_host::view::Host::drop_images(&mut host, images);
 }
@@ -2500,7 +2520,8 @@ impl Ready {
             window
         };
         trace("window made ahead");
-        let renderer = renderer::Renderer::new(e, window)?;
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut renderer = renderer::Renderer::new(e, window)?;
         trace("renderer made ahead");
         // (Only where nothing but these arguments says what the page's scripts are granted, as `run` works it out: no
         // project's manifest, no folder the user chose in an earlier run. `run` checks that it is what it grants.)
@@ -2525,7 +2546,7 @@ impl Ready {
             }
             // (The page may be known by now: it is what is laid out then.)
             if !sys::input_ready() {
-                lay_out_warm(e, window, args, scale as f32);
+                lay_out_warm(e, window, &mut renderer, args, scale as f32);
                 trace("warmed up");
             }
         }

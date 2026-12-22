@@ -3615,6 +3615,8 @@ impl View {
         self.update_videos(host);
         self.fit_screen();
         self.bring_in_pictures();
+        let mark = if self.frames == 0 { crate::trace::mark } else { |_: &str| {} };
+        mark("page's styles fitted to its window");
         let owed = self.doc.owes_layout();
         if let Err(e) = self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64) {
             // (Changes the core took in cannot be laid out: the page as a whole, compiled again, may be.)
@@ -3649,6 +3651,7 @@ impl View {
         if !self.dormant_scrolls.is_empty() {
             self.restore_dormant_scrolls();
         }
+        mark("page laid out");
         self.doc.refresh_scene()?;
         // Elements asleep that come near the screen woken before it is drawn (`dormant`).
         if self.wake_near() {
@@ -3711,7 +3714,9 @@ impl View {
         }
         self.sync_field_focus();
         self.reveal_caret_now();
+        mark("page's display list read");
         self.paint_page(host, list, bounds, pixel_scale);
+        mark("page's quads made");
         // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
         if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
             self.load_undrawn_frames(pixel_scale * self.pinch.raster_scale());

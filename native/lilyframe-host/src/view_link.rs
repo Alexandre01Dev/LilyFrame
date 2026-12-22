@@ -285,7 +285,8 @@ pub fn now_us() -> u64 {
     #[cfg(unix)]
     {
         let mut ts = libc_timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: an out-parameter; CLOCK_MONOTONIC is system-wide (on macOS too: mach_absolute_time).
+        // SAFETY: an out-parameter; CLOCK_MONOTONIC is system-wide (on macOS too, where it is
+        // not mach_absolute_time: the two are seconds apart once the machine has slept).
         unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) };
         ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
     }
