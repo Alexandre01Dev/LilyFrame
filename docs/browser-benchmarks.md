@@ -199,6 +199,29 @@ styles were shared by the elements alike, then the build with it (`5a06d1ec`), t
 (YouTube's HTML is nearly empty: its scripts make the page; reading its style sheets is what takes the time.) Command:
 `FROGLIGHT_BENCH=6 froglight --batch <plan> --size 1280x800`, the plan naming the saved pages. Quote: **yes**.
 
+The three rounds after it. A page's rules are found by the name they ask for, and a declaration is read once for all the
+elements it applies to (`88e80160`); long style sheets are read in pieces on several cores (`4daf695f`). The same pages and
+command, three builds in turn, five rounds, the median in milliseconds of a page made; "again" is the same page opened
+once more by the same process. 2026-12-22, 23:05 to 23:09, on mains, load 6 to 13. Instructions are those of the process
+for the page opened again, in millions: they do not depend on what else the machine does.
+
+| Page | First, `644d9c49` | `88e80160` | `4daf695f` | Again, `644d9c49` | `88e80160` | `4daf695f` | Instructions, `644d9c49` | `4daf695f` |
+|---|---|---|---|---|---|---|---|---|
+| fr.wikipedia.org/wiki/France | 495 | 463 | **481** | 450 | 412 | **413** | 4130 | **3768** |
+| en.wikipedia.org/wiki/Frog | 262 | 245 | **250** | 173 | 158 | **158** | 1636 | **1472** |
+| lemonde.fr | 132 | 98 | **89** | 100 | 87 | **79** | 984 | **793** |
+| github.com/facebook/react | 110 | 89 | **91** | 103 | 77 | **69** | 1447 | **909** |
+| youtube.com, home | 109 | 105 | **63** | 108 | 104 | **62** | 1192 | **876** |
+| react.dev | 85 | 58 | **58** | 64 | 37 | **36** | 2153 | **1431** |
+| apple.com | 56 | 50 | **49** | 56 | 49 | **47** | 678 | **551** |
+| developer.mozilla.org, CSS | 36 | 33 | **34** | 26 | 24 | **24** | 269 | **243** |
+| news.ycombinator.com | 11.3 | 10.2 | **10.5** | 9.6 | 9.2 | **9.1** | 88 | **81** |
+
+The last round gains on YouTube, Le Monde, GitHub and Apple, whose sheets are long; not on France, Frog, MDN and Hacker
+News, within what one round differs from the next. Laying a page out did not change. The pictures of the nine pages, at
+their top and 2,400 px lower, differ from those of the build before no more than two drawings of one build do (0.35 % of
+the points at most, the scroll bar fading). Quote: **yes**.
+
 **Corrected on 2026-12-22.** An earlier version of this table gave far smaller times for react.dev, GitHub, Apple, MDN,
 Le Monde and Hacker News (22 ms for react.dev, 22 ms for GitHub). Those saved pages had been opened without their style
 sheets: `/x.css` was looked for at the root of the folder of the whole recording, not of the site it came from. The
