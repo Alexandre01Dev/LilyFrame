@@ -1,0 +1,17 @@
+// lilyframe.webgl: LilyFrame's WebGL contexts (native/lilyframe-webgl) for a Froglet program that is not a page: the
+// same checked calls a page's WebGL makes, executed by ANGLE (graphic.angle finds it; on macOS the system's own copy,
+// never carried here). native/ holds only LilyFrame's library, which build-native.sh makes; it is not committed.
+project lilyframe.webgl {
+    version     = "0.1.0"
+    froglet     = "0.1"
+    description = "WebGL 1 and 2 contexts off screen, every call checked as a page's is, read back as pixels"
+    license     = "AGPL-3.0-only"
+    include std
+    capabilities ffi
+    dependencies {
+        graphic.angle { path = "../graphic.angle" }
+    }
+    native lilyframe_webgl {
+        osx-arm64 = "native/liblilyframe_webgl.dylib"
+    }
+}

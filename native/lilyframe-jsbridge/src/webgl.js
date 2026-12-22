@@ -652,7 +652,9 @@
     getProgramParameter(program, pname) {
       const st = S(this); const what = one(st, 'getProgramParameter'); need(arguments.length, 2, what);
       const p = requiredId(st, program, WebGLProgram, what, 1);
-      return st.lost ? null : num(native(st.id, OP.getProgramParameter, p, pname >>> 0)) ?? null;
+      // (KHR_parallel_shader_compile: a lost context's programs are complete)
+      if (st.lost) return (pname >>> 0) === 0x91B1 && st.exts.has('KHR_parallel_shader_compile') ? true : null;
+      return num(native(st.id, OP.getProgramParameter, p, pname >>> 0)) ?? null;
     },
     getProgramInfoLog(program) {
       const st = S(this); const what = one(st, 'getProgramInfoLog'); need(arguments.length, 1, what);
@@ -669,7 +671,8 @@
       const st = S(this); const what = one(st, 'getShaderParameter'); need(arguments.length, 2, what);
       if (shader === null || shader === undefined) throw new TypeError(`${what}: parameter 1 is not of type 'WebGLShader'.`);
       const s = shaderId(st, shader, what, 1);
-      return st.lost ? null : num(native(st.id, OP.getShaderParameter, s, pname >>> 0)) ?? null;
+      if (st.lost) return (pname >>> 0) === 0x91B1 && st.exts.has('KHR_parallel_shader_compile') ? true : null;
+      return num(native(st.id, OP.getShaderParameter, s, pname >>> 0)) ?? null;
     },
     getShaderPrecisionFormat(shadertype, precisiontype) {
       const st = S(this); need(arguments.length, 2, one(st, 'getShaderPrecisionFormat'));
@@ -1268,6 +1271,7 @@
     EXT_color_buffer_half_float: [['RGBA16F_EXT', 0x881A], ['RGB16F_EXT', 0x881B], ['FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT', 0x8211], ['UNSIGNED_NORMALIZED_EXT', 0x8C17]],
     EXT_sRGB: [['SRGB_EXT', 0x8C40], ['SRGB_ALPHA_EXT', 0x8C42], ['SRGB8_ALPHA8_EXT', 0x8C43], ['FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING_EXT', 0x8210]],
     EXT_texture_filter_anisotropic: [['TEXTURE_MAX_ANISOTROPY_EXT', 0x84FE], ['MAX_TEXTURE_MAX_ANISOTROPY_EXT', 0x84FF]],
+    KHR_parallel_shader_compile: [['COMPLETION_STATUS_KHR', 0x91B1]],
     OES_standard_derivatives: [['FRAGMENT_SHADER_DERIVATIVE_HINT_OES', 0x8B8B]],
     OES_texture_half_float: [['HALF_FLOAT_OES', 0x8D61]],
     OES_vertex_array_object: [['VERTEX_ARRAY_BINDING_OES', 0x85B5]],
@@ -1463,6 +1467,20 @@
         if (!px) return null;
         const r = native(st.id, OP.present, px, 0);
         if (r === null) { lose(st, false); return null; }
+        return r ? canvasPixels(st, px) : null;
+      },
+      // OffscreenCanvas.transferToImageBitmap: the drawing buffer at the canvas's size (or null), then cleared as one
+      // presented at a frame's end is, unless preserveDrawingBuffer.
+      take() {
+        if (st.lost || st.destroyed) return null;
+        const px = pixelsOf(st);
+        if (!px) return null;
+        let r = native(st.id, OP.present, px, 1);
+        if (r === false) r = native(st.id, OP.present, px, 0);
+        if (r === null || native(st.id, OP.present, px, 2) === null) { lose(st, false); return null; }
+        drawn.delete(st);
+        st.marked = false;
+        shownStates.delete(st);
         return r ? canvasPixels(st, px) : null;
       },
       // The canvas's size set again: the drawing buffer made again (cleared) at it.

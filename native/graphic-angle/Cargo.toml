@@ -11,3 +11,7 @@ crate-type = ["rlib"]
 # The library is taken with dlopen on Unix (libc, as lilyframe-jsbridge already has it); LoadLibraryExW on Windows.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# A C ABI (src/ffi.rs) for a program that is not LilyFrame's (packages/graphic.angle): off by default.
+[features]
+ffi = []

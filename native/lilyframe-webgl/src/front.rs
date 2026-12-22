@@ -607,7 +607,7 @@ impl Context {
             "EXT_frag_depth", "EXT_shader_texture_lod", "EXT_sRGB", "EXT_texture_filter_anisotropic", "OES_element_index_uint",
             "OES_fbo_render_mipmap", "OES_standard_derivatives", "OES_texture_float", "OES_texture_float_linear", "OES_texture_half_float",
             "OES_texture_half_float_linear", "OES_vertex_array_object", "WEBGL_color_buffer_float", "WEBGL_debug_renderer_info",
-            "WEBGL_depth_texture", "WEBGL_draw_buffers", "WEBGL_lose_context",
+            "WEBGL_depth_texture", "WEBGL_draw_buffers", "WEBGL_lose_context", "KHR_parallel_shader_compile",
         ];
         let mut available = self.exec.as_ref().map(|e| e.extensions()).unwrap_or_default();
         available.retain(|e| FRONT.contains(e));
@@ -975,11 +975,16 @@ impl Context {
     }
 
     /// Forgets deleted objects nothing refers to any more (a vertex array, a framebuffer, a program), giving their
-    /// bytes back.
+    /// bytes back: again while a pass forgot some (a deleted framebuffer forgotten lets its deleted texture go).
     fn purge(&mut self, b: &mut Budget, all: bool) {
         if self.tombstones == 0 || (!all && self.tombstones < 64) {
             return;
         }
+        while self.tombstones > 0 && self.purge_once(b) {}
+    }
+
+    /// One pass of purge: whether it forgot an object.
+    fn purge_once(&mut self, b: &mut Budget) -> bool {
         let mut used = std::collections::HashSet::new();
         let note = |v: &Vao, used: &mut std::collections::HashSet<u32>| {
             used.insert(v.element);
@@ -1008,6 +1013,7 @@ impl Context {
         used.extend(self.uniform_bindings.iter().map(|x| x.0));
         used.insert(self.program);
         let gone: Vec<u32> = self.objects.iter().filter(|(id, o)| o.deleted && !used.contains(id)).map(|(id, _)| *id).collect();
+        let forgot = !gone.is_empty();
         for id in gone {
             if let Some(o) = self.objects.remove(&id) {
                 b.used -= o.bytes;
@@ -1015,6 +1021,7 @@ impl Context {
                 self.tombstones -= 1;
             }
         }
+        forgot
     }
 
     fn run(&mut self, op: Op, a: &Args, b: &mut Budget) -> Result<Ret, u32> {
@@ -2219,6 +2226,8 @@ impl Context {
                     0x8B4F => Ret::Num(if s.vertex { 0x8B31 } else { 0x8B30 } as f64),
                     0x8B80 => Ret::Bool(deleted),
                     0x8B81 => Ret::Bool(s.compiled),
+                    // (compiled when compileShader returned: KHR_parallel_shader_compile's status is always done)
+                    0x91B1 if self.ext("KHR_parallel_shader_compile") => Ret::Bool(true),
                     _ => return Err(INVALID_ENUM),
                 }
             }
@@ -2341,6 +2350,7 @@ impl Context {
                     0x8C7F if w2 => Ret::Num(if p.linked_mode == 0 { 0x8C8C } else { p.linked_mode } as f64),
                     0x8C83 if w2 => Ret::Num(p.info.varyings.len() as f64),
                     0x8A36 if w2 => Ret::Num(p.info.blocks.len() as f64),
+                    0x91B1 if self.ext("KHR_parallel_shader_compile") => Ret::Bool(true),
                     _ => return Err(INVALID_ENUM),
                 }
             }
@@ -3739,8 +3749,6 @@ impl Context {
         ok
     }
 
-    /// The drawing buffer's pixels (straight RGBA, rows from the top) into `out`: a frame's (only when drawn since
-    /// the last, then cleared unless preserveDrawingBuffer) or a snapshot (drawImage, toDataURL).
     /// The drawing buffer read into `out` (its size, straight RGBA rows from the top): mode 0 a snapshot (toDataURL,
     /// drawImage); 1 shown in its canvas if drawn into since (in the middle of a frame: kept); 2 the same at a frame's
     /// end, after which a buffer not preserved is cleared if it was shown (as a browser does once it composited it).

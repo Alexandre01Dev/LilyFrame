@@ -37,6 +37,7 @@ fn a_missing_library_is_an_error() {
 
 #[test]
 fn a_context_draws_into_a_shared_surface() {
+    assert!(take_turn(std::time::Duration::from_secs(5)));
     let d = match Display::shared(None) {
         Ok(d) => d,
         Err(e) => {
@@ -76,4 +77,83 @@ fn a_context_draws_into_a_shared_surface() {
     assert!(c2.make_current());
     assert!(!c.is_current());
     assert!(c.make_current());
+    release_turn();
 }
+
+#[test]
+fn the_system_s_graphics_apis_come_in_its_order() {
+    let order = backends();
+    #[cfg(target_os = "macos")]
+    assert_eq!(order[0], Backend::METAL);
+    #[cfg(windows)]
+    assert_eq!(order[0], Backend::D3D11);
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
+    assert_eq!(order[0], Backend::VULKAN);
+    assert!(order.iter().all(|b| b.platform != 0));
+    if let Ok(d) = Display::shared(None) {
+        assert_eq!(d.backend(), order[0]);
+        assert_eq!(d.max_major(), 3);
+        eprintln!("ANGLE on {}", d.backend().name);
+    }
+}
+
+/// The first API that gives nothing is passed over for the next; none at all is an error naming each one tried.
+#[test]
+fn an_api_that_gives_nothing_is_passed_over() {
+    let Ok(d) = Display::shared(None) else { return };
+    let place = d.place().clone();
+    let none = Backend { name: "nothing", platform: 0x1234, device: 0 };
+    let r = Display::open_on(&place, &[none, d.backend()]);
+    assert_eq!(r.as_ref().map(|x| x.backend()).ok(), Some(d.backend()));
+    match Display::open_on(&place, &[none]) {
+        Err(Error::NoBackend(v)) => {
+            assert_eq!(v.len(), 1);
+            assert_eq!(v[0].0, "nothing");
+            assert!(Error::NoBackend(v.clone()).to_string().contains("nothing (ANGLE gave no display"));
+        }
+        other => panic!("{:?}", other.map(|x| x.backend())),
+    }
+    assert!(Error::NoBackend(Vec::new()).to_string().contains("no graphics API"));
+}
+
+/// Each of the system's other APIs, where ANGLE has it: a context made, cleared and read back on it.
+#[test]
+fn the_fallback_apis_draw_where_angle_has_them() {
+    let Ok(d) = Display::shared(None) else { return };
+    let place = d.place().clone();
+    for &b in &backends()[1..] {
+        assert!(take_turn(std::time::Duration::from_secs(5)));
+        match Display::open_on(&place, &[b]) {
+            Err(e) => eprintln!("{}: not there ({e})", b.name),
+            Ok(other) => {
+                // (A display of its own: leaked, as the process's is, since ANGLE keeps it.)
+                let other: &'static Display = Box::leak(Box::new(other));
+                let c = Context::new(other, Options { major: other.max_major(), strict: true, robust: true }).expect("a context");
+                assert!(c.make_current());
+                let gl = c.gl();
+                let mut px = [0u8; 4];
+                // SAFETY: the context is current; the framebuffer and renderbuffer are its own.
+                unsafe {
+                    let (mut fb, mut rb) = (0, 0);
+                    (gl.GenFramebuffers)(1, &mut fb);
+                    (gl.GenRenderbuffers)(1, &mut rb);
+                    (gl.BindRenderbuffer)(0x8D41, rb);
+                    (gl.RenderbufferStorage)(0x8D41, 0x8058, 1, 1); // RGBA8
+                    (gl.BindFramebuffer)(0x8D40, fb);
+                    (gl.FramebufferRenderbuffer)(0x8D40, 0x8CE0, 0x8D41, rb);
+                    assert_eq!((gl.CheckFramebufferStatus)(0x8D40), 0x8CD5);
+                    (gl.ClearColor)(1.0, 0.0, 1.0, 1.0);
+                    (gl.Clear)(0x4000);
+                    (gl.ReadPixels)(0, 0, 1, 1, 0x1908, 0x1401, px.as_mut_ptr().cast());
+                    (gl.DeleteFramebuffers)(1, &fb);
+                    (gl.DeleteRenderbuffers)(1, &rb);
+                }
+                assert_eq!(px, [255, 0, 255, 255], "{}", b.name);
+                eprintln!("{}: draws ({} / {}, OpenGL ES {})", b.name, other.version(), c.string(0x1F01), other.max_major());
+                drop(c);
+            }
+        }
+        release_turn();
+    }
+}
+

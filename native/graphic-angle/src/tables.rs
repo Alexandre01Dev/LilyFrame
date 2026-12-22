@@ -8,6 +8,7 @@ use std::ffi::{c_char, c_void};
 table!(Egl, "EGL_", "egl",
     GetPlatformDisplayEXT: fn(u32, Handle, *const i32) -> Handle;
     Initialize: fn(Handle, *mut i32, *mut i32) -> u32;
+    Terminate: fn(Handle) -> u32;
     ChooseConfig: fn(Handle, *const i32, *mut Handle, i32, *mut i32) -> u32;
     CreateContext: fn(Handle, Handle, Handle, *const i32) -> Handle;
     DestroyContext: fn(Handle, Handle) -> u32;

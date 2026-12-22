@@ -92,3 +92,58 @@ fn a_webgl2_program_links_cleanly() {
     assert_eq!(g.err(), 0);
     assert_eq!(g.n("getProgramParameter", &[prog, 0x8A36 as f64]), Ret::Num(1.0), "one uniform block");
 }
+
+/// A frame whose last pass left the page's own framebuffer bound (a render target, as three.js's shadow maps and
+/// postprocessing do) still shows what was drawn into the drawing buffer; one that drew only into the page's
+/// framebuffer shows nothing new. Antialiased, as most pages ask.
+#[test]
+fn the_drawing_buffer_is_presented_while_a_framebuffer_of_the_page_is_bound() {
+    let mut p = Pages::default();
+    // create(width, height, version, alpha, depth, stencil, antialias, premultiplied, preserve)
+    let args = [8.0, 8.0, 2.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0];
+    let Ret::Nums(v) = call(&mut p, 0.0, "create", args.iter().map(|x| A::N(*x)).collect()) else {
+        eprintln!("skipped: no executor on this system");
+        return;
+    };
+    let mut g = G { p: &mut p, id: v[0] };
+    let present = |g: &mut G, mode: f64| {
+        let mut px = vec![0u8; 8 * 8 * 4];
+        let r = g.c("present", vec![A::B(&mut px, 1), A::N(mode)]);
+        (r, px)
+    };
+    g.n("clearColor", &[1.0, 0.0, 0.0, 1.0]);
+    g.n("clear", &[16384.0]);
+    let t = g.object(2.0);
+    g.n("bindTexture", &[0x0DE1 as f64, t]);
+    g.c("texImage", vec![A::N(0.0), A::N(0x0DE1 as f64), A::N(0.0), A::N(0x8058 as f64), A::N(0.0), A::N(0.0), A::N(0.0), A::N(8.0), A::N(8.0), A::N(1.0), A::N(0.0), A::N(0x1908 as f64), A::N(0x1401 as f64), A::N(0.0), A::Z, A::N(0.0), A::N(2.0)]);
+    let fb = g.object(4.0);
+    g.n("bindFramebuffer", &[0x8D40 as f64, fb]);
+    g.n("framebufferTexture2D", &[0x8D40 as f64, 0x8CE0 as f64, 0x0DE1 as f64, t, 0.0]);
+    g.n("clearColor", &[0.0, 1.0, 0.0, 1.0]);
+    g.n("clear", &[16384.0]);
+    assert_eq!(g.err(), 0);
+    // The frame ends with the page's framebuffer bound: the drawing buffer is shown, red.
+    let (r, px) = present(&mut g, 2.0);
+    assert_eq!(r, Ret::Bool(true));
+    assert_eq!(&px[0..4], &[255, 0, 0, 255]);
+    assert!(px.chunks_exact(4).all(|p| p == [255, 0, 0, 255]));
+    // Its framebuffer still the page's: a clear there is not the drawing buffer's (nothing new to show).
+    g.n("clear", &[16384.0]);
+    assert_eq!(present(&mut g, 1.0).0, Ret::Bool(false));
+    // Bound back to the drawing buffer (null): drawn into and shown again; cleared after the frame shown.
+    g.n("bindFramebuffer", &[0x8D40 as f64, 0.0]);
+    g.n("clearColor", &[0.0, 0.0, 1.0, 1.0]);
+    g.n("clear", &[16384.0]);
+    let (r, px) = present(&mut g, 2.0);
+    assert_eq!(r, Ret::Bool(true));
+    assert_eq!(&px[0..4], &[0, 0, 255, 255]);
+    let (r, px) = present(&mut g, 0.0);
+    assert_eq!(r, Ret::Bool(true));
+    assert_eq!(&px[0..4], &[0, 0, 0, 0], "not preserved: cleared once shown");
+    // The page's texture kept the green it was cleared to.
+    g.n("bindFramebuffer", &[0x8D40 as f64, fb]);
+    let mut out = vec![0u8; 4];
+    g.c("readPixels", vec![A::N(0.0), A::N(0.0), A::N(1.0), A::N(1.0), A::N(0x1908 as f64), A::N(0x1401 as f64), A::B(&mut out, 1), A::N(0.0)]);
+    assert_eq!(g.err(), 0);
+    assert_eq!(out, [0, 255, 0, 255]);
+}

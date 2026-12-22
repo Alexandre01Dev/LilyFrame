@@ -1,0 +1,25 @@
+import graphic.angle.{open, renderer};
+
+// On this Mac ANGLE is the system's (macOS 13 and later carry it): the package finds it, describes it and makes a
+// context of each version. Where it is missing, `open` answers Err and nothing else may be asked of it.
+fun testOpensAngleAndMakesContexts() {
+    match (open()) {
+        Ok(what) => {
+            if (!what.startsWith("ANGLE ")) {
+                panic("open: got '${what}'");
+            }
+            if (!renderer(3).contains("ANGLE")) {
+                panic("renderer(3): got '${renderer(3)}'");
+            }
+            if (!renderer(2).contains("ANGLE")) {
+                panic("renderer(2): got '${renderer(2)}'");
+            }
+        },
+        Err(why) => {
+            print("no ANGLE on this machine:", why);
+            if (renderer(3) != "") {
+                panic("a renderer without ANGLE");
+            }
+        }
+    }
+}

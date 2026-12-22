@@ -11,6 +11,8 @@
 //! A world's contexts live in one `Pages`, freed with it. Arguments arrive as `Arg`s (numbers converted as Web IDL
 //! says by the bridge; views as their bytes, read during the call only); answers leave as `Ret`s.
 
+#[cfg(feature = "ffi")]
+pub mod ffi;
 pub mod formats;
 pub mod front;
 pub mod glsl;

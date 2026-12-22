@@ -10,20 +10,23 @@
 //! - nothing it is given points into the page's memory past the call (bytes are copied before it returns);
 //! - errors it meets are kept and given by `error`, never thrown at the page.
 //!
-//! The only executor so far is angle.rs (OpenGL ES 3 over the system's ANGLE, on Metal, macOS). Another (metal.rs,
-//! frogengine.rs) goes beside it and is chosen in `executor`.
+//! The only executor so far is angle.rs (OpenGL ES over ANGLE: on macOS the system's, on Metal; elsewhere an ANGLE
+//! shipped beside the executable, on the first of the system's graphics APIs that works: graphic_angle::backends).
+//! Another (metal.rs, frogengine.rs) goes beside it and is chosen in `executor`.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(unix, windows))]
 mod angle;
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) use angle::PRESENT_BY_READING;
 
 /// The executor's turn for this thread (ANGLE is used by one thread at a time in a process: angle.rs), taken before any
 /// call into it; false when another thread kept it too long (answer as without an executor). Always true elsewhere.
 pub fn take_turn() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(unix, windows))]
     {
         angle::take_turn()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(unix, windows)))]
     {
         true
     }
@@ -31,13 +34,13 @@ pub fn take_turn() -> bool {
 
 /// After a call: the turn handed to a thread that waits for it.
 pub fn end_call() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(unix, windows))]
     angle::end_call();
 }
 
 /// This thread's turn let go (its contexts gone).
 pub fn release_turn() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(unix, windows))]
     angle::release_turn();
 }
 
@@ -47,11 +50,11 @@ pub type Maker = fn(u8, &Surface) -> Option<Box<dyn Executor>>;
 
 /// The platform's executor; None where there is none (no WebGL there).
 pub fn executor(version: u8, s: &Surface) -> Option<Box<dyn Executor>> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(unix, windows))]
     {
         angle::AngleExec::new(version, s).map(|e| Box::new(e) as Box<dyn Executor>)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (version, s);
         None

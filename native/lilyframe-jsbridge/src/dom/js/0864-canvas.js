@@ -448,6 +448,23 @@
     return gl;
   }
 
+  // An OffscreenCanvas's WebGL context of `version` (`r` its record), as a canvas element's is: its events go to the
+  // OffscreenCanvas; its frames to its placeholder element when it has one (takeCanvases).
+  function offscreenWebgl(o, r, version, options) {
+    if (r.context) {
+      const s = contexts.get(r.context);
+      return s && s.gl && s.gl.version === version ? r.context : null;
+    }
+    const api = webgl();
+    if (!api) return null;
+    const s = { element: null, offscreen: r, alpha: true, gl: null, px: null, w: 0, h: 0, made: true, clean: true };
+    const gl = api.create(s, o, version, options);
+    if (!gl) return null;
+    contexts.set(gl, s);
+    r.context = gl;
+    return gl;
+  }
+
   // Straight-alpha source-over of one pixel.
   function blend(px, i, r, g, b, a) {
     if (a <= 0) return;
@@ -1121,7 +1138,9 @@
         throw new TypeError(`${what}: The provided value '${type}' is not a valid enum value of type OffscreenRenderingContextType.`);
       }
       if (r.detached) throw fail('InvalidStateError', `${what}: OffscreenCanvas object is detached.`);
+      if (type === 'webgl' || type === 'webgl2') return offscreenWebgl(this, r, type === 'webgl2' ? 2 : 1, options);
       if (type !== '2d') return null;
+      if (r.context && contexts.get(r.context).gl) return null;
       if (!r.context) r.context = makeContext(OffscreenCanvasRenderingContext2D.prototype, null, r, options);
       return r.context;
     }
@@ -1131,6 +1150,12 @@
       if (r.detached) throw fail('InvalidStateError', `${what}: Cannot transfer an ImageBitmap from a detached OffscreenCanvas.`);
       if (!r.context) throw fail('InvalidStateError', `${what}: Cannot transfer an ImageBitmap from an OffscreenCanvas with no context.`);
       const s = contexts.get(r.context);
+      // A WebGL context's drawing buffer, then cleared as one presented is (unless preserveDrawingBuffer).
+      if (s.gl) {
+        const [w, h] = canvasSizeOf(s);
+        const px = s.gl.take();
+        return makeImageBitmap(px ? px.slice() : null, w, h, s.clean);
+      }
       const px = bitmapOf(s);
       const bitmap = makeImageBitmap(px ? px.slice() : null, s.w, s.h, s.clean);
       // The canvas starts over from a transparent bitmap.

@@ -156,6 +156,37 @@ fn memory_is_bounded_per_page() {
 }
 
 #[test]
+fn a_deleted_framebuffer_lets_its_deleted_texture_go_when_room_is_needed() {
+    let mut p = page();
+    let mut g = context(&mut p, 1.0);
+    // A 64 MB texture at 4096 x 4096 (null data: zeroed).
+    let big = |g: &mut G| {
+        let t = g.object(2.0);
+        g.n("bindTexture", &[TEX2D, t]);
+        g.c("texImage", vec![A::N(0.0), A::N(TEX2D), A::N(0.0), A::N(RGBA), A::N(0.0), A::N(0.0), A::N(0.0), A::N(4096.0), A::N(4096.0), A::N(1.0), A::N(0.0), A::N(RGBA), A::N(UBYTE), A::N(0.0), A::Z, A::N(0.0), A::N(2.0)]);
+        t
+    };
+    let first = big(&mut g);
+    let fb = g.object(4.0);
+    g.n("bindFramebuffer", &[0x8D40 as f64, fb]);
+    g.n("framebufferTexture2D", &[0x8D40 as f64, 0x8CE0 as f64, TEX2D, first, 0.0]);
+    g.n("bindFramebuffer", &[0x8D40 as f64, 0.0]);
+    big(&mut g);
+    big(&mut g);
+    g.expect(0, "192 MB");
+    // Deleted, the framebuffer (not bound) still holds the texture: both kept until room is needed.
+    g.n("deleteObject", &[4.0, fb]);
+    g.n("deleteObject", &[2.0, first]);
+    g.n("bindTexture", &[TEX2D, 0.0]);
+    let fourth = big(&mut g);
+    g.expect(0, "64 MB more: the framebuffer forgotten, then its texture");
+    assert!(g.p.memory() <= 3 * (64 << 20) + (1 << 20), "{}", g.p.memory());
+    big(&mut g);
+    g.expect(OUT_OF_MEMORY, "past the bound with nothing to forget");
+    g.n("deleteObject", &[2.0, fourth]);
+}
+
+#[test]
 fn objects_of_another_context_are_refused() {
     let mut p = page();
     let (a, _) = create(&mut p, 8.0, 8.0, 2.0, false).unwrap();

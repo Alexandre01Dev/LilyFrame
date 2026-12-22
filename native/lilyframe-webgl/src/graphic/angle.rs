@@ -39,6 +39,17 @@ fn display() -> Option<&'static Display> {
     }
 }
 
+/// Tests only: the drawing buffer presented by ReadPixels, as on every system but macOS (no IOSurface there).
+#[cfg(test)]
+pub(crate) static PRESENT_BY_READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn by_reading() -> bool {
+    #[cfg(test)]
+    return PRESENT_BY_READING.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
+}
+
 /// What the drawing buffer is presented into: a surface the CPU reads (macOS), or nothing (ReadPixels instead).
 #[cfg(target_os = "macos")]
 type Shared = graphic_angle::SharedSurface<'static>;
@@ -112,7 +123,8 @@ const EXTENSIONS: &[(&str, u8, &[&str])] = &[
     ("EXT_texture_compression_bptc", 3, &["GL_EXT_texture_compression_bptc"]),
     ("EXT_texture_compression_rgtc", 3, &["GL_EXT_texture_compression_rgtc"]),
     ("EXT_texture_filter_anisotropic", 3, &["GL_EXT_texture_filter_anisotropic"]),
-    ("KHR_parallel_shader_compile", 3, &["GL_KHR_parallel_shader_compile"]),
+    // (answered by the front end: its compiles and links are done when they return)
+    ("KHR_parallel_shader_compile", 3, &[]),
     ("OES_element_index_uint", 1, &["GL_OES_element_index_uint"]),
     ("OES_fbo_render_mipmap", 1, &["GL_OES_fbo_render_mipmap"]),
     ("OES_standard_derivatives", 1, &["GL_OES_standard_derivatives"]),
@@ -465,17 +477,20 @@ impl Executor for AngleExec {
         }
         let gl = self.gl();
         let color = self.color;
-        if self.present_target().is_none() {
-            return self.present_by_reading(out, unpremultiply);
-        }
-        let Some(p) = self.present.as_ref() else { return false };
-        // SAFETY: the context is current; both textures are its own.
-        unsafe {
-            (gl.CopySubTextureCHROMIUM)(color, 0, 0x0DE1, p.texture(), 0, 0, 0, 0, 0, w as i32, h as i32, 1, 0, unpremultiply as u8);
-            (gl.Finish)();
-        }
-        if !p.read(out) {
-            return false;
+        if by_reading() || self.present_target().is_none() {
+            if !self.present_by_reading(out, unpremultiply) {
+                return false;
+            }
+        } else {
+            let Some(p) = self.present.as_ref() else { return false };
+            // SAFETY: the context is current; both textures are its own.
+            unsafe {
+                (gl.CopySubTextureCHROMIUM)(color, 0, 0x0DE1, p.texture(), 0, 0, 0, 0, 0, w as i32, h as i32, 1, 0, unpremultiply as u8);
+                (gl.Finish)();
+            }
+            if !p.read(out) {
+                return false;
+            }
         }
         if !self.surface.alpha {
             for p in out[..w * h * 4].chunks_exact_mut(4) {

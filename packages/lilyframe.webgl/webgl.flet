@@ -1,0 +1,105 @@
+/// lilyframe.webgl — off-screen WebGL contexts over native/lilyframe-webgl's C ABI (its src/ffi.rs, the Cargo feature
+/// `ffi`). Each call is a page's: the same checks (sizes, offsets, enums, buffer bounds, attributes at a draw), the
+/// same errors (`getError`), the same 256 MB budget per set; nothing a caller passes reaches the GPU unchecked.
+///
+/// ```froglet
+/// import lilyframe.webgl.{Gl, openContext, call, readPixels, close};
+///
+/// Gl? gl = openContext(64, 64, 2);   // WebGL 2, 64×64 (null: no ANGLE, or a size refused)
+/// if (gl != null) {
+///     call(gl, "clearColor 0 0 1 1");
+///     call(gl, "clear 0x4000");
+///     print(readPixels(gl, 0, 0, 1, 1));   // [0, 0, 255, 255]
+///     close(gl);
+/// }
+/// ```
+///
+/// A request names the op as LilyFrame's bridge does (native/lilyframe-webgl/src/front.rs, `ops!`; the bridge's
+/// src/webgl.js shows each op's arguments) followed by its arguments: numbers (`0x8892` too), strings in JSON's quotes,
+/// `_` for null, `@f32` (or `@u8`, `@u16`, `@i32`...) for the list given to `callWith` as that typed array, `#u8:<n>`
+/// for an array of n the op fills (its numbers come back in the answer's "out").
+
+import graphic.angle.{open};
+
+extern "lilyframe_webgl" fun lfw_pages_new(): Pointer
+extern "lilyframe_webgl" fun lfw_pages_free(pages: Pointer)
+extern "lilyframe_webgl" fun lfw_call(pages: Pointer, request: String, length: Int, data: List<Float>): String? free "lfw_string_free"
+
+/// One context, in a set of its own (freed with it by `close`).
+export record Gl { pages: Pointer, id: Int }
+
+/// A context of `width`×`height` for WebGL `version` (1 or 2) with an alpha channel and nothing else (no depth, no
+/// stencil, no antialiasing), or null: no ANGLE on this machine, a size refused, or the budget spent.
+export fun openContext(width: Int, height: Int, version: Int): Gl? {
+    match (open()) {
+        Ok(_) => {},
+        Err(_) => { return null; }
+    }
+    Pointer pages = lfw_pages_new();
+    String created = ask(pages, "0 create ${width} ${height} ${version} 1 0 0 0 0 0", []);
+    if (!created.startsWith("{\"ret\":[")) {
+        lfw_pages_free(pages);
+        return null;
+    }
+    return Gl(pages: pages, id: number(created, 8));
+}
+
+/// One call on `gl` (the request without its context): the answer as JSON, {"ret":...} or {"error":...}.
+export fun call(gl: Gl, request: String): String {
+    return ask(gl.pages, "${gl.id} ${request}", []);
+}
+
+/// One call with a list for its `@` argument.
+export fun callWith(gl: Gl, request: String, data: List<Float>): String {
+    return ask(gl.pages, "${gl.id} ${request}", data);
+}
+
+/// The RGBA bytes of a rectangle of the drawing buffer, bottom row first (OpenGL's order); [] when refused.
+export fun readPixels(gl: Gl, x: Int, y: Int, width: Int, height: Int): List<Int> {
+    String a = call(gl, "readPixels ${x} ${y} ${width} ${height} 0x1908 0x1401 #u8:${width * height * 4} 0");
+    List<Int> out = [];
+    Int at = a.indexOf("\"out\":[");
+    if (at < 0) {
+        return out;
+    }
+    Int i = at + 7;
+    while (i < a.length && a.substring(i, i + 1) != "]") {
+        out.add(number(a, i));
+        while (i < a.length && a.substring(i, i + 1) != "," && a.substring(i, i + 1) != "]") {
+            i = i + 1;
+        }
+        if (i < a.length && a.substring(i, i + 1) == ",") {
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+/// The context and its set freed (its GPU memory with them).
+export fun close(gl: Gl) {
+    lfw_pages_free(gl.pages);
+}
+
+fun ask(pages: Pointer, request: String, data: List<Float>): String {
+    return lfw_call(pages, request, request.utf8Length, data) ?? "{\"error\":\"no answer\"}";
+}
+
+/// The whole number written at `at` in `text` (its digits, an optional minus first).
+fun number(text: String, at: Int): Int {
+    Int i = at;
+    Int sign = 1;
+    if (i < text.length && text.substring(i, i + 1) == "-") {
+        sign = -1;
+        i = i + 1;
+    }
+    Int value = 0;
+    while (i < text.length) {
+        Int d = "0123456789".indexOf(text.substring(i, i + 1));
+        if (d < 0) {
+            break;
+        }
+        value = value * 10 + d;
+        i = i + 1;
+    }
+    return sign * value;
+}

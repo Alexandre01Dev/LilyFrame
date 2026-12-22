@@ -1,0 +1,16 @@
+// graphic.angle: ANGLE (OpenGL ES 3 over Metal, Direct3D 11 or Vulkan) found and opened at run time, as LilyFrame's
+// native/graphic-angle crate does it: a library you name, then one beside the program, then on macOS the copy the
+// system carries inside WebKit. That copy is Apple's: this package loads it where it is and never carries it, so
+// native/ holds only LilyFrame's own loader (build-native.sh makes it; it is not committed). It draws nothing itself:
+// lilyframe.webgl does.
+project graphic.angle {
+    version     = "0.1.0"
+    froglet     = "0.1"
+    description = "ANGLE loaded at run time (the system's own on macOS): whether it is there, what it is, its renderer"
+    license     = "AGPL-3.0-only"
+    include std
+    capabilities ffi
+    native graphic_angle {
+        osx-arm64 = "native/libgraphic_angle.dylib"
+    }
+}

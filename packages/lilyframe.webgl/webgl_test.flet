@@ -1,0 +1,50 @@
+import lilyframe.webgl.{Gl, openContext, call, callWith, readPixels, close};
+
+fun want(what: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${what}: got ${got}, want ${expected}");
+    }
+}
+
+// A red triangle over a blue clear in a WebGL 1 context of 4×4, read back. Where ANGLE is missing `openContext` gives
+// null and nothing is drawn.
+fun testDrawsATriangleAndReadsItBack() {
+    Gl? gl = openContext(4, 4, 1);
+    if (gl != null) {
+        draw(gl);
+    } else {
+        print("no ANGLE on this machine: nothing drawn");
+    }
+}
+
+fun draw(gl: Gl) {
+    String none = "{\"ret\":null,\"void\":true}";
+    want("createBuffer", call(gl, "createObject 1"), "{\"ret\":1}");
+    want("bindBuffer", call(gl, "bindBuffer 0x8892 1"), none);
+    want("bufferData", callWith(gl, "bufferData 0x8892 0 0x88E4 @f32 1 0 0", [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]), none);
+    want("createShader(VERTEX)", call(gl, "createObject 6"), "{\"ret\":2}");
+    want("shaderSource", call(gl, "shaderSource 2 \"attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }\""), none);
+    call(gl, "compileShader 2");
+    want("createShader(FRAGMENT)", call(gl, "createObject 7"), "{\"ret\":3}");
+    call(gl, "shaderSource 3 \"precision mediump float; void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\"");
+    call(gl, "compileShader 3");
+    want("createProgram", call(gl, "createObject 5"), "{\"ret\":4}");
+    call(gl, "attachShader 4 2");
+    call(gl, "attachShader 4 3");
+    call(gl, "linkProgram 4");
+    call(gl, "useProgram 4");
+    want("getAttribLocation", call(gl, "getAttribLocation 4 \"p\""), "{\"ret\":0}");
+    call(gl, "attribArray 0 1");
+    call(gl, "vertexAttribPointer 0 2 0x1406 0 0 0 0");
+    call(gl, "clearColor 0 0 1 1");
+    call(gl, "clear 0x4000");
+    want("the clear", str(readPixels(gl, 0, 0, 1, 1)), str([0, 0, 255, 255]));
+    call(gl, "drawArrays 4 0 3 -1");
+    want("the triangle", str(readPixels(gl, 1, 1, 1, 1)), str([255, 0, 0, 255]));
+    want("getError after the draw", call(gl, "getError"), "{\"ret\":0}");
+    // A page's checks: a draw past the buffer is refused (INVALID_OPERATION; its answer is null) and draws nothing.
+    call(gl, "drawArrays 4 0 99 -1");
+    want("a draw past the buffer", call(gl, "getError"), "{\"ret\":1282}");
+    want("an unknown op", call(gl, "nothing"), "{\"error\":\"no op nothing\"}");
+    close(gl);
+}

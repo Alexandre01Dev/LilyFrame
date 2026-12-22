@@ -8,7 +8,12 @@ description = "LilyFrame's WebGL 1 and 2: a page's contexts (objects, state, val
 [lib]
 crate-type = ["rlib"]
 
-# ANGLE itself (its library, display, contexts, entry points): the executor graphic/angle.rs is built over it, on
-# macOS only so far (Windows and Linux would ship their own ANGLE: graphic-angle looks beside the executable).
-[target.'cfg(target_os = "macos")'.dependencies]
+# ANGLE itself (its library, display, contexts, entry points): the executor graphic/angle.rs is built over it wherever a
+# library can be loaded. macOS has the system's own; Windows, Linux and Android need ANGLE's libEGL and libGLESv2 beside
+# the executable (graphic-angle looks nowhere else), without which getContext gives null.
+[target.'cfg(any(unix, windows))'.dependencies]
 graphic_angle = { path = "../graphic-angle" }
+
+# A C ABI over `Pages` (src/ffi.rs) for a program that is not a page (packages/lilyframe.webgl): off by default.
+[features]
+ffi = []
