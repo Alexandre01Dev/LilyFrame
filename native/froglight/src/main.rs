@@ -3533,7 +3533,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // A page host's size is its view's, which the browser's window has told. (Its own window, never shown, is not asked:
     // the first question took macOS 10 to 27 ms, on the way to the page's first picture.)
     #[cfg(target_os = "macos")]
-    let of_view = view_sizes(&view_out);
+    let of_view = {
+        // (What it said while the page was compiled, heard now.)
+        if let Some(v) = view_out.as_mut() {
+            v.meet();
+        }
+        view_sizes(&view_out)
+    };
     #[cfg(not(target_os = "macos"))]
     let of_view = None;
     let (mut fb_w, mut fb_h, mut win_w, mut win_h) = of_view.unwrap_or_else(|| window_sizes(e, window));
