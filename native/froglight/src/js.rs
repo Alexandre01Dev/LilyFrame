@@ -72,6 +72,10 @@ pub fn wake() {
         unsafe { PostThreadMessageW(thread, 0, 0, 0) };
         return;
     }
+    #[cfg(target_os = "macos")]
+    if crate::page_wait::wake() {
+        return;
+    }
     if let Some(f) = POST_EMPTY_EVENT.get() {
         // SAFETY: the engine's wake, callable from any thread.
         unsafe { f() };
@@ -88,6 +92,10 @@ unsafe extern "C" fn wake_loop(_: *mut c_void) {
         unsafe { PostThreadMessageW(thread, 0, 0, 0) };
         return;
     }
+    #[cfg(target_os = "macos")]
+    if crate::page_wait::wake() {
+        return;
+    }
     if let Some(f) = POST_EMPTY_EVENT.get() {
         // SAFETY: the engine's wake, callable from any thread.
         unsafe { f() };
@@ -99,8 +107,9 @@ unsafe extern "C" fn wake_loop(_: *mut c_void) {
 static CAPABILITIES: OnceLock<String> = OnceLock::new();
 
 /// The capabilities the page's world is created with (main: --grant, the approved manifest, --net).
-pub fn set_capabilities(text: String) {
-    let _ = CAPABILITIES.set(text);
+/// Once for the process: whether `text` is what the page's world is, or was, declared.
+pub fn set_capabilities(text: String) -> bool {
+    CAPABILITIES.set(text.clone()).is_ok() || CAPABILITIES.get() == Some(&text)
 }
 
 /// Where the bridge comes from when a project says (`choose`): its package's library, or none.
@@ -420,6 +429,10 @@ impl JsWorld for JsBridge {
 
     fn pending(&self) -> bool {
         self.world_ref().pending()
+    }
+
+    fn asker(&self) -> Option<lilyframe_host::held::Asker> {
+        self.world_ref().asker()
     }
 
     fn runs_host_scripts(&self) -> bool {

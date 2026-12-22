@@ -322,6 +322,29 @@ a<br>[b]	insertParagraph	a<br><br><div>|<br></div>
 <p>[a</p><p>b]c</p>	insertText=x y	<p>x y|c</p>
 <p>x<b>[ab]</b></p>	insertText= 	<p>x<b>_|</b></p>
 <p>x<b>[ab]</b></p>	insertText=x y	<p>x<b>x y|</b></p>
+<p>a|</p><hr><p>b</p>	delete	<p>|<br></p><hr><p>b</p>
+<p>a|</p><hr><p>b</p>	forwardDelete	<p>a|</p><p>b</p>
+<p>a</p><hr><p>|b</p>	delete	<p>a</p><p>|b</p>
+<p>a</p><hr><p>|b</p>	forwardDelete	<p>a</p><hr><p>|<br></p>
+<p>a|</p><div contenteditable="false">i</div><p>b</p>	delete	<p>|<br></p><div contenteditable="false">i</div><p>b</p>
+<p>a|</p><div contenteditable="false">i</div><p>b</p>	forwardDelete	<p>a|b</p>
+<p>a</p><div contenteditable="false">i</div><p>|b</p>	delete	<p>a|b</p>
+<p>a</p><div contenteditable="false">i</div><p>|b</p>	forwardDelete	<p>a</p><div contenteditable="false">i</div><p>|<br></p>
+<p>a|</p><hr>	delete	<p>|<br></p><hr>
+<p>a|</p><hr>	forwardDelete	<p>a|</p>
+<hr><p>|b</p>	delete	<p>|b</p>
+<hr><p>|b</p>	forwardDelete	<hr><p>|<br></p>
+a|<hr>b	delete	|<br><hr>b
+a|<hr>b	forwardDelete	a|b
+a<hr>|b	delete	a|b
+a<hr>|b	forwardDelete	a<hr>|<br>
+<p>a|</p><table><tbody><tr><td>t</td></tr></tbody></table><p>b</p>	delete	<p>|<br></p><table><tbody><tr><td>t</td></tr></tbody></table><p>b</p>
+<p>a|</p><table><tbody><tr><td>t</td></tr></tbody></table><p>b</p>	forwardDelete	<p>a[</p><table><tbody><tr><td>t</td></tr></tbody></table>]<p>b</p>
+<p>a</p><table><tbody><tr><td>t</td></tr></tbody></table><p>|b</p>	delete	<p>a</p><table><tbody><tr><td>t|b</td></tr></tbody></table>
+<p>a</p><table><tbody><tr><td>t</td></tr></tbody></table><p>|b</p>	forwardDelete	<p>a</p><table><tbody><tr><td>t</td></tr></tbody></table><p>|<br></p>
+<p>a</p><hr><p>|<br></p>	delete	<p>a</p><p>|<br></p>
+<p>a</p><hr><p>|<br></p>	forwardDelete	<p>a</p><hr><p>|<br></p>
+<p>|<br></p><hr><p>b</p>	delete	<p>|<br></p><hr><p>b</p>
 == pre-wrap
 a|	insertText=x	ax|
 a|	insertText= 	a |

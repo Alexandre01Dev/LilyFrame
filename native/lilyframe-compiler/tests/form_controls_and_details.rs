@@ -8,7 +8,7 @@
 //!   with a round thumb in `::before`; Bootstrap's `.form-check-input`, a light rounded square).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::{Control, Node};
-use lilyframe_compiler::ui::{UiDisplay, UiLength};
+use lilyframe_compiler::ui::{multicol_flags, UiDisplay, UiLength};
 
 fn page(css: &str, body: &str) -> CompiledPage {
     compile(
@@ -274,6 +274,8 @@ fn fieldset_takes_its_first_in_flow_legend_out_of_the_content_grid() {
     assert_eq!(group.children.len(), 2);
     let row = &p.tree[group.children[0]];
     assert_eq!(row.style.min_height, UiLength::Points(1.0));
+    // (Its legend is never broken between columns: `fieldset-006`.)
+    assert_eq!(row.multicol.as_deref().map(|own| own.flags), Some(multicol_flags::AVOID_BREAK_INSIDE));
     let title = &p.tree[row.children[0]];
     assert_eq!(title.name.as_deref(), Some("title"));
     assert_eq!(title.style.padding.left, UiLength::Points(2.0));
@@ -416,4 +418,37 @@ fn a_container_query_in_a_grid_uses_the_track_width_and_gaps() {
         );
         assert_eq!(node(&p, "item").style.rgba == 0xABCDEFFF, expected, "{tracks}, {placement}");
     }
+}
+
+/// A box with an `appearance` other than none is never an inline box or a table's part, whatever the element: an
+/// inline-block, a block for a list item or a table (Blink's LayoutTheme::AdjustStyle; Chromium 152, WPT css-ui
+/// `appearance-auto-001`: an `<a>` with `appearance: auto` is an inline-block 18 px high, an inline box is 17).
+#[test]
+fn a_box_with_an_appearance_is_never_an_inline_box() {
+    let p = page(
+        ".auto { appearance: auto } .button { -webkit-appearance: button } .none { appearance: none } .bad { appearance: odd }",
+        "<a id=a class=auto>a</a><span id=span class=button>b</span><a id=none class=none>c</a><a id=plain>d</a>\
+         <div id=cell class=auto style='display: table-cell'>e</div><ul><li id=li class=auto>f</li></ul>\
+         <div id=table class=auto style='display: table'>g</div><div id=flex class=auto style='display: inline-flex'>h</div>\
+         <div id=block class=auto>i</div><textarea id=field style='display: inline'></textarea><a id=bad class=bad>j</a>",
+    );
+    for (id, display) in [
+        ("a", UiDisplay::InlineBlock),
+        ("span", UiDisplay::InlineBlock),
+        ("cell", UiDisplay::InlineBlock),
+        ("field", UiDisplay::InlineBlock),
+        ("li", UiDisplay::Block),
+        ("table", UiDisplay::Block),
+        // What is atomic or a block already stays as it is, and so does a box without one.
+        ("flex", UiDisplay::InlineFlex),
+        ("block", UiDisplay::Block),
+        ("none", UiDisplay::Inline),
+        ("plain", UiDisplay::Inline),
+        ("bad", UiDisplay::Inline),
+    ] {
+        assert_eq!(node(&p, id).style.display, display, "#{id}");
+    }
+    // A list item made a block is no list item: no marker.
+    let li = p.tree.nodes.iter().position(|n| n.name.as_deref() == Some("li")).unwrap();
+    assert!(p.tree.descendants_and_self(li).into_iter().all(|n| p.tree[n].name.as_deref() != Some("::marker")));
 }

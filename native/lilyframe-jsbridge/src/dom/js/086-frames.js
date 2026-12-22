@@ -128,9 +128,20 @@
     if (target.origin !== '*' && target.origin !== '/' && target.origin !== G.location.origin) return;
     const data = structuredCloneValue(message);
     const w = f.window;
-    if (w) queueTask(() => fireEvent(w.eventTarget, postedMessage('message', { data, origin: G.location.origin, source: G })));
+    const at = f.realm ? w : frameEventTargets.get(w);
+    if (at) queueTask(() => fireEvent(at, postedMessage('message', { data, origin: G.location.origin, source: G })));
   }
-  function frameWindow(iframe, doc) {
+  // The event target of an iframe's window as this world has it (frameWindow's), by its window: what the parent fires
+  // its events at, never a property a page reads.
+  const frameEventTargets = new WeakMap();
+  // The globals of an iframe's window read without making its realm (frameWindow's `lazyUrl`): what a page reads of an
+  // iframe it only holds, inserts or posts to.
+  const cheapFrameGlobals = new Set(['document', 'parent', 'top', 'frames', 'location', 'postMessage', 'length', 'window', 'self', 'globalThis']);
+  // `lazyUrl`: the address of an about:blank or srcdoc page of this page's origin that may run script (frameScripts
+  // off): its window gets a realm of its own (realizeFrame) the first time anything else of it is read, written,
+  // defined, deleted or listed, and is that realm's global from then on (this window, when a page holds it, forwards
+  // all to it). Null: the window stays this one, over this realm's globals.
+  function frameWindow(iframe, doc, lazyUrl = null) {
     const own = {
       get document() { return wrap(frames.get(iframe)?.doc || 0); },
       get frameElement() { return wrap(iframe); },
@@ -157,15 +168,78 @@
     };
     own.eventTarget = new EventTarget();
     for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) own[k] = (...args) => own.eventTarget[k](...args);
+    let realm = null, refused = lazyUrl === null || !newRealm;
+    // Its realm, made now when `k` is not one of the cheap globals (undefined: any key, as listing them is); null while
+    // it has none.
+    const real = (k) => {
+      if (realm !== null || refused || (typeof k === 'string' && cheapFrameGlobals.has(k))) return realm;
+      refused = true; // (once: a realm refused, or its page gone, is not asked for again)
+      realm = realizeFrame(iframe, doc, lazyUrl, proxy);
+      return realm;
+    };
+    // (Before its realm, a property of this window, then of the parent's; after, its realm's global's, as a property
+    // that this window's target does not have must be reported configurable.)
+    const descriptorOf = (t, r, k) => {
+      const d = Reflect.getOwnPropertyDescriptor(r, k);
+      if (d === undefined) return Reflect.getOwnPropertyDescriptor(t, k);
+      const mine = Reflect.getOwnPropertyDescriptor(t, k);
+      d.configurable = mine !== undefined && !mine.configurable ? false : true;
+      return d;
+    };
     const proxy = new Proxy(own, {
       get(t, k) {
+        const r = real(k);
+        if (r !== null) return Reflect.get(r, k);
         if (k === 'window' || k === 'self' || k === 'frames' || k === 'globalThis') return proxy;
         if (k in t) return t[k];
         return G[k];
       },
-      set(t, k, v) { t[k] = v; return true; },
-      has(t, k) { return k in t || k in G; },
+      set(t, k, v) {
+        const r = real(k);
+        if (r !== null) return Reflect.set(r, k, v);
+        t[k] = v;
+        return true;
+      },
+      has(t, k) {
+        const r = real(k);
+        return r !== null ? k in r : k in t || k in G;
+      },
+      defineProperty(t, k, d) {
+        const r = real(k);
+        if (r === null) return Reflect.defineProperty(t, k, d);
+        if (!Reflect.defineProperty(r, k, d)) return false;
+        // (One not configurable is this window's too, as the proxy's rules ask.)
+        if (d.configurable === false) Reflect.defineProperty(t, k, Reflect.getOwnPropertyDescriptor(r, k));
+        return true;
+      },
+      deleteProperty(t, k) {
+        const r = real(k);
+        if (r === null) return Reflect.deleteProperty(t, k);
+        return Reflect.deleteProperty(r, k) && Reflect.deleteProperty(t, k);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        const r = real(k);
+        return r === null ? Reflect.getOwnPropertyDescriptor(t, k) : descriptorOf(t, r, k);
+      },
+      ownKeys(t) {
+        const r = real(undefined);
+        if (r === null) return Reflect.ownKeys(t);
+        const keys = new Set(Reflect.ownKeys(r));
+        for (const k of Reflect.ownKeys(t)) if (!Reflect.getOwnPropertyDescriptor(t, k).configurable) keys.add(k);
+        return [...keys];
+      },
+      getPrototypeOf(t) {
+        const r = real(undefined);
+        return Reflect.getPrototypeOf(r === null ? t : r);
+      },
+      // (As a WindowProxy: never made non-extensible, its prototype not changed.)
+      preventExtensions() { return false; },
+      setPrototypeOf(t, p) {
+        const r = real(undefined);
+        return p === Reflect.getPrototypeOf(r === null ? t : r);
+      },
     });
+    frameEventTargets.set(proxy, own.eventTarget);
     frameWindowOf.set(doc, proxy);
     return proxy;
   }
@@ -177,13 +251,33 @@
     // Its realm's requests and sockets end, and what they left waiting goes (076-net.js): nobody reads it any more.
     if (previous.realm && typeof previous.realm.__lily_net_close === 'function') previous.realm.__lily_net_close();
     if (previous.realm) {
+      const entries = childRealms.get(previous.realm);
       childRealms.delete(previous.realm);
       const hooks = shared.realmHooks.get(previous.realm.Object.prototype);
       if (hooks) {
         hooks.dead = true;
         // And so are the pages of the frames inside it.
         if (hooks.retireFrames) hooks.retireFrames();
+        // (Still dead, by a value of nothing of its own: a WeakMap's value keeps its key under QuickJS, whose collector
+        // does not look through one.)
+        shared.realmHooks.set(previous.realm.Object.prototype, { __proto__: null, dead: true });
       }
+      // Its realm let go: neither the engine nor this world's state keeps it any more (its document's wrapper maker
+      // included, and the wrappers of its document's nodes, which the world's one table keeps strongly while they are in
+      // a document's tree), so that it is freed once nothing of the page holds it. Those wrappers are held weakly from
+      // now on, by the world's first realm's WeakRef and registered nowhere (their nodes stay held): script that still
+      // holds one reaches the same one again.
+      if (shared.realms.get(previous.doc) !== makeWrapper) shared.realms.delete(previous.doc);
+      for (const stack = [previous.doc]; stack.length;) {
+        const id = stack.pop();
+        const w = wrappers.get(id);
+        if (w !== undefined) {
+          wrappers.delete(id);
+          if (weak && shared.weakRef) frameApply(frameMapSet, weak.refs, [id, shared.weakRef.make(w)]);
+        }
+        for (let c = N.first(id); c; c = N.next(c)) stack.push(c);
+      }
+      if (releaseRealm && entries) releaseRealm(entries);
     } else {
       for (const [iframe, f] of frames) if (N.owner(iframe) === previous.doc) { frames.delete(iframe); retire(f); }
     }
@@ -270,11 +364,13 @@
     }
     for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
     retire(frames.get(iframe));
-    const entry = { doc, window: null };
+    const entry = { doc, window: null, proxy: null };
     // (Its page and realm are kept by its id: never freed.)
     holdNode(iframe);
     frames.set(iframe, entry);
-    entry.window = frameWindow(iframe, doc);
+    // An about:blank or srcdoc page of this origin that may run script: a realm of its own once its window is used.
+    const lazyUrl = scriptsAllowed && (srcdoc !== null || blank) ? (srcdoc !== null ? 'about:srcdoc' : 'about:blank') : null;
+    entry.window = entry.proxy = frameWindow(iframe, doc, lazyUrl);
     documents.get(doc).readyState = 'complete';
     if (atOnce) {
       fireEvent(wrap(iframe), new Event('load'));
@@ -282,7 +378,7 @@
     }
     addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
-      fireEvent(entry.window.eventTarget, new Event('DOMContentLoaded'));
+      fireEvent(frameEventTargets.get(entry.proxy), new Event('DOMContentLoaded'));
       fireEvent(wrap(iframe), new Event('load'));
     }, 1);
   }
@@ -312,12 +408,47 @@
   const frameJson = JSON.stringify;
   const frameApply = Reflect.apply, frameDefine = Object.defineProperty;
   const frameMapSet = Map.prototype.set, frameMapGet = Map.prototype.get;
+  // The world's weak lists of its realms' hooks (08-range.js's ranges, 09-host.js's reclaim) get a WeakRef from each
+  // realm's DOM, made by that realm: an iframe's would keep its realm alive (its prototype is the realm's), and its deref
+  // would be read from the realm, which the page may change. Those a new realm's DOM added are made again with the
+  // world's first realm's WeakRef and deref, as they were when it started (sameWeakLists, after each newRealm).
+  if (typeof WeakRef === 'function' && !shared.weakRef) {
+    const MainWeakRef = WeakRef;
+    shared.weakRef = { make: (t) => new MainWeakRef(t), deref: MainWeakRef.prototype.deref };
+  }
+  const frameSetAdd = Set.prototype.add, frameSetDelete = Set.prototype.delete, frameSetHas = Set.prototype.has;
+  const frameSetForEach = Set.prototype.forEach;
+  // (Nothing a page may replace is called with these lists or their WeakRefs: collections' and arrays' methods are
+  // those taken now.)
+  const weakListNow = (list) => {
+    const seen = new Set();
+    if (list) frameApply(frameSetForEach, list, [(ref) => { frameApply(frameSetAdd, seen, [ref]); }]);
+    return seen;
+  };
+  const weakListsNow = () => ({ __proto__: null, ranges: weakListNow(shared.rangeRealms), reclaim: weakListNow(shared.reclaimRealms) });
+  function sameWeakList(list, before) {
+    const w = shared.weakRef;
+    if (!w || !list) return;
+    const added = new Set();
+    frameApply(frameSetForEach, list, [(ref) => { if (!frameApply(frameSetHas, before, [ref])) frameApply(frameSetAdd, added, [ref]); }]);
+    frameApply(frameSetForEach, added, [(ref) => {
+      const target = frameApply(w.deref, ref, []);
+      frameApply(frameSetDelete, list, [ref]);
+      if (target !== undefined) frameApply(frameSetAdd, list, [w.make(target)]);
+    }]);
+  }
+  function sameWeakLists(before) {
+    sameWeakList(shared.rangeRealms, before.ranges);
+    sameWeakList(shared.reclaimRealms, before.reclaim);
+  }
   function loadRealm(iframe, url, html, atOnce) {
     const doc = newDocument('html', 'text/html', url);
     retire(frames.get(iframe));
     // [its global, its host entries] (own elements of an array the engine made: no getter of the page's runs). The
     // entries are no global of the realm (09-host.js) and are kept where no page code reaches them (childRealms).
+    const before = weakListsNow();
     const made = newRealm(doc, G, shared, frameSecureContext(url));
+    sameWeakLists(before);
     const realm = made[0], entries = made[1];
     const entry = { doc, window: realm, realm };
     frameApply(frameMapSet, frames, [iframe, entry]);
@@ -330,6 +461,7 @@
     entries.__lily_load('{"href":' + frameJson('' + url) + ',"html":' + frameJson('' + (html ?? '')) + ',"viewport":[' + frameJson(+viewport[0]) + ',' +
       frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"frameScripts":' + frameJson(!!frameScripts) + '}');
     // (On a screen, its time goes on while its first scripts run too, before its first pump.)
+    if (pageHidden) entries.__lily_visibility('hidden');
     if (frameStep) {
       entries.__lily_frame_step('' + frameStep);
       entries.__lily_clock('' + liveNow());
@@ -343,6 +475,33 @@
       if (frames.get(iframe) !== entry) return;
       fireEvent(wrap(iframe), new Event('load'));
     }, 1);
+  }
+  // The realm of an iframe's about:blank or srcdoc page this world already holds (frameWindow's `lazyUrl`), made the
+  // first time its window is used: its own intrinsics (Function, Object, Array, eval...), interfaces and globals, as in
+  // every browser, over the same document (nothing parsed again, none of its scripts run: frameScripts is off). Null
+  // when its page is gone or the engine refuses it (the window then stays the parent's view of it). As loadRealm, it
+  // calls nothing a page may have replaced before the realm is loaded.
+  function realizeFrame(iframe, doc, url, proxy) {
+    const entry = frameApply(frameMapGet, frames, [iframe]);
+    if (!entry || entry.proxy !== proxy || entry.doc !== doc) return null;
+    let made;
+    const before = weakListsNow();
+    try { made = newRealm(doc, G, shared, frameSecureContext(url)); } catch { return null; } finally { sameWeakLists(before); }
+    const realm = made[0], entries = made[1];
+    entry.realm = realm;
+    entry.window = realm;
+    frameApply(frameMapSet, frameWindowOf, [doc, realm]);
+    childRealms.add(realm, entries);
+    frameDefine(realm, 'frameElement', { __proto__: null, value: wrap(iframe), configurable: true, writable: true });
+    frameDefine(realm, 'name', { __proto__: null, value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
+    entries.__lily_adopt('{"href":' + frameJson('' + url) + ',"name":' + frameJson('' + (N.getAttr(iframe, 'name') ?? '')) + ',"viewport":[' +
+      frameJson(+viewport[0]) + ',' + frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + ']}');
+    if (pageHidden) entries.__lily_visibility('hidden');
+    if (frameStep) {
+      entries.__lily_frame_step('' + frameStep);
+      entries.__lily_clock('' + liveNow());
+    }
+    return realm;
   }
   {
     const previousConnected = connectedSteps;
@@ -380,7 +539,7 @@
     const previousDisconnected = disconnectedSteps;
     disconnectedSteps = (id) => { previousDisconnected(id); if (isHtml(id, 'iframe')) syncFrameIndices(); };
   }
-  isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v);
+  isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v || (f.proxy !== undefined && f.proxy === v));
   Object.defineProperties(G.HTMLIFrameElement.prototype, {
     contentDocument: { get() { const f = frames.get(this[ID]); return f && !f.crossOrigin ? (f.realm ? f.realm.document : wrap(f.doc)) : null; }, configurable: true },
     contentWindow: { get() { return frames.get(this[ID])?.window ?? null; }, configurable: true },

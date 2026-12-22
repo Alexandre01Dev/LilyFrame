@@ -394,7 +394,7 @@ test('a view’s page runs in a page host of its own for its contents’ whole l
   assert.equal(out.hostSpawns, 1, 'one page host for the view’s whole life');
   assert.equal(out.hostKilled, false, 'never ended by a move or a navigation');
   assert.equal(out.inits, 1, 'its page loaded once: what it holds goes on');
-  assert.match(out.hostViewOut, /view-\d+\.sock$/);
+  assert.match(out.hostViewOut, /view-[\d-]+\.sock$/);
   assert.ok(!out.hostArgv.includes('--wait'), `the app’s windows’ arguments (a capture’s) are not a page host’s: ${out.hostArgv}`);
   assert.ok(out.windowArgv.includes('--wait'), 'a window is given them');
   assert.deepEqual(out.remotes, [

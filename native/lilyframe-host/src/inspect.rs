@@ -118,7 +118,7 @@ pub struct Inspector {
     /// The node selected in the UI.
     pub selected: Option<NodeRef>,
     changes: Vec<(Change, String)>,
-    edits: HashMap<EditKey, DeclarationEdit>,
+    edits: lilyframe_compiler::fast::HashMap<EditKey, DeclarationEdit>,
     events: Vec<String>,
     /// The JS helper installed in the page's world (`HELPER`).
     helper: bool,
@@ -571,7 +571,7 @@ impl Inspector {
     /// The edits in force are given back to the compiler (`cascade::set_edits`): a host that inspects pages on several
     /// threads, or that closes its inspector, calls it (with none on close: `close`).
     pub fn close(&mut self) {
-        cascade::set_edits(&HashMap::new());
+        cascade::set_edits(&Default::default());
         self.pick = false;
         self.highlight = None;
         self.paint_highlight = None;

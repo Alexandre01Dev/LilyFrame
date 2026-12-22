@@ -30,6 +30,9 @@ impl From<&str> for Stop {
 
 /// The most bytes of a web file kept before its samples are taken out of them.
 const MOST_KEPT: usize = 24 << 20;
+/// The longest web file a loop keeps whole. (A film of 12 MB was asked for again at each turn, 20 s: a third of what
+/// playing it cost. Chromium keeps up to 32 MB of one.)
+pub const MOST_LOOPED: u64 = 16 << 20;
 /// A web file's `moov` or index larger than that is not asked for.
 const MOST_READ: usize = 64 << 20;
 
@@ -45,6 +48,8 @@ pub struct Web {
     pieces: Vec<Piece>,
     kept: usize,
     pub length: Option<u64>,
+    /// Its pieces stay once read: a film that loops (`MOST_LOOPED`), whose next turn then asks for nothing.
+    pub stays: bool,
     /// Where the last read ended, and how many there were.
     last: u64,
     reads: u64,
@@ -96,9 +101,9 @@ impl Web {
         }
         self.last = from;
         // The pieces read to their end and left: gone, but the first (a file's head is read again).
-        let (reads, mut gone) = (self.reads, 0);
+        let (reads, stays, mut gone) = (self.reads, self.stays, 0);
         self.pieces.retain(|p| {
-            let keep = p.at == 0 || !p.done || p.used + 64 > reads;
+            let keep = stays || p.at == 0 || !p.done || p.used + 64 > reads;
             gone += if keep { 0 } else { p.bytes.len() };
             keep
         });

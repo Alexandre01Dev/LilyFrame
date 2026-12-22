@@ -62,4 +62,53 @@ function reserve(spawnWindow, request, timeoutMs = 3000) {
   };
 }
 
-module.exports = { reserve };
+/**
+ * A page host started with its navigation, while the server answers: `take()` is its process, told to go on to the page
+ * its INIT will name (null when it ended meanwhile), `end()` ends one that has no page to show, `alive()` whether it is
+ * there to be taken.
+ */
+function ahead(spawnWindow, request) {
+  const child = spawnWindow({ ...request, page: 'index.html', prepare: true });
+  let active = true;
+  function release() {
+    active = false;
+    process.off('exit', end);
+    child.off('exit', release);
+    child.off('error', release);
+    child.stdin.off('error', end);
+  }
+  function end() {
+    if (!active) return;
+    release();
+    // (Its pipe may break as it ends.)
+    child.stdin.on('error', () => {});
+    child.on('error', () => {});
+    child.kill();
+  }
+  process.once('exit', end);
+  child.once('exit', release);
+  child.once('error', release);
+  child.stdin.once('error', end);
+  child.unref?.();
+  for (const pipe of child.stdio || []) pipe?.unref?.();
+  const alive = () => active && !child.killed && child.exitCode == null && child.signalCode == null && !child.stdin.destroyed;
+  return {
+    end,
+    alive,
+    take() {
+      if (!alive()) {
+        end();
+        return null;
+      }
+      release();
+      child.ref?.();
+      for (const pipe of child.stdio || []) pipe?.ref?.();
+      // (Ended before it read it: its exit says so.)
+      child.stdin.on('error', () => {});
+      child.stdin.end('1');
+      return child;
+    },
+  };
+}
+
+module.exports = { reserve, ahead };

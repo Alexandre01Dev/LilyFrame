@@ -147,3 +147,39 @@ fn the_drawing_buffer_is_presented_while_a_framebuffer_of_the_page_is_bound() {
     assert_eq!(g.err(), 0);
     assert_eq!(out, [0, 255, 0, 255]);
 }
+
+/// A program linked again after its shaders were deleted (attached, linked, deleted, linked again: three.js and tdl
+/// do it) still links: a deleted shader stays while a program has it. Forgotten with the program, it is freed.
+#[test]
+fn a_program_links_again_after_its_shaders_were_deleted() {
+    let mut p = Pages::default();
+    let Some((id, _)) = create(&mut p, 4.0, 4.0, 1.0, false) else {
+        eprintln!("skipped: no executor on this system");
+        return;
+    };
+    let mut g = G { p: &mut p, id };
+    let vs = g.object(6.0);
+    let fs = g.object(7.0);
+    g.c("shaderSource", vec![A::N(vs), A::S("attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }")]);
+    g.c("shaderSource", vec![A::N(fs), A::S("precision mediump float; void main(){ gl_FragColor = vec4(1.0); }")]);
+    g.n("compileShader", &[vs]);
+    g.n("compileShader", &[fs]);
+    let prog = g.object(5.0);
+    g.n("attachShader", &[prog, vs]);
+    g.n("attachShader", &[prog, fs]);
+    g.n("linkProgram", &[prog]);
+    assert_eq!(g.n("getProgramParameter", &[prog, 0x8B82 as f64]), Ret::Bool(true));
+    // Linked again as it is.
+    g.n("linkProgram", &[prog]);
+    assert_eq!(g.n("getProgramParameter", &[prog, 0x8B82 as f64]), Ret::Bool(true), "again: {:?} {}", g.n("getProgramInfoLog", &[prog]), g.err());
+    g.n("deleteObject", &[6.0, vs]);
+    g.n("deleteObject", &[7.0, fs]);
+    g.c("bindAttribLocation", vec![A::N(prog), A::N(3.0), A::S("p")]);
+    g.n("linkProgram", &[prog]);
+    assert_eq!(g.n("getProgramParameter", &[prog, 0x8B82 as f64]), Ret::Bool(true), "after the deletes: {:?} {}", g.n("getProgramInfoLog", &[prog]), g.err());
+    assert_eq!(g.c("getAttribLocation", vec![A::N(prog), A::S("p")]), Ret::Num(3.0));
+    assert_eq!(g.err(), 0);
+    // The program deleted too: everything forgotten, nothing left to the driver, no error.
+    g.n("deleteObject", &[5.0, prog]);
+    assert_eq!(g.err(), 0);
+}

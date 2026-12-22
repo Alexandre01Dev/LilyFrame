@@ -738,7 +738,7 @@ pub fn synthetic_face(family: &str, face: &str, bold: bool, italic: bool) -> Opt
         (false, false) => return None,
     };
     // By its file: another page's face may bear its name.
-    let file_of = |face: &str| -> Option<String> {
+    let file_of = move |face: &str| -> Option<String> {
         let file = crate::site::site_face_file(face)?;
         let mut made = MADE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
         if let Some(known) = made.get(&(file.clone(), bold, italic)) {
@@ -764,11 +764,27 @@ pub fn synthetic_face(family: &str, face: &str, bold: bool, italic: bool) -> Opt
         Some(name)
     };
     let name = register(face)?;
-    if let Some(segments) = crate::site::face_segments(face) {
-        let made = segments.iter().map(|s| (register(&s.face).unwrap_or_else(|| s.face.clone()), s.ranges.clone())).collect();
-        crate::site::register_face_segments(&name, made);
-    }
+    register_subsets(face, &name, &format!(" +{mark}"), family, move |face| file_of(face).or_else(|| crate::site::site_face_file(face)));
     Some(name)
+}
+
+/// The unicode-range subsets of the site's `face`, for the face `name` made of it: each its own font changed as that
+/// one's was (`file`, given the subset's face), once a character of its range is drawn.
+fn register_subsets(face: &str, name: &str, mark: &str, family: &str, file: impl Fn(&str) -> Option<String> + Clone + Send + Sync + 'static) {
+    let Some(segments) = crate::site::face_segments(face) else { return };
+    let made = segments.iter().map(|s| {
+        if s.face == face {
+            return (name.to_string(), s.ranges.clone());
+        }
+        let subset = format!("{}{mark}", s.face);
+        let (from, file) = (s.face.clone(), file.clone());
+        crate::site::register_site_face_later(&subset, false, move || file(&from));
+        crate::site::register_site_family(&subset, family);
+        derived().lock().unwrap_or_else(|e| e.into_inner()).insert(subset.clone(), s.face.clone());
+        (subset, s.ranges.clone())
+    });
+    let made = made.collect();
+    crate::site::register_face_segments(name, made);
 }
 
 /// A site's `face`, one of the nine weights its family has of a variable font (`add_site_faces`), at another weight of
@@ -794,10 +810,11 @@ pub fn face_at_weight(family: &str, face: &str, weight: i32) -> Option<String> {
         Some(name)
     };
     let name = register(face)?;
-    if let Some(segments) = crate::site::face_segments(face) {
-        let made = segments.iter().map(|s| (register(&s.face).unwrap_or_else(|| s.face.clone()), s.ranges.clone())).collect();
-        crate::site::register_face_segments(&name, made);
-    }
+    register_subsets(face, &name, &format!(" ={weight}"), family, move |face| {
+        let file = crate::site::site_face_file(face)?;
+        let now = origins().lock().unwrap_or_else(|e| e.into_inner()).get(&file).cloned();
+        now.and_then(|now| instance_file(&now.0, weight)).or(Some(file))
+    });
     Some(name)
 }
 
@@ -1667,26 +1684,21 @@ pub fn featured_face(face: &str, numeric: &str, settings: &str) -> Option<String
         derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
         name
     };
-    let register = |face: &str| -> Option<String> {
+    let marked = suffix.replace(' ', "_");
+    let file_of = move |face: &str| -> Option<String> {
         let sfnt = std::fs::read(crate::site::site_face_file(face)?).ok()?;
-        let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("features-{}", suffix.replace(' ', "_")))?;
-        let path = if cached(&path) { path } else { write_made(path, &featured(&sfnt, &features)?)? };
-        Some(named(face, &path))
+        let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("features-{marked}"))?;
+        if cached(&path) { Some(path) } else { write_made(path, &featured(&sfnt, &features)?) }
     };
     let made = match crate::site::face_segments(face) {
-        None => register(face),
-        // (Any subset may be the one whose letters change; the others stay themselves.)
-        Some(segments) => {
-            let own = register(face);
-            let changed: Vec<Option<String>> = segments.iter().map(|s| if s.face == face { own.clone() } else { register(&s.face) }).collect();
-            let any = own.is_some() || changed.iter().any(Option::is_some);
-            let name = own.or_else(|| any.then(|| crate::site::site_face_file(face).map(|file| named(face, &file))).flatten());
-            if let Some(name) = &name {
-                let renamed = segments.iter().zip(changed).map(|(s, new)| (new.unwrap_or_else(|| s.face.clone()), s.ranges.clone())).collect();
-                crate::site::register_face_segments(name, renamed);
-            }
+        None => file_of(face).map(|file| named(face, &file)),
+        // (Any subset may be the one whose letters change: known once it is read; the others stay themselves.)
+        Some(_) => file_of(face).or_else(|| crate::site::site_face_file(face)).map(|file| {
+            let name = named(face, &file);
+            let family = crate::site::site_family(face).unwrap_or_else(|| face.to_string());
+            register_subsets(face, &name, &format!(" %{suffix}"), &family, move |face| file_of(face).or_else(|| crate::site::site_face_file(face)));
             name
-        }
+        }),
     };
     let mut cache = featured_cache().lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= OPTICAL_CACHE {

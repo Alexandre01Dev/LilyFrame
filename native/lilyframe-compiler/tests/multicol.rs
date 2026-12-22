@@ -89,8 +89,11 @@ fn column_gap_normal_is_1em_in_a_container_only() {
 fn a_childs_span_and_breaks_are_sent_on_it() {
     let p = page(
         "#m { columns: 2 } #s { column-span: all } #v { break-inside: avoid } #w { break-inside: avoid-column } #x { break-before: column }
-         #y { break-after: page } #z { page-break-before: always; page-break-inside: avoid } #n { break-inside: avoid-page; break-before: left }",
-        "<div id=m><p id=s>s</p><p id=v>v</p><p id=w>w</p><p id=x>x</p><p id=y>y</p><p id=z>z</p><p id=n>n</p></div>",
+         #y { break-after: page } #z { page-break-before: always; page-break-inside: avoid } #n { break-inside: avoid-page; break-before: left }
+         #a { break-before: avoid; break-after: avoid-column } #b { page-break-after: avoid } #c { break-before: avoid; break-before: column }
+         #e { break-before: avoid-page; break-after: avoid; break-after: auto }",
+        "<div id=m><p id=s>s</p><p id=v>v</p><p id=w>w</p><p id=x>x</p><p id=y>y</p><p id=z>z</p><p id=n>n</p><p id=a>a</p><p id=b>b</p>
+         <p id=c>c</p><p id=e>e</p></div>",
     );
     use multicol_flags as f;
     assert_eq!(multicol(&p, "s").flags, f::SPAN_ALL);
@@ -99,8 +102,13 @@ fn a_childs_span_and_breaks_are_sent_on_it() {
     assert_eq!(multicol(&p, "x").flags, f::BREAK_BEFORE);
     assert_eq!(multicol(&p, "y").flags, f::BREAK_AFTER);
     assert_eq!(multicol(&p, "z").flags, f::BREAK_BEFORE | f::AVOID_BREAK_INSIDE);
-    // What breaks no column: nothing.
+    // Breaks to avoid between columns (document ABI 50), the last value winning over a forced one.
+    assert_eq!(multicol(&p, "a").flags, f::AVOID_BREAK_BEFORE | f::AVOID_BREAK_AFTER);
+    assert_eq!(multicol(&p, "b").flags, f::AVOID_BREAK_AFTER);
+    assert_eq!(multicol(&p, "c").flags, f::BREAK_BEFORE);
+    // What breaks no column: nothing (avoid-page between columns, a value replaced by auto).
     assert!(node(&p, "n").multicol.is_none());
+    assert!(node(&p, "e").multicol.is_none());
     // Not inherited: the container's children get nothing of its count.
     assert_eq!(multicol(&p, "s").column_count, 0);
 }
@@ -241,6 +249,8 @@ fn the_record_is_laid_out_as_the_c_header_says() {
         ("LF_UI_MULTICOL_BREAK_AFTER (1u << 4)", multicol_flags::BREAK_AFTER),
         ("LF_UI_MULTICOL_WRAP_NOWRAP (1u << 5)", multicol_flags::WRAP_NOWRAP),
         ("LF_UI_MULTICOL_WRAP_WRAP (1u << 6)", multicol_flags::WRAP_WRAP),
+        ("LF_UI_MULTICOL_AVOID_BREAK_BEFORE (1u << 7)", multicol_flags::AVOID_BREAK_BEFORE),
+        ("LF_UI_MULTICOL_AVOID_BREAK_AFTER (1u << 8)", multicol_flags::AVOID_BREAK_AFTER),
     ] {
         assert!(header.contains(&format!("#define {define}")), "{define} {value}");
     }

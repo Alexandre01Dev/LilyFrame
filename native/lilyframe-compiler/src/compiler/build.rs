@@ -17,6 +17,13 @@ use std::collections::HashSet;
 
 pub const FILL_MARKER: u32 = 0x00000001;
 
+/// Whether a box's background is one the canvas takes (CSS Backgrounds 3 §2.11.2): a colour neither transparent nor the
+/// fill marker (which is no colour, only the mark of images), or images. `Compilation::viewport` asks it of the root
+/// element and then of the body, and so does a script's change of their colours (`structure.rs`, `recolour_canvas`).
+pub(super) fn paints_canvas(rgba: u32, background: Option<&Image>) -> bool {
+    (rgba & 0xFF != 0 && rgba != FILL_MARKER) || background.is_some()
+}
+
 impl Compilation {
     /// The viewport's overflow is the html element's, or the body's when the html element's is visible; the element it
     /// comes from keeps visible. Visible on the viewport is auto, clip is hidden.
@@ -44,10 +51,7 @@ impl Compilation {
         // CSS Backgrounds 3 §2.11.2; the C# host's d3979b61). Its colour is the canvas's; its images are the root
         // element's, positioned in its box and painted over the whole canvas (the host's view: the root element's
         // background images). A box with images and no colour has the fill marker for them, which is no colour.
-        let paints = |this: &Self, n: NodeId| {
-            let rgba = this.tree[n].style.rgba;
-            (rgba & 0xFF != 0 && rgba != FILL_MARKER) || this.tree[n].background.is_some()
-        };
+        let paints = |this: &Self, n: NodeId| paints_canvas(this.tree[n].style.rgba, this.tree[n].background.as_deref());
         let painted = if paints(self, html) { Some(html) } else { body.filter(|&b| paints(self, b)) };
         let canvas = match painted {
             Some(p) if self.tree[p].style.rgba != FILL_MARKER => self.tree[p].style.rgba,
@@ -74,6 +78,7 @@ impl Compilation {
             overscroll_y: self.root_overscroll_y,
             window_border: self.root_window_border,
             dark: self.root_dark,
+            host_canvas: 0,
         }
     }
 
@@ -424,8 +429,10 @@ impl Compilation {
         }
         // Where a form control finds its baseline in its line (document ABI 45), as Blink's user agent style sets it.
         style.baseline_flags = super::finish::baseline_flags_of(&self.dom, element, &c);
+        // `position-area`: its insets and self-alignment in the area of its containing block its anchor cuts out.
+        let anchor = super::finish::position_area(&c, &mut style);
         if top_layer != 0 {
-            super::finish::layered_insets(&mut style, c.anchor.as_deref());
+            super::finish::layered_insets(&mut style, anchor.as_deref());
         }
         let mut node = Node::new(style);
         node.top_layer = top_layer;
@@ -471,9 +478,9 @@ impl Compilation {
             node.text_overflow = c.text_overflow_ellipsis
                 && node.style.overflow != UiOverflow::Visible
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
-            node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
+            node.clip_path = if none { None } else { c.clip_path.as_deref().or_else(|| c.positioned_clip()).cloned().map(Box::new) };
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
-            node.anchor = c.anchor.as_deref().filter(|a| !none && !a.is_empty()).map(|a| Box::new(a.clone()));
+            node.anchor = anchor.as_deref().filter(|a| !none && !a.is_empty()).map(|a| Box::new(a.clone()));
             node.blend = if none { 0 } else { c.mix_blend };
             // Its own bars (scrollbar-width, scrollbar-color, ::-webkit-scrollbar), on a box that scrolls.
             let scrolls = |o: &str| matches!(o, "auto" | "scroll" | "overlay");
@@ -483,7 +490,7 @@ impl Compilation {
             node.tab_index = if inside || c.inert { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.selectable = c.selectable && !c.inert;
-            node.no_pointer = c.pointer_none || c.inert || !c.visible;
+            node.no_pointer = c.out_of_reach();
             node.visibility = self.visibility_of(element, &c);
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);
@@ -616,12 +623,9 @@ impl Compilation {
         if !inside && (display == UiDisplay::Math || display == UiDisplay::InlineMath || super::mathml::is_math_table(&tag, display)) {
             return Err(Opened::Math(Box::new(c), node, own));
         }
-        // A template's content is a fragment of its own, not its children in the DOM (nor rendered); a declarative shadow
-        // root is its parent's shadow tree, which the compiler does not build yet.
+        // A template's content is a fragment of its own, not its children in the DOM (nor rendered). (A declarative shadow
+        // root's is its host's shadow tree by now, `html::flat_tree`: one left is a template, as in a browser.)
         if tag == "template" {
-            if self.dom[element].has_attr("shadowrootmode") || self.dom[element].has_attr("shadowroot") {
-                self.unsupported.insert("declarative shadow DOM (template shadowrootmode)".into());
-            }
             return Err(Opened::Done(node));
         }
         // A list box: its options in rows (a group's label in bold, its options 20 px in).
@@ -951,7 +955,7 @@ impl Compilation {
             ..UiStyle::initial()
         });
         icon.name = Some(shared_name("#broken-image-icon"));
-        icon.no_pointer = c.pointer_none || c.inert || !c.visible;
+        icon.no_pointer = c.out_of_reach();
         icon.visibility = [crate::node::visibility_code(c.visible, c.collapsed); 2];
         children.push(self.tree.add_node(icon));
         if !alt.is_empty() {
@@ -1024,6 +1028,7 @@ impl Compilation {
             let text = self.content(element, &late_style, &counted, own, None).unwrap_or_default();
             self.reading_late = false;
             self.add_generated_text(late_node, &text, &late_style, own);
+            self.generated_table_content(late_node);
         }
         self.unsupported.extend(own.iter().cloned());
     }
@@ -1063,6 +1068,10 @@ impl Compilation {
         });
         row.name = Some(shared_name("#fieldset-legend"));
         row.style.margin.top = UiLength::Points(-s.border.top);
+        // A rendered legend is never broken between columns (Edge 158, WPT css-break `fieldset-006`: a legend 100 high,
+        // 50 down in columns 100 high, is whole in the second column, not cut as an empty block): kept whole as the
+        // core keeps a box with `break-inside: avoid`.
+        row.multicol = Some(Box::new(UiMulticol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..UiMulticol::default() }));
         let mut body = Node::new(UiStyle {
             display: match s.display {
                 UiDisplay::Flex | UiDisplay::InlineFlex => UiDisplay::Flex,
@@ -1243,7 +1252,7 @@ impl Compilation {
             let mut n = Node::text(part, TextStyle { face: part_face, letter_spacing, ..ts.clone() }, Some(leaf));
             n.name = Some(shared_name("#text"));
             n.selectable = c.selectable && !c.inert;
-            n.no_pointer = c.pointer_none || c.inert || !c.visible;
+            n.no_pointer = c.out_of_reach();
             n.visibility = [crate::node::visibility_code(c.visible, c.collapsed); 2];
             n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
             n.selection_rgba = c.selection_background.unwrap_or(0);
@@ -1268,7 +1277,7 @@ impl Compilation {
             });
             wrapper.name = Some(shared_name("#text-runs"));
             wrapper.selectable = c.selectable && !c.inert;
-            wrapper.no_pointer = c.pointer_none || c.inert || !c.visible;
+            wrapper.no_pointer = c.out_of_reach();
             wrapper.cursor = c.cursor.clone().unwrap_or_default();
             let id = self.tree.add_node(wrapper);
             let children: Vec<NodeId> = runs
@@ -2113,7 +2122,10 @@ fn add_sorted<'a>(list: &mut Vec<String>, reasons: impl IntoIterator<Item = &'a 
 }
 
 /// White space alone between blocks (or at a block's ends) makes no line. At the ends of an `inline` box it is on the
-/// line the box is on (`a<span> </span>b`: a space between the letters, in the span).
+/// line the box is on (`a<span> </span>b`: a space between the letters, in the span). In an `inline` box, white space
+/// alone after a block-level box in flow (a block, a table part; not a float) makes no box either, whatever follows it
+/// (Blink's Text::TextLayoutObjectIsNeeded, `<span><div/> <div/></span>`; Chromium 152, WPT CSS2
+/// `table-anonymous-objects-167`: no space between the table its cells make and the span after it).
 fn drop_blank_between_blocks(tree: &Tree, children: &mut Vec<NodeId>, inline: bool) {
     let in_line = |tree: &Tree, n: NodeId| match &tree[n].text {
         Some(t) => !is_collapsible(t),
@@ -2125,13 +2137,40 @@ fn drop_blank_between_blocks(tree: &Tree, children: &mut Vec<NodeId>, inline: bo
                 )
         }
     };
+    // The box before a child, past those that make none (display: none).
+    let block_level_before = |tree: &Tree, children: &[NodeId], i: usize| {
+        let before = children[..i].iter().rev().map(|&n| &tree[n]).find(|n| n.text.is_some() || n.style.display != UiDisplay::None);
+        before.is_some_and(|n| {
+            n.text.is_none()
+                && !n.line_break
+                && !n.style.floats()
+                && !matches!(n.style.position, UiPosition::Absolute | UiPosition::Fixed)
+                && matches!(
+                    n.style.display,
+                    UiDisplay::Block
+                        | UiDisplay::FlowRoot
+                        | UiDisplay::Flex
+                        | UiDisplay::Grid
+                        | UiDisplay::Table
+                        | UiDisplay::Math
+                        | UiDisplay::TableRowGroup
+                        | UiDisplay::TableHeaderGroup
+                        | UiDisplay::TableFooterGroup
+                        | UiDisplay::TableRow
+                        | UiDisplay::TableCell
+                        | UiDisplay::TableCaption
+                        | UiDisplay::TableColumn
+                        | UiDisplay::TableColumnGroup
+                )
+        })
+    };
     let mut i = children.len();
     while i > 0 {
         i -= 1;
         let blank = tree[children[i]].text.as_deref().is_some_and(is_collapsible);
         let before = if i > 0 { in_line(tree, children[i - 1]) } else { inline };
         let after = children.get(i + 1).map_or(inline, |&next| in_line(tree, next));
-        if blank && !before && !after {
+        if blank && (!before && !after || inline && block_level_before(tree, children, i)) {
             children.remove(i);
         }
     }
@@ -2313,7 +2352,7 @@ fn table_white_space(tree: &Tree, children: &mut Vec<NodeId>, breaks_kept: bool)
 
 /// CSS 2.1 §17.2.1: cells outside a row in an anonymous row, rows outside a table in an anonymous table; in a table or a
 /// row group, what is no part of a table in an anonymous row too (anonymous_rows).
-fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<NodeId>) {
+pub(super) fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<NodeId>) {
     let cell = |t: &Tree, n: NodeId| t[n].text.is_none() && t[n].style.display == UiDisplay::TableCell;
     let row_like = |t: &Tree, n: NodeId| {
         t[n].text.is_none()
@@ -2905,7 +2944,8 @@ impl Compilation {
             }
         }
         if !moved.is_empty() {
-            k.custom = self.custom_layer(&k.custom, own);
+            // (In the element's own layer where it has one: what it declares from them moves with them.)
+            k.custom = if std::rc::Rc::ptr_eq(&k.custom, &parent.custom) { self.custom_layer(&k.custom, own) } else { self.custom_layer_with(&k.custom, own) };
             for d in dependents.iter().filter(|d| moved.iter().any(|m| d.value.contains(m.as_str()))) {
                 *fields |= fields_of(&d.property);
                 lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());

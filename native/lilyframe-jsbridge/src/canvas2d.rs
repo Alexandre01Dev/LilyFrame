@@ -899,6 +899,33 @@ fn stroke_outline(cmds: &[f64]) -> Option<Vec<f64>> {
     Some(st.out)
 }
 
+/// A colour of the page's as the canvas takes it: straight 0xRRGGBBAA; -1 for what is no colour, -2 for currentcolor.
+/// The bounds are the compiler's (native/lilyframe-compiler/src/css_color.rs).
+pub fn color(text: &str) -> i64 {
+    const LIMITS: lilyframe_css_color::Limits = lilyframe_css_color::Limits { colors: 32, math: 32 };
+    if text.len() > 4096 {
+        return -1;
+    }
+    match lilyframe_css_color::try_color(&text.to_ascii_lowercase(), LIMITS) {
+        Some(Some(rgba)) => rgba as i64,
+        Some(None) => -2,
+        None => -1,
+    }
+}
+
+/// dombind.c's `cssColor`: `color`.
+///
+/// # Safety
+/// `text` has `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfcanvas_color(text: *const u8, len: usize) -> i64 {
+    if text.is_null() || len == 0 {
+        return -1;
+    }
+    // SAFETY: as the caller says.
+    color(&String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(text, len) }))
+}
+
 /// dombind.c's `canvasFill`: the path's commands (`flatten`) filled (`fill`): 1 when drawn, else 0.
 ///
 /// # Safety

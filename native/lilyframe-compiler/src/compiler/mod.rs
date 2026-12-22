@@ -3,6 +3,7 @@
 
 mod apply;
 mod border_image;
+pub(crate) use apply::computed_where_declared;
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod compute;
@@ -217,6 +218,22 @@ pub struct CompiledViewport {
     /// The root element's used colour scheme is dark (CSS Color Adjust 1 §2.1): a window's canvas left to the host is
     /// then Canvas's dark colour, as Chromium's, not white (`site::viewport_root_in`).
     pub dark: bool,
+    /// The colour the host puts under a page that paints no canvas (`site::viewport_root_in`'s `canvas`: white for a
+    /// window, transparent for an iframe), kept so that a script's change of the canvas paints the viewport's node as
+    /// that function did (`CompiledPage::restructure`); 0 until the page is given its viewport's node.
+    pub host_canvas: u32,
+}
+
+impl CompiledViewport {
+    /// The colour the viewport's node paints: the page's canvas; else the host's, Canvas's dark colour for a window's page
+    /// of a dark used scheme (as Chromium's).
+    pub fn shown_canvas(&self) -> u32 {
+        match self.canvas_rgba {
+            0 if self.dark && self.host_canvas == 0xFFFF_FFFF => crate::site::CANVAS_DARK,
+            0 => self.host_canvas,
+            page => page,
+        }
+    }
 }
 
 /// Optional host window frame chrome hints read from the root element (`window-border`, `window-border-inactive`,
@@ -343,6 +360,13 @@ pub fn mark_platform(dom: &mut Dom, options: &CompileOptions) {
 /// Compiles a document already read (or changed since: scripts change it, and it is compiled again).
 pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
     mark_platform(&mut dom, &options);
+    // An HTML page's declarative shadow roots (`<template shadowrootmode>`): compiled as its flat tree, as its scripts
+    // give it once they attached them (a host that gives the scripts the page's DOM keeps the one it read: `html::flat_tree`).
+    if !options.xhtml
+        && let Some(flat) = html::flat_tree(&dom)
+    {
+        dom = flat;
+    }
     let root = match &options.root_id {
         None => dom.find(DOCUMENT, "html"),
         Some(id) => dom.find_by_id(DOCUMENT, id),
@@ -455,7 +479,8 @@ pub struct Compilation {
     pub(crate) element_of: NumberOf<ElementId>,
     pub(crate) hidden_elements: HashSet<ElementId>,
     pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
-    /// What the viewport was made from: the html element's and the body's overflow and background before it took them.
+    /// What the viewport was made from: the html element's and the body's overflow and background before it took them,
+    /// their colour as the last change of the DOM left it (`structure.rs`, `keep_viewport_inputs`).
     pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
     /// The root element's `overscroll-behavior` on the y axis, the viewport's (`CompiledViewport::overscroll_y`).
     pub(crate) root_overscroll_y: Overscroll,
@@ -645,11 +670,19 @@ impl Compilation {
         let mut linked_sheets = HashMap::new();
         let mut shadow_sheets = Vec::new();
         files_ahead(&options, &dom, &linked_sheets, options.scripting);
+        let started = std::time::Instant::now();
         let (inputs, unsupported, trees) = sheet_inputs(&options, &dom, &mut linked_sheets, &mut shadow_sheets);
+        let read = started.elapsed();
         cascade.add_all(inputs, options.cascade_seed.as_deref());
+        crate::sheets_ahead::end();
+        // LF_TRACE_SHEETS=1: how long a page's sheets took as it opened (those of a change: `reload_sheets`).
+        if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            eprintln!("trace: sheets: opened: {} read in {:.1} ms, added in {:.1} ms", linked_sheets.len(), ms(read), ms(started.elapsed() - read));
+        }
         cascade.trees = Rc::new(trees);
         let seed_then = options.cascade_seed.as_ref().map(|s| s.borrow().snapshot());
-        add_site_faces(&mut options, &cascade);
+        add_site_faces(&mut options, &cascade, false);
         // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
         let start = options.math_budget.as_ref().map_or(mathml::MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
         let options_window = options.match_window.clone().unwrap_or_default();
@@ -880,6 +913,12 @@ fn sheet_link(e: &crate::html::Element) -> Option<&str> {
 /// not read yet, then with `scripts` those its parser will run: `sheet_inputs` and the page's world take each answer in
 /// turn, as a browser's preload scanner sends for them all. Before, each sheet waited for the one before it: Discord's
 /// 275 took 28 s of a white window. Nothing for a site of this disk.
+/// Whether a link asks a font ahead (`<link rel=preload as=font>`).
+fn font_preload(e: &crate::html::Element) -> bool {
+    e.attr("as").is_some_and(|a| a.trim().eq_ignore_ascii_case("font"))
+        && e.attr("rel").is_some_and(|r| r.split_ascii_whitespace().any(|r| r.eq_ignore_ascii_case("preload")))
+}
+
 pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<String, Rc<str>>, scripts: bool) {
     let Some((root, directory)) = options.site.as_ref().filter(|_| crate::site::asks_ahead()) else { return };
     let mut later: Vec<&str> = Vec::new();
@@ -889,6 +928,9 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
             if !linked.contains_key(href) {
                 crate::site::resolve_ahead(root, directory, href);
             }
+        } else if e.tag == "link" && font_preload(e) {
+            // (The fonts the page says it is about to draw with.)
+            later.extend(e.attr("href"));
         } else if scripts && e.tag == "script" && e.tree == 0 && e.attr("nomodule").is_none() {
             let ty = e.attr("type").map_or(String::new(), |t| t.trim().lower_invariant());
             if matches!(ty.as_str(), "" | "text/javascript" | "application/javascript" | "module") {
@@ -927,7 +969,15 @@ pub(crate) fn sheet_inputs(
     let mut place: HashMap<i32, usize> = HashMap::new();
     let mut trees = Trees::default();
     let mut still_linked: HashSet<String> = HashSet::new();
-    let input = |css: &str, origin: Origin, source: &str, media: Option<String>| SheetInput { css: Rc::from(css), origin, source: source.to_string(), media, sheets: 0 };
+    // (Those of a page compiled again are its seed's, a changed one apart.)
+    let ahead = options.cascade_seed.as_ref().is_none_or(|seed| seed.borrow().is_new());
+    let input = |css: &str, origin: Origin, source: &str, media: Option<String>| {
+        let css: Rc<str> = Rc::from(css);
+        if ahead {
+            crate::sheets_ahead::begin(&css);
+        }
+        SheetInput { css, origin, source: source.to_string(), media, sheets: 0 }
+    };
     let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
     // A browser running scripts renders no noscript (Chromium's sheet for scripting).
     if options.scripting {
@@ -957,6 +1007,7 @@ pub(crate) fn sheet_inputs(
                 Some(css) => Some(css.clone()),
                 None => options.load_stylesheet.as_ref().and_then(|load| load(&href)).map(|css| {
                     let css: Rc<str> = Rc::from(css.as_str());
+                    crate::sheets_ahead::begin(&css);
                     linked.insert(href.clone(), css.clone());
                     css
                 }),
@@ -1021,42 +1072,149 @@ pub(crate) fn sheet_inputs(
     (inputs, unsupported, trees)
 }
 
-/// The site's @font-face fonts (its own TrueType, OpenType or WOFF 1.0 files, a WOFF as its decoded sfnt) registered as
-/// faces the host has: chosen by font-family as the platform's installed faces are, measured, loaded by the host.
-pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
-    let mut families: Vec<String> = Vec::new();
-    let mut own: HashSet<String> = HashSet::new();
-    if let Some((root, directory)) = options.site.clone() {
-        // (Each face's first source asked at once of an authority that fetches them, its answer taken below: a page
-        // from the web's fonts, which its Electron main process fetched one at a time before.)
-        for rule in &cascade.font_faces {
-            if let Some(first) = rule.sources.first().filter(|s| !s.starts_with("local(")) {
-                crate::site::resolve_ahead(&root, &directory, first);
+/// An @font-face rule's font, found the first time a face of it is drawn or measured (`site::FaceFile`).
+struct RuleFont {
+    root: String,
+    directory: String,
+    /// Where its rule says it is, given up once looked for (a data: address is the whole font).
+    sources: std::sync::Mutex<Vec<String>>,
+    metrics: crate::cascade::FaceMetrics,
+    /// The first sources of the rules a page that draws this one likely draws too (`beside`), asked with it.
+    ahead: Vec<String>,
+    /// Its file, and whether its weight varies.
+    found: std::sync::OnceLock<Option<(String, bool)>>,
+}
+
+impl RuleFont {
+    fn get(&self) -> Option<&(String, bool)> {
+        let find = || {
+            let sources = std::mem::take(&mut *self.sources.lock().unwrap_or_else(|e| e.into_inner()));
+            for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
+                if !address.starts_with("local(") {
+                    crate::site::resolve_ahead(&self.root, &self.directory, address);
+                }
             }
-        }
-        // Each face's rules, in the order declared: one per unicode-range subset (Google Fonts' families), or one.
-        let mut faces: Vec<(String, Vec<(String, Vec<(u32, u32)>)>)> = Vec::new();
-        let mut add = |face: String, file: String, ranges: &Vec<(u32, u32)>| match faces.iter_mut().find(|(f, _)| *f == face) {
-            // (The same characters declared again: the last rule's file is the one drawn, the one before it is not.)
-            Some((_, rules)) => {
-                rules.retain(|(_, r)| r != ranges);
-                rules.push((file, ranges.clone()));
-            }
-            None => faces.push((face, vec![(file, ranges.clone())])),
-        };
-        for rule in &cascade.font_faces {
             // The first source the host reads (a WOFF 2.0 that does not decode gives way to the next).
-            let Some(file) = rule.sources.iter().find_map(|address| crate::site::font_source(&root, &directory, address)) else { continue };
+            let file = sources.iter().find_map(|address| crate::site::font_source(&self.root, &self.directory, address))?;
             // Its own measures over its file's: another file, of the same glyphs (one that cannot be made stays as it is).
-            let file = crate::var_instance::with_metrics(&file, rule.metrics).unwrap_or(file);
-            // A variable font given a weight range (`font-weight: 100 900`): a face for each weight of the range,
-            // `wght` set to it (`var_instance`), as a browser matches a weight inside the range and sets the axis.
+            let file = crate::var_instance::with_metrics(&file, self.metrics).unwrap_or(file);
+            let variable = std::fs::read(&file).ok().is_some_and(|f| crate::var_instance::weight_axis(&f).is_some());
+            Some((file, variable))
+        };
+        self.found.get_or_init(find).as_ref()
+    }
+}
+
+/// The fonts of the rules read so far (`RuleFont`), by where they are looked for (`font_key`): a page whose sheets change keeps those
+/// it has. A page compiled anew looks for its own again (a file of a site being written may have changed).
+type RuleFonts = HashMap<(u64, u64), std::sync::Arc<RuleFont>>;
+fn rule_fonts() -> &'static std::sync::Mutex<RuleFonts> {
+    static FONTS: std::sync::OnceLock<std::sync::Mutex<RuleFonts>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(Default::default)
+}
+
+/// What tells a rule's font from another's: two hashes of where it is looked for and of the measures it is given.
+fn font_key(root: &str, directory: &str, rule: &crate::cascade::FontFaceRule) -> (u64, u64) {
+    use std::hash::{Hash, Hasher};
+    let of = |first: u8| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (first, root, directory, &rule.sources, format!("{:?}", rule.metrics)).hash(&mut h);
+        h.finish()
+    };
+    (of(0), of(1))
+}
+
+/// The most fonts asked with the one a text needs (`beside`).
+const FONTS_AHEAD: usize = 3;
+
+/// The first sources of the rules of the same family, slant and characters as `rule`, of the weights a page writes in
+/// (400 to 700): a page that draws one draws the others most often, and each waited for alone is a round trip to its
+/// server before the first picture.
+fn beside(rule: &crate::cascade::FontFaceRule, rules: &[crate::cascade::FontFaceRule]) -> Vec<String> {
+    let mut sources: Vec<String> = Vec::new();
+    for other in rules {
+        let written = other.weight != crate::cascade::ANY_WEIGHT && other.weight.0 <= 700 && other.weight.1 >= 400;
+        if written && other.family == rule.family && other.italic == rule.italic && other.ranges == rule.ranges
+            && other.sources != rule.sources
+            && let Some(first) = other.sources.first()
+            && !sources.contains(first)
+        {
+            sources.push(first.clone());
+        }
+    }
+    sources.truncate(FONTS_AHEAD);
+    sources
+}
+
+/// What a face of a site is drawn with: a rule's font, at a weight when its weight varies.
+#[derive(Clone)]
+pub(crate) struct FaceSource {
+    font: std::sync::Arc<RuleFont>,
+    weight: i32,
+    /// The face is one of a font of every weight, found under a rule that says none: none when it does not vary.
+    varies: bool,
+}
+
+impl FaceSource {
+    fn file(&self) -> Option<String> {
+        let (file, variable) = self.font.get()?;
+        match *variable {
             // A rule of one weight whose file is variable has the axis at that weight too: Google Fonts and next/font
             // name the same file in a rule for each weight, all of them drawn at the file's default before.
+            true => crate::var_instance::instance_file(file, self.weight).or_else(|| Some(file.clone()).filter(|_| !self.varies)),
+            false => Some(file.clone()).filter(|_| !self.varies),
+        }
+    }
+}
+
+/// The site's @font-face fonts (its own TrueType, OpenType or WOFF 1.0 files, a WOFF as its decoded sfnt) registered as
+/// faces the host has: chosen by font-family as the platform's installed faces are, measured, loaded by the host. Their
+/// files are looked for when a text is set in them. `again`: for a page already compiled, whose sheets changed.
+pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade, again: bool) {
+    let mut families: Vec<String> = Vec::new();
+    let mut own: HashSet<String> = HashSet::new();
+    let mut fonts = rule_fonts().lock().unwrap_or_else(|e| e.into_inner());
+    if !again {
+        fonts.clear();
+    }
+    if let Some((root, directory)) = options.site.clone() {
+        // Each face's rules, in the order declared: one per unicode-range subset (Google Fonts' families), or one; each
+        // with the fonts it may be drawn with, the last declared first.
+        let mut faces: Vec<(String, Vec<FaceRule>)> = Vec::new();
+        let mut places: HashMap<String, usize> = HashMap::new();
+        let mut add = |face: String, source: FaceSource, ranges: &Vec<(u32, u32)>| match places.get(&face) {
+            // (The same characters declared again: the last rule's file is the one drawn, the one before it is only when
+            // that one does not read.)
+            Some(&at) => {
+                let rules = &mut faces[at].1;
+                let mut sources = vec![source];
+                if let Some(same) = rules.iter().position(|(_, r)| r == ranges) {
+                    sources.extend(rules.remove(same).0);
+                }
+                rules.push((sources, ranges.clone()));
+            }
+            None => {
+                places.insert(face.clone(), faces.len());
+                faces.push((face, vec![(vec![source], ranges.clone())]));
+            }
+        };
+        for rule in cascade.font_faces.iter().filter(|r| !r.sources.is_empty()) {
+            let font = fonts.entry(font_key(&root, &directory, rule)).or_insert_with(|| {
+                std::sync::Arc::new(RuleFont {
+                    root: root.clone(),
+                    directory: directory.clone(),
+                    sources: std::sync::Mutex::new(rule.sources.clone()),
+                    metrics: rule.metrics,
+                    ahead: if crate::site::asks_ahead() { beside(rule, &cascade.font_faces) } else { Vec::new() },
+                    found: std::sync::OnceLock::new(),
+                })
+            });
+            // A variable font given a weight range (`font-weight: 100 900`): a face for each weight of the range,
+            // `wght` set to it (`var_instance`), as a browser matches a weight inside the range and sets the axis.
             // Each is named for its weight: a family of one file a weight (300, 400, 500, 600...) has as many faces.
             // Before, they were its regular one or its bold one, and the last declared drew the others' texts: 400 at
             // 500, 600 at 800.
-            let mut face = |(suffix, weight): (&str, i32), file: String| {
+            let mut face = |(suffix, weight): (&str, i32), varies: bool| {
                 let mut named = if suffix.is_empty() { rule.family.clone() } else { format!("{} {suffix}", rule.family) };
                 // ("Lato" at 300 beside a family the page calls "Lato Light".)
                 if !suffix.is_empty() && cascade.font_faces.iter().any(|o| o.family == named) {
@@ -1065,50 +1223,38 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
                 let name = format!("{named}{}", if rule.italic { " italic" } else { "" });
                 crate::site::register_site_family(&name, &rule.family);
                 families.push(rule.family.clone());
-                add(name, file, &rule.ranges);
+                let at = weight.clamp(rule.weight.0, rule.weight.1);
+                add(name, FaceSource { font: font.clone(), weight: at, varies }, &rule.ranges);
             };
             let nearest = |weight: i32| WEIGHT_FACES.iter().min_by_key(|w| (w.1 - weight).abs()).copied().unwrap_or(("", 400));
-            if rule.weight.0 == rule.weight.1 {
-                let at = crate::var_instance::instance_file(&file, rule.weight.0).unwrap_or(file);
-                face(nearest(rule.weight.0), at);
+            if rule.weight == crate::cascade::ANY_WEIGHT {
+                // (A rule that declares no weight is matched as a normal one beside others of its family that do; alone,
+                // it draws every weight its file has.)
+                let beside = cascade.font_faces.iter().any(|o| o.family == rule.family && o.italic == rule.italic && o.weight != crate::cascade::ANY_WEIGHT);
+                WEIGHT_FACES.iter().filter(|w| !beside || w.1 == 400).for_each(|&w| face(w, w.1 != 400));
                 continue;
             }
-            let variable = std::fs::read(&file).ok().is_some_and(|f| crate::var_instance::weight_axis(&f).is_some());
-            if !variable {
-                // (One file for all the weights it is declared for; a rule that declares none is a normal one.)
-                let within = WEIGHT_FACES.iter().filter(|w| rule.weight != crate::cascade::ANY_WEIGHT && w.1 >= rule.weight.0 && w.1 <= rule.weight.1);
-                let mut weights: Vec<(&str, i32)> = within.copied().collect();
-                if weights.is_empty() {
-                    weights.push(nearest(if rule.weight == crate::cascade::ANY_WEIGHT { 400 } else { rule.weight.0 }));
-                }
-                weights.into_iter().for_each(|weight| face(weight, file.clone()));
-                continue;
+            // (One file for all the weights it is declared for, when it does not vary.)
+            let mut weights: Vec<(&str, i32)> = WEIGHT_FACES.iter().filter(|w| w.1 >= rule.weight.0 && w.1 <= rule.weight.1).copied().collect();
+            if weights.is_empty() || rule.weight.0 == rule.weight.1 {
+                weights = vec![nearest(rule.weight.0)];
             }
-            // (A rule that declares no weight is matched as a normal one beside others of its family that do; alone, it
-            // draws every weight its file has.)
-            let beside = rule.weight == crate::cascade::ANY_WEIGHT
-                && cascade.font_faces.iter().any(|o| o.family == rule.family && o.italic == rule.italic && o.weight != crate::cascade::ANY_WEIGHT);
-            for &(suffix, weight) in WEIGHT_FACES {
-                if weight < rule.weight.0 || weight > rule.weight.1 || beside && weight != 400 {
-                    continue;
-                }
-                let Some(instance) = crate::var_instance::instance_file(&file, weight) else { continue };
-                face((suffix, weight), instance);
-            }
+            weights.into_iter().for_each(|weight| face(weight, false));
         }
         for (face, rules) in faces {
             register_segmented_face(&face, &rules);
             own.insert(face);
         }
     }
+    drop(fonts);
     // The faces are the process's: those another page (the one before it in the same window, a frame beside it) gave a
     // family of this page's own are not this page's, a weight it declares no rule for being drawn by the nearest it does.
     families.sort_unstable();
     families.dedup();
     let (faces, others): (Vec<_>, Vec<_>) =
-        crate::site::site_faces().into_iter().partition(|(f, _)| own.contains(f) || !families.iter().any(|family| compute::is_weight_of(f, family)));
+        crate::site::site_faces().into_iter().partition(|f| own.contains(f) || !families.iter().any(|family| compute::is_weight_of(f, family)));
     if let Some(known) = options.font_faces.as_mut() {
-        others.iter().for_each(|(f, _)| {
+        others.iter().for_each(|f| {
             known.remove(f);
         });
     }
@@ -1116,15 +1262,15 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
         return;
     }
     if let Some(known) = options.font_faces.as_mut() {
-        known.extend(faces.iter().map(|(f, _)| f.clone()));
+        known.extend(faces.iter().cloned());
     }
     if let Some(installed) = options.installed_families.as_mut() {
         installed.extend(families);
         installed.extend(
             faces
                 .iter()
-                .filter(|(f, _)| !crate::site::is_subset_face(f))
-                .map(|(f, _)| crate::site::site_family(f).unwrap_or_else(|| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", ""))),
+                .filter(|f| !crate::site::is_subset_face(f))
+                .map(|f| crate::site::site_family(f).unwrap_or_else(|| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", ""))),
         );
     }
 }
@@ -1134,13 +1280,17 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
 const WEIGHT_FACES: &[(&str, i32)] =
     &[("thin", 100), ("extralight", 200), ("light", 300), ("", 400), ("medium", 500), ("semibold", 600), ("bold", 700), ("extrabold", 800), ("black", 900)];
 
-/// A site's face from its @font-face rules (each a file and its unicode-range, in the order declared), as Chromium's
+/// One of a face's @font-face rules (its unicode-range subsets): what it may be drawn with, the first that reads, and its
+/// characters.
+type FaceRule = (Vec<FaceSource>, Vec<(u32, u32)>);
+
+/// A site's face from its @font-face rules (each its fonts and its unicode-range, in the order declared), as Chromium's
 /// segmented font face reads them: the face's own name is the rule that draws Latin text (the last whose range holds
 /// `a`, else the last without a range, else the first), what the compiler takes for its characters' face and the host
 /// loads; each other rule is a face of its own (`site::subset_face`), which the characters of its range are drawn in
 /// (`site::face_segments`, read by `fallback_runs`). Before, the first rule declared was the face's whole: Google Fonts'
 /// cyrillic-ext subset of Inter, which has no Latin letter, and every text set in Inter was drawn as boxes.
-pub(crate) fn register_segmented_face(face: &str, rules: &[(String, Vec<(u32, u32)>)]) {
+fn register_segmented_face(face: &str, rules: &[FaceRule]) {
     if rules.is_empty() {
         return;
     }
@@ -1149,17 +1299,21 @@ pub(crate) fn register_segmented_face(face: &str, rules: &[(String, Vec<(u32, u3
         .rposition(|(_, r)| !r.is_empty() && crate::cascade::range_covers(r, 'a' as u32))
         .or_else(|| rules.iter().rposition(|(_, r)| r.is_empty()))
         .unwrap_or(0);
-    crate::site::register_site_face(face, &rules[primary].0);
+    let register = |name: &str, sources: &[FaceSource]| {
+        let sources = sources.to_vec();
+        crate::site::register_site_face_later(name, sources.iter().all(|s| s.varies), move || sources.iter().find_map(FaceSource::file));
+    };
+    register(face, &rules[primary].0);
     if rules.len() == 1 && rules[0].1.is_empty() {
         crate::site::register_face_segments(face, Vec::new());
         return;
     }
     // The segments as a character's face is looked for: the last declared first (Chromium's CSSSegmentedFontFace).
     let mut segments = Vec::new();
-    for (i, (file, ranges)) in rules.iter().enumerate().rev() {
+    for (i, (sources, ranges)) in rules.iter().enumerate().rev() {
         let name = if i == primary { face.to_string() } else { crate::site::subset_face(face, i) };
         if i != primary {
-            crate::site::register_site_face(&name, file);
+            register(&name, sources);
         }
         segments.push((name, ranges.clone()));
     }

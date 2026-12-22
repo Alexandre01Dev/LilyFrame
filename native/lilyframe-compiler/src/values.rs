@@ -585,12 +585,22 @@ pub fn collapse(text: &str) -> String {
 pub fn text_of(text: &str, white_space: &str, flows: bool) -> String {
     match white_space {
         "pre" | "pre-wrap" | "break-spaces" => text.replace("\r\n", "\n"),
-        "pre-line" => text
-            .replace("\r\n", "\n")
-            .split('\n')
-            .map(pre_line)
-            .collect::<Vec<_>>()
-            .join("\n"),
+        "pre-line" => {
+            // The spaces beside a line break go (CSS Text 3 §4.1.1). In a line with other boxes, one at the text's own
+            // start or end is a space of that line, as in `normal`: `<b>a</b> c` had none.
+            let text = text.replace("\r\n", "\n");
+            let last = text.matches('\n').count();
+            let mut out = String::with_capacity(text.len());
+            for (at, line) in text.split('\n').enumerate() {
+                if at > 0 {
+                    out.push('\n');
+                }
+                let line = pre_line(line);
+                let line = if flows && at == 0 { line.as_str() } else { line.trim_start_matches(' ') };
+                out.push_str(if flows && at == last { line } else { line.trim_end_matches(' ') });
+            }
+            out
+        }
         _ => {
             if flows {
                 collapse_in_line(text)
@@ -601,7 +611,7 @@ pub fn text_of(text: &str, white_space: &str, flows: bool) -> String {
     }
 }
 
-/// A line of `white-space: pre-line` text: runs of spaces and tabs are one space, none at either end.
+/// A line of `white-space: pre-line` text: runs of spaces and tabs are one space.
 fn pre_line(line: &str) -> String {
     let mut out = String::new();
     let mut run = false;
@@ -616,7 +626,7 @@ fn pre_line(line: &str) -> String {
             run = false;
         }
     }
-    out.trim_matches(' ').to_string()
+    out
 }
 
 /// The text of a `<pre>` or `<listing>`: a line break right after the start tag is dropped (HTML's parsing rule; an
@@ -1474,6 +1484,9 @@ mod tests {
         assert_eq!(scale_px("1px calc(2.5px + 1em) url(a10px.png) \"3px\" -4px 5pt", 2.0), "2px calc(5px + 1em) url(a10px.png) \"3px\" -8px 5pt");
         assert_eq!(collapse("  a \n\t b  "), "a b");
         assert_eq!(text_of(" a  b \n  c ", "pre-line", false), "a b\nc");
+        assert_eq!(text_of(" a  b \n  c ", "pre-line", true), " a b\nc ");
+        assert_eq!(text_of("  ", "pre-line", true), " ");
+        assert_eq!(text_of(" \n ", "pre-line", true), "\n");
     }
 
     #[test]

@@ -78,12 +78,19 @@ pub struct CustomProperties {
 }
 
 impl CustomProperties {
-    /// A property's value: the nearest layer that declares it.
+    /// A property's value as it was declared: the nearest layer that declares it.
     pub fn get(&self, name: &str) -> Option<&str> {
+        self.find(name).map(|(v, _)| v)
+    }
+
+    /// `get`, with the layer that declares it: the `var()` of the value are that element's (CSS Variables 1 §3: a custom
+    /// property inherits as computed, so `:root { --a: var(--b) }` keeps the root's `--b` under an element that
+    /// declares its own).
+    pub fn find(&self, name: &str) -> Option<(&str, &CustomProperties)> {
         let mut layer = self;
         loop {
             if let Some(v) = layer.own.get(name) {
-                return v.as_deref();
+                return v.as_deref().map(|v| (v, layer));
             }
             layer = layer.inherited.as_deref()?;
         }
@@ -112,10 +119,10 @@ impl CustomProperties {
         self.own.is_empty() && self.inherited.is_none()
     }
 
-    /// Every layer's declarations in one, the nearest winning.
+    /// Every layer's declarations in one, the nearest winning; each value computed where it is declared (`find`).
     fn flattened(&self) -> BTreeMap<String, Option<String>> {
         let mut out = self.inherited.as_ref().map(|i| i.flattened()).unwrap_or_default();
-        out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.as_ref().and_then(|v| crate::compiler::computed_where_declared(v, self)))));
         out
     }
 
@@ -295,6 +302,9 @@ pub struct RareComputed {
     /// side, not its container's.
     pub self_sides: u8,
     pub clip_empty: bool,
+    /// clip: rect() of some area, as the clip-path rect() of its edges (not inherited): drawn on an absolutely
+    /// positioned box (`positioned_clip`).
+    pub clip_rect: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     /// A clip-path that leaves nothing of the box (inset(50%), the visually hidden pattern; a polygon of no area).
     pub clip_path_empty: bool,
     /// mask-image's layers as written (commas between them), and each other mask property's list (not inherited; None:
@@ -385,6 +395,8 @@ pub struct Computed {
     pub pointer_none: bool,
     /// Under the `inert` attribute (inherited, but by a modal dialog): out of the pointer's, the selection's and Tab's reach.
     pub inert: bool,
+    /// In a box cut to nothing (`cut_away`; inherited): the pointer finds nothing of it either.
+    pub in_cut_away: bool,
     pub list_markers: bool,
     /// list-style-type (a counter style's name, or a quoted string) and list-style-position: inside (inherited).
     pub list_style_type: Atom,
@@ -527,6 +539,7 @@ impl RareComputed {
             justify_self_side: None,
             self_sides: 0,
             clip_empty: false,
+            clip_rect: None,
             clip_path_empty: false,
             mask_image: None,
             mask_size: None,
@@ -633,12 +646,30 @@ impl Computed {
 
     /// The element's opacity with its ancestors'.
     pub fn group_opacity(&self) -> f64 {
-        if self.clipped_away() || self.clip_path_empty { 0.0 } else { self.opacity * self.inherited_opacity }
+        if self.cut_away() { 0.0 } else { self.opacity * self.inherited_opacity }
+    }
+
+    /// Whether a clip leaves nothing of the element, its own or that of a box it is in. Unlike an opacity of 0, a clip
+    /// takes it from the pointer as well (CSS Masking 1 §4: google.com's « skip to the content » link, 110 pixels wide
+    /// and cut to nothing, lay over the button that opens its side panel).
+    pub fn cut_away(&self) -> bool {
+        self.in_cut_away || self.clipped_away() || self.clip_path_empty
+    }
+
+    /// Whether the pointer finds nothing of the element itself.
+    pub fn out_of_reach(&self) -> bool {
+        self.pointer_none || self.inert || !self.visible || self.cut_away()
     }
 
     /// clip: rect() of no area on an absolutely positioned box (CSS 2 §11.1.2; Bootstrap's visually hidden text).
     pub fn clipped_away(&self) -> bool {
         self.clip_empty && (self.position == "absolute" || self.position == "fixed")
+    }
+
+    /// clip: rect() of some area on an absolutely positioned box, as the clip-path it draws and hits as (CSS 2 §11.1.2;
+    /// CSS Masking 1 §6.1: it applies to absolutely positioned boxes only); a clip-path of the box's own is what is drawn.
+    pub fn positioned_clip(&self) -> Option<&crate::clip_path::ClipPath> {
+        self.clip_rect.as_deref().filter(|_| self.position == "absolute" || self.position == "fixed")
     }
 
     pub fn has(&self, flag: i32) -> bool {
@@ -716,6 +747,7 @@ impl Computed {
             visible: true,
             pointer_none: false,
             inert: false,
+            in_cut_away: false,
             list_markers: true,
             list_style_type: "disc".into(),
             list_inside: false,
@@ -803,6 +835,7 @@ impl Computed {
         c.collapsed = parent.collapsed;
         c.pointer_none = parent.pointer_none;
         c.inert = parent.inert;
+        c.in_cut_away = parent.cut_away();
         c.list_markers = parent.list_markers;
         c.list_style_type = parent.list_style_type.clone();
         c.list_inside = parent.list_inside;

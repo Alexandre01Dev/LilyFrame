@@ -169,6 +169,9 @@ pub struct DrawList {
     pub clip_rounds: Vec<ClipRound>,
     stack: Vec<i32>,
     current: i32,
+    /// While a picture is held to be scrolled (`held`): each clip as it was pushed (by the same index as `clips`, which
+    /// are cut by those around them), and the clip it was pushed in.
+    pub(crate) raw_clips: Option<Vec<(Rect, i32)>>,
     /// Matrices pushed with `push_matrix`, each composed with those around it: `[m11, m12, m21, m22, m31, m32]`, a point
     /// p drawn at p·m (x' = m11 x + m21 y + m31, y' = m12 x + m22 y + m32). What `Item::matrix` indexes.
     pub matrices: Vec<[f32; 6]>,
@@ -345,6 +348,7 @@ impl DrawList {
             clips: Vec::new(),
             clip_rounds: Vec::new(),
             stack: Vec::new(),
+            raw_clips: None,
             current: -1,
             matrices: Vec::new(),
             matrix_stack: Vec::new(),
@@ -383,6 +387,9 @@ impl DrawList {
         self.items.clear();
         self.clips.clear();
         self.clip_rounds.clear();
+        if let Some(raw) = self.raw_clips.as_mut() {
+            raw.clear();
+        }
         self.stack.clear();
         self.current = -1;
         self.matrices.clear();
@@ -717,19 +724,22 @@ impl DrawList {
         let resolved = if self.current >= 0 { rect.intersect(&self.clips[self.current as usize]) } else { rect };
         // Within the rounded corners of the clip it is pushed in, which still cut what it holds.
         let round = if self.current >= 0 { self.clip_rounds[self.current as usize] } else { ClipRound::default() };
+        if let Some(raw) = self.raw_clips.as_mut() {
+            raw.push((rect, self.current));
+        }
         self.stack.push(self.current);
         self.clips.push(resolved);
         self.clip_rounds.push(round);
         self.current = self.clips.len() as i32 - 1;
     }
 
-    /// Whether a rectangle, `margin` larger on each side, comes within the clip in force: when not, nothing in it can
-    /// show.
-    pub(crate) fn reaches(&self, rect: Rect, margin: f32) -> bool {
+    /// Whether a rectangle, `margin` larger on each side (`above` and `below` it, up and down), comes within the clip in
+    /// force: when not, nothing in it can show.
+    pub(crate) fn reaches(&self, rect: Rect, margin: f32, (above, below): (f32, f32)) -> bool {
         let Some(clip) = usize::try_from(self.current).ok().and_then(|at| self.clips.get(at)) else { return true };
         let rect = self.on_screen(rect);
         // (Anything not a number: drawn.)
-        !(rect.right() + margin < clip.x || rect.x - margin > clip.right() || rect.bottom() + margin < clip.y || rect.y - margin > clip.bottom())
+        !(rect.right() + margin < clip.x || rect.x - margin > clip.right() || rect.bottom() + above < clip.y || rect.y - below > clip.bottom())
     }
 
     pub fn pop_clip(&mut self) {

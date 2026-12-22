@@ -1038,8 +1038,10 @@ fn leaf_max_width_remeasures_wrapping_height() {
     equal(40.0, bounds(&layout, NodeId::ROOT).height);
 }
 
+/// A percentage basis counts for nothing in the width the content gives a row, which is its item's preferred width (10),
+/// not its content's (100); half of it is then less than the item's minimum, that width again (Brave 158).
 #[test]
-fn indefinite_percent_basis_uses_content_not_preferred_width() {
+fn an_indefinite_percent_basis_leaves_the_row_its_items_preferred_width() {
     let mut tree = FlexTree::new(Style::default());
     let mut measurer = IntrinsicMeasurer::default();
     let text = measurer.add(
@@ -1054,8 +1056,9 @@ fn indefinite_percent_basis_uses_content_not_preferred_width() {
         100.0,
     );
     let layout = measurer.lay_out(&tree, Constraints::default());
-    equal(100.0, bounds(&layout, NodeId::ROOT).width);
-    equal(100.0, bounds(&layout, text).width);
+    equal(10.0, bounds(&layout, NodeId::ROOT).width);
+    // (Then half of it, its text being able to shrink: Chromium 152.)
+    equal(5.0, bounds(&layout, text).width);
 }
 
 #[test]
@@ -2239,6 +2242,41 @@ fn a_wrapping_row_is_fit_content_wide() {
     let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
     let bounds = layout.node(wrap).bounds;
     assert_eq!((bounds.x, bounds.width, bounds.height), (0.0, 200.0, 160.0));
+}
+
+/// A row sized by its content is so wide as its items are with their percentages left out, which are then of that width
+/// (Brave 158, dreamnetwork.cloud's footer: a 2712 wide image, `width: 33%; max-width: 100%`, in a row centred in a
+/// column of 300, is 100 wide, not 2712). A wrapping one puts on a line what fits once they are.
+#[test]
+fn a_rows_items_share_the_width_its_content_gave_it() {
+    let laid = |wrap: FlexWrap, items: &[(Style, f64)]| {
+        let mut tree = FlexTree::new(Style { width: p(300.0), align_items: Align::Center, direction: FlexDirection::Column, ..Style::default() });
+        let row = tree.add(NodeId::ROOT, Style { wrap, ..Style::default() }).unwrap();
+        let ids: Vec<_> = items
+            .iter()
+            .map(|(style, content)| {
+                let item = tree.add(row, Style { min_width: p(0.0), ..*style }).unwrap();
+                tree.add(item, Style { width: p(*content), height: p(10.0), shrink: 0.0, ..Style::default() }).unwrap();
+                item
+            })
+            .collect();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let bounds = |id| layout.node(id).bounds;
+        (bounds(row).width, ids.into_iter().map(|id| (bounds(id).x, bounds(id).y, bounds(id).width)).collect::<Vec<_>>())
+    };
+    let half = Style { width: Length::Percent(50.0), ..Style::default() };
+    assert_eq!(laid(FlexWrap::NoWrap, &[(half, 92.0)]), (92.0, vec![(0.0, 0.0, 46.0)]));
+    // (Compressible, as an image is: no wider than the room it has.)
+    let picture = Style { compressible: true, ..half };
+    assert_eq!(laid(FlexWrap::NoWrap, &[(picture, 2712.0)]), (300.0, vec![(0.0, 0.0, 150.0)]));
+    let most = Style { max_width: Length::Percent(50.0), ..Style::default() };
+    assert_eq!(laid(FlexWrap::NoWrap, &[(most, 100.0)]), (100.0, vec![(0.0, 0.0, 50.0)]));
+    let least = Style { basis: Length::Percent(25.0), shrink: 0.0, ..Style::default() };
+    assert_eq!(laid(FlexWrap::NoWrap, &[(least, 80.0)]), (80.0, vec![(0.0, 0.0, 20.0)]));
+    let apart = Style { margin: EdgeLengths { left: Length::Percent(10.0), ..Style::default().margin }, ..Style::default() };
+    assert_eq!(laid(FlexWrap::NoWrap, &[(apart, 100.0)]), (100.0, vec![(10.0, 0.0, 90.0)]));
+    let pictures = [(picture, 400.0), (picture, 400.0), (picture, 92.0)];
+    assert_eq!(laid(FlexWrap::Wrap, &pictures), (300.0, vec![(0.0, 0.0, 150.0), (150.0, 0.0, 150.0), (0.0, 10.0, 150.0)]));
 }
 
 /// A text-like leaf: 10 × 10 with its baseline 8 below its content top (Ahem at 10 px).

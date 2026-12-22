@@ -124,6 +124,10 @@ pub struct Restructured {
     pub restyled: usize,
     /// Every node of the tree kept its id, parent and child list (no node added, removed, moved or compacted).
     pub in_place: bool,
+    /// The canvas's colour, taken again because the html element's or the body's background colour changed
+    /// (`Compilation::recolour_canvas`): `CompiledPage::restructure` notes it in the page's viewport and paints the
+    /// viewport's node with it.
+    pub canvas: Option<u32>,
 }
 
 /// One reconciliation's bookkeeping.
@@ -138,6 +142,16 @@ struct Reconcile {
     /// The roots of the old subtrees taken out.
     removed: Vec<NodeId>,
     failed: Option<&'static str>,
+    /// The html element's or the body's background colour changed (`keep_viewport_inputs`): the canvas is taken again
+    /// once the pass is reconciled (`recolour_canvas`).
+    canvas_colour: bool,
+    /// The html element's children changed: the body the canvas may come from is looked for again (`recolour_canvas`).
+    root_children: bool,
+    /// The canvas's colour taken again (`Restructured::canvas`).
+    canvas: Option<u32>,
+    /// The html element's or the body's node given another colour by the canvas taken again, which the pass did not
+    /// reconcile (not in `matched`): patched all the same.
+    recoloured: Vec<NodeId>,
 }
 
 /// Two nodes' content alike (their places in the tree aside).
@@ -219,6 +233,7 @@ impl Compilation {
                 cascade
             }
         };
+        crate::sheets_ahead::end();
         let hosts = trees.restyled_since(&self.cascade.trees);
         cascade.trees = std::rc::Rc::new(trees);
         // (What its elements matched, but in the trees of sheets that changed; and its query containers.)
@@ -230,7 +245,7 @@ impl Compilation {
         // (A cascade taken again: its @font-face fonts are the site's faces already. One whose @font-face rules are those
         // the page had: so are they, each face's file looked for on the disk at each of VS Code's pane toggles, 24 ms.)
         if !reused && cascade.font_faces != self.cascade.font_faces {
-            super::add_site_faces(&mut self.options, &cascade);
+            super::add_site_faces(&mut self.options, &cascade, true);
         }
         self.unsupported.extend(unsupported);
         let t3 = std::time::Instant::now();
@@ -1123,6 +1138,14 @@ impl Compilation {
         if !counters_read && self.counters_read && st.failed.is_none() {
             st.failed = Some("a counter's value shown for the first time");
         }
+        // The canvas taken again from the html element's and the body's colours as the pass left them (before the pass
+        // is let go: an adopted node's element is the pass's).
+        if st.failed.is_none()
+            && (st.canvas_colour || st.root_children)
+            && let Err(why) = self.recolour_canvas(&mut st)
+        {
+            st.failed = Some(why);
+        }
         let pass = self.pass.take().unwrap();
         set_states((None, None, None, false));
         if let Some(why) = st.failed {
@@ -1162,6 +1185,7 @@ impl Compilation {
                 patched.insert(*o);
             }
         }
+        patched.extend(st.recoloured.iter().copied());
         // The pass's nodes: unmatched scratch dropped above; the tree compacted once it carries too many removed nodes.
         let count = patched.len() + adopted_count;
         self.trim();
@@ -1185,7 +1209,7 @@ impl Compilation {
             && remap.is_none()
             && st.matched.iter().all(|(o, before)| before.children == self.tree[*o].children);
         self.settle_math_budget(true);
-        Ok(Restructured { patched, remap, count, restyled: 0, in_place })
+        Ok(Restructured { patched, remap, count, restyled: 0, in_place, canvas: st.canvas })
     }
 
     /// One element built again, the outermost left of those restyled, its fresh nodes reconciled with its node's
@@ -1427,7 +1451,7 @@ impl Compilation {
         }
         st.final_of.insert(fresh, old);
         let mut content = self.tree[fresh].clone();
-        if let Err(why) = self.keep_viewport_inputs(old, &mut content) {
+        if let Err(why) = self.keep_viewport_inputs(old, &mut content, st) {
             st.failed = Some(why);
             return;
         }
@@ -1459,6 +1483,10 @@ impl Compilation {
             }
             if self.tree[old].children != content.children {
                 self.reparented.push(old);
+                // (The html element's: its body may be another.)
+                if self.viewport_inputs.contains_key(&old) && self.root_element.and_then(|r| self.node_of.get(&r)) == Some(old) {
+                    st.root_children = true;
+                }
             }
             for &child in &content.children {
                 self.tree[child].parent = Some(old);
@@ -1470,11 +1498,19 @@ impl Compilation {
     }
 
     /// The viewport took the html element's or the body's overflow and background (`old`'s): it keeps them, out of
-    /// `content`, unless they changed (Err: the page is then compiled again, its viewport made again).
-    fn keep_viewport_inputs(&self, old: NodeId, content: &mut Node) -> Result<(), &'static str> {
-        let Some((overflow, rgba, background)) = self.viewport_inputs.get(&old) else { return Ok(()) };
-        if content.style.overflow != *overflow || content.style.rgba != *rgba || content.background != *background {
-            return Err("the html element's or the body's overflow or background (the viewport's)");
+    /// `content`. Their overflow or their images changed: Err (the page is then compiled again, its viewport made
+    /// again). Their colour alone: the new one noted as what the viewport is made from, and the canvas taken again once
+    /// the pass is reconciled (`recolour_canvas`), which also decides which of the two paints it. (VS Code gives the
+    /// body a background with a `<style>` at its start and takes it out once its workbench shows: each compiled the
+    /// page again, some 58 ms.)
+    fn keep_viewport_inputs(&mut self, old: NodeId, content: &mut Node, st: &mut Reconcile) -> Result<(), &'static str> {
+        let Some((overflow, rgba, background)) = self.viewport_inputs.get_mut(&old) else { return Ok(()) };
+        if content.style.overflow != *overflow || content.background != *background {
+            return Err("the html element's or the body's overflow or background images (the viewport's)");
+        }
+        if content.style.rgba != *rgba {
+            *rgba = content.style.rgba;
+            st.canvas_colour = true;
         }
         if let Some(&(overflow_moved, canvas_moved)) = self.moved_to_viewport.get(&old) {
             let mut style = *content.style;
@@ -1488,6 +1524,54 @@ impl Compilation {
             }
             content.style = style.into();
         }
+        Ok(())
+    }
+
+    /// The canvas taken again after a pass that changed the html element's or the body's colour (`keep_viewport_inputs`),
+    /// by `viewport`'s rule, from their colours as the pass left them (`viewport_inputs`): the root's when it paints one,
+    /// else the body's, else none. The element that paints it is left transparent, the other given its own colour, and
+    /// the canvas's flag (`moved_to_viewport`) moves with it; a node so recoloured that the pass did not reconcile is
+    /// patched all the same (`Reconcile::recoloured`). Err when the canvas cannot be taken so, and the page must be
+    /// compiled again: the body is not the one the viewport was made from (it was replaced, or another was put before
+    /// it: checked also when the html element's children alone changed), or either has images (the viewport moves them
+    /// to the root element with the canvas).
+    fn recolour_canvas(&mut self, st: &mut Reconcile) -> Result<(), &'static str> {
+        let html = self.root_element.and_then(|r| self.node_of.get(&r)).filter(|h| self.viewport_inputs.contains_key(h));
+        let Some(html) = html else { return Err("the root element's node not the one the viewport was made from") };
+        let body = self.viewport_inputs.keys().copied().find(|&n| n != html);
+        // (An adopted node is its element's only in the pass until the pass is done.)
+        let pass = self.pass.as_ref().unwrap();
+        let element = |n: NodeId| self.element_of.get(&n).or_else(|| pass.fresh.get(&n).copied());
+        let first_body = self.tree[html].children.iter().copied().find(|&c| element(c).is_some_and(|e| self.dom[e].tag == "body"));
+        if first_body != body {
+            return Err("a body other than the one the viewport was made from");
+        }
+        if !st.canvas_colour {
+            return Ok(());
+        }
+        if self.viewport_inputs.values().any(|v| v.2.is_some()) {
+            return Err("the html element's or the body's background images (the viewport's)");
+        }
+        let rgba_of = |c: &Self, n: NodeId| c.viewport_inputs[&n].1;
+        let paints = |c: &Self, n: NodeId| super::build::paints_canvas(rgba_of(c, n), None);
+        let painted = if paints(self, html) { Some(html) } else { body.filter(|&b| paints(self, b)) };
+        for n in std::iter::once(html).chain(body) {
+            let takes = Some(n) == painted;
+            let rgba = if takes { 0 } else { rgba_of(self, n) };
+            if self.tree[n].style.rgba != rgba {
+                self.tree[n].style.rgba = rgba;
+                if !st.matched.iter().any(|(o, _)| *o == n) {
+                    st.recoloured.push(n);
+                }
+            }
+            let overflow = self.moved_to_viewport.get(&n).is_some_and(|m| m.0);
+            if overflow || takes {
+                self.moved_to_viewport.insert(n, (overflow, takes));
+            } else {
+                self.moved_to_viewport.remove(&n);
+            }
+        }
+        st.canvas = Some(painted.map_or(0, |p| rgba_of(self, p)));
         Ok(())
     }
 
@@ -1623,11 +1707,12 @@ pub const REFUSED: &str = "the page is refused: its selectors' matching went pas
 
 impl CompiledPage {
     /// Compiles the changes scripts made to the page's DOM (`self.dom`, changed already) into its tree, in place: the
-    /// nodes whose content changed, and each old node's new id when the tree was compacted. Err (why) when it cannot
-    /// (no compilation kept, the root element replaced, the viewport's overflow or background changed…): the page must
-    /// then be compiled again, and its tree may be half changed. A pass of the matching's budget, as a restyle is (the
-    /// audit of 2026-11-25, N-1: it was not, and the thread's count went on): past it, or once the page is refused, Err
-    /// (`REFUSED`), and `refused` says why.
+    /// nodes whose content changed, and each old node's new id when the tree was compacted. The canvas a change of the
+    /// html element's or the body's colour takes again is noted in `viewport`, and painted on the viewport's node
+    /// (`recolour_viewport`). Err (why) when it cannot (no compilation kept, the root element replaced, the viewport's
+    /// overflow or background images changed, its body replaced…): the page must then be compiled again, and its tree
+    /// may be half changed. A pass of the matching's budget, as a restyle is (the audit of 2026-11-25, N-1: it was not,
+    /// and the thread's count went on): past it, or once the page is refused, Err (`REFUSED`), and `refused` says why.
     pub fn restructure(&mut self, changes: &DomChanges) -> Result<Restructured, &'static str> {
         let c = self.compilation.as_mut().ok_or("no compilation kept (a page without states)")?;
         if c.refused().is_some() {
@@ -1653,6 +1738,11 @@ impl CompiledPage {
         // The nodes it reparented name nothing once the tree is compacted, or half changed.
         if out.as_ref().map_or(true, |r| r.remap.is_some()) {
             c.reparented.clear();
+        }
+        if let Ok(r) = out.as_mut()
+            && let Some(canvas) = r.canvas
+        {
+            self.recolour_viewport(canvas, r);
         }
         // A pass that built many nodes left each its own style: shared as the compile shares them (a pass of a few, a
         // hover's, is left as it is: scanning the tree would cost it more than its copies).
@@ -1682,6 +1772,24 @@ impl CompiledPage {
             }
         }
         changes
+    }
+
+    /// The canvas a change took again (`Restructured::canvas`): noted in the page's viewport, with the root element's
+    /// colour scheme as the change left it, and the viewport's node (`site::viewport_root_in`'s, the root's parent in a
+    /// host's page) painted as that function paints it (`CompiledViewport::shown_canvas`), patched.
+    fn recolour_viewport(&mut self, canvas: u32, r: &mut Restructured) {
+        let dark = self.compilation.as_ref().is_some_and(|c| c.root_dark);
+        let Some(v) = self.viewport.as_mut() else { return };
+        (v.canvas_rgba, v.dark) = (canvas, dark);
+        let shown = v.shown_canvas();
+        let top = self.root.and_then(|n| self.tree[n].parent).filter(|&p| self.tree[p].name.as_deref() == Some("#viewport"));
+        if let Some(top) = top
+            && self.tree[top].style.rgba != shown
+        {
+            self.tree[top].style.rgba = shown;
+            r.patched.insert(top);
+            r.count += 1;
+        }
     }
 
     /// Each element's node now (a page kept for its states: the compilation's map, kept current by `restructure`).
@@ -1888,7 +1996,7 @@ fn add_reached(region: &mut HashSet<ElementId>, reached: &mut HashSet<ElementId>
 
 /// LF_TRACE_REGION: what a changed style sheet's rules reach (`Compilation::sheet_subjects`).
 fn trace_sheet_reach(reach: &Invalidation, matched: usize, rules: usize, followed: usize) {
-    let sample = |set: &HashSet<crate::selector::Name>| {
+    let sample = |set: &crate::fast::HashSet<crate::selector::Name>| {
         let mut v: Vec<&str> = set.iter().map(|n| &**n).collect();
         v.sort();
         format!("{} {:?}", v.len(), v.iter().take(12).collect::<Vec<_>>())

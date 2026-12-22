@@ -66,22 +66,22 @@ fn white_space_is_kept_shown_as_brave_does() {
     assert!(wrong.is_empty(), "{} of {n} differ\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// The block a deletion begins in stays, its ends beside blocks being in them, and an empty line is held open: as in Brave
-/// (tests_blocks.txt, the same way; after `== pre-wrap`, in preserved white space). Left out of its record: what shows the
-/// same lines or white space by other nodes (Enter before a `<br>`), the lone empty block Blink takes out of its host, and
-/// its joining of one line, not all, of a paragraph with line feeds.
-#[test]
-fn a_deletion_leaves_the_block_it_began_in() {
-    let w = page();
-    // (`set`, for places beside elements too.)
-    w.eval(
-        r#"const setAt = (html) => { e.innerHTML = html.replace(/[[\]|]/g, '<!--$&-->'); const found = {}; const all = [], walk = document.createTreeWalker(e, 128); while (walk.nextNode()) all.push(walk.currentNode);
+/// `set`, for places beside elements too.
+const SET_AT: &str = r#"const setAt = (html) => { e.innerHTML = html.replace(/[[\]|]/g, '<!--$&-->'); const found = {}; const all = [], walk = document.createTreeWalker(e, 128); while (walk.nextNode()) all.push(walk.currentNode);
    for (const c of all) { const p = c.previousSibling, n = c.nextSibling, up = c.parentNode, text = (x) => x && x.nodeType === 3; let at;
      if (text(p) && text(n)) { at = [p, p.length]; p.appendData(n.data); n.remove(); } else at = text(p) ? [p, p.length] : text(n) ? [n, 0] : [up, [...up.childNodes].indexOf(c)];
      found[c.data] = at; c.remove(); }
    for (const p of e.querySelectorAll('p')) if (e.style.whiteSpace) p.style.whiteSpace = e.style.whiteSpace; // (nothing inherits here)
-   if (found['|']) sel.collapse(...found['|']); else sel.setBaseAndExtent(...found['['], ...found[']']); };"#,
-    );
+   if (found['|']) sel.collapse(...found['|']); else sel.setBaseAndExtent(...found['['], ...found[']']); };"#;
+
+/// The block a deletion begins in stays, its ends beside blocks being in them, and an empty line is held open: as in Brave
+/// (tests_blocks.txt, the same way; after `== pre-wrap`, in preserved white space). Left out of its record: what shows the
+/// same lines or white space by other nodes (Enter before a `<br>`), the lone empty block Blink takes out of its host, its
+/// joining of one line, not all, of a paragraph with line feeds, and the `<p></p>` it leaves before a rule deleted.
+#[test]
+fn a_deletion_leaves_the_block_it_began_in() {
+    let w = page();
+    w.eval(SET_AT);
     let (mut wrong, mut n) = (Vec::new(), 0);
     for line in include_str!("tests_blocks.txt").lines().filter(|l| !l.is_empty()) {
         if let Some(style) = line.strip_prefix("== ") {
@@ -100,6 +100,95 @@ fn a_deletion_leaves_the_block_it_began_in() {
         }
     }
     assert!(wrong.is_empty(), "{} of {n} differ\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Bold, italic and underlined, given, taken back, one over the other, and for the next text typed: as in Brave
+/// (tests_formatting.txt: the content, the commands and what is typed then, the content, `queryCommandState` after each;
+/// the empty `style` it leaves is left out of it, and what only a page's style says: a heading's text, a link's line).
+#[test]
+fn text_is_given_a_format_and_loses_it_as_in_brave() {
+    let w = page();
+    w.eval(SET_AT);
+    let (mut wrong, mut n) = (Vec::new(), 0);
+    for line in include_str!("tests_formatting.txt").lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let (commands, typed) = parts[1].split_once('=').unwrap_or((parts[1], ""));
+        let q = crate::json::quote;
+        let got = w.eval(&format!(
+            "e.focus(); setAt({}); var st = []; for (const v of {}.split('+')) {{ document.execCommand(v); st.push(document.queryCommandState(v)); }} if ({typed}) document.execCommand('insertText', false, {typed}); got() + '\\t' + st.join()",
+            q(parts[0]), q(commands), typed = q(typed)
+        ));
+        n += 1;
+        // (The state asked after an undo names the undo, which has none.)
+        if got != format!("{}\t{}", parts[2], parts[3]) {
+            wrong.push(format!("{} {}\n   ours  {got}\n   Brave {}\t{}", parts[0], parts[1], parts[2], parts[3]));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {n} differ\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Custom elements in what is edited, whose callbacks move it about while a command does: the tree stays one.
+#[test]
+fn a_custom_element_may_move_what_a_command_moves() {
+    let w = page();
+    w.eval(SET_AT);
+    w.eval("var act = null, left = 0; const calls = (n) => { if (act && left-- > 0) act(n); }; customElements.define('x-a', class extends HTMLElement { connectedCallback() { calls(this); } disconnectedCallback() { calls(this); } })");
+    for act in ["n.remove()", "e.innerHTML = ''", "e.firstChild && e.firstChild.remove()", "e.prepend(n)", "n.parentNode && n.parentNode.append(n)", "n.append(...e.childNodes)", "n.parentNode && n.parentNode.parentNode.append(n.parentNode)", "n.style.fontWeight = 'bold'", "n.nextSibling && n.nextSibling.remove()", "sel.removeAllRanges()"] {
+        for command in ["bold", "italic", "underline", "delete", "insertParagraph", "insertText"] {
+            w.eval(&format!("act = null; setAt('<p>a[b<x-a>c</x-a><b>d<x-a>e</x-a>f</b></p><p>g<b><x-a>h</x-a></b>]i<b>j</b></p>'); left = 40; act = (n) => {{ try {{ {act}; }} catch {{}} }}; document.execCommand('{command}', false, 'x'); document.execCommand('undo'); document.execCommand('redo')"));
+            // (Every node once, each the child of what it is in.)
+            assert_eq!(w.eval("(() => { const seen = new Set(), walk = (n, up) => { if (seen.has(n) || n.parentNode !== up) return 'wrong'; seen.add(n); let last = null; for (const c of n.childNodes) { if (c.previousSibling !== last) return 'order'; last = c; const r = walk(c, n); if (r) return r; } return ''; }; return walk(document.documentElement, document); })()"), "", "{act} {command}");
+        }
+    }
+}
+
+/// A link being edited is text: no focus of its own (its editor would lose it), and not followed; one in a part that is
+/// not edited is a link.
+#[test]
+fn a_link_being_edited_is_text() {
+    let w = page();
+    w.eval("e.innerHTML = '<p>a <a id=in href=#in>b</a> <span contenteditable=false><a id=off href=#off>c</a></span></p>'; e.focus()");
+    w.eval("document.getElementById('in').focus(); document.getElementById('in').click()");
+    assert_eq!(w.eval("document.activeElement.id + location.hash"), "e");
+    w.eval("document.getElementById('off').focus(); document.getElementById('off').click()");
+    assert_eq!(w.eval("document.activeElement.id + location.hash"), "off#off");
+}
+
+/// The user's keys for it: asked of the page, told, undone at once; nothing in a host of plain text, nor once refused,
+/// nor of what a handler took away.
+#[test]
+fn the_keys_for_bold_ask_the_page_first() {
+    let w = page();
+    w.eval(SET_AT);
+    w.eval("var ev = []; for (const t of ['beforeinput', 'input']) e.addEventListener(t, (x) => ev.push(t + ' ' + x.inputType + ' ' + x.cancelable + ' ' + (x.getTargetRanges ? x.getTargetRanges().map((r) => r.startOffset + '-' + r.endOffset).join() : '')))");
+    let command = if cfg!(target_os = "macos") { r#","metaKey":true"# } else { r#","ctrlKey":true"# };
+    let set = |to: &str| w.eval(&format!("e.focus(); setAt({}); ev.length = 0", crate::json::quote(to)));
+    set("<p>a[b]c</p>");
+    assert_eq!(key(&w, "b", command), "prevented");
+    assert_eq!(w.eval("got() + ' ' + ev.join('|')"), "<p>a<b>[b]</b>c</p> beforeinput formatBold true 1-2|input formatBold false ");
+    key(&w, "z", command);
+    assert_eq!(w.eval("got()"), "<p>a[b]c</p>");
+    // At a caret nothing changes yet, and moving it away gives it up.
+    set("<p>a|b</p>");
+    key(&w, "i", command);
+    assert_eq!(w.eval("got() + ' ' + ev.join('|') + ' ' + document.queryCommandState('italic')"), "<p>a|b</p> beforeinput formatItalic true 1-1 true");
+    w.eval("sel.collapse(e.firstChild.firstChild, 2); sel.collapse(e.firstChild.firstChild, 1)");
+    set("<p>|ab</p>");
+    assert_eq!(w.eval("document.queryCommandState('italic')"), "false");
+    w.eval("e.contentEditable = 'plaintext-only'");
+    set("<p>a[b]c</p>");
+    key(&w, "b", command);
+    assert_eq!(w.eval("got() + ' ' + ev.length + document.queryCommandEnabled('bold')"), "<p>a[b]c</p> 0false");
+    w.eval("e.contentEditable = 'true'; e.addEventListener('beforeinput', (x) => { if (act) act(x); }); var act = (x) => x.preventDefault()");
+    set("<p>a[b]c</p>");
+    key(&w, "b", command);
+    assert_eq!(w.eval("got()"), "<p>a[b]c</p>");
+    for act in ["e.innerHTML = ''", "e.textContent = 'x'", "e.remove()", "e.firstChild.firstChild.data = ''", "sel.removeAllRanges()"] {
+        w.eval(&format!("act = () => {{ {act}; }}; document.body.append(e)"));
+        set("<p>a[b<i>c</i></p><p>d]e</p>");
+        key(&w, "b", command);
+        assert_eq!(w.eval("1 + 1"), "2", "{act}");
+    }
 }
 
 fn pump(w: &World) {

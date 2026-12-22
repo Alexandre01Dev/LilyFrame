@@ -1090,8 +1090,10 @@
   }
   tag(MediaCapabilities, 'MediaCapabilities');
 
+  // Whether one of them is heard.
+  const audible = () => { for (const st of players.values()) if (!st.paused && !st.muted && st.volume > 0) return true; return false; };
   return {
-    element, poll, place, inserted, removed, attribute, picture,
+    element, poll, place, audible, inserted, removed, attribute, picture,
     capabilities: make(MediaCapabilities),
     // URL.createObjectURL of a MediaSource; undefined for anything else.
     objectURL(o) {

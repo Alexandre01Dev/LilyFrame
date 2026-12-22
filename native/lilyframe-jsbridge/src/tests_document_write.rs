@@ -87,3 +87,20 @@ fn an_async_written_script_does_not_block() {
     w.eval("document.write('<p id=late></p>')");
     assert_eq!(w.eval("String(document.getElementById('late'))"), "null");
 }
+
+/// Written by a script of the head: what a head holds stays there, the rest opens the body (its scripts' texts in the
+/// order written, before the page's own).
+#[test]
+fn what_the_heads_scripts_write_opens_the_body() {
+    let mut w = World::new();
+    w.call(
+        "__lily_load",
+        r##"{"href":"file:///site/write.html","viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[
+ {"i":2,"t":"head","a":{},"c":[{"i":10,"t":"script","a":{},"r":"document.write('<meta name=m><p id=a>one</p><i id=b></i>')"},
+  {"i":11,"t":"script","a":{},"r":"document.write('<b id=c></b>')"}]},
+ {"i":3,"t":"body","a":{},"c":[{"i":4,"t":"p","a":{"id":"own"},"c":[]}]}]}]}}"##,
+    );
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("[...document.head.children].map((n) => n.nodeName).join()"), "SCRIPT,META,SCRIPT", "{:?}", w.host.console);
+    assert_eq!(w.eval("[...document.body.childNodes].map((n) => n.id || n.nodeName).join()"), "a,b,c,own");
+}

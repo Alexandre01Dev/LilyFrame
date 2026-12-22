@@ -3,7 +3,8 @@
   // The selection is the DOM's: a live range and a direction. What the user selects in the page's other text is the
   // host's (`__lily_selection` gives it); what a script or an edit selects is sent to the host, which draws it (`dsel`).
 
-  const picked = { range: null, direction: 'none', goal: null, up: false }; // `up`: at the end of its line, not the next's start
+  // `up`: at the end of its line, not the next's start; `next`: what the next text typed there is to be ({ bold: true, … }).
+  const picked = { range: null, direction: 'none', goal: null, up: false, next: null };
   const NOTHING = '';
   // As the page was last told of it (selectionchange), and the host.
   const pickedTold = { snapshot: NOTHING, queued: false, sent: '{"o":"dsel"}', host: false };
@@ -22,6 +23,7 @@
     const now = s ? `${s.sn} ${s.so} ${s.en} ${s.eo} ${picked.direction}` : NOTHING;
     if (now === pickedTold.snapshot) return;
     pickedTold.snapshot = now;
+    picked.next = null;
     if (pickedTold.queued) return;
     pickedTold.queued = true;
     queueTask(() => {
@@ -623,6 +625,9 @@
   }
   function putNode(id, parent, before) {
     if (N.parent(id)) takeNode(id);
+    // (A custom element's callback may have moved what it goes beside, or into it.)
+    if (before && N.parent(before) !== parent) before = 0;
+    if (!parent || inclusiveAncestor(id, parent)) return;
     insertNode(id, parent, before, false);
     noted({ put: id, parent, before });
   }
@@ -673,22 +678,28 @@
   const targetRanges = new WeakMap(); // a beforeinput event -> its StaticRanges
   let commanded = false; // the edit is a script's execCommand: it is not asked
   const staticRange = ([sn, so], [en, eo]) => new StaticRange({ startContainer: wrap(sn), startOffset: so, endContainer: wrap(en), endOffset: eo });
+  // An input of a composition; what is being composed cannot be refused, what is final can (0898-composition.js).
+  const composes = (inputKind) => inputKind.includes('Composition');
+  const refusable = (inputKind) => !inputKind.endsWith('CompositionText');
   function askInput(host, inputKind, data, ranges, dataTransfer = null) {
     if (commanded) return true;
-    const ev = new G.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: inputKind, data, dataTransfer });
+    const ev = new G.InputEvent('beforeinput', { bubbles: true, cancelable: refusable(inputKind), composed: true, inputType: inputKind, data, dataTransfer, isComposing: composes(inputKind) });
     targetRanges.set(ev, ranges);
     return fireEvent(wrap(host), ev);
   }
   function tellInput(host, inputKind, data, dataTransfer = null) {
-    if (isConnected(host)) fireEvent(wrap(host), new G.InputEvent('input', { bubbles: true, composed: true, inputType: inputKind, data, dataTransfer }));
+    const isComposing = composes(inputKind);
+    if (isComposing && data === '') data = null;
+    if (isConnected(host)) fireEvent(wrap(host), new G.InputEvent('input', { bubbles: true, composed: true, inputType: inputKind, data, dataTransfer, isComposing }));
   }
-  // An edit of what is selected, or of what `reach` gives when it is a caret ([[node, offset], [node, offset]]): asked,
-  // done by `change(host, start, end)`, which says where the caret goes, told. True: the key was the editor's.
-  function edit(inputKind, { data = null, dataTransfer = null, text = null, reach = null, change }) {
+  // An edit of what is selected, of what `reach` gives when it is a caret ([[node, offset], [node, offset]]), or of `over`
+  // (such a span): asked, done by `change(host, start, end)`, which says where the caret goes (or what is selected), told.
+  // True: the key was the editor's.
+  function edit(inputKind, { data = null, dataTransfer = null, text = null, reach = null, over = null, change }) {
     let host = caretHost();
     if (!host) return false;
     let s = pickedState();
-    const span = !collapsedState(s) || !reach ? [[s.sn, s.so], [s.en, s.eo]] : reach(host, s.sn, s.so) || [[s.sn, s.so], [s.sn, s.so]];
+    const span = over || (!collapsedState(s) || !reach ? [[s.sn, s.so], [s.en, s.eo]] : reach(host, s.sn, s.so) || [[s.sn, s.so], [s.sn, s.so]]);
     if (!askInput(host, inputKind, data, [staticRange(...span)], dataTransfer)) return true;
     // (Blink's legacy textInput, which React makes its onBeforeInput of.)
     if (text !== null && !fireEvent(wrap(focused || host), textEvent(text))) return true;
@@ -698,14 +709,18 @@
     host = caretHost();
     s = host && pickedState();
     if (!s) return true;
-    const typed = undoing.typing && inputKind === 'insertText' && undoing.done.length > 0;
+    const types = inputKind === 'insertText' || composes(inputKind);
+    const typed = undoing.typing && types && undoing.done.length > 0;
     const before = [s.sn, s.so, s.en, s.eo];
-    const [start, end] = same && reach && collapsedState(s) ? span : [[s.sn, s.so], [s.en, s.eo]];
+    const [start, end] = same && (over || (reach && collapsedState(s))) ? span : [[s.sn, s.so], [s.en, s.eo]];
     const step = { ops: [], before, after: before };
     undoing.open = step;
     let to;
     try { to = change(host, start, end); } finally { undoing.open = null; }
-    if (to && isConnected(to[0])) pick(to[0], Math.min(to[1], nodeLength(to[0])));
+    if (to && isConnected(to[0])) {
+      if (to.length > 2) pick(...to);
+      else pick(to[0], Math.min(to[1], nodeLength(to[0])));
+    }
     if (step.ops.length) {
       const now = pickedState();
       if (now) step.after = [now.sn, now.so, now.en, now.eo];
@@ -715,7 +730,7 @@
       if (undoing.done.length > 200) undoing.done.shift();
       undoing.undone = [];
     }
-    undoing.typing = inputKind === 'insertText';
+    undoing.typing = types;
     showCaret();
     tellInput(host, inputKind, data, dataTransfer);
     return true;
@@ -1141,7 +1156,11 @@
     if (/[^ ]/.test(text)) keepSpaces(host, [n, offset]);
     return keepSpaces(host, [n, offset + text.length]);
   }
-  const typeText = (text) => edit('insertText', { data: text, text, change: (host, a, b) => (a[0] === b[0] && a[1] === b[1] ? putText(host, caretIn(a), text) : typeOver(host, a, b, text)) });
+  const typeText = (text) => edit('insertText', { data: text, text, change(host, a, b) {
+    const wants = formatsWanted();
+    const place = a[0] === b[0] && a[1] === b[1] ? putText(host, caretIn(a), text) : typeOver(host, a, b, text);
+    return formatTyped(host, wants, place, text.length);
+  } });
   const typeLine = () => edit('insertLineBreak', { text: '\n', change: (host, a, b) => breakLine(host, deleteBetween(host, a, b)) });
   function typeParagraph() {
     if (editMode(caretHost()) === 'plain') return typeLine();
@@ -1163,6 +1182,7 @@
   const DELETE_KINDS = { character: 'Content', word: 'Word', lineboundary: 'SoftLine', paragraphboundary: 'HardLine' };
   function deleteUnit(step, unit) {
     const kind = 'delete' + (caretHost() && collapsedState(pickedState()) ? DELETE_KINDS[unit] : 'Content') + (step > 0 ? 'Forward' : 'Backward');
+    let box = 0;
     return edit(kind, {
       reach(host, node, offset) {
         [node, offset] = caretIn([node, offset]);
@@ -1175,10 +1195,18 @@
           if (to && comparePoints(...to, node, offset) === 0) to = pointFrom(host, node, offset, step, 'character');
         } else to = pointFrom(host, node, offset, step, unit);
         if (!to) return null;
-        // (Past the edge of its paragraph, a rule or another box that is a line of its own goes whole.)
-        if (N.kind(to[0]) === 1 && blockOf(host, to[0]) !== blockOf(host, node)) {
-          const [n, o] = to, box = N.childAt(n, step > 0 ? o : o - 1);
-          if (box && N.kind(box) === 1 && isAtom(box) && editStyle(box).block) to = [n, o + step];
+        // Past the edge of its paragraph: a rule goes by itself, a table is selected before it goes (forward only), what
+        // cannot be edited goes with the edge.
+        const line = paragraphOf(host, node, offset), edge = step > 0 ? line.to : line.from;
+        if (blockOf(host, to[0]) !== blockOf(host, node) || (edge && edge.block && stopFrom(line.text, line.at, step) < 0)) {
+          const [n, o] = to, near = N.kind(n) === 1 ? N.childAt(n, step > 0 ? o : o - 1) : 0;
+          if (near && N.kind(near) === 1 && isAtom(near) && editStyle(near).block) {
+            if (isHtml(near, 'hr')) box = near;
+            to = (!box && placeFrom(host, step > 0 ? nodeAfter(host, near, true) : nodeBefore(host, near), step)) || [n, o + step];
+          } else if (step > 0) {
+            for (let b = to[0]; b && b !== host; b = N.parent(b)) if (isHtml(b, 'table') && !N.contains(b, node)) box = b;
+            if (box) to = [N.parent(box), indexOf(box) + 1];
+          }
         }
         // (Backspace takes a letter's accent alone, but an emoji whole.)
         if (unit === 'character' && step < 0 && to[0] === node && offset - to[1] > 1) {
@@ -1187,7 +1215,14 @@
         }
         return step > 0 ? [[node, offset], to] : [to, [node, offset]];
       },
-      change: (host, a, b) => (a[0] === b[0] && a[1] === b[1] ? null : deleteBetween(host, step > 0 ? leftmost(host, a) : a, b)),
+      change(host, a, b) {
+        if (a[0] === b[0] && a[1] === b[1]) return null;
+        if (!box || !isConnected(box)) return deleteBetween(host, step > 0 ? leftmost(host, a) : a, b);
+        if (isHtml(box, 'table')) { pick(...a, ...b); return null; }
+        const [n, o] = step > 0 ? a : b, moved = n === N.parent(box) && o > indexOf(box);
+        takeNode(box);
+        return [n, moved ? o - 1 : o];
+      },
     });
   }
   const cutText = () => edit('deleteByCut', { change: (host, a, b) => deleteBetween(host, a, b) });
@@ -1232,10 +1267,9 @@
         case 'v': return pasteAction(focused || host, pasteText);
         case 'z': return undoEdit(!shift);
         case 'y': if (!lilyMacintosh) return undoEdit(false); break;
-        // (Asked of the page's editor; nothing is done here.)
-        case 'b': askInput(host, 'formatBold', null, []); return true;
-        case 'i': askInput(host, 'formatItalic', null, []); return true;
-        case 'u': askInput(host, 'formatUnderline', null, []); return true;
+        case 'b': formatSelection('bold'); return true;
+        case 'i': formatSelection('italic'); return true;
+        case 'u': formatSelection('underline'); return true;
       }
       return false;
     }
@@ -1271,6 +1305,7 @@
         case 'selectall': return selectAllOf(host);
         case 'undo': return undoEdit(true);
         case 'redo': return undoEdit(false);
+        case 'bold': case 'italic': case 'underline': return formatSelection(command);
         default: return undefined;
       }
     } finally { commanded = before; }

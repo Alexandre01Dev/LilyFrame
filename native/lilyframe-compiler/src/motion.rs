@@ -1227,6 +1227,279 @@ pub fn ignored_in_keyframes(property: &str) -> bool {
         )
 }
 
+/// A grid container's track list (`grid-template-columns`, `-rows`) as its grid strings write it (`lilyframe_ui::grid`:
+/// lengths in pixels, `calc(<n>% + <n>px)`), between two lists at an eased progress, as Chromium's
+/// `CSSGridTemplatePropertyInterpolationType` interpolates them (CSS Grid 2 §7.2.3.3, `repeat()`; WPT css-grid
+/// `animation/grid-template-columns-interpolation`): lists of as many tracks, their `repeat()`s of the same count and
+/// as many tracks, move track by track: lengths and percentages as `calc()`, `fr` as a number (`0fr` to `1fr`, the
+/// accordion), each end of a `minmax()` and a `fit-content()`'s argument alike; a track that does not (`10px` and `1fr`,
+/// `fit-content()` and `minmax()`, two keywords) changes halfway, as the line names do. None between lists that do not
+/// interpolate (another count of tracks or `repeat()`s, an automatic `repeat()`, `none`): the value changes at once.
+pub fn mix_tracks(from: &str, to: &str, p: f64) -> Option<String> {
+    let (a, b) = (tracks::list(from)?, tracks::list(to)?);
+    if !tracks::alike(&a, &b) {
+        return None;
+    }
+    let mut sizes = tracks::sizes(&a).into_iter().zip(tracks::sizes(&b)).map(|(x, y)| tracks::mix_size(x, y, p));
+    let named = if p < 0.5 { &a } else { &b };
+    Some(tracks::write(named, &mut || sizes.next(), false))
+}
+
+/// A track list of grid strings (`mix_tracks`) as `getComputedStyle` writes it: `calc()` with its length first, as
+/// Chromium serializes one (`calc(6px + 8%)`). As it is when it is not one.
+pub fn css_tracks(list: &str) -> String {
+    match tracks::list(list) {
+        Some(items) => {
+            let mut sizes = tracks::sizes(&items).into_iter();
+            tracks::write(&items, &mut || sizes.next(), true)
+        }
+        None => list.to_string(),
+    }
+}
+
+/// Track lists read for `mix_tracks`.
+mod tracks {
+    /// A track's breadth: a length and a percentage (`unit`: 0 pixels, 1 a percentage, 2 `calc()` of both), `fr`, or a
+    /// word kept as written (a keyword, `min()`, `max()`, `clamp()`).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(super) enum Breadth<'a> {
+        Length { px: f64, percent: f64, unit: u8 },
+        Fr(f64),
+        Word(&'a str),
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(super) enum Size<'a> {
+        One(Breadth<'a>),
+        MinMax(Breadth<'a>, Breadth<'a>),
+        Fit(Breadth<'a>),
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) enum Item<'a> {
+        Names(&'a str),
+        Track(Size<'a>),
+        Repeat(&'a str, Vec<Item<'a>>),
+    }
+
+    /// The words of a list at its top level: white space outside parentheses and brackets.
+    fn words(value: &str) -> Vec<&str> {
+        let (mut out, mut depth, mut start) = (Vec::new(), 0i32, None);
+        for (i, ch) in value.char_indices() {
+            match ch {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                _ => {}
+            }
+            if ch.is_whitespace() && depth == 0 {
+                if let Some(s) = start.take() {
+                    out.push(&value[s..i]);
+                }
+            } else if start.is_none() {
+                start = Some(i);
+            }
+        }
+        if let Some(s) = start {
+            out.push(&value[s..]);
+        }
+        out
+    }
+
+    /// A function's arguments (`name(...)`), split at its top-level commas; None when it is not that function.
+    fn arguments<'a>(word: &'a str, name: &str) -> Option<Vec<&'a str>> {
+        let inner = word.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')')?;
+        let (mut out, mut depth, mut start) = (Vec::new(), 0i32, 0);
+        for (i, ch) in inner.char_indices() {
+            match ch {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.push(inner[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        out.push(inner[start..].trim());
+        Some(out)
+    }
+
+    fn number(text: &str) -> Option<f64> {
+        crate::number::parse_double(text.trim()).filter(|v| v.is_finite())
+    }
+
+    fn breadth(word: &str) -> Breadth<'_> {
+        let length = |px: f64, percent: f64, unit: u8| Breadth::Length { px, percent, unit };
+        if word == "0" {
+            return length(0.0, 0.0, 0);
+        }
+        if let Some(v) = word.strip_suffix("px").and_then(number) {
+            return length(v, 0.0, 0);
+        }
+        if let Some(v) = word.strip_suffix('%').and_then(number) {
+            return length(0.0, v, 1);
+        }
+        if let Some(v) = word.strip_suffix("fr").and_then(number) {
+            return Breadth::Fr(v);
+        }
+        // `calc(<n>% + <n>px)`, as the compiler writes one (either order read).
+        if let Some(inner) = word.strip_prefix("calc(").and_then(|w| w.strip_suffix(')'))
+            && let Some((x, y)) = inner.split_once(" + ")
+        {
+            let term = |t: &str| t.trim().strip_suffix("px").and_then(number).map(|v| (v, 0.0)).or_else(|| t.trim().strip_suffix('%').and_then(number).map(|v| (0.0, v)));
+            if let (Some(x), Some(y)) = (term(x), term(y)) {
+                return length(x.0 + y.0, x.1 + y.1, 2);
+            }
+        }
+        Breadth::Word(word)
+    }
+
+    fn size(word: &str) -> Size<'_> {
+        if let Some(a) = arguments(word, "minmax").filter(|a| a.len() == 2) {
+            return Size::MinMax(breadth(a[0]), breadth(a[1]));
+        }
+        if let Some(a) = arguments(word, "fit-content").filter(|a| a.len() == 1) {
+            return Size::Fit(breadth(a[0]));
+        }
+        Size::One(breadth(word))
+    }
+
+    fn items(value: &str, nested: bool) -> Option<Vec<Item<'_>>> {
+        let mut out = Vec::new();
+        for word in words(value) {
+            if word.starts_with('[') {
+                out.push(Item::Names(word));
+            } else if let Some(a) = arguments(word, "repeat") {
+                // An automatic repeat's tracks are as many as fit: none interpolates (Chromium's lists with one do not).
+                if nested || a.len() != 2 || matches!(a[0], "auto-fill" | "auto-fit") {
+                    return None;
+                }
+                out.push(Item::Repeat(a[0], items(a[1], true)?));
+            } else {
+                out.push(Item::Track(size(word)));
+            }
+        }
+        Some(out)
+    }
+
+    /// A list's items; None for `none` (or nothing) and for one with an automatic `repeat()`.
+    pub(super) fn list(value: &str) -> Option<Vec<Item<'_>>> {
+        let value = value.trim();
+        if value.is_empty() || value == "none" || value.starts_with("subgrid") {
+            return None;
+        }
+        items(value, false)
+    }
+
+    /// Whether two lists have as many tracks where they are, their `repeat()`s of the same count (their names aside).
+    pub(super) fn alike(a: &[Item], b: &[Item]) -> bool {
+        let shape = |items: &[Item]| -> Vec<Option<(String, usize)>> {
+            items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Names(_) => None,
+                    Item::Track(_) => Some(None),
+                    Item::Repeat(count, inner) => Some(Some((count.to_string(), inner.iter().filter(|i| matches!(i, Item::Track(_))).count()))),
+                })
+                .collect()
+        };
+        shape(a) == shape(b)
+    }
+
+    /// A list's track sizes in their order, those of its `repeat()`s among them.
+    pub(super) fn sizes<'a>(items: &[Item<'a>]) -> Vec<Size<'a>> {
+        let mut out = Vec::new();
+        for i in items {
+            match i {
+                Item::Track(s) => out.push(*s),
+                Item::Repeat(_, inner) => out.extend(sizes(inner)),
+                Item::Names(_) => {}
+            }
+        }
+        out
+    }
+
+    fn mix_breadth<'a>(a: Breadth<'a>, b: Breadth<'a>, p: f64) -> Breadth<'a> {
+        match (a, b) {
+            (Breadth::Length { px: x, percent: xp, unit: xu }, Breadth::Length { px: y, percent: yp, unit: yu }) => {
+                let unit = if xu == yu { xu } else { 2 };
+                let (px, percent) = (x + (y - x) * p, xp + (yp - xp) * p);
+                // Neither a length nor a percentage is below 0 (an easing that overshoots); a calc() is kept at 0 by
+                // the layout.
+                match unit {
+                    0 => Breadth::Length { px: px.max(0.0), percent: 0.0, unit },
+                    1 => Breadth::Length { px: 0.0, percent: percent.max(0.0), unit },
+                    _ => Breadth::Length { px, percent, unit },
+                }
+            }
+            (Breadth::Fr(x), Breadth::Fr(y)) => Breadth::Fr((x + (y - x) * p).max(0.0)),
+            _ if a == b => a,
+            _ if p < 0.5 => a,
+            _ => b,
+        }
+    }
+
+    pub(super) fn mix_size<'a>(a: Size<'a>, b: Size<'a>, p: f64) -> Size<'a> {
+        let alike = |x: Breadth, y: Breadth| {
+            matches!((x, y), (Breadth::Length { .. }, Breadth::Length { .. }) | (Breadth::Fr(_), Breadth::Fr(_))) || x == y
+        };
+        match (a, b) {
+            (Size::One(x), Size::One(y)) if alike(x, y) => Size::One(mix_breadth(x, y, p)),
+            (Size::MinMax(x, z), Size::MinMax(y, w)) => Size::MinMax(mix_breadth(x, y, p), mix_breadth(z, w, p)),
+            (Size::Fit(x), Size::Fit(y)) if alike(x, y) => Size::Fit(mix_breadth(x, y, p)),
+            _ if p < 0.5 => a,
+            _ => b,
+        }
+    }
+
+    /// A number as the grid strings write one: decimal, never in exponent form, to a ten-thousandth.
+    fn num(v: f64) -> String {
+        let v = (v * 10_000.0).round() / 10_000.0;
+        if v == 0.0 { "0".into() } else { format!("{v}") }
+    }
+
+    fn write_breadth(out: &mut String, b: Breadth, css: bool) {
+        match b {
+            Breadth::Length { px, unit: 0, .. } => out.push_str(&format!("{}px", num(px))),
+            Breadth::Length { percent, unit: 1, .. } => out.push_str(&format!("{}%", num(percent))),
+            Breadth::Length { px, percent, .. } if css => out.push_str(&format!("calc({}px + {}%)", num(px), num(percent))),
+            Breadth::Length { px, percent, .. } => out.push_str(&format!("calc({}% + {}px)", num(percent), num(px))),
+            Breadth::Fr(v) => out.push_str(&format!("{}fr", num(v))),
+            Breadth::Word(w) => out.push_str(w),
+        }
+    }
+
+    /// `items` written with the sizes `next` gives in the place of theirs.
+    pub(super) fn write<'a>(items: &[Item<'a>], next: &mut dyn FnMut() -> Option<Size<'a>>, css: bool) -> String {
+        let mut out = String::new();
+        for item in items {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            match item {
+                Item::Names(names) => out.push_str(names),
+                Item::Repeat(count, inner) => out.push_str(&format!("repeat({count}, {})", write(inner, next, css))),
+                Item::Track(own) => match next().unwrap_or(*own) {
+                    Size::One(b) => write_breadth(&mut out, b, css),
+                    Size::MinMax(x, y) => {
+                        out.push_str("minmax(");
+                        write_breadth(&mut out, x, css);
+                        out.push_str(", ");
+                        write_breadth(&mut out, y, css);
+                        out.push(')');
+                    }
+                    Size::Fit(b) => {
+                        out.push_str("fit-content(");
+                        write_breadth(&mut out, b, css);
+                        out.push(')');
+                    }
+                },
+            }
+        }
+        out
+    }
+}
+
 /// Two packed RGBA colours (red in the high byte) mixed in premultiplied sRGB (CSS Color 4 §12.3).
 pub fn mix(from: u32, to: u32, p: f64) -> u32 {
     let (fa, ta) = ((from & 0xFF) as f64 / 255.0, (to & 0xFF) as f64 / 255.0);
@@ -1383,6 +1656,41 @@ mod tests {
         assert!((Easing::ease().at(0.5) - 0.8024033877399112).abs() < 1e-6);
         assert_eq!(Easing::parse("linear(0, 0.25, 1)").unwrap().at(0.25), 0.125);
         assert_eq!(mix(0xFF0000FF, 0x0000FFFF, 0.5), 0x800080FF);
+    }
+
+    /// As Chromium 158 interpolates them (WPT css-grid `animation/grid-template-columns-interpolation`), in the grid
+    /// strings' syntax; `css_tracks` as getComputedStyle writes a `calc()`.
+    #[test]
+    fn track_lists_interpolate_track_by_track() {
+        let at = |a: &str, b: &str, p: f64| mix_tracks(a, b, p);
+        assert_eq!(at("10px 20px 30px", "20px 30px 40px", 0.4).as_deref(), Some("14px 24px 34px"));
+        assert_eq!(at("10px 20px 30px", "20px 30px 40px", -1.0).as_deref(), Some("0px 10px 20px"));
+        assert_eq!(at("10px 20px 30px", "20% 30% 40px", 0.4).as_deref(), Some("calc(8% + 6px) calc(12% + 12px) 34px"));
+        assert_eq!(css_tracks("calc(8% + 6px) calc(12% + 12px) 34px"), "calc(6px + 8%) calc(12px + 12%) 34px");
+        assert_eq!(at("1fr 1fr 1fr", "2fr auto 2fr", 0.4).as_deref(), Some("1.4fr 1fr 1.4fr"));
+        assert_eq!(at("1fr 1fr 1fr", "2fr auto 2fr", 0.6).as_deref(), Some("1.6fr auto 1.6fr"));
+        assert_eq!(at("1fr [a b] 1fr [d] 1fr", "2fr [c] auto 2fr", 0.4).as_deref(), Some("1.4fr [a b] 1fr [d] 1.4fr"));
+        assert_eq!(at("1fr [a b] 1fr [d] 1fr", "2fr [c] auto 2fr", 0.6).as_deref(), Some("1.6fr [c] auto 1.6fr"));
+        assert_eq!(at("fit-content(10px) fit-content(20px)", "fit-content(20px) max-content", 0.4).as_deref(), Some("fit-content(14px) fit-content(20px)"));
+        assert_eq!(at("minmax(10px, 1fr) minmax(20px, 2fr)", "minmax(20px, 2fr) minmax(30px, auto)", 0.4).as_deref(), Some("minmax(14px, 1.4fr) minmax(24px, 2fr)"));
+        assert_eq!(at("minmax(10px, 1fr) minmax(20px, 2fr)", "minmax(20px, 2fr) minmax(30px, auto)", 0.6).as_deref(), Some("minmax(16px, 1.6fr) minmax(26px, auto)"));
+        assert_eq!(at("10px 10px 10px", "1fr fit-content(20px) minmax(20px, 2fr)", 0.6).as_deref(), Some("1fr fit-content(20px) minmax(20px, 2fr)"));
+        assert_eq!(at("1fr repeat(2, 2fr auto 30px) 1fr", "2fr repeat(2, 3fr 30px 40px) 2fr", 0.4).as_deref(), Some("1.4fr repeat(2, 2.4fr auto 34px) 1.4fr"));
+        // A side menu opening, an accordion (`0fr` to `1fr`), an easing that overshoots (never below 0).
+        assert_eq!(at("56px 1fr", "280px 1fr", 0.5).as_deref(), Some("168px 1fr"));
+        assert_eq!(at("0fr", "1fr", 0.25).as_deref(), Some("0.25fr"));
+        assert_eq!(at("0fr 10px", "1fr 20px", -0.5).as_deref(), Some("0fr 5px"));
+        for (a, b) in [
+            ("1fr 1fr 1fr", "2fr 2fr"),
+            ("1fr 1fr 1fr", "none"),
+            ("", "20px 30px"),
+            ("1fr repeat(2, 2fr 30px) 1fr", "2fr repeat(2, 3fr 40px 50px) 2fr"),
+            ("1fr repeat(2, 2fr 30px) 1fr", "2fr repeat(3, 3fr 40px) 2fr"),
+            ("repeat(2, 2fr 30px)", "repeat(4, 40px)"),
+            ("10px repeat(auto-fill, minmax(25px, 1fr)) 10px", "20px repeat(auto-fill, minmax(35px, auto)) 20px"),
+        ] {
+            assert_eq!(mix_tracks(a, b, 0.4), None, "{a} to {b}");
+        }
     }
 
     #[test]

@@ -413,6 +413,125 @@ impl Dom {
     }
 }
 
+/// Whether the page has a `<template shadowrootmode>`: one that may declare a shadow root (`flat_tree`).
+pub fn has_declarative_shadows(dom: &Dom) -> bool {
+    dom.nodes.iter().any(|e| e.tag == "template" && e.has_attr("shadowrootmode"))
+}
+
+/// The templates that declare their parents' shadow roots (HTML §13.2.6.4.7, `<template shadowrootmode>`), each after its
+/// host, in the order the page's scripts attach them (lilyframe-jsbridge's `attachDeclarativeShadows`): a template's own
+/// content first, then the template. A parent that cannot host one (an HTML element of HTML's list, or a custom element)
+/// or hosts one already keeps the template as a template. In a browser the template is no element of the page: its
+/// parser attaches the shadow root in its place. (The XML parser attaches none: an HTML page's only.)
+pub fn declarative_shadow_templates(dom: &Dom) -> Vec<(ElementId, ElementId)> {
+    fn declared(dom: &Dom, at: ElementId, hosts: &mut std::collections::HashSet<ElementId>, found: &mut Vec<(ElementId, ElementId)>) {
+        for &c in &dom[at].children {
+            let e = &dom[c];
+            if e.is_text() {
+                continue;
+            }
+            declared(dom, c, hosts, found);
+            let mode = e.attr("shadowrootmode").map(str::to_ascii_lowercase);
+            if e.tag == "template" && matches!(mode.as_deref(), Some("open" | "closed")) && at != DOCUMENT && can_host(&dom[at]) && hosts.insert(at) {
+                found.push((at, c));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    if has_declarative_shadows(dom) {
+        declared(dom, DOCUMENT, &mut std::collections::HashSet::new(), &mut found);
+    }
+    found
+}
+
+/// Whether an element can host a shadow root (DOM §4.2.14, `attachShadow`): an HTML element of these, or a custom one.
+fn can_host(e: &Element) -> bool {
+    !e.is_foreign()
+        && (matches!(
+            e.tag.as_str(),
+            "article" | "aside" | "blockquote" | "body" | "div" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "main"
+                | "nav" | "p" | "section" | "span"
+        ) || custom_element_name(&e.tag))
+}
+
+/// A valid custom element name (HTML §4.13.3): a lower-case ASCII letter first, then name characters (no upper-case
+/// ASCII letter) with a hyphen, none of the names SVG and MathML have.
+fn custom_element_name(name: &str) -> bool {
+    let character = |c: char| {
+        matches!(c, '-' | '.' | '0'..='9' | '_' | 'a'..='z' | '\u{B7}' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{37D}'
+            | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{203F}'..='\u{2040}' | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}'
+            | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
+    };
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.contains('-')
+        && name.chars().all(character)
+        && !matches!(
+            name,
+            "annotation-xml" | "color-profile" | "font-face" | "font-face-src" | "font-face-uri" | "font-face-format" | "font-face-name"
+                | "missing-glyph"
+        )
+}
+
+/// The page's flat tree once its declarative shadow roots are attached (`declarative_shadow_templates`), as a host gives
+/// the compiler the shadow roots its scripts attach (lilyframe-jsbridge's dom/mod.rs): a host's children are its
+/// template's content, in the tree of the host's number (`Element::tree`, `Element::shadow`); a `<slot>`'s the host's
+/// children assigned to it (an element by its `slot` attribute, text to the slot of no name: the first slot of that
+/// name in the tree), its own when none is. The template, the host's children no slot takes and the own children of a
+/// slot that shows others are out of it. None when no template declares one.
+pub fn flat_tree(dom: &Dom) -> Option<Dom> {
+    let attached = declarative_shadow_templates(dom);
+    if attached.is_empty() {
+        return None;
+    }
+    let mut flat = dom.clone();
+    // (Numbers past the shadow trees the scripts made, if any.)
+    let mut tree = dom.nodes.iter().map(|e| e.tree.max(e.shadow)).max().unwrap_or(0).max(0);
+    let mut lists: Vec<(ElementId, Vec<ElementId>)> = Vec::new();
+    let mut out: Vec<ElementId> = Vec::new();
+    for &(host, template) in &attached {
+        tree += 1;
+        // Its tree (not a template's content in it, its own or a shadow root's) and its slots, in tree order.
+        let mut slots = Vec::new();
+        let mut stack: Vec<ElementId> = dom[template].children.iter().rev().copied().collect();
+        while let Some(n) = stack.pop() {
+            flat[n].tree = tree;
+            if dom[n].tag == "slot" {
+                slots.push(n);
+            }
+            if dom[n].tag != "template" {
+                stack.extend(dom[n].children.iter().rev().copied());
+            }
+        }
+        let mut assigned: Vec<Vec<ElementId>> = vec![Vec::new(); slots.len()];
+        for &c in dom[host].children.iter().filter(|&&c| c != template) {
+            let name = if dom[c].is_text() { "" } else { dom[c].attr("slot").unwrap_or("") };
+            match slots.iter().position(|&s| dom[s].attr("name").unwrap_or("") == name) {
+                Some(i) => assigned[i].push(c),
+                None => out.push(c),
+            }
+        }
+        for (slot, nodes) in slots.into_iter().zip(assigned) {
+            if !nodes.is_empty() {
+                out.extend(dom[slot].children.iter().copied());
+                lists.push((slot, nodes));
+            }
+        }
+        out.push(template);
+        lists.push((host, dom[template].children.clone()));
+        flat[host].shadow = tree;
+    }
+    for n in out {
+        flat[n].parent = None;
+    }
+    for (parent, children) in lists {
+        for &c in &children {
+            flat[c].parent = Some(parent);
+        }
+        flat[parent].children = children;
+    }
+    Some(flat)
+}
+
 pub(crate) const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 const HEAD_ELEMENTS: &[&str] = &["title", "meta", "link", "style", "script", "base", "noscript", "template"];
 
@@ -508,6 +627,26 @@ pub fn cap_depth(dom: &mut Dom, top: ElementId) {
     }
 }
 
+thread_local! {
+    /// How many elements of a page are read (`top_of`), and whether one had more.
+    static TOP: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((usize::MAX, false)) };
+}
+
+/// Runs `open` with the pages read on this thread ended after `most` elements, as if the rest had not come yet; and
+/// whether one was: the top of a long page, shown while the whole of it is compiled, as a browser shows a page that is
+/// still arriving.
+pub fn top_of<T>(most: usize, open: impl FnOnce() -> T) -> (T, bool) {
+    struct Back((usize, bool));
+    impl Drop for Back {
+        fn drop(&mut self) {
+            TOP.set(self.0);
+        }
+    }
+    let _back = Back(TOP.replace((most, false)));
+    let opened = open();
+    (opened, TOP.get().1)
+}
+
 /// Reads a page. `xml`: an XHTML page served as XML, read as XML (`crate::xhtml`).
 pub fn parse(html: &str, xml: bool) -> Dom {
     parse_with(html, xml, false)
@@ -526,6 +665,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
     let mut text: Vec<u8> = Vec::new();
     // The comments read: their parent, how many children it had then, and their text.
     let mut comments: Vec<(ElementId, usize, String)> = Vec::new();
+    let most = TOP.get().0;
     while i < n {
         if b[i] != b'<' || i + 1 >= n || !(b[i + 1].is_ascii_alphabetic() || matches!(b[i + 1], b'/' | b'!' | b'?')) {
             text.push(b[i]);
@@ -544,6 +684,10 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             comments.push((top, dom[top].children.len(), html[start.min(end)..end].to_string()));
             i = next;
             continue;
+        }
+        if dom.nodes.len() > most {
+            TOP.set((most, true));
+            break;
         }
         let Some(close) = tag_end(b, i) else { break };
         let mut tag = &html[i + 1..close];
@@ -1177,6 +1321,19 @@ fn find_ignore_case(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_top_of_a_page_ends_after_so_many_elements() {
+        let page = format!("<!DOCTYPE html><body><ul>{}</ul><p>after", "<li><b>x</b></li>".repeat(100));
+        let count = |dom: &Dom| dom.nodes.len();
+        let (whole, cut) = top_of(1000, || parse(&page, false));
+        assert!(!cut, "a page of fewer is whole");
+        assert_eq!(count(&whole), count(&parse(&page, false)));
+        let (top, cut) = top_of(50, || parse(&page, false));
+        assert!(cut);
+        assert!((50..60).contains(&count(&top)), "{}", count(&top));
+        assert_eq!(count(&parse(&page, false)), count(&whole), "read whole again after it");
+    }
 
     #[test]
     fn entities_are_sorted() {

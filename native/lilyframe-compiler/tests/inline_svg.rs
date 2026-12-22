@@ -106,6 +106,16 @@ fn the_svgs_css_fill_takes_custom_properties_and_current_colour() {
 }
 
 #[test]
+fn current_colour_keeps_its_transparency_in_an_svg() {
+    // apple.com's menu: its words are svgs filled with the links' colour.
+    let markup = markup(
+        "<!DOCTYPE html><html><head><style>a { color: rgba(0, 0, 0, 0.8) } svg { fill: currentColor }</style></head>\
+         <body><a><svg width=\"20\" height=\"20\"><path d=\"M0 0h20v20z\"/></svg></a></body></html>",
+    );
+    assert!(markup.replace(' ', "").contains("fill:#000000cc"), "{markup}");
+}
+
+#[test]
 fn the_pages_rules_on_the_svg_itself_go_into_its_style() {
     // Tadpole's icons: an svg its class draws (`fill: none; stroke: currentColor`), the path inside carrying neither.
     // The page's stroke on the svg is what coloured the path; without it the icon drew nothing at all (its fill none,

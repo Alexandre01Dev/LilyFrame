@@ -28,6 +28,9 @@
     if (n < count) throw new TypeError(`${what}: ${count} argument${count > 1 ? 's' : ''} required, but only ${n} present.`);
   };
   const ll = (v) => { v = +v; return Number.isFinite(v) ? Math.trunc(v) : 0; }; // long long (GLintptr, GLsizeiptr, GLint64)
+  // unsigned long long (an array's start: srcOffset, dstOffset): modulo 2^64 as Web IDL converts it, never 2^32 as `>>> 0`
+  // would (2^32 + 5 is a start past any array, refused, not 5); a negative one is past any array too.
+  const ull = (v) => { v = +v; if (!Number.isFinite(v)) return 0; v = Math.trunc(v); return v - 18446744073709551616 * Math.floor(v / 18446744073709551616); };
   const isView = ArrayBuffer.isView;
   const isBuffer = (v) => v instanceof ArrayBuffer || (typeof SharedArrayBuffer === 'function' && v instanceof SharedArrayBuffer);
   const elemSize = (v) => (v instanceof DataView ? 1 : v.BYTES_PER_ELEMENT || 1);
@@ -361,7 +364,7 @@
     if (loc === null || loc === undefined) return;
     const u = locationOf(st, loc, what);
     if (st.lost) return;
-    native(st.id, OP.uniform, u.st === st ? u.program : FOREIGN, u.loc, u.gen, type, transpose ? 1 : 0, values, srcOffset >>> 0, srcLength >>> 0);
+    native(st.id, OP.uniform, u.st === st ? u.program : FOREIGN, u.loc, u.gen, type, transpose ? 1 : 0, values, ull(srcOffset), srcLength >>> 0);
   }
 
   // A TexImageSource's pixels: { px (straight RGBA rows), w, h, kind (3, or 4 for an ImageBitmap: unpack flags left
@@ -402,7 +405,7 @@
     if (src === null || src === undefined) {
       native(st.id, OP.texImage, op, target, level, internal, x, y, z, w, h, d, border, format, type, 0, null, 0, dims);
     } else if (typeof src === 'object' && isView(src)) {
-      native(st.id, OP.texImage, op, target, level, internal, x, y, z, w, h, d, border, format, type, 1, src, srcOffset >>> 0, dims);
+      native(st.id, OP.texImage, op, target, level, internal, x, y, z, w, h, d, border, format, type, 1, src, ull(srcOffset), dims);
     } else {
       native(st.id, OP.texImage, op, target, level, internal, x, y, z, w, h, d, border, format, type, 2, null, ll(src), dims);
     }
@@ -832,7 +835,7 @@
       }
       if (st.lost) return;
       data = bytesOf(data);
-      if (isView(data) && st.version === 2 && arguments.length > 3) native(st.id, OP.bufferData, target, 0, usage, data, elemSize(data), srcOffset >>> 0, length >>> 0);
+      if (isView(data) && st.version === 2 && arguments.length > 3) native(st.id, OP.bufferData, target, 0, usage, data, elemSize(data), ull(srcOffset), length >>> 0);
       else native(st.id, OP.bufferData, target, 0, usage, data, 1, 0, 0);
     },
     bufferSubData(target, offset, data, srcOffset, length) {
@@ -840,7 +843,7 @@
       if (data === null || typeof data !== 'object' || (!isView(data) && !isBuffer(data))) throw new TypeError(`${what}: parameter 3 is not of type 'ArrayBuffer'.`);
       if (st.lost) return;
       data = bytesOf(data);
-      if (isView(data) && st.version === 2 && arguments.length > 3) native(st.id, OP.bufferSubData, target >>> 0, ll(offset), data, elemSize(data), srcOffset >>> 0, length >>> 0);
+      if (isView(data) && st.version === 2 && arguments.length > 3) native(st.id, OP.bufferSubData, target >>> 0, ll(offset), data, elemSize(data), ull(srcOffset), length >>> 0);
       else native(st.id, OP.bufferSubData, target >>> 0, ll(offset), data, 1, 0, 0);
     },
     compressedTexImage2D(target, level, internalformat, width, height, border) {
@@ -857,7 +860,7 @@
       const args = [x | 0, y | 0, width | 0, height | 0, format >>> 0, type >>> 0];
       if (dst !== null && typeof dst === 'object') {
         if (!isView(dst)) throw new TypeError(`${what}: parameter 7 is not of type 'ArrayBufferView'.`);
-        native(st.id, OP.readPixels, ...args, dst, st.version === 2 ? dstOffset >>> 0 : 0);
+        native(st.id, OP.readPixels, ...args, dst, st.version === 2 ? ull(dstOffset) : 0);
       } else if (dst === null || dst === undefined || st.version === 1) {
         if (st.version === 1 && dst !== null && dst !== undefined) throw new TypeError(`${what}: parameter 7 is not of type 'ArrayBufferView'.`);
         jsError(st, 0x501);
@@ -922,7 +925,7 @@
     getBufferSubData(target, srcByteOffset, dstBuffer, dstOffset, length) {
       const st = S2(this); const what = one(st, 'getBufferSubData'); need(arguments.length, 3, what);
       const dst = bytesOf(viewArg(dstBuffer, what, 3, false));
-      if (!st.lost) native(st.id, OP.getBufferSubData, target >>> 0, ll(srcByteOffset), dst, elemSize(dst), dstOffset >>> 0, length >>> 0);
+      if (!st.lost) native(st.id, OP.getBufferSubData, target >>> 0, ll(srcByteOffset), dst, elemSize(dst), ull(dstOffset), length >>> 0);
     },
     blitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter) {
       const st = S2(this); need(arguments.length, 10, one(st, 'blitFramebuffer'));
@@ -1059,21 +1062,21 @@
       const st = S2(this); const what = one(st, 'clearBufferfv'); need(arguments.length, 3, what);
       const v = f32(values, what, 3);
       if (st.lost) return;
-      native(st.id, OP.clearBuffer, 0, buffer >>> 0, drawbuffer | 0, v, srcOffset >>> 0, 0, 0);
+      native(st.id, OP.clearBuffer, 0, buffer >>> 0, drawbuffer | 0, v, ull(srcOffset), 0, 0);
       dirty(st);
     },
     clearBufferiv(buffer, drawbuffer, values, srcOffset) {
       const st = S2(this); const what = one(st, 'clearBufferiv'); need(arguments.length, 3, what);
       const v = i32(values, what, 3);
       if (st.lost) return;
-      native(st.id, OP.clearBuffer, 1, buffer >>> 0, drawbuffer | 0, v, srcOffset >>> 0, 0, 0);
+      native(st.id, OP.clearBuffer, 1, buffer >>> 0, drawbuffer | 0, v, ull(srcOffset), 0, 0);
       dirty(st);
     },
     clearBufferuiv(buffer, drawbuffer, values, srcOffset) {
       const st = S2(this); const what = one(st, 'clearBufferuiv'); need(arguments.length, 3, what);
       const v = u32(values, what, 3);
       if (st.lost) return;
-      native(st.id, OP.clearBuffer, 2, buffer >>> 0, drawbuffer | 0, v, srcOffset >>> 0, 0, 0);
+      native(st.id, OP.clearBuffer, 2, buffer >>> 0, drawbuffer | 0, v, ull(srcOffset), 0, 0);
       dirty(st);
     },
     clearBufferfi(buffer, drawbuffer, depth, stencil) {

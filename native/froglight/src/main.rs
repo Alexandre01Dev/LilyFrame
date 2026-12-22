@@ -60,6 +60,8 @@ mod memmap;
 mod memory_budget;
 mod moving_rest;
 mod order;
+#[cfg(target_os = "macos")]
+mod page_wait;
 mod webview;
 mod renderer;
 mod resident;
@@ -78,6 +80,12 @@ mod sys;
 mod android;
 #[cfg(windows)]
 mod frames_out;
+#[cfg(target_os = "macos")]
+mod first_screen;
+#[cfg(target_os = "macos")]
+mod held_page;
+#[cfg(target_os = "macos")]
+mod kept_picture;
 #[cfg(target_os = "macos")]
 mod view_out;
 #[cfg(target_os = "macos")]
@@ -120,6 +128,7 @@ static HEAP: heapprof::Profiler = heapprof::Profiler;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
+use lilyframe_host::composing::{Composing, TextCaret};
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::scroll::ScrollBehavior;
@@ -129,7 +138,7 @@ use lilyframe_host::{Pointer, PointerKind, keys};
 
 use crate::engine::{Engine, GlfwWindow, c};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq)]
 enum Event {
     Key(i32, i32, i32),
     Char(u32),
@@ -142,6 +151,11 @@ enum Event {
     Precise(f64, f64, u8, u8),
     /// A trackpad's pinch: its magnification, where the fingers are (window), its phase (window_scroll_event's codes).
     Pinch(f64, f64, f64, i32),
+    /// What an input method did before a character is final; a key it had comes as one of these (`input_method_keys`).
+    Compose(Composing),
+    /// The key before was an input method's, which says no more of it; or it does what it does too.
+    KeyTaken,
+    KeyToo,
     /// The cursor left the window's content area: what it was over is over no more.
     Leave,
     /// The window resized; the picture (`picture_key`) the frame drawn from the resize callback presented at its new
@@ -164,6 +178,66 @@ thread_local! {
 
 fn push(e: Event) {
     EVENTS.with(|q| q.borrow_mut().push(e));
+}
+
+thread_local! {
+    /// The caret of what takes text in the window, as the input method asks for it (None: nothing does).
+    static TEXT_CARET: std::cell::Cell<Option<TextCaret>> = const { std::cell::Cell::new(None) };
+    /// Whether the input method is composing a text.
+    static COMPOSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A window's input method (engine.rs, `window_text_input`): what it did is queued with the keys; where the caret is it
+/// is told at once, as it was after the last turn.
+unsafe extern "C" fn on_text_input(_: i32, what: i32, text: *const std::ffi::c_char, a: i32, b: i32, rect: *mut f64) -> i32 {
+    match what {
+        3 => push(Event::KeyTaken),
+        4 => push(Event::KeyToo),
+        5 => {
+            let Some(caret) = TEXT_CARET.with(|c| c.get()).filter(|_| !rect.is_null()) else { return 0 };
+            let p = caret.place;
+            // SAFETY: the engine gives four doubles to write (its text_input_mac.h).
+            unsafe { std::slice::from_raw_parts_mut(rect, 4) }.copy_from_slice(&[p.x, p.y, p.w, p.h].map(f64::from));
+            return 1;
+        }
+        _ => {
+            // SAFETY: a text of the engine's, valid during the call.
+            let text = if text.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned() };
+            if let Some(c) = Composing::from_engine(what, text, a, b) {
+                COMPOSING.with(|now| now.set(matches!(&c, Composing::Mark { text, .. } if !text.is_empty())));
+                push(Event::Compose(c));
+            }
+        }
+    }
+    0
+}
+
+/// The keys an input method had, made its own: a key is followed by what the input method did with it, and comes before
+/// that as `Composing::Key`, then again as itself when it does what it does too (an arrow after an accent that waited).
+fn input_method_keys(events: Vec<Event>) -> Vec<Event> {
+    let its = |e: &Event| matches!(e, Event::Compose(..) | Event::KeyTaken | Event::KeyToo);
+    if !events.iter().any(its) {
+        return events;
+    }
+    let mut out = Vec::with_capacity(events.len());
+    let mut events = events.into_iter().peekable();
+    while let Some(e) = events.next() {
+        match e {
+            Event::Key(key, action, mods) if action != keys::RELEASE && events.peek().is_some_and(its) && !matches!(events.peek(), Some(Event::Compose(Composing::Key { .. }))) => {
+                out.push(Event::Compose(Composing::Key { key, action, mods }));
+                while let Some(e) = events.next_if(|e| its(e) && !matches!(e, Event::Compose(Composing::Key { .. }))) {
+                    match e {
+                        Event::KeyTaken => {}
+                        Event::KeyToo => out.push(Event::Key(key, action, mods)),
+                        e => out.push(e),
+                    }
+                }
+            }
+            Event::KeyTaken | Event::KeyToo => {}
+            e => out.push(e),
+        }
+    }
+    out
 }
 
 /// Input another process gave the page as its window's (a page host's view, macOS; a windowless browser's app,
@@ -193,6 +267,7 @@ fn push_given(input: lilyframe_host::view_link::Input, held_mods: &mut i32) {
             }
         }
         Given::Char { codepoint } => push(Event::Char(codepoint)),
+        Given::Compose(c) => push(Event::Compose(c)),
         Given::Leave => push(Event::Leave),
     }
 }
@@ -520,6 +595,8 @@ struct Args {
     electron: Option<String>,
     electron_window: u64,
     prepare_window: bool,
+    /// `--warm`, with `--prepare-window`: no page is awaited yet, there is time to lay one out (`lay_out_warm`).
+    warm: bool,
     /// `--view-out <socket>` (macOS): this window is a WebContentsView's page host, its page shown by the window its view
     /// is in, which connects to that socket (view_out.rs); its own window is never shown.
     view_out: Option<String>,
@@ -1259,6 +1336,7 @@ fn parse() -> Result<Args, String> {
         electron: None,
         electron_window: 0,
         prepare_window: false,
+        warm: false,
         view_out: None,
         frames_out: None,
         frames_rate: None,
@@ -1389,6 +1467,7 @@ fn parse() -> Result<Args, String> {
             }
             "--electron-window" => a.electron_window = value(&mut i)?.parse().map_err(|_| "--electron-window <id>")?,
             "--prepare-window" => a.prepare_window = true,
+            "--warm" => a.warm = true,
             "--keep-compiled" => a.keep_compiled = Some(kept_pages::Page::parse(&value(&mut i)?)?),
             // The user's own user agent for this run's pages, as Chromium's --user-agent switch (content_switches.cc,
             // kUserAgent): the bridge reads LILYFRAME_USER_AGENT as each page starts, and a page's requests say it too.
@@ -2242,6 +2321,17 @@ fn script_input(
     lilyframe_host::session::script_input(w, s, view, input)
 }
 
+/// The same for what an input method did (`lilyframe_host::composing`).
+fn script_compose(
+    world: &mut Option<js::JsBridge>,
+    scripts: &mut Option<lilyframe_host::scripts::Scripts>,
+    view: &mut lilyframe_host::view::View,
+    c: &Composing,
+) -> bool {
+    let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) else { return false };
+    lilyframe_host::session::script_compose(w, s, view, c)
+}
+
 /// Whether a window of FrogLight's own is made hidden and shown once its first frame is in it: on macOS, and on
 /// Windows unless this FrogLight is resident (its window is another start's to show again: resident.rs).
 fn shown_at_first_frame() -> bool {
@@ -2252,7 +2342,13 @@ fn trace(stage: &str) {
     // FROGLIGHT_TRACE_START=1: when each start-up stage was reached, counted from the process's creation by the system.
     if std::env::var_os("FROGLIGHT_TRACE_START").is_some() {
         let (process, thread) = sys::cpu_ms();
-        eprintln!("start: {stage} at {:.1} ms (cpu: process {process:.1} ms, main thread {thread:.1} ms)", sys::since_process_start_ms());
+        // (The clock of the day too, in milliseconds: against the main process's, which asked for the page.)
+        let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let (instructions, cycles, fast, faults) = sys::work();
+        eprintln!(
+            "start: {stage} at {:.1} ms (cpu: process {process:.1} ms, main thread {thread:.1} ms; {instructions:.0} M instructions, {cycles:.0} M cycles, {fast:.0} % on fast cores, {faults:.1} k pages; clock {clock})",
+            sys::since_process_start_ms()
+        );
     }
     // FROG_MEMORY_MAP=1: what each stage committed, said by owner at the end (memmap.rs).
     if memmap::on() {
@@ -2330,6 +2426,130 @@ fn prepare_page(args: &Args) -> Result<(), String> {
     }
     println!("froglight: prepared {} at {w}x{h} ({} nodes)", args.page, page.view.page.nodes.len());
     Ok(())
+}
+
+/// A small page of the kit's own (`warm.html`, beside the blank page a host waits on) compiled and thrown away before
+/// the page is known: the code, the tables and the system's fonts any page needs are then in memory, and the page's own
+/// compilation takes a third of the time it takes in a process that has never done one (react.dev: 87 ms, then 29).
+/// Nothing of it is kept but that; it has no script and no face of its own, and names no other file.
+#[cfg(target_os = "macos")]
+fn compile_warm(args: &Args) -> Option<impl FnOnce() + Send + 'static> {
+    let site = args.site.clone().filter(|s| std::path::Path::new(s).join(WARM).is_file())?;
+    let (width, height) = args.size.unwrap_or((1280, 800));
+    Some(move || drop(lilyframe_host::open_site(&site, WARM, f64::from(width), f64::from(height), None)))
+}
+
+#[cfg(target_os = "macos")]
+const WARM: &str = "warm.html";
+
+/// The same page laid out and drawn in a list nobody shows, on the page's own thread with the engine's fonts: only in a
+/// host started ahead of any navigation (`--warm`), which has the time.
+#[cfg(target_os = "macos")]
+fn lay_out_warm(e: &'static Engine, window: i32, args: &Args, scale: f32) {
+    let Some(site) = args.site.as_deref().filter(|s| std::path::Path::new(s).join(WARM).is_file()) else { return };
+    let (width, height) = args.size.unwrap_or((1280, 800));
+    lilyframe_host::set_screen_scale(f64::from(scale));
+    let Ok(mut opened) = lilyframe_host::open_site(site, WARM, f64::from(width), f64::from(height), None) else { return };
+    let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
+    let mut list = DrawList::new();
+    host.images.begin_frame();
+    let _ = opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, width as f32, height as f32), scale);
+    let images = std::mem::replace(&mut host.images, ImageStore::new(Default::default()));
+    lilyframe_host::view::Host::drop_images(&mut host, images);
+}
+
+/// The side of a page host's window (never seen, its size's pixels kept five times by the system): a small one, the page
+/// laid out as in a window of the size asked for until its view says its own.
+const UNSEEN: i32 = 32;
+
+/// What a page host made before it knew its page (`--view-out` with `--prepare-window`): started with the navigation, it
+/// waits for the page's answer with its window, its renderer and its scripts' world made, which any page needs.
+struct Ready {
+    window: i32,
+    renderer: renderer::Renderer,
+    world: Option<js::JsBridge>,
+    /// The primary screen's pixels per point: asked anew after a wait, AppKit reads the screens again (15 ms).
+    #[cfg(target_os = "macos")]
+    scale: f64,
+}
+
+impl Ready {
+    fn make(e: &'static Engine, args: &Args) -> Result<Ready, String> {
+        // (The system's fonts, read by the first page that names one, and its variable `system-ui`, read whole by the
+        // first page in it, for some 25 ms: beside the rest. Of the file, only its axes are kept.)
+        #[cfg(target_os = "macos")]
+        let _ = std::thread::Builder::new().name("platform fonts".into()).spawn(|| {
+            lilyframe_host::prepare_platform_fonts();
+            lilyframe_host::prepare_ui_font();
+        });
+        // (Beside the window, the renderer and the scripts' world, which take longer than it.)
+        #[cfg(target_os = "macos")]
+        let compiling = compile_warm(args).and_then(|work| std::thread::Builder::new().name("warm up".into()).stack_size(8 << 20).spawn(work).ok());
+        set_up_text(e);
+        sys::keep_window_while_busy();
+        // SAFETY: the engine is started, on this thread, which is the loop's.
+        let window = unsafe {
+            (e.window_set_hidden_hint)(1);
+            let window = (e.window_create)(UNSEEN, UNSEEN, c"".as_ptr(), 0);
+            if window < 0 {
+                return Err("the engine could not open a window".into());
+            }
+            (e.window_make_context_current)(window);
+            window
+        };
+        trace("window made ahead");
+        let renderer = renderer::Renderer::new(e, window)?;
+        trace("renderer made ahead");
+        // (Only where nothing but these arguments says what the page's scripts are granted, as `run` works it out: no
+        // project's manifest, no folder the user chose in an earlier run. `run` checks that it is what it grants.)
+        let world = if args.scripts && args.project.is_none() && args.grant.fs.is_none() {
+            js::set_capabilities(with_net_local(capabilities(&args.grant, args.net.as_deref()), &args.net_local) + &js::storage_line(None, false));
+            js::JsBridge::new()
+        } else {
+            None
+        };
+        trace("scripts' world made ahead");
+        // (AppKit's own start, at the first events asked for: nothing of the page's hears them.)
+        // SAFETY: the engine's export, on the loop's thread, no callback set yet.
+        unsafe { (e.window_poll_events)() };
+        trace("first events polled ahead");
+        #[cfg(target_os = "macos")]
+        let scale = window_motion::mac::primary_scale();
+        #[cfg(target_os = "macos")]
+        if args.warm && !sys::input_ready() {
+            // (The compilation's own warm-up first: two of them at once would do the same work twice.)
+            if let Some(compiling) = compiling {
+                let _ = compiling.join();
+            }
+            // (The page may be known by now: it is what is laid out then.)
+            if !sys::input_ready() {
+                lay_out_warm(e, window, args, scale as f32);
+                trace("warmed up");
+            }
+        }
+        Ok(Ready {
+            window,
+            renderer,
+            world,
+            #[cfg(target_os = "macos")]
+            scale,
+        })
+    }
+}
+
+/// The engine's text, once it is started: as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel
+/// pens), before the page's fonts are made; FROG_TEXT_RENDERING chooses otherwise (as the C# host since d3bc279a). An
+/// engine without text options draws its own text.
+fn set_up_text(e: &Engine) {
+    // SAFETY: the engine's exports, the engine started.
+    unsafe {
+        (e.font_init)();
+        if std::env::var_os("FROG_TEXT_RENDERING").is_none_or(|v| v.is_empty())
+            && let Some(preset) = e.optional.font_set_render_preset
+        {
+            preset(engine::c("edge").as_ptr());
+        }
+    }
 }
 
 fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> Result<(), String> {
@@ -2458,7 +2678,25 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // A packaged app may start one renderer before it knows the first BrowserWindow's
     // URL and bounds. Only start the engine here. Do not connect, open a page or
     // create a window until the parent adopts this child via its private stdin.
-    if args.prepare_window {
+    // A page host is started with its navigation, before the server has answered: it makes what any page needs, and
+    // waits for its page (its INIT names it) the same way.
+    let mut ready: Option<Ready> = None;
+    if args.prepare_window && args.view_out.is_some() {
+        use std::io::Read;
+        if args.electron.is_none() || args.capture.is_some() || args.test.is_some() || args.test_serve {
+            return Err("--prepare-window with --view-out is an Electron page host's".into());
+        }
+        if unsafe { (e.engine_init)() } == 0 {
+            return Err("the engine did not start".into());
+        }
+        trace("engine initialized early");
+        ready = Some(Ready::make(e, &args)?);
+        let mut adopt = [0];
+        if std::io::stdin().read_exact(&mut adopt).is_err() || adopt != *b"1" {
+            return Ok(());
+        }
+        trace("page known");
+    } else if args.prepare_window {
         use std::io::{Read, Write};
         if args.electron.is_none() || args.site.is_none() || args.electron_window != 1 {
             return Err("--prepare-window requires a local first Electron window".into());
@@ -2508,6 +2746,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if let Some(page) = text("page") {
                     args.page = page;
                 }
+                // (What the page's last compilation left, --keep-compiled's: the page was not known then.)
+                if let Some(kept) = text("keepCompiled") {
+                    args.keep_compiled = Some(kept_pages::Page::parse(&kept)?);
+                }
             }
             // Shown before its pictures, as a browser's page, unless its first frame is what is wanted of it.
             if args.capture.is_none() && args.capture_steps.is_none() && args.watch_capture.is_none() && args.batch.is_none()
@@ -2541,8 +2783,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     // The page opened (its HTML read, its style sheets compiled, its first layout's document built) on a thread of its
     // own while this one starts the engine and makes the window: the two took turns before, and the engine's start
-    // (Direct3D, the driver's DLLs, the fonts) is mostly waiting. An Electron window's page waits for its main process's
-    // options, and FROGLIGHT_SERIAL_START=1 keeps the old order (to compare).
+    // (Direct3D, the driver's DLLs, the fonts) is mostly waiting. An Electron window's page too: its main process's
+    // options (the title bar the page draws) are read by now. FROGLIGHT_SERIAL_START=1 keeps the old order (to compare).
     let overlay = {
         let o = &e.optional;
         o.window_set_decorated.is_some()
@@ -2571,7 +2813,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         && args.site.as_deref().is_some_and(|site| lilyframe_host::files::page_of_site(site, &args.page));
     // The page is laid out for its screen's pixels: the primary screen's until the window is on its own.
     #[cfg(target_os = "macos")]
-    lilyframe_host::set_screen_scale(window_motion::mac::primary_scale());
+    lilyframe_host::set_screen_scale(ready.as_ref().map_or_else(window_motion::mac::primary_scale, |r| r.scale));
     let early_page = match &args.site {
         Some(site) if (electron_start.is_none() || local_window) && std::env::var_os("FROGLIGHT_SERIAL_START").is_none() => {
             let (site, page, (w, h), app) = (site.clone(), args.page.clone(), args.size.unwrap_or((1000, 1000)), args.app);
@@ -2637,14 +2879,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 window_motion::mac::finish_app_init();
             }
             trace("engine initialized");
-            (e.font_init)();
-            // Text as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel pens), before the page's fonts
-            // are made; FROG_TEXT_RENDERING chooses otherwise (as the C# host since d3bc279a). An engine without text options
-            // draws its own text.
-            if std::env::var_os("FROG_TEXT_RENDERING").is_none_or(|v| v.is_empty())
-                && let Some(preset) = e.optional.font_set_render_preset
-            {
-                preset(engine::c("edge").as_ptr());
+            if ready.is_none() {
+                set_up_text(e);
             }
             // Every window made hidden on macOS and on Windows, and every Electron window: shown once a frame is in it
             // (below and electron.rs), placed where it was asked first, AppKit's opening animation then showing the page,
@@ -2682,8 +2918,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     } else {
         None
     };
+    let polled_ahead = ready.is_some();
+    let (ready_window, mut ready_renderer, mut ready_world) = match ready {
+        Some(r) => (Some(r.window), Some(r.renderer), r.world),
+        None => (None, None, None),
+    };
     let snapshot_options = options.clone();
     let mut early_identity = None;
+    #[cfg(target_os = "macos")]
+    let mut first_picture: Option<kept_picture::Opening> = None;
     let mut opened = match (&args.site, early_page) {
         (Some(site), Some(thread)) => {
             let OpenedElsewhere((opened, took, identity)) = thread.join().map_err(|_| "froglight: the page's opening panicked".to_string())?;
@@ -2694,16 +2937,61 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         (Some(site), None) => {
             let clock = Instant::now();
-            let opened = lilyframe_host::prepared::during_open(startup_cache.clone(), || kept_pages::during(args.keep_compiled.clone(), || open_page(
-                site,
-                &args.page,
-                args.size.unwrap_or((1000, 1000)),
-                args.app,
-                overlay,
-                (args.overlay_color, args.overlay_symbol_color),
-                options,
-                electron_title_bar.as_ref(),
-            )))?;
+            let (page, size, app) = (args.page.clone(), args.size.unwrap_or((1000, 1000)), args.app);
+            let (colors, title_bar) = ((args.overlay_color, args.overlay_symbol_color), electron_title_bar.clone());
+            let (folder, cache, kept) = (site.clone(), startup_cache.clone(), args.keep_compiled.clone());
+            let whole = {
+                let options = options.clone();
+                move || {
+                    lilyframe_host::prepared::during_open(cache, || {
+                        kept_pages::during(kept, || open_page(&folder, &page, size, app, overlay, colors, options, title_bar.as_ref()))
+                    })
+                }
+            };
+            // A page host's page seen before, or a long one: its first picture as it was, or its top, shown while a thread
+            // compiles the whole (kept_picture.rs, first_screen.rs). (Not one opened at a place of its own, which
+            // neither has.)
+            #[cfg(target_os = "macos")]
+            let opened = match (view_out.as_mut(), ready_renderer.as_mut(), ready_window) {
+                (Some(out), Some(renderer), Some(window))
+                    if view_surface::gl_current()
+                        && !args.page.contains('#')
+                        && args.scroll.is_none()
+                        && std::env::var_os("FROGLIGHT_SERIAL_START").is_none() =>
+                {
+                    let html = std::path::Path::new(site).join(args.page.split('?').next().unwrap_or_default());
+                    let picture = args.keep_compiled.as_ref().and_then(kept_pages::Page::picture);
+                    first_picture = picture.and_then(|page| kept_picture::Opening::new(page, &html, &options));
+                    let zoom = electron_start.as_ref().and_then(|s| s.zoom_factor);
+                    let long = first_screen::long(&html);
+                    let opened = if long || first_picture.as_ref().is_some_and(kept_picture::Opening::kept) {
+                        let thread = std::thread::Builder::new()
+                            .name("page open".into())
+                            .stack_size(16 << 20)
+                            .spawn(move || OpenedElsewhere(whole()))
+                            .map_err(|why| format!("froglight: no thread to open the page on: {why}"))?;
+                        if first_picture.as_mut().is_some_and(|p| p.show(out, zoom.unwrap_or(1.0), || thread.is_finished())) {
+                            trace("the page's kept picture shown");
+                        } else if long {
+                            let top = || open_page(site, &args.page, size, app, overlay, colors, options, electron_title_bar.as_ref());
+                            if first_screen::show(e, window, renderer, out, zoom, top, || thread.is_finished()) {
+                                trace("the page's top shown");
+                            }
+                        }
+                        let OpenedElsewhere(opened) = thread.join().map_err(|_| "froglight: the page's opening panicked".to_string())?;
+                        opened?
+                    } else {
+                        whole()?
+                    };
+                    if let Some(picture) = first_picture.as_mut() {
+                        picture.opened();
+                    }
+                    opened
+                }
+                _ => whole()?,
+            };
+            #[cfg(not(target_os = "macos"))]
+            let opened = whole()?;
             println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
             opened
         }
@@ -2902,7 +3190,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     granted.push_str(&js::storage_line(app.as_deref(), capture.is_some()));
     // What its iframes' worlds are declared: the page's scripts' memory alone (`capability scripts`), never more.
     let frame_caps = lilyframe_host::grants::frame_lines(&granted);
-    js::set_capabilities(granted);
+    if !js::set_capabilities(granted) && ready_world.is_some() {
+        return Err("the page's scripts were made ready with other grants than the page's".into());
+    }
     // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes). Made before the
     // window: the bridge loaded and its world started while the engine still makes the graphics device
     // (engine_prepare_context).
@@ -2940,7 +3230,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let logic_site = application.as_ref().and_then(|a| a.native_site(script)).or(args.site.as_deref());
         froglet_world(script, logic_site, &grants, Some(channels), args.app, Some(&args.project_window))
     } else if has_scripts && args.scripts {
-        js::JsBridge::new()
+        ready_world.take().or_else(js::JsBridge::new)
     } else {
         None
     };
@@ -2956,6 +3246,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             );
         }
     }
+    drop(ready_world);
     trace("scripts' world made");
     // --watch (hotreload.rs): the site's files watched from here on, for a page compiled from its site.
     let watcher = match (&args.site, launch.watches()) {
@@ -3031,7 +3322,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
 
     #[cfg(windows)]
     let before_hwnds = win_polish::thread_windows();
-    if early_window.is_none() {
+    if early_window.is_none() && ready_window.is_none() {
         sys::keep_window_while_busy();
     }
     #[cfg(target_os = "macos")]
@@ -3058,15 +3349,17 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let window = android::create_window(e, &title);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    // (A page host's window is never seen, but its size's pixels are kept five times by the system: a small one, the
-    // page laid out as in a window of the size asked for until its view says its own.)
+    // (UNSEEN: a page host's.)
     let unseen_window = cfg!(target_os = "macos") && args.view_out.is_some() && adopted.is_none() && early_window.is_none();
+    #[cfg(target_os = "macos")]
+    if unseen_window {
+        page_wait::start();
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let window = match (&adopted, early_window) {
+    let window = match (&adopted, early_window.map(|(window, _)| window).or(ready_window)) {
         (Some(kept), _) => kept[0] as i32,
-        (None, Some((window, _))) => window,
+        (None, Some(window)) => window,
         (None, None) => unsafe {
-            const UNSEEN: i32 = 32;
             let (width, height) = if unseen_window { (UNSEEN, UNSEEN) } else { (width, height) };
             let create = || (e.window_create)(width, height, c(&title).as_ptr(), 0);
             trace("window creation requested");
@@ -3124,6 +3417,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if let Some(set) = e.optional.window_set_magnify_callback {
             set(window, Some(on_magnify));
         }
+        if let Some(set) = e.optional.window_text_input {
+            set(window, Some(on_text_input));
+        }
         (e.window_set_resize_callback)(Some(on_resize));
     }
     let api = unsafe {
@@ -3134,7 +3430,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // macOS: the app's menu bar, as Electron and Tauri give every app's window one until its page sets its own (the
     // app's menu with About, Hide and Quit, then File, Edit, View, Window and Help). Put in place once the window is,
     // after GLFW's own; the page of an app's window (`--app`) may replace it (`lilyframe.menu`), a page browsed to never.
-    if lilyframe_host::desktop::menu_available() {
+    // (Not for a page host, whose window is never seen: AppKit takes some 25 ms over it.)
+    if lilyframe_host::desktop::menu_available() && args.view_out.is_none() {
         // (`--app-name`, an Electron app's own name, its manifest's: identity.rs.)
         let name = app_identity.name.clone().unwrap_or_else(|| "FrogLight".into());
         lilyframe_host::desktop::set_app_name(&name);
@@ -3153,7 +3450,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         w.place(e, window, s);
         w
     });
-    let mut renderer = renderer::Renderer::new(e, window)?;
+    let mut renderer = match ready_renderer.take() {
+        Some(r) => r,
+        None => renderer::Renderer::new(e, window)?,
+    };
     trace("renderer created");
     // A page host draws into surfaces with OpenGL: without it (another renderer asked by FROG_RENDERER), its socket is
     // given up (a window that connected meanwhile sees its link close, view_link's Listener) and its main process told,
@@ -3182,6 +3482,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // it changed the picture (`shown`).
     let heartbeat_every = Duration::from_millis(500);
     let mut shown: Option<u64> = None;
+    // The scroll as it went on while the page's scripts ran, shown ahead of the events that wait, and where the page is
+    // (`held_page`).
+    let mut led: Option<(lilyframe_host::held::Scroll, lilyframe_host::held::ScrollBase)> = None;
+    // (FROGLIGHT_HELD=0: the page stands still while its scripts run, to compare.)
+    #[cfg(target_os = "macos")]
+    let holds_scroll = std::env::var_os("FROGLIGHT_HELD").is_none_or(|v| v != "0");
     let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
     unsafe {
         (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
@@ -3407,6 +3713,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut hidden_cursor: Option<*mut std::ffi::c_void> = None;
     let mut settle = 3u32;
     let mut last_frame = Instant::now() - Duration::from_secs(1);
+    // When the last frame began, and when the one that shows what the scripts made of news taken since is due (`news`).
+    let mut frame_begun = last_frame;
+    let mut owed: Option<Instant> = None;
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     // A frame since the trim (a page's timer, the heartbeat): what it built again is given back once it rests too.
@@ -3415,6 +3724,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut moving_rest = moving_rest::MovingRest::new(Instant::now());
     // Whether its view was in no window at the last turn, and when a page out of sight last collected its scripts' heap.
     let mut was_unseen = false;
+    let (mut ever_seen, mut told_unseen) = (false, false);
     let mut collected_unseen = Instant::now();
     let mut steps_done = 0usize;
     // A `--shot` step's file: captured once the next frame is drawn (the step's changes laid out).
@@ -3572,6 +3882,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             && std::env::var_os("FROGLIGHT_POLL_ON_OPEN").is_none()
         {
             trace("event dispatch deferred until first content");
+        } else if polled_ahead && view.frames == 0 {
+            // (A page host's: AppKit's own start is done with (`Ready::make`), its window is never seen, and nobody has
+            // touched the page yet. Asking for events now waits for the window server, up to 70 ms before the first frame.)
         } else if target.is_none() {
             // A window resized while the events are polled is drawn from the resize callback (see `on_resize`).
             let mut redraw = || {
@@ -3846,7 +4159,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // (Android: a fling's next step, as the system's momentum after a trackpad's fingers.)
         #[cfg(any(target_os = "android", target_os = "ios"))]
         android::after_poll();
-        let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        let events = input_method_keys(EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut())));
         let dirty = !events.is_empty() || electron_redraw;
         // (Right after the last frame: the longest wait before the next one.)
         let turn = Instant::now();
@@ -3879,14 +4192,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // it, and given it (before they run, a press over the snapshot is dropped below).
         if splash.is_some()
             && scripts.is_some()
-            && events.iter().any(|e| matches!(e, Event::Key(..) | Event::Char(..) | Event::Button(_, 1, _)))
+            && events.iter().any(|e| matches!(e, Event::Key(..) | Event::Char(..) | Event::Compose(..) | Event::Button(_, 1, _)))
         {
             println!("froglight: start-up snapshot shown until {:.2} s (input)", started.elapsed().as_secs_f64());
             splash = None;
         }
+        // (The page shown scrolled ahead of what it was given, `held`: back to where it is, for the events that take it
+        // there.)
+        if let Some((_, base)) = led.as_ref() {
+            view.restore_scroll(base);
+        }
         let mut index = 0;
         while index < events.len() {
-            let ev = events[index];
+            let ev = events[index].clone();
             // The batch's last move before any other event, to the page and then to the view, as at the batch's end: given
             // to the page alone, the view kept the pointer where it was before the moves (its hover, its cursor, the point
             // a wheel's box was found at and the hover found again after it), until a move came last in a batch.
@@ -3934,6 +4252,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         view.text(&mut host, cp);
                     }
                 }
+                Event::Compose(c) => {
+                    let theirs = inspector.compose(&mut host, &c) || view_pages.as_mut().is_some_and(|v| v.compose(&mut host, &c));
+                    if !theirs && !script_compose(&mut world, &mut scripts, &mut view, &c) {
+                        view.compose(&mut host, &c);
+                    }
+                }
+                Event::KeyTaken | Event::KeyToo => {}
                 Event::Button(button, action, mods) => {
                     held_mods = mods;
                     // Over the start-up snapshot: a press would land on the page being built under it, unseen.
@@ -4096,6 +4421,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     // view, sideways (a tilting wheel, Shift and the wheel on a Mac) or down.
                     let delta = (-dx * WHEEL_PIXELS, -dy * WHEEL_PIXELS);
                     if delta != (0.0, 0.0) && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(inspector.page_point(pointer), delta, held_mods)) {
+                        view.scroll_was_taken();
                         index += 1;
                         continue;
                     }
@@ -4161,6 +4487,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     }
                     let cancelled = (dx != 0.0 || dy != 0.0)
                         && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(inspector.page_point(pointer), (dx, dy), held_mods));
+                    if cancelled {
+                        view.scroll_was_taken();
+                    }
                     let (right, down) = if cancelled { (0.0, 0.0) } else { (dx, dy) };
                     view.precise_scroll(&mut host, inspector.page_point(pointer).0, inspector.page_point(pointer).1, right as f32, down as f32, phase, momentum);
                 }
@@ -4223,6 +4552,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             index += 1;
         }
+        if let Some((went, _)) = led.take() {
+            view.carry_scroll(&went);
+        }
         if moved {
             give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
         }
@@ -4241,6 +4573,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             let px = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 };
             v.set_window(px, unsafe { (e.window_is_focused)(window) } != 0);
+            v.set_covered(window_motion::mac::covered());
             if let Some(hz) = window_motion::mac::ns_window(unsafe { (e.window_get_glfw_handle)(window) }.cast()).and_then(window_motion::mac::refresh_rate) {
                 v.set_refresh_rate(hz);
             }
@@ -4258,6 +4591,26 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(target_os = "macos")]
         if let Some(vo) = view_out.as_mut() {
             vo.cursor(engine_keyword(cursor_now));
+        }
+        // The caret, for the input method: the window's own, or told the view's window, whose keys the page's are.
+        let asked = e.optional.window_text_input.is_some();
+        #[cfg(target_os = "macos")]
+        let asked = asked || view_out.is_some();
+        if asked {
+            let caret = inspector.text_caret().or_else(|| view_pages.as_mut().and_then(|v| v.text_caret())).unwrap_or_else(|| view.text_caret());
+            #[cfg(target_os = "macos")]
+            if let Some(vo) = view_out.as_mut() {
+                vo.caret(caret);
+            }
+            let before = TEXT_CARET.with(|c| c.replace(caret));
+            // (What was being composed stays as it is in what no longer has the keys: the input method lets go of it.)
+            if before.map(|c| c.owner) != caret.map(|c| c.owner)
+                && COMPOSING.with(|c| c.replace(false))
+                && let Some(set) = e.optional.window_text_input
+            {
+                // SAFETY: a live window, on its thread.
+                unsafe { set(window, Some(on_text_input)) };
+            }
         }
         if cursor_now != cursor_shown {
             cursor_shown = cursor_now;
@@ -4408,9 +4761,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(not(target_os = "macos"))]
         let out_retry: Option<Instant> = None;
         // (A shell's output wakes the loop itself: its reading thread posts this thread a message.)
-        let woken = view.wake_at().is_some_and(|t| now >= t)
+        let news = scripts.as_ref().is_some_and(|s| s.io_pending());
+        let due = view.wake_at().is_some_and(|t| now >= t)
             || script_wake.is_some_and(|t| now >= t)
-            || scripts.as_ref().is_some_and(|s| s.io_pending())
+            || owed.is_some_and(|t| now >= t)
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
@@ -4419,6 +4773,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || hot.is_some()
             // (The window's buttons hovered, pressed or left: drawn at once, not on the next heartbeat.)
             || app_chrome.buttons_changed(e, window, &view);
+        let woken = news || due;
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -4441,9 +4796,24 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let unseen = false;
         // A view taken out of sight (another tab chosen) rests from then on, whatever it was doing: its surfaces, its
         // pictures not drawn, its lists and its scripts' garbage given back in two seconds.
-        if unseen != std::mem::replace(&mut was_unseen, unseen) && unseen {
-            quiet_since = now;
-            trimmed = false;
+        if unseen != std::mem::replace(&mut was_unseen, unseen) {
+            #[cfg(target_os = "macos")]
+            if let Some(vo) = view_out.as_ref().filter(|_| std::env::var_os("FROGLIGHT_TRACE_VIEWS").is_some()) {
+                eprintln!("views: the page is {} ({})", if unseen { "seen by nobody" } else { "seen" }, vo.shown_by());
+            }
+            if unseen {
+                quiet_since = now;
+                trimmed = false;
+            }
+        }
+        // Its scripts told so (`visibilitychange`), once it has been seen: a page being opened is not a hidden one.
+        ever_seen |= view_out.is_some() && !unseen;
+        if ever_seen
+            && unseen != told_unseen
+            && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+        {
+            told_unseen = unseen;
+            s.visibility_changed(w, &mut view, unseen);
         }
         let heartbeat = now.duration_since(last_frame) >= active_heartbeat && !hidden_window && !unseen;
         let asked = if hidden_window || unseen {
@@ -4464,12 +4834,32 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 || woken
                 || step_due
         };
+        // News for the page's scripts (an answer of the network, a worker's message) and nothing else to draw for, before
+        // the screen takes another frame: their turn now, and the frame at the screen's time, as a browser runs its tasks
+        // between two renderings. (A frame for each answer: a page that asks for its files one after the other waited for a
+        // layout and a picture before each.)
+        if news && !due && !dirty && settle == 0 && !step_due && splash.is_none() && !hidden_window && !unseen
+            && now < frame_begun + frame_step
+            && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always
+            && view.scroll_going_on().is_none()
+            && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+        {
+            s.frame(w, &mut view);
+            owed.get_or_insert(frame_begun + frame_step);
+            let took = ms_since(now, Instant::now());
+            times.scripts += took;
+            if took >= BUSY_FRAME_MS {
+                quiet_since = Instant::now();
+                moving_rest.worked(quiet_since);
+            }
+            continue;
+        }
         let want = asked || heartbeat;
         let heartbeat_only = heartbeat && !asked;
         if want && !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
             // (What woke the loop, by name: a wake-up that stays due has it go round without a pause.)
             let due = |t: Option<Instant>| t.is_some_and(|t| now >= t);
-            let by: Vec<&str> = [("view", due(view.wake_at())), ("timer", due(script_wake)), ("io", scripts.as_ref().is_some_and(|s| s.io_pending())), ("surface", due(out_retry))]
+            let by: Vec<&str> = [("view", due(view.wake_at())), ("timer", due(script_wake)), ("io", news), ("owed", due(owed)), ("surface", due(out_retry))]
                 .into_iter()
                 .filter_map(|(name, on)| on.then_some(name))
                 .collect();
@@ -4580,7 +4970,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             let memory_wake = memory.as_ref().and_then(|m| m.next_pass());
             #[cfg(target_os = "macos")]
             let views_wake = [views_wake, window_rest.as_ref().and_then(|r| r.wake_at())].into_iter().flatten().min();
-            let wake = [view.wake_at(), script_wake, step_wake, splash_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
+            let wake = [view.wake_at(), script_wake, owed, step_wake, splash_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
                 startup_release.filter(|_| startup_spares), rest_again.filter(|_| built_since_trim)].into_iter().flatten().min();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let wake = wake.into_iter().chain(android::fling_wake()).min();
@@ -4599,7 +4989,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if let Some(vo) = view_out.as_mut() {
             let moves_only = capture.is_none() && bench.is_none() && !args.self_test && !dirty && settle == 0 && splash.is_none() && !woken && !step_due;
             if let Some(wait) = vo.beat_in(now).filter(|_| moves_only && vo.showing().is_some()) {
-                let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
+                let wake = [view.wake_at(), script_wake, owed, step_wake].into_iter().flatten().min();
                 let wait = wake.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
                 let waiting = Instant::now();
                 wait_for_input_for(e, wait);
@@ -4609,6 +4999,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             vo.beaten(now);
         }
         settle = settle.saturating_sub(1);
+        (frame_begun, owed) = (now, None);
         // (Out of sight, nothing moves: a page with an animation, woken by its timers, never came to rest there.)
         if !unseen && (view.animating() || host.images.moving()) {
             quiet_since = now;
@@ -5045,7 +5436,33 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         }
                         script_viewport = Some(size);
                     }
-                    s.frame(w, &mut view)
+                    #[cfg(target_os = "macos")]
+                    let held = view_out
+                        .as_mut()
+                        .filter(|vo| holds_scroll && lilyframe_host::held::scrolling() && vo.showing().is_some() && view_pages.as_ref().is_none_or(|v| v.is_empty()) && !inspector.attends())
+                        .and_then(|vo| view.scroll_going_on().map(|scroll| (vo, scroll)));
+                    #[cfg(target_os = "macos")]
+                    if let Some((vo, scroll)) = held {
+                        let step = vo.step();
+                        let mut page = held_page::HeldPage::new(e, window, &mut host, &mut renderer, vo, scroll, (fb_w, fb_h), scale);
+                        let asker = lilyframe_host::scripts::JsWorld::asker(&*w);
+                        lilyframe_host::held::with_keeper(&mut page, asker, step, || s.frame(w, &mut view));
+                        page.trace();
+                        if page.drawn > 0 {
+                            // (The frame that ends this turn is drawn where the last of those was.)
+                            let mut went = page.scroll;
+                            let base = view.lead_scroll(&mut went);
+                            led = Some((went, base));
+                            shown = None;
+                        }
+                    } else {
+                        s.frame(w, &mut view);
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    s.frame(w, &mut view);
+                    if let Some(ew) = electron_window.as_mut() {
+                        ew.page_started(!s.reads_page());
+                    }
                 }
                 None if view.frames >= 1 => {
                     // An Electron window's preload (its main process's runtime and the app's own) runs before the page's
@@ -5073,7 +5490,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         preload.as_ref().map(|(name, p)| (*name, p.as_str())),
                     );
                     if let Some(ew) = electron_window.as_mut() {
-                        ew.page_loaded();
+                        ew.page_started(!s.reads_page());
                     }
                     w.set_budget(250);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
@@ -5437,6 +5854,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 .collect();
             vo.regions(regions);
             out_sent = vo.end();
+            // (Its first frame, before any of its scripts ran: what its next visit is shown at once.)
+            if let Some(picture) = first_picture.take()
+                && out_sent
+                && presented_frames == 0
+            {
+                picture.keep(vo, z);
+            }
             unsafe { (e.engine_bind_window_framebuffer)(window) };
         }
         times.draw += ms_since(draw_started, Instant::now());
@@ -6019,6 +6443,11 @@ fn screen_step(_e: &Engine, _window: i32) -> Duration {
 
 /// `wait_for_input` for a time finer than a millisecond where the system's wait takes one (a beat of 8.3 ms).
 fn wait_for_input_for(e: &Engine, time: Duration) {
+    // (A page host's: its own wait.)
+    #[cfg(target_os = "macos")]
+    if page_wait::wait(time) {
+        return;
+    }
     match e.optional.window_wait_events_timeout {
         Some(wait) if !cfg!(windows) => unsafe { wait(time.as_secs_f64()) },
         _ => sys::wait_for_input(time.as_millis().max(1) as u32),
@@ -6030,6 +6459,10 @@ fn wait_for_input_for(e: &Engine, time: Duration) {
 /// timeout (glfwWaitEventsTimeout), which glfwPostEmptyEvent wakes from any thread and input wakes at once; without it,
 /// a sleep (input and another thread's news then wait for its end, up to half a second).
 fn wait_for_input(e: &Engine, ms: u32) {
+    #[cfg(target_os = "macos")]
+    if page_wait::wait(Duration::from_millis(ms.into())) {
+        return;
+    }
     match e.optional.window_wait_events_timeout {
         Some(wait) if !cfg!(windows) => unsafe { wait(ms as f64 / 1000.0) },
         _ => sys::wait_for_input(ms),
@@ -6490,6 +6923,31 @@ mod picture_key_tests {
 mod tests {
     /// The tests that point LILYFRAME_APPROVALS at a file of their own, one at a time.
     static APPROVALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A key an input method had is told as its own, before what it did, and again as itself when it does what it does
+    /// too; every other key, and one a page host was told as such already, is left as it came.
+    #[test]
+    fn a_key_an_input_method_had_is_told_as_its_own() {
+        use super::{Composing, Event, input_method_keys};
+        let key = |k: i32| Event::Key(k, 1, 0);
+        let its = |k: i32| Event::Compose(Composing::Key { key: k, action: 1, mods: 0 });
+        let mark = |t: &str| Event::Compose(Composing::Mark { text: t.into(), from: 1, count: 0 });
+        let commit = |t: &str| Event::Compose(Composing::Commit { text: t.into() });
+        let up = Event::Key(69, 0, 0);
+        // A dead key, then its letter.
+        assert_eq!(
+            input_method_keys(vec![key(91), mark("^"), key(69), commit("ê"), up.clone()]),
+            [its(91), mark("^"), its(69), commit("ê"), up.clone()]
+        );
+        // An arrow after an accent that waited: the accent, then the arrow. A letter held under its accents: kept.
+        assert_eq!(input_method_keys(vec![key(263), commit("^"), Event::KeyToo]), [its(263), commit("^"), key(263)]);
+        assert_eq!(input_method_keys(vec![key(69), Event::Char(101), key(69), Event::KeyTaken, up.clone()]), [key(69), Event::Char(101), its(69), up]);
+        // Told already, and nothing of an input method's.
+        let told = vec![key(65), Event::Char(97), its(91), mark("^"), key(262), its(69), commit("ê")];
+        assert_eq!(input_method_keys(told.clone()), told);
+        let plain = vec![key(65), Event::Char(97), Event::Leave];
+        assert_eq!(input_method_keys(plain.clone()), plain);
+    }
 
     /// A scripted step may run once its wait is over and `--steps-after` has passed, whichever is later: the loop wakes
     /// then (a quiet page left it to the heartbeat, up to 5 s late, which a timing made of steps measured).

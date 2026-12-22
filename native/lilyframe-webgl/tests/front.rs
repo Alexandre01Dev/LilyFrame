@@ -518,3 +518,26 @@ fn frames_present_only_what_was_drawn_and_clear_after() {
         assert_eq!(present(&mut g, &mut wrong, 0.0), Ret::Bool(false), "a destination of another size");
     }
 }
+
+#[test]
+fn a_shader_deleted_while_attached_stays_for_the_next_link() {
+    // The executor attaches a program's shaders for its link only: a shader the page deleted while a program has it
+    // reaches the executor's delete only once no program has it.
+    let mut p = page();
+    let mut g = context(&mut p, 1.0);
+    let (prog, _) = g.ready(6);
+    let Ret::Nums(sh) = g.n("getAttachedShaders", &[prog]) else { panic!() };
+    let freed = || logged("delete VertexShader") + logged("delete FragmentShader");
+    let before = freed();
+    g.n("deleteObject", &[6.0, sh[0]]);
+    g.n("deleteObject", &[7.0, sh[1]]);
+    g.n("linkProgram", &[prog]);
+    assert_eq!(g.n("getProgramParameter", &[prog, 0x8B82 as f64]), Ret::Bool(true));
+    g.expect(0, "linked again after its shaders were deleted");
+    assert_eq!(freed(), before, "freed while the program has them");
+    // The program deleted, not in use: it goes, and its shaders with it.
+    g.n("useProgram", &[0.0]);
+    g.n("deleteObject", &[5.0, prog]);
+    g.expect(0, "the program deleted");
+    assert_eq!(freed(), before + 2, "its shaders freed with it");
+}

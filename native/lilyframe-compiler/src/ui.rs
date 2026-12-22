@@ -246,8 +246,21 @@ pub mod multicol_flags {
     pub const WRAP_NOWRAP: u32 = 1 << 5;
     pub const WRAP_WRAP: u32 = 1 << 6;
     pub const WRAP: u32 = WRAP_NOWRAP | WRAP_WRAP;
+    /// A child's `break-before: avoid` or `avoid-column`, and its `break-after` (document ABI 50).
+    pub const AVOID_BREAK_BEFORE: u32 = 1 << 7;
+    pub const AVOID_BREAK_AFTER: u32 = 1 << 8;
     /// The bits a child carries (any box), the others a container's.
-    pub const CHILD: u32 = SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER;
+    pub const CHILD: u32 = SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER | AVOID_BREAK_BEFORE | AVOID_BREAK_AFTER;
+}
+
+/// Document ABI 50: `table_layout`'s bits 12 to 15, a `border-style: hidden` side each (`LF_UI_BORDER_HIDDEN_*`), which
+/// wins every conflict of collapsed borders.
+pub mod border_hidden {
+    pub const TOP: u32 = 1 << 12;
+    pub const RIGHT: u32 = 1 << 13;
+    pub const BOTTOM: u32 = 1 << 14;
+    pub const LEFT: u32 = 1 << 15;
+    pub const ALL: u32 = TOP | RIGHT | BOTTOM | LEFT;
 }
 
 /// Document ABI 48 (the core's lot of fields, `lilyframe_ui.h`): values in free bits of existing words, 0 keeping the

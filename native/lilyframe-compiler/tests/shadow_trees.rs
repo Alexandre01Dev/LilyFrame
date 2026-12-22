@@ -89,3 +89,46 @@ fn adopted_sheets_come_after_the_trees_own() {
     assert_eq!(size(&p, "a"), (30.0, 21.0));
     assert_eq!(size(&p, "b").0, 30.0);
 }
+
+fn built(p: &CompiledPage, id: &str) -> bool {
+    p.tree.nodes.iter().any(|n| n.name.as_deref() == Some(id))
+}
+
+/// A declarative shadow root (`<template shadowrootmode>`, HTML §13.2.6.4.7) is its host's shadow tree, as one a script
+/// attaches: its sheet styles it alone, its slots show the host's children by name (the default one its text and
+/// children of no slot), their own content when none is theirs; what no slot takes is not shown. The page is compiled
+/// as that flat tree.
+#[test]
+fn a_declarative_shadow_root_is_its_hosts_shadow_tree() {
+    let p = compiled(html::parse(
+        "<!doctype html><style>div { width: 10px; height: 10px } b { display: block; width: 5px }</style>
+         <div id=host><template shadowrootmode=open><style>div { width: 20px; height: 21px } ::slotted(b) { height: 25px }</style>
+           <div id=in></div><slot name=s></slot><slot><i id=fallback>x</i></slot><slot name=t><i id=own>o</i></slot></template>
+           <b id=named slot=s></b><b id=unnamed></b><b id=lost slot=nowhere></b></div>
+         <div id=out></div>",
+        false,
+    ));
+    assert_eq!(size(&p, "in"), (20.0, 21.0));
+    assert_eq!(size(&p, "out"), (10.0, 10.0), "the tree's sheet styles it alone");
+    assert_eq!(size(&p, "named"), (5.0, 25.0));
+    assert_eq!(size(&p, "unnamed"), (5.0, 25.0));
+    assert!(built(&p, "own"), "a slot nothing is assigned to shows its own");
+    assert!(!built(&p, "fallback") && !built(&p, "lost"));
+    let host = p.dom.find_by_id(DOCUMENT, "host").unwrap();
+    assert!(p.dom[host].shadow != 0 && !p.dom[host].children.iter().any(|&c| p.dom[c].tag == "template"));
+}
+
+/// Only an HTML element of HTML's list or a custom element hosts one, and only one: another template stays a template,
+/// its content not shown; so does one of another mode than open or closed.
+#[test]
+fn a_template_that_declares_no_shadow_root_stays_a_template() {
+    let p = compiled(html::parse(
+        "<!doctype html><em><template shadowrootmode=open><b id=a>a</b></template></em>
+         <x-y><template shadowrootmode=closed><b id=b>b</b><slot></slot></template><template shadowrootmode=open><b id=c>c</b></template></x-y>
+         <div><template shadowrootmode=other><b id=d>d</b></template></div>",
+        false,
+    ));
+    assert!(built(&p, "b"));
+    assert!(!built(&p, "a") && !built(&p, "c") && !built(&p, "d"));
+    assert!(!p.unsupported.iter().any(|u| u.contains("shadow")), "{:?}", p.unsupported);
+}

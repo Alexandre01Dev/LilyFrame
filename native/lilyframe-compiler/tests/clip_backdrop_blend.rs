@@ -84,6 +84,31 @@ fn a_shapes_lengths_are_in_the_elements_units() {
     assert_eq!(node(&page, "a").clip_path.as_ref().unwrap().values[1], px(20.0));
 }
 
+/// clip: rect() of some area on an absolutely positioned box (CSS 2 §11.1.2): drawn and hit as clip-path: rect() is,
+/// its edges from the border box's top and left, auto at the box's edge. On a box in flow it does nothing; a
+/// clip-path of the box's own is what is drawn.
+#[test]
+fn clip_rect_on_a_positioned_box_is_drawn_as_its_clip_path() {
+    let page = page(
+        "<!DOCTYPE html><html><head><style>\
+         div { position: absolute; width: 200px; height: 100px }\
+         #a { clip: rect(10px, 180px, auto, 20px) }\
+         #b { position: static; clip: rect(10px, 180px, 90px, 20px) }\
+         #c { clip: rect(10px 180px 90px 20px); clip-path: circle(10px) }\
+         #d { position: fixed; clip: rect(1em auto auto auto); font-size: 20px }\
+         </style></head><body><div id=\"a\">A</div><div id=\"b\">B</div><div id=\"c\">C</div><div id=\"d\">D</div></body></html>",
+    );
+    let a = node(&page, "a").clip_path.as_ref().expect("#a's clip");
+    assert_eq!(a.kind, INSET);
+    assert_eq!(a.values[..4], [px(10.0), ClipLength::new(-180.0, 100.0), pc(0.0), px(20.0)]);
+    // The pointer finds it inside the rectangle only.
+    assert!(a.holds(200.0, 100.0, 30.0, 50.0));
+    assert!(!a.holds(200.0, 100.0, 190.0, 50.0) && !a.holds(200.0, 100.0, 30.0, 5.0));
+    assert!(node(&page, "b").clip_path.is_none(), "a box in flow is not clipped");
+    assert_eq!(node(&page, "c").clip_path.as_ref().unwrap().kind, CIRCLE);
+    assert_eq!(node(&page, "d").clip_path.as_ref().expect("#d's clip").values[0], px(20.0));
+}
+
 #[test]
 fn a_backdrop_filter_makes_a_layer_with_its_steps_and_its_opacity() {
     let page = page(

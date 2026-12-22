@@ -151,6 +151,9 @@ pub struct Optional {
     pub window_scroll_event: Option<ScrollEventFn>,
     /// Tests: a scroll event put in the window's queue as the system gives it (engine_debug_post_scroll).
     pub engine_debug_post_scroll: Option<unsafe extern "C" fn(i32, f64, f64, i32, i32, i32) -> i32>,
+    /// What the input method does in a window before a character is final (macOS; 0 elsewhere): window_text_input(window,
+    /// fn), null to turn it off, again to drop what is being composed.
+    pub window_text_input: Option<unsafe extern "C" fn(i32, Option<TextInputFn>) -> i32>,
     /// The window's trackpad pinch callback (macOS): window_set_magnify_callback(window, fn).
     pub window_set_magnify_callback: Option<unsafe extern "C" fn(i32, Option<MagnifyFn>)>,
     /// Tests: a pinch delivered to the window's pinch callback (engine_debug_post_magnify).
@@ -214,6 +217,9 @@ pub type CursorFromRgbaFn = unsafe extern "C" fn(*const u8, i32, i32, i32, i32) 
 
 /// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
 pub type MagnifyFn = unsafe extern "C" fn(i32, f64, f64, f64, i32);
+/// FrogEngine's FrogTextInputFn: the window, what the input method did (`FrogTextInput`), its text (UTF-8), two places in
+/// it, where the caret is (written for the question that asks it).
+pub type TextInputFn = unsafe extern "C" fn(i32, i32, *const c_char, i32, i32, *mut f64) -> i32;
 
 /// window_scroll_event(dx, dy, flags): flags bit 0 precise, bits 1-3 the fingers' phase, bits 4-6 the momentum's.
 pub type ScrollEventFn = unsafe extern "C" fn(*mut f64, *mut f64, *mut i32) -> i32;
@@ -290,6 +296,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, ScrollEventFn>(p)),
                         engine_debug_post_scroll: find(b"engine_debug_post_scroll\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, f64, f64, i32, i32, i32) -> i32>(p)),
+                        window_text_input: find(b"window_text_input\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, Option<TextInputFn>) -> i32>(p)),
                         window_set_magnify_callback: find(b"window_set_magnify_callback\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, Option<MagnifyFn>)>(p)),
                         engine_debug_post_magnify: find(b"engine_debug_post_magnify\0")
@@ -523,15 +531,28 @@ pub fn c(s: &str) -> CString {
 /// Where the engine was loaded from (`Engine::load`).
 static LOADED_FROM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// Another export of the engine already loaded, by its NUL-terminated name (the library opened again: the system hands
-/// back the same module, kept loaded for the process). For exports only one part of FrogLight uses, such as GLFW's own
-/// functions the Electron windows call (`electron.rs`).
+/// The same module, opened again once and kept for the process (`symbol`).
+static OPENED: std::sync::OnceLock<Opened> = std::sync::OnceLock::new();
+
+struct Opened(os::Library);
+
+// SAFETY: a module's handle, never closed, only looked up in (dlsym and GetProcAddress may be called from any thread).
+unsafe impl Send for Opened {}
+// SAFETY: as above.
+unsafe impl Sync for Opened {}
+
+/// Another export of the engine already loaded, by its NUL-terminated name. For exports only one part of FrogLight uses,
+/// such as GLFW's own functions the Electron windows call (`electron.rs`). The library is opened again once: opened at
+/// each call, it was a third of what the window did for each picture of a film (its NSWindow asked at each frame).
 pub fn symbol(name: &[u8]) -> Option<*mut c_void> {
-    let path = LOADED_FROM.get()?;
-    let library = os::Library::open(path).ok()?;
-    let found = library.symbol(name);
-    std::mem::forget(library);
-    found
+    if OPENED.get().is_none() {
+        let library = os::Library::open(LOADED_FROM.get()?).ok()?;
+        // (Another thread may have been first: its handle is kept, this one left open.)
+        if let Err(again) = OPENED.set(Opened(library)) {
+            std::mem::forget(again);
+        }
+    }
+    OPENED.get()?.0.symbol(name)
 }
 
 /// The engine library's file name on this platform.

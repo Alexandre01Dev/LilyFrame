@@ -110,3 +110,18 @@ fn the_first_letter_is_a_box_of_its_own_a_float_in_its_block() {
 fn page_children(p: &CompiledPage, name: &str) -> Vec<NodeId> {
     p.tree[id(p, name)].children.clone()
 }
+
+/// Punctuation past the BMP goes with the first letter as any other does (Chromium 152, WPT CSS2
+/// `first-letter-punctuation-334`: an Aegean word separator, U+10100, before a T).
+#[test]
+fn punctuation_past_the_bmp_goes_with_the_first_letter() {
+    let p = page(
+        "<!DOCTYPE html><html><head><style>p::first-letter { font-size: 36px; }</style></head><body>\
+         <p id=\"aegean\">\u{10100}T\u{10100}est</p><p id=\"kharoshthi\">\u{10A50}\u{10A58}Test</p></body></html>",
+    );
+    for (name, letter) in [("aegean", "\u{10100}T"), ("kharoshthi", "\u{10A50}\u{10A58}T")] {
+        let first = page_children(&p, name).into_iter().find(|&c| p.tree[c].name.as_deref() == Some("::first-letter"));
+        let first = first.unwrap_or_else(|| panic!("#{name} has a first letter"));
+        assert_eq!(p.tree[p.tree[first].children[0]].text.as_deref(), Some(letter), "#{name}");
+    }
+}

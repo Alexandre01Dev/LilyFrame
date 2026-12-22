@@ -10,7 +10,7 @@ use crate::css_parser::Declaration;
 use crate::html::ElementId;
 use crate::node::{Control, Node, NodeId, shared_name};
 use crate::ui::*;
-use crate::values::{collapse, collapse_in_line, is_collapsible};
+use crate::values::{collapse, collapse_in_line, is_collapsible, text_of};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -152,10 +152,13 @@ impl Compilation {
         for (at, source) in images {
             self.add_generated_text(node, &text[from..at], &p, &mut sink);
             from = at;
-            let child = self.generated_image(&source, which, &p);
-            self.tree.add(node, &[child]);
+            if shows_content(&self.tree[node]) {
+                let child = self.generated_image(&source, which, &p);
+                self.tree.add(node, &[child]);
+            }
         }
         self.add_generated_text(node, &text[from..], &p, &mut sink);
+        self.generated_table_content(node);
         if late {
             self.pending_after = Some((node, p.clone(), if counted { Some(value.clone()) } else { None }));
         }
@@ -243,14 +246,14 @@ impl Compilation {
         node.strut = Some(self.strut_of(p).into());
         node.cursor = p.cursor.clone().unwrap_or_default();
         node.selectable = false;
-        node.no_pointer = p.pointer_none || p.inert || !p.visible;
+        node.no_pointer = p.out_of_reach();
         node.visibility = [crate::node::visibility_code(p.visible, p.collapsed); 2];
         node.app_region = p.app_region;
         // Its mix-blend-mode, as an element's (a duotone's tint: ::after { background: ...; mix-blend-mode: multiply }).
         node.blend = p.mix_blend;
         // Its clip-path, as an element's: VsCompiled's active tab draws its shoulder as an ::after whose shadow
         // clip-path: inset(0) cuts (it spread square past it).
-        node.clip_path = p.clip_path.as_deref().cloned().map(Box::new);
+        node.clip_path = p.clip_path.as_deref().or_else(|| p.positioned_clip()).cloned().map(Box::new);
         node.border_shape = super::build::border_shape_of(p, &mut node).or_else(|| super::build::corner_shape_of(p, &mut node));
         // Its group opacity and its filter, as an element's (the audit's diagnosis of VsCompiled's edges).
         node.group_opacity = group_opacity;
@@ -286,17 +289,49 @@ impl Compilation {
         self.tree.add_node(child)
     }
 
-    /// A generated box's text leaf, when its text is not empty once collapsed.
+    /// A generated box's text leaf, when its text is not empty once its white space is dealt with as its `white-space`
+    /// says: pre, pre-wrap, pre-line and break-spaces keep its line breaks, as an element's text (Chromium 152, WPT CSS2
+    /// `content-white-space-001`: `content: "a\A b"` with `white-space: pre-line` is two lines).
     pub(crate) fn add_generated_text(&mut self, node: NodeId, text: &str, p: &Computed, sink: &mut HashSet<String>) {
-        let collapsed = collapse(text);
-        if collapsed.is_empty() {
+        if !shows_content(&self.tree[node]) {
+            return;
+        }
+        let flows = matches!(self.tree[node].style.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::Block | UiDisplay::FlowRoot);
+        let shown = if matches!(p.white_space.as_str(), "pre" | "pre-wrap" | "pre-line" | "break-spaces") {
+            // (Spaces alone in pre-line are nothing, as in normal.)
+            if p.white_space == "pre-line" && !text.contains('\n') && collapse(text).is_empty() {
+                return;
+            }
+            text_of(text, &p.white_space, flows)
+        } else {
+            let collapsed = collapse(text);
+            if collapsed.is_empty() {
+                return;
+            }
+            if flows { collapse_in_line(text) } else { collapsed }
+        };
+        if shown.is_empty() {
             return;
         }
         self.check_text(p, sink);
-        let flows = matches!(self.tree[node].style.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::Block | UiDisplay::FlowRoot);
-        let shown = if flows { collapse_in_line(text) } else { collapsed };
         let leaf = self.text_leaf(&shown, p);
         self.tree.add(node, &[leaf]);
+    }
+
+    /// A generated row group's text and images in the anonymous row CSS gives them (CSS 2.1 §17.2.1), as an element's
+    /// children are (`build_close`; the core makes the row's cells): Chromium 152, WPT CSS2 `after-content-display-008`,
+    /// `display: table-row-group` on `::after` shows its text.
+    pub(super) fn generated_table_content(&mut self, node: NodeId) {
+        let display = self.tree[node].style.display;
+        if !matches!(display, UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup) {
+            return;
+        }
+        let mut children = std::mem::take(&mut self.tree[node].children);
+        for &child in &children {
+            self.tree[child].parent = None;
+        }
+        super::build::anonymous_table_boxes(&mut self.tree, display, &mut children);
+        self.tree.add(node, &children);
     }
 
     /// The counters noted for an element's place (or its ::after's): the note before when they did not change, a new
@@ -1294,6 +1329,12 @@ fn first_letter_end(text: &str) -> Option<usize> {
         k += 1;
     }
     chars.get(k).map(|&(at, _)| at)
+}
+
+/// Whether a generated box shows its text and images: a table column shows no content, nor does a column group but its
+/// columns (Blink's LayoutTableColumn::IsChildAllowed; Chromium 152, WPT CSS2 `after-content-display-012`).
+fn shows_content(node: &Node) -> bool {
+    !matches!(node.style.display, UiDisplay::TableColumn | UiDisplay::TableColumnGroup)
 }
 
 /// Whether a pseudo-element's declarations make it a table (its last display).

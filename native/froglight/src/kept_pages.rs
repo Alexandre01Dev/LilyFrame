@@ -2,7 +2,8 @@
 //! elements matched: `lilyframe_compiler::cascade::kept`), in a folder of the browser's own profile. A page whose HTML
 //! and style sheets did not change matches nothing again; one of which something changed, only what that may change.
 //!
-//! One file for each address, named by the main process; nothing of the page's text is in it, only hashes. It holds
+//! One file for each address, named by the main process; nothing of the page's text is in it, only hashes (its first
+//! picture, kept when `"pictures"` asks for it, is a file of its own: kept_picture.rs). It holds
 //! what it was written by (this FrogLight's own file, its size and date) and a checksum of the rest: one cut, changed,
 //! of another build or another page's is left unread, and written again. The folder is the user's own (0700, its files
 //! 0600: private_dir.rs), at most `max` bytes of it kept, those not used for the longest time removed first. A file is
@@ -30,19 +31,22 @@ pub struct Page {
     max: u64,
     /// A reload that takes nothing up (⌘⇧R): what is there is not read, and is replaced.
     again: bool,
+    /// Its first picture is kept too (kept_picture.rs).
+    pictures: bool,
 }
 
 impl Page {
     pub fn parse(option: &str) -> Result<Page, String> {
-        const HOW: &str = "--keep-compiled {\"folder\": \"/…\", \"name\": \"<hexadecimal>\", \"max\": bytes, \"again\": true|false}";
+        const HOW: &str = "--keep-compiled {\"folder\": \"/…\", \"name\": \"<hexadecimal>\", \"max\": bytes, \"again\": true|false, \"pictures\": true|false}";
         let read = || {
             let j = json::parse(option)?;
             let folder = PathBuf::from(j.get("folder")?.str()?);
             let name = j.get("name")?.str()?;
             let named = (8..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
             let max = j.get("max").and_then(json::Json::num).filter(|n| *n >= 0.0).map_or(200 << 20, |n| n as u64);
-            let again = matches!(j.get("again"), Some(json::Json::Bool(true)));
-            (folder.is_absolute() && named).then(|| Page { folder, file: format!("{name}{EXTENSION}"), max, again })
+            let set = |key: &str| matches!(j.get(key), Some(json::Json::Bool(true)));
+            (folder.is_absolute() && named)
+                .then(|| Page { folder, file: format!("{name}{EXTENSION}"), max, again: set("again"), pictures: set("pictures") })
         };
         read().ok_or_else(|| HOW.to_string())
     }
@@ -81,8 +85,29 @@ impl Page {
         prune(&self.folder, self.max);
     }
 
+    /// The file of its first picture, when one is kept: another of its folder.
+    pub fn picture(&self) -> Option<Page> {
+        let name = self.file.strip_suffix(EXTENSION).filter(|_| self.pictures)?;
+        private_dir::claim(&self.folder).then(|| Page { file: format!("{name}f1{EXTENSION}"), ..self.clone() })
+    }
+
+    /// `load`, `save`, for this FrogLight.
+    pub fn read(&self) -> Option<Vec<u8>> {
+        self.load(build()?)
+    }
+
+    pub fn there(&self) -> bool {
+        !self.again && self.folder.join(&self.file).is_file()
+    }
+
+    pub fn write(&self, data: &[u8]) {
+        if let Some(build) = build() {
+            self.save(build, data);
+        }
+    }
+
     /// Used again now: not the next to be removed.
-    fn touch(&self) {
+    pub fn touch(&self) {
         let _ = std::fs::File::open(self.folder.join(&self.file)).and_then(|f| f.set_modified(SystemTime::now()));
     }
 }
@@ -173,7 +198,7 @@ mod tests {
     fn page(name: &str) -> Page {
         let folder = std::env::temp_dir().join(format!("froglight-kept-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        Page { folder, file: format!("0123456789abcdef{EXTENSION}"), max: 1 << 20, again: false }
+        Page { folder, file: format!("0123456789abcdef{EXTENSION}"), max: 1 << 20, again: false, pictures: false }
     }
 
     fn done(page: &Page) {
@@ -184,7 +209,8 @@ mod tests {
     #[test]
     fn the_option_names_a_folder_and_a_page() {
         let page = Page::parse(r#"{"folder":"/profile/compiled","name":"00ff00ff00ff00ff","max":1000,"again":true}"#).unwrap();
-        assert_eq!(page, Page { folder: "/profile/compiled".into(), file: "00ff00ff00ff00ff.lfk".into(), max: 1000, again: true });
+        assert_eq!(page, Page { folder: "/profile/compiled".into(), file: "00ff00ff00ff00ff.lfk".into(), max: 1000, again: true, pictures: false });
+        assert_eq!(page.picture(), None, "none unless asked for");
         for bad in [
             "",
             "{}",

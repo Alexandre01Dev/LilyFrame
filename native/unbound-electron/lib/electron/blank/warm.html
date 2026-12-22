@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warm</title>
+<style>
+@layer base, components, utilities;
+@property --turn { syntax: "<angle>"; inherits: false; initial-value: 0deg }
+@keyframes fade { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: none } }
+:root { color-scheme: light dark; --fg: rgb(20 20 24); --bg: #fff; --accent: hsl(212 92% 45%); --gap: calc(1rem * .5); --line: color-mix(in oklab, var(--fg) 12%, transparent); font-size: 16px }
+@media (prefers-color-scheme: dark) { :root { --fg: #eee; --bg: oklch(0.2 0.01 260) } }
+@layer base {
+  *, ::before, ::after { box-sizing: border-box; border: 0 solid; margin: 0; padding: 0 }
+  html { line-height: 1.5; -webkit-text-size-adjust: 100%; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif }
+  body { color: var(--fg); background: var(--bg) } a { color: inherit; text-decoration: none } a:hover { text-decoration: underline }
+  img, svg, video { display: block; max-width: 100%; height: auto } button, input { font: inherit; color: inherit; background: none }
+  ul, ol { list-style: none } h1, h2, h3 { font-weight: 600; text-wrap: balance } code, pre { font-family: ui-monospace, Menlo, Monaco, monospace }
+}
+@layer components {
+  .bar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: var(--gap); padding: .75rem 1rem; background: rgb(255 255 255 / .8); backdrop-filter: blur(8px); box-shadow: 0 1px 2px rgb(0 0 0 / .08), 0 0 0 1px var(--line) }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; padding: 1rem } .card { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; padding: 1rem; transition: transform .2s ease, box-shadow .2s; background: linear-gradient(180deg, #fff, #f6f7f9) }
+  .card:hover { transform: translateY(-2px) } .card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none } .card > p + p { margin-top: .5em }
+  .card:not(:first-child):nth-child(2n+1) .tag { color: var(--accent) } .card:is(.wide, .tall):where([data-kind="a"], [data-kind^="b"]) { grid-column: span 2 } .card:has(> img) { padding: 0 }
+  .tag { display: inline-flex; align-items: center; height: 1.5em; padding: 0 .5em; border-radius: 999px; font-size: 12px; font-weight: 500; letter-spacing: .01em; text-transform: uppercase; white-space: nowrap; background: var(--line) }
+  .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden } .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12ch }
+  .side { float: right; width: 30%; margin: 0 0 1em 1em; border: 1px solid #a2a9b1; font-size: 88% } table { border-collapse: collapse; width: 100% } td, th { padding: .2em .4em; border: 1px solid #c8ccd1; text-align: left; vertical-align: top }
+  .button { display: inline-block; padding: .5em 1em; border-radius: 6px; font-weight: 600; color: #fff; background: var(--accent); cursor: pointer } .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+}
+@layer utilities { .fade { animation: fade .3s ease both } .muted { opacity: .7 } @media (min-width: 640px) { .sm\:flex { display: flex } } @media (width >= 64rem) { .lg\:hidden { display: none } } }
+@supports (display: grid) { .grid { align-items: start } }
+@container card (min-width: 20rem) { .card p { font-size: 1.1em } }
+.q { container: card / inline-size; margin: max(8px, 1vw) auto; width: clamp(20rem, 90vw, 70rem) }
+</style>
+</head>
+<body>
+<header class="bar"><a href="#"><strong>Name</strong></a><nav><ul class="sm:flex" style="gap:1rem"><li><a href="#a">Docs</a></li><li><a href="#b">Blog</a></li><li class="cut">A longer entry of the menu</li></ul></nav>
+<form><input type="search" placeholder="Search" aria-label="Search"> <button class="button" type="button">Go</button> <input type="checkbox" checked> <select><option>One</option><option>Two</option></select></form></header>
+<main class="q">
+<h1 style="font-size:clamp(2rem,5vw,4rem);line-height:1.1;letter-spacing:-.02em">The quick brown fox jumps over the lazy dog, 0123456789</h1>
+<table class="side"><caption>Table</caption><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody><tr><td>One</td><td><a href="#">First</a></td></tr><tr><td>Two</td><td>Second, <i>italic</i></td></tr></tbody></table>
+<p>Text with <b>bold</b>, <i>italic</i>, <b><i>both</i></b>, <a href="#">a link</a>, <code>code()</code>, <small>small</small>, H<sub>2</sub>O and E = mc<sup>2</sup>. “Quotes”, dashes — like this… and accents: éèêëàâäîïôöùûüç ÉÀÇ ñ ß ø å œ æ. ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz !?.,:;()[]{}&amp;@#%*+-/\\|&lt;&gt;=_~^$€£'"</p>
+<p style="font-family:Georgia,'Times New Roman',serif">Serif text with <b>bold</b> and <i>italic</i>.</p><pre>fn main() { println!("hello"); }</pre>
+<ul style="list-style:disc;padding-left:1.5em"><li>First</li><li>Second <span lang="ja">日本語</span> العربية עברית</li></ul>
+<div class="grid"><article class="card fade" data-kind="a"><span class="tag">New</span><h2>Card</h2><p class="clamp">Several words that go over more than one line, so that the lines are broken and cut.</p></article>
+<article class="card wide" data-kind="b1"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3 7h7l-6 4 2 7-6-4-6 4 2-7-6-4h7z"/><circle cx="12" cy="12" r="3"/></svg><p class="muted">Second</p></article>
+<article class="card"><img alt="" width="16" height="16" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="><p>Third</p></article></div>
+</main>
+<footer class="bar" style="position:static"><p>© 2026</p></footer>
+</body>
+</html>

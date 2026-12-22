@@ -101,6 +101,19 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             d => d,
         };
     }
+    // A box with an `appearance` other than none is never an inline box or a table's part, whatever the element: an
+    // inline-block, a block for a list item or a table (Blink's LayoutTheme::AdjustStyle, before it looks at the element;
+    // Chromium 152, WPT css-ui `appearance-auto-001`: an `<a>` with `appearance: auto` is an inline-block 18 px high).
+    let themed = match display {
+        _ if !themed_look(&c.appearance) => None,
+        "inline" | "inline-table" | "table-row-group" | "table-header-group" | "table-footer-group" | "table-row" | "table-cell"
+        | "table-caption" | "table-column" | "table-column-group" => Some("inline-block"),
+        "list-item" | "table" => Some("block"),
+        _ => None,
+    };
+    if let Some(themed) = themed {
+        display = themed;
+    }
     s.display = match display {
         // MathML boxes (MathML Core §3.1, document ABI 42), laid out by their MathML layout.
         "block-math" => UiDisplay::Math,
@@ -150,6 +163,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     };
     if c.display == "none" {
         s.display = UiDisplay::None;
+    }
+    // Its computed display too (a list item made a block has no marker), and an inline box's unicode-bidi no more.
+    if let Some(themed) = themed {
+        c.display = themed.into();
+        inline_box_only(&mut s);
     }
     // `<center>` and the align attribute (`text-align: -webkit-center`) place the blocks too, not their lines alone: a
     // child without margins on the line goes as if they were auto (Blink's ComputeMarginsForInlineDirection). One with
@@ -267,6 +285,14 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             | UiDisplay::TableColumnGroup
     );
     s.table_layout.0 = (s.table_layout.0 & !UiTableLayout::TrackCollapsed.0) | if c.collapsed && track { UiTableLayout::TrackCollapsed.0 } else { 0 };
+    // Document ABI 50: its `border-style: hidden` sides (LF_UI_BORDER_HIDDEN_*), which win the conflicts of a
+    // collapsing table's borders (CSS 2 §17.6.2.1).
+    let hidden = |style: &crate::atom::Atom, bit: u32| if *style == "hidden" { bit } else { 0 };
+    s.table_layout.0 = (s.table_layout.0 & !border_hidden::ALL)
+        | hidden(&c.border_style_top, border_hidden::TOP)
+        | hidden(&c.border_style_right, border_hidden::RIGHT)
+        | hidden(&c.border_style_bottom, border_hidden::BOTTOM)
+        | hidden(&c.border_style_left, border_hidden::LEFT);
     // transform, translate, rotate, scale and transform-origin, folded into one 2D map (document ABI 37): the core draws the
     // box and everything inside it through it (moves and scales in its rectangles, rotations, skews and flips as a matrix
     // the view draws through).
@@ -311,6 +337,79 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
 
 /// The insets of a box of the top layer: an axis with none of its own (nor any its `anchor` gives it) at the page's
 /// start, where Blink's static position of such a box is, not after the page's last box.
+/// `position-area` (CSS Anchor Positioning 1 §3) on an absolutely positioned box with a default anchor, in a
+/// horizontal-tb containing block: the area of its containing block the anchor's edges cut out is where its insets
+/// start from, an `auto` one 0, each edge on the anchor a rule (`anchor::AnchorRule`), and its `normal` self-alignment
+/// goes toward the anchor: `end` in the tracks before it, `start` in those after it, `center` in its own; across all
+/// three it is centered on the anchor (`anchor-center`: between two rules at its center when its size is definite).
+/// As Chromium 158 (WPT css-anchor-position `position-area-align-justify`: in a 300 square, an anchor at 100 to 200
+/// on both axes and insets 10 15 20 25, a box 10 square at `top span-left` is at 175, 70). An axis whose insets read an
+/// anchor already keeps them. Returns the element's spec, its area made rules.
+pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
+    let mut spec = c.anchor.clone()?;
+    let Some(value) = spec.area.clone() else { return Some(spec) };
+    let rtl = c.direction == "rtl";
+    let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some() && c.writing_mode == "horizontal-tb";
+    let tracks = crate::anchor::area(&value, rtl).filter(|_| applies);
+    let own = std::rc::Rc::make_mut(&mut spec);
+    own.area = None;
+    let Some(tracks) = tracks else { return Some(spec) };
+    let px = |length: UiLength| if length.unit == UiLengthUnit::Points { length.value } else { 0.0 };
+    for (axis, mask) in tracks.into_iter().enumerate() {
+        // Rule properties: 0 left, 1 top, 2 right, 3 bottom.
+        let (start, end) = (axis as u8, axis as u8 + 2);
+        if own.rules.iter().any(|rule| rule.property == start || rule.property == end) {
+            continue;
+        }
+        let insets = &mut s.inset;
+        let (start_inset, end_inset) = if axis == 0 { (&mut insets.left, &mut insets.right) } else { (&mut insets.top, &mut insets.bottom) };
+        let definite = (if axis == 0 { s.width } else { s.height }).unit == UiLengthUnit::Points;
+        let (first, last) = (mask.trailing_zeros(), 7 - mask.leading_zeros());
+        let rule = |property: u8, along: f64, offset: f64| crate::anchor::AnchorRule { property, name: None, along, offset };
+        if mask == 7 && definite {
+            own.rules.push(rule(start, 0.5, 0.0));
+            own.rules.push(rule(end, 0.5, 0.0));
+        } else {
+            if first == 0 {
+                if start_inset.unit == UiLengthUnit::Auto {
+                    *start_inset = UiLength::Points(0.0);
+                }
+            } else {
+                own.rules.push(rule(start, if first == 1 { 0.0 } else { 1.0 }, px(*start_inset)));
+            }
+            if last == 2 {
+                if end_inset.unit == UiLengthUnit::Auto {
+                    *end_inset = UiLength::Points(0.0);
+                }
+            } else {
+                own.rules.push(rule(end, if last == 1 { 1.0 } else { 0.0 }, px(*end_inset)));
+            }
+        }
+        // Toward the anchor: physical along x, the core's justify-self logical (its start on the right in rtl).
+        let (before, after) = if axis == 0 && rtl { (false, true) } else { (true, false) };
+        let toward = match mask {
+            1 | 3 => Some(before),
+            4 | 6 => Some(after),
+            _ => None,
+        };
+        if axis == 0 && matches!(UiJustify(s.justify_self.0 & 0xff), UiJustify::Auto | UiJustify::Normal) {
+            s.justify_self = match toward {
+                Some(true) => UiJustify::End,
+                Some(false) => UiJustify::Start,
+                None => UiJustify::Center,
+            };
+        }
+        if axis == 1 && matches!(s.align_self, UiAlign::Auto | UiAlign::Normal) {
+            s.align_self = match toward {
+                Some(true) => UiAlign::FlexEnd,
+                Some(false) => UiAlign::FlexStart,
+                None => UiAlign::Center,
+            };
+        }
+    }
+    Some(spec)
+}
+
 pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::AnchorSpec>) {
     let anchored = |axis: [u8; 2]| anchor.is_some_and(|a| a.rules.iter().any(|r| axis.contains(&r.property)));
     if s.inset.left == UiLength::Auto && s.inset.right == UiLength::Auto && !anchored([0, 2]) {
@@ -409,6 +508,18 @@ pub fn multicol_of(c: &Computed) -> Option<UiMulticol> {
         }
     }
     (m != UiMulticol::default()).then_some(m)
+}
+
+/// Whether an `appearance` value is a theme's look: any keyword Blink takes but none (one it does not know is dropped by
+/// its parser, which the cascade here does not check: taken as none).
+fn themed_look(value: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "auto", "base-select", "button", "checkbox", "listbox", "menulist", "menulist-button", "meter", "progress-bar",
+        "push-button", "radio", "searchfield", "slider-horizontal", "slider-vertical", "square-button", "textarea",
+        "textfield", "inner-spin-button", "searchfield-cancel-button", "sliderthumb-horizontal", "sliderthumb-vertical",
+        "media-slider", "media-sliderthumb", "media-volume-slider", "media-volume-sliderthumb",
+    ];
+    KEYWORDS.iter().any(|keyword| value.eq_ignore_ascii_case(keyword))
 }
 
 /// An inline box made another kind of box after `finish` (a replaced element on a line, a field): the unicode-bidi it sent as one is cleared (the C# `InlineBoxOnly`).

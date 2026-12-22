@@ -274,6 +274,7 @@ pub mod mac {
         static NSWindowDidEnterFullScreenNotification: Id;
         static NSWindowWillExitFullScreenNotification: Id;
         static NSWindowDidExitFullScreenNotification: Id;
+        static NSWindowDidChangeOcclusionStateNotification: Id;
     }
 
     #[link(name = "QuartzCore", kind = "framework")]
@@ -649,6 +650,38 @@ pub mod mac {
     static PHASE: AtomicU8 = AtomicU8::new(0);
     static NEWS: AtomicU64 = AtomicU64::new(0);
     static WATCHING: AtomicBool = AtomicBool::new(false);
+    static OCCLUSION: AtomicU8 = AtomicU8::new(Occlusion::NotSeenYet as u8);
+
+    /// Whether anything of the window can be seen, as the window server says it.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Occlusion {
+        /// Not on screen yet: its first frame is drawn before it is.
+        NotSeenYet,
+        Seen,
+        /// Seen before, and now behind other windows, in the Dock, on another space, or the screen locked or asleep.
+        Covered,
+    }
+
+    extern "C" fn occlusion_changed(_: Id, _: Sel, notification: Id) {
+        const VISIBLE: u64 = 1 << 1; // NSWindowOcclusionStateVisible
+        let seen = msg![u64; msg![Id; notification, "object"], "occlusionState"] & VISIBLE != 0;
+        let next = match seen {
+            true => Occlusion::Seen,
+            false if OCCLUSION.load(Ordering::SeqCst) == Occlusion::NotSeenYet as u8 => return,
+            false => Occlusion::Covered,
+        };
+        OCCLUSION.store(next as u8, Ordering::SeqCst);
+        super::trace(if seen { "window: seen" } else { "window: covered" });
+        crate::js::wake();
+    }
+
+    /// Whether nothing of the window, seen before, can be seen now. Never with FROGLIGHT_OCCLUDED=0 (a run whose
+    /// frames are read on a locked session).
+    pub fn covered() -> bool {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        OCCLUSION.load(Ordering::SeqCst) == Occlusion::Covered as u8
+            && !*OFF.get_or_init(|| std::env::var_os("FROGLIGHT_OCCLUDED").is_some_and(|v| v == "0"))
+    }
 
     fn note(phase: Phase, what: &str) {
         PHASE.store(phase as u8, Ordering::SeqCst);
@@ -668,8 +701,9 @@ pub mod mac {
         note(Phase::Windowed, "full screen: did exit");
     }
 
-    /// AppKit's full-screen notifications for the window followed from now on (one window a process: FrogLight's).
-    pub fn watch_full_screen(window: Id) {
+    /// AppKit's full-screen and occlusion notifications for the window followed from now on (one window a process:
+    /// FrogLight's).
+    pub fn watch(window: Id) {
         if WATCHING.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -685,6 +719,7 @@ pub mod mac {
                 class_addMethod(class, sel(b"didEnter:\0"), did_enter as *const c_void, types);
                 class_addMethod(class, sel(b"willExit:\0"), will_exit as *const c_void, types);
                 class_addMethod(class, sel(b"didExit:\0"), did_exit as *const c_void, types);
+                class_addMethod(class, sel(b"occlusionChanged:\0"), occlusion_changed as *const c_void, types);
                 objc_registerClassPair(class);
             }
             let observer = msg![Id; msg![Id; class, "alloc"], "init"];
@@ -694,6 +729,7 @@ pub mod mac {
                 (NSWindowDidEnterFullScreenNotification, b"didEnter:\0"),
                 (NSWindowWillExitFullScreenNotification, b"willExit:\0"),
                 (NSWindowDidExitFullScreenNotification, b"didExit:\0"),
+                (NSWindowDidChangeOcclusionStateNotification, b"occlusionChanged:\0"),
             ] {
                 msg![(); center, "addObserver:selector:name:object:", observer => Id, sel(method) => Sel, name => Id, window => Id];
             }

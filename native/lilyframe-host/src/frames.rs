@@ -429,6 +429,19 @@ impl View {
     /// the painting order), started the first time it is seen.
     pub(crate) fn paint_iframe(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, scale: f32) {
         let content = snap(self.content_box(border, n), scale);
+        // (A page drawn to be held, its scripts running: its iframes as they were last drawn, nothing of them run.)
+        if self.hold.is_some() {
+            if let Some(view) = self.iframes.get_mut(&n).and_then(|f| f.view.as_mut())
+                && view.frames > 0
+                && content.w > 0.0
+                && content.h > 0.0
+            {
+                list.push_clip(content);
+                view.paint_page(host, list, content, scale);
+                list.pop_clip();
+            }
+            return;
+        }
         let painted_in = self.frames;
         let mut f = match self.iframes.remove(&n) {
             Some(f) => f,
@@ -988,6 +1001,24 @@ impl View {
         }
         self.put_frame(n, view, scripts);
         true
+    }
+
+    /// What an input method did while an iframe of the page has the focus: its page's.
+    pub(crate) fn iframe_compose(&mut self, host: &mut dyn Host, c: &crate::composing::Composing) -> bool {
+        let Some((n, mut view, mut scripts)) = self.focused_frame() else { return false };
+        if !scripts.as_mut().is_some_and(|s| crate::session::script_compose(s.world.as_mut(), &mut s.scripts, &mut view, c)) {
+            view.compose(host, c);
+        }
+        self.put_frame(n, view, scripts);
+        true
+    }
+
+    /// The iframe with the focus and the caret in its page (a point of the window, as its view is laid out there).
+    pub(crate) fn frame_text_caret(&mut self) -> Option<(usize, Option<crate::composing::TextCaret>)> {
+        let (n, mut view, scripts) = self.focused_frame()?;
+        let caret = view.text_caret();
+        self.put_frame(n, view, scripts);
+        Some((n, caret))
     }
 
     /// Whether the page of an iframe on screen moves on its own (its scrolling, a drag in it).

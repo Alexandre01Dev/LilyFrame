@@ -3,13 +3,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { reserve } = require('../lib/prepare.cjs');
+const { reserve, ahead } = require('../lib/prepare.cjs');
 
 const identity = { site: '/site', endpoint: '/socket', token: 'test-token', id: 1 };
 const request = { ...identity, page: 'pages/editor.html', width: 1200, height: 800, extra: true, args: [], jsFlags: '' };
 const ready = 'froglight: preparing window\n';
 
-function reservation(timeout) {
+function fakeChild() {
   const child = new EventEmitter();
   child.pid = 1234;
   child.exitCode = child.signalCode = null;
@@ -24,6 +24,11 @@ function reservation(timeout) {
     handle.ref = () => { handle.referenced = true; };
     handle.unref = () => { handle.referenced = false; };
   }
+  return child;
+}
+
+function reservation(timeout) {
+  const child = fakeChild();
   let input = '';
   child.stdin.on('data', (data) => { input += data; });
   const calls = [];
@@ -184,3 +189,50 @@ for (const event of ['exit', 'error']) {
     assert.equal(input(), '');
   });
 }
+
+function started() {
+  const child = fakeChild();
+  let input = '';
+  child.stdin.on('data', (data) => { input += data; });
+  const calls = [];
+  const host = ahead((options) => {
+    calls.push(options);
+    return child;
+  }, { ...identity, id: 7, args: ['--view-out', '/view.sock'], extra: false, web: true });
+  assert.deepEqual(calls, [{ ...identity, id: 7, args: ['--view-out', '/view.sock'], extra: false, web: true, page: 'index.html', prepare: true }]);
+  return { child, host, input: () => input };
+}
+
+test('prepare: a page host started with its navigation goes on to its page once, whether it is ready or not', () => {
+  const listeners = process.listenerCount('exit');
+  const { child, host, input } = started();
+  assert.ok([child, ...child.stdio].every((handle) => !handle.referenced), 'it does not keep the app alive');
+  assert.equal(input(), '', 'it waits');
+  assert.equal(host.take(), child);
+  assert.equal(input(), '1');
+  assert.ok([child, ...child.stdio].every((handle) => handle.referenced));
+  assert.equal(host.take(), null);
+  host.end();
+  assert.equal(child.killed, false, "the page's now");
+  child.stdin.emit('error', new Error('EPIPE'));
+  assert.equal(process.listenerCount('exit'), listeners);
+});
+
+test('prepare: a navigation that shows no page ends its host; a host that ended is not taken', () => {
+  const listeners = process.listenerCount('exit');
+  const { child, host, input } = started();
+  host.end();
+  host.end();
+  assert.equal(child.killed, true);
+  assert.equal(host.take(), null);
+  assert.equal(input(), '');
+  const gone = started();
+  gone.child.exitCode = 1;
+  gone.child.emit('exit', 1, null);
+  assert.equal(gone.host.take(), null);
+  const broken = started();
+  broken.child.stdin.emit('error', new Error('EPIPE'));
+  assert.equal(broken.child.killed, true);
+  assert.equal(broken.host.take(), null);
+  assert.equal(process.listenerCount('exit'), listeners);
+});

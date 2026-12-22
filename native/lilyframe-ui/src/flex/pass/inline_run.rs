@@ -677,6 +677,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && style.float == crate::flex::Float::None
     }
 
+    /// Whether `node` is a forced break, a `<br>` (the measurer's `InlineContent::Break`).
+    pub(super) fn is_forced_break(&self, node: u32) -> bool {
+        node & VARIANT == 0
+            && self
+                .measurer
+                .as_deref()
+                .is_some_and(|measurer| matches!(measurer.inline_content(NodeId(node)), Some(InlineContent::Break)))
+    }
+
     /// Whether the text node `node` ends its line: a `<br>`, or a text that ends with a newline its `white-space`
     /// keeps (`pre`, `pre-wrap`, `pre-line`, `break-spaces`). What follows it, a float or an absolute box's static
     /// position, is on the next line (Chromium 158, `inline/line_breaker.cc`, `LineBreaker::HandleForcedLineBreak`: either
@@ -920,8 +929,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 Sizing::Layout => {
                     let line = inner_width.map(|width| (width - margins.horizontal()).max(0.0));
-                    // A block in an inline box fills the line, as in its container's flow.
-                    let fill = line.filter(|_| block && style.width.is_auto());
+                    // A block in an inline box fills the line, as in its container's flow (`Pass::block`): not a
+                    // replaced one, as wide as its content is (CSS 2.1 §10.3.4: an image with `display: block` in a
+                    // `<picture>` or a link was as wide as the line, and as much taller), nor a table, a box whose
+                    // width its ratio gives, or an orthogonal one.
+                    let ratio_width = style.aspect_ratio.is_some()
+                        && (dimension(style.height, inner_height, extra_of(&style, false, inner_width), &style).is_some()
+                            || style.height == Length::Stretch && inner_height.is_some());
+                    let fill = line.filter(|_| {
+                        block
+                            && (style.width.is_auto() && !style.replaced || style.width == Length::Stretch)
+                            && style.display != Display::Table
+                            && !ratio_width
+                            && !self.orthogonal(entry.node)
+                    });
                     // What is on a line spans no columns (`Pass::span_width`: a block in an inline box is not the columns' to
                     // split, the short check of the nested spanners, R3).
                     let outer_span = self.span_width.take();
@@ -943,6 +964,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let laid = self.ws.records[record as usize];
                     if block {
                         margins = self.collapsed_margins(&laid, margins);
+                        // Its automatic margins take the room it leaves on its line, as in its container's flow.
+                        let auto = auto_count(&style.margin, true);
+                        let free = inner_width.map_or(0.0, |width| width - laid.width - margins.horizontal());
+                        if auto > 0 && free > 0.0 {
+                            margins = auto_margins(margins, &style.margin, true, unit_div(free, auto));
+                        }
                     }
                     let height = laid.height + margins.vertical();
                     // An inline-block's last line box's baseline (CSS 2.1 §10.8.1), an inline-flex's or inline-table's

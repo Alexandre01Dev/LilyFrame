@@ -1662,6 +1662,15 @@ impl Document {
         self.paint_revision
     }
 
+    /// Whether the display list as last read is the page's as it is now: nothing changed since, nor waits to be laid out.
+    pub(crate) fn paint_is_current(&self) -> bool {
+        !self.scrolled_since_read
+            && !self.layout_owed
+            && self.pending.is_empty()
+            && (self.paint_revision == self.revision || self.recolour_current)
+            && self.core_revision() == self.revision
+    }
+
     pub fn refresh_paint(&mut self) -> Result<(), CoreError> {
         // A box scrolled since (`scroll`): the list is read again, the document's revision having stayed.
         let scrolled = std::mem::take(&mut self.scrolled_since_read);

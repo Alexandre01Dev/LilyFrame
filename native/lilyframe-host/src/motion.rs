@@ -11,7 +11,8 @@ use std::rc::Rc;
 
 use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
-    mix_length, Animation, Direction, Discrete, Easing, Fill, Keyframe, ScriptEffect, ScriptKeyframe, ScriptTiming, TransitionSpec,
+    mix_length, mix_tracks, Animation, Direction, Discrete, Easing, Fill, Keyframe, ScriptEffect, ScriptKeyframe, ScriptTiming,
+    TransitionSpec,
 };
 use lilyframe_compiler::compiler::transform::TransformSource;
 use lilyframe_compiler::ui::{UiLength, UiLengthUnit, UiTransform};
@@ -142,12 +143,20 @@ const SHADOW: u8 = 253;
 /// width, offset and style, not interpolated here) are its target's at once.
 const OUTLINE: u8 = 252;
 
+/// A grid container's track lists (its node's `grid`: `grid-template-columns` first, `-rows` second), which a
+/// transition moves as Chromium's `CSSGridTemplatePropertyInterpolationType` does
+/// (`lilyframe_compiler::motion::mix_tracks`): its lists on its `Running::tracks`, sent with its display.
+const COLUMNS: u8 = 251;
+const ROWS: u8 = 250;
+
 /// A kind's bit in a node's mask of what its animations drive (`Animations::driven`, `Transitions::masked`).
 fn mask_bit(kind: u8) -> u64 {
     match kind {
         VISIBILITY => 1 << 63,
         SHADOW => 1 << 62,
         OUTLINE => 1 << 61,
+        COLUMNS => 1 << 60,
+        ROWS => 1 << 59,
         k if k < 61 => 1 << k,
         _ => 0,
     }
@@ -322,6 +331,9 @@ fn properties_of(kind: u8, property: &str) -> Vec<String> {
     if kind == SHADOW {
         return vec!["box-shadow".into()];
     }
+    if kind == COLUMNS || kind == ROWS {
+        return vec![if kind == COLUMNS { "grid-template-columns" } else { "grid-template-rows" }.into()];
+    }
     if kind == OUTLINE && property != "opacity" {
         return vec!["outline-color".into()];
     }
@@ -411,6 +423,8 @@ struct Running {
     sources: Option<Box<(TransformSource, TransformSource)>>,
     // A box-shadow's lists: from, to, and where it started from (§3.1, as `reversing_start`).
     shadows: Option<Box<[Shadows; 3]>>,
+    // A grid container's track lists, the same way.
+    tracks: Option<Box<[String; 3]>>,
     // As the page's scripts see it (CSS Transitions 2, a `CSSTransition`): its uid (`t<uid>`, shared by the runnings of
     // one transition: an element's text leaves, the colours an opacity folds into), the time it began (its generation:
     // the transitions of one style change share it), its time as a script set it (Web Animations: its rate, its time
@@ -467,6 +481,16 @@ impl Running {
         }
         let p = self.easing.at(progress);
         Some(lilyframe_compiler::motion::mix_shadows(&lists[0], &lists[1], p).unwrap_or_else(|| lists[(p >= 0.5) as usize].clone()))
+    }
+
+    /// Its track lists at a progress (at its end once over; its start while delayed).
+    fn tracks_at(&self, progress: f64) -> Option<String> {
+        let lists = self.tracks.as_deref()?;
+        if progress >= 1.0 {
+            return Some(lists[1].clone());
+        }
+        let p = self.easing.at(progress);
+        Some(mix_tracks(&lists[0], &lists[1], p).unwrap_or_else(|| lists[(p >= 0.5) as usize].clone()))
     }
 
     /// Its transformation's functions now (what a transition replacing it starts from), when it has them.
@@ -775,6 +799,7 @@ impl Transitions {
             started: false,
             sources: None,
             shadows: None,
+            tracks: None,
             uid,
             generation: now,
             rate: 1.0,
@@ -872,6 +897,61 @@ impl Transitions {
         r.shadows_at(now)
     }
 
+    /// A grid container's track list on an axis (0 `grid-template-columns`, 1 `-rows`) changed from `before` (as drawn)
+    /// to `after` (CSS Transitions 1 §3): the list to lay it out with now when a transition of it runs, where its
+    /// element's transitions name the property, `grid-template` or `grid` (or all) for longer than 0 with their delay
+    /// and the lists interpolate (`mix_tracks`: as many tracks); None to lay out `after` (a discrete change does not
+    /// transition, as in Chromium without `transition-behavior: allow-discrete`). One running to `after` already goes
+    /// on; one going back to where it started is shortened (§3.1).
+    pub fn intercept_tracks(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, axis: usize, before: &str, after: &str) -> Option<String> {
+        let kind = if axis == 0 { COLUMNS } else { ROWS };
+        if self.is_masked(node, kind) {
+            return None;
+        }
+        let old = self.find(node, kind);
+        if let Some(i) = old
+            && self.running[i].tracks.as_ref().is_some_and(|l| l[1] == after)
+        {
+            let r = &self.running[i];
+            return r.tracks_at(r.progress(now));
+        }
+        let names = [if axis == 0 { "grid-template-columns" } else { "grid-template-rows" }, "grid-template", "grid"];
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| names.iter().any(|&p| s.covers(p)));
+        let interpolable = before != after && mix_tracks(before, after, 0.5).is_some();
+        let (Some(spec), true) = (spec, interpolable) else {
+            self.remove(now, node, kind);
+            return None;
+        };
+        // Going back to where the running one started: shortened by how far that one got (§3.1).
+        let (mut duration, mut delay, mut shortening, mut reversing_start) = (spec.duration, spec.delay, 1.0, before.to_string());
+        if let Some(r) = old.map(|i| &self.running[i])
+            && let Some(lists) = r.tracks.as_deref()
+            && lists[2] == after
+        {
+            let output = r.easing.at(r.progress(now));
+            shortening = (output * r.shortening + (1.0 - r.shortening)).abs().clamp(0.0, 1.0);
+            duration *= shortening;
+            if delay < 0.0 {
+                delay *= shortening;
+            }
+            reversing_start = lists[1].clone();
+        }
+        self.remove(now, node, kind);
+        if duration + delay <= 0.0 {
+            return None;
+        }
+        self.begin(now, node, kind, NONE, NONE, (duration, delay, shortening, NONE), spec, node);
+        let r = self.running.last_mut()?;
+        r.tracks = Some(Box::new([before.to_string(), after.to_string(), reversing_start]));
+        r.tracks_at(r.progress(now))
+    }
+
+    /// Whether a transition moves a node's track list on an axis (0 columns, 1 rows): its grid strings are then those
+    /// of this moment.
+    pub fn moves_tracks(&self, node: usize, axis: usize) -> bool {
+        self.find(node, if axis == 0 { COLUMNS } else { ROWS }).is_some()
+    }
+
     /// A box's outline colour changed from `before` (as drawn) to `after` (CSS Transitions 1 §3): the colour to draw it
     /// with now when a transition of it runs, where its element's transitions name `outline-color`, `outline` (or all;
     /// `opacity` too, which its compiler folds into it, as a border's) for longer than 0 with their delay; None to draw
@@ -956,6 +1036,16 @@ impl Transitions {
                     // Its box-shadow of this moment, which the host paints (nothing for the core).
                     if let Some(list) = r.shadows_at(now) {
                         page.nodes[node].shadows = (!list.is_empty()).then(|| Box::new(list));
+                    }
+                } else if kind == COLUMNS || kind == ROWS {
+                    // Its track list of this moment: the core reads its grid strings with its display.
+                    let axis = (kind == ROWS) as usize;
+                    if let Some(tracks) = r.tracks_at(progress)
+                        && let Some(grid) = page.nodes[node].grid.as_deref_mut()
+                        && grid[axis] != tracks
+                    {
+                        grid[axis] = tracks;
+                        fields.entry(node).or_default().0 |= field::DISPLAY;
                     }
                 } else if kind == OUTLINE {
                     // Its outline's colour of this moment, which the host paints (nothing for the core).
@@ -2307,6 +2397,54 @@ mod tests {
         a.restyle(600.0, 0, None);
         a.advance(600.0, &mut page);
         assert_eq!(page.nodes[0].shadows, None);
+    }
+
+    /// A side menu's `grid-template-columns: 56px 1fr` to `280px 1fr` over 250 ms: its lists of each moment in its
+    /// grid strings, sent with its display, its events those of `grid-template-columns`; closed half way, back in the
+    /// time it ran (§3.1). A list of another count of tracks changes at once.
+    #[test]
+    fn a_grid_track_list_transitions_track_by_track() {
+        let spec = TransitionSpec { property: "grid-template-columns".into(), duration: 250.0, delay: 0.0, easing: Easing::linear() };
+        let specs = Some(std::slice::from_ref(&spec));
+        let mut page = page(None);
+        let grid = |columns: &str| Some(Box::new([columns.to_string(), String::new(), String::new(), String::new(), String::new()]));
+        page.nodes[0].grid = grid("280px 1fr");
+        let mut t = Transitions::default();
+        let shown = t.intercept_tracks(0.0, 0, specs, 0, "56px 1fr", "280px 1fr");
+        assert_eq!(shown.as_deref(), Some("56px 1fr"));
+        page.nodes[0].grid = grid("56px 1fr");
+        assert!(t.moves_tracks(0, 0) && !t.moves_tracks(0, 1));
+        let moved = t.advance(125.0, &mut page);
+        assert_eq!(page.nodes[0].grid.as_ref().unwrap()[0], "168px 1fr");
+        assert_eq!(moved, vec![(0, crate::style::field::DISPLAY, false)]);
+        assert_eq!(
+            kinds(t.events.take()),
+            vec![("transitionrun", "grid-template-columns".into(), 0.0), ("transitionstart", "grid-template-columns".into(), 0.0)]
+        );
+        // Closed half way: from where it is, back in the 125 ms it took.
+        let drawn = page.nodes[0].grid.as_ref().unwrap()[0].clone();
+        assert_eq!(t.intercept_tracks(125.0, 0, specs, 0, &drawn, "56px 1fr").as_deref(), Some("168px 1fr"));
+        t.advance(187.5, &mut page);
+        assert_eq!(page.nodes[0].grid.as_ref().unwrap()[0], "112px 1fr");
+        t.advance(250.0, &mut page);
+        assert_eq!(page.nodes[0].grid.as_ref().unwrap()[0], "56px 1fr");
+        assert!(!t.active());
+        assert_eq!(
+            kinds(t.events.take()),
+            vec![
+                ("transitioncancel", "grid-template-columns".into(), 0.125),
+                ("transitionrun", "grid-template-columns".into(), 0.0),
+                ("transitionstart", "grid-template-columns".into(), 0.0),
+                ("transitionend", "grid-template-columns".into(), 0.125),
+            ]
+        );
+        // Rows by `grid-template`; another count of tracks, or a property not named: at once.
+        let rows = TransitionSpec { property: "grid-template".into(), ..spec.clone() };
+        assert_eq!(t.intercept_tracks(0.0, 0, Some(std::slice::from_ref(&rows)), 1, "0fr", "1fr").as_deref(), Some("0fr"));
+        assert!(t.moves_tracks(0, 1));
+        assert_eq!(t.intercept_tracks(0.0, 0, specs, 0, "1fr 1fr", "1fr"), None);
+        let width = TransitionSpec { property: "width".into(), ..spec.clone() };
+        assert_eq!(t.intercept_tracks(0.0, 0, Some(std::slice::from_ref(&width)), 0, "56px 1fr", "280px 1fr"), None);
     }
 
     #[test]

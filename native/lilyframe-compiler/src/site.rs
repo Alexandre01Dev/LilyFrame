@@ -1376,14 +1376,55 @@ pub fn platform_faces() -> &'static HashMap<String, String> {
 
 /// The sites' own faces (@font-face with a local TrueType or OpenType file), by name as the platform's are: they come
 /// before the platform's (a site's "codicon" is its own).
-fn site_face_table() -> &'static Mutex<HashMap<String, String>> {
-    static SITE_FACES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+fn site_face_table() -> &'static Mutex<HashMap<String, std::sync::Arc<FaceFile>>> {
+    static SITE_FACES: OnceLock<Mutex<HashMap<String, std::sync::Arc<FaceFile>>>> = OnceLock::new();
     SITE_FACES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A site's face's file, found the first time a text needs it: a page names its fonts for every weight, slant and
+/// script it may ever have, and a browser reads those its texts are set in. Before, all of them were fetched and
+/// decoded before the page was laid out: Discord's sign-in page waited for its 48 fonts, four of which it draws with.
+pub struct FaceFile {
+    found: OnceLock<Option<String>>,
+    find: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    /// The face is there only if its file is: a weight its font may not have.
+    maybe: bool,
+}
+
+impl FaceFile {
+    /// The file: None for a font no source gives. (Not under the table's lock: the web's may be waited for.)
+    fn get(&self) -> Option<&String> {
+        self.found.get_or_init(|| (self.find)()).as_ref()
+    }
 }
 
 /// Registers a site's face (its file's full path).
 pub fn register_site_face(face: &str, file: &str) {
-    site_face_table().lock().unwrap().insert(face.to_string(), file.to_string());
+    let known = FaceFile { found: OnceLock::from(Some(file.to_string())), find: Box::new(|| None), maybe: false };
+    site_face_table().lock().unwrap().insert(face.to_string(), std::sync::Arc::new(known));
+}
+
+/// Registers a site's face whose file `find` finds, asked the first time the face is drawn or measured. `maybe`: when
+/// it finds none, the page has no such face (`face_is_there`).
+pub fn register_site_face_later(face: &str, maybe: bool, find: impl Fn() -> Option<String> + Send + Sync + 'static) {
+    let later = FaceFile { found: OnceLock::new(), find: Box::new(find), maybe };
+    site_face_table().lock().unwrap().insert(face.to_string(), std::sync::Arc::new(later));
+}
+
+/// What a site's face is registered as.
+fn site_face_entry(face: &str) -> Option<std::sync::Arc<FaceFile>> {
+    site_face_table().lock().unwrap().get(face).cloned()
+}
+
+/// Whether a face the host is told of is one: not a weight a site's font turns out not to have.
+pub fn face_is_there(face: &str) -> bool {
+    site_face_entry(face).is_none_or(|f| !f.maybe || f.get().is_some()) || platform_faces().contains_key(face)
+}
+
+/// Whether a face the host is told of can be drawn: not a site's whose font no source gives, nor the platform's of its
+/// name. (Its file is then found: asked of a face a text is about to be set in.)
+pub fn face_reads(face: &str) -> bool {
+    site_face_entry(face).is_none_or(|f| f.get().is_some()) || platform_faces().contains_key(face)
 }
 
 /// Forgets the sites' faces: a process that compiles unrelated pages one after another (the WPT bench) starts each
@@ -1475,26 +1516,22 @@ pub fn site_face_has(face: &str, c: u32) -> Option<bool> {
 
 /// A site's face's font, read once (`site_face_has` for many characters).
 pub fn site_face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
-    let file = site_face_table().lock().unwrap().get(face).cloned()?;
-    loaded_font(&file)
+    loaded_font(&site_face_file(face)?)
 }
 
-/// The sites' faces registered so far.
-pub fn site_faces() -> Vec<(String, String)> {
-    site_face_table().lock().unwrap().iter().map(|(f, p)| (f.clone(), p.clone())).collect()
+/// The sites' faces registered so far, by name: their files may not be found yet (`FaceFile`).
+pub fn site_faces() -> Vec<String> {
+    site_face_table().lock().unwrap().keys().cloned().collect()
 }
 
 /// The file of a site's own face.
 pub fn site_face_file(face: &str) -> Option<String> {
-    site_face_table().lock().unwrap().get(face).cloned()
+    site_face_entry(face)?.get().cloned()
 }
 
 /// The file of a face: a site's own, else the platform's.
 pub fn face_file(face: &str) -> Option<String> {
-    if let Some(file) = site_face_table().lock().unwrap().get(face) {
-        return Some(file.clone());
-    }
-    platform_faces().get(face).cloned()
+    site_face_file(face).or_else(|| platform_faces().get(face).cloned())
 }
 
 /// The families of the platform's faces (" bold", " italic" taken off). Those another family stands in for
@@ -2788,20 +2825,20 @@ pub fn viewport_root(page: &mut CompiledPage) -> Option<crate::node::NodeId> {
 /// The box a compiled page fills (`LilyIframePages.Viewport`): its root in a box of the window's size that scrolls as
 /// the page says (not at all with `no_scrolling`, an iframe's `scrolling="no"`), its canvas the page's background, or
 /// `canvas` when it has none (white for a window, `CANVAS_DARK` when the page's scheme is dark, transparent, 0, for an
-/// iframe: its parent shows through).
+/// iframe: its parent shows through). The page keeps `canvas` (`CompiledViewport::host_canvas`): a script's change of
+/// its canvas paints this node again as it is painted here (`CompiledPage::restructure`).
 pub fn viewport_root_in(page: &mut CompiledPage, canvas: u32, no_scrolling: bool) -> Option<crate::node::NodeId> {
     use crate::ui::{UiDisplay, UiOverflow, UiStyle};
     let root = page.root?;
-    let viewport = page.viewport.clone().unwrap_or_default();
+    if let Some(v) = page.viewport.as_mut() {
+        v.host_canvas = canvas;
+    }
+    let viewport = page.viewport.clone().unwrap_or_else(|| crate::compiler::CompiledViewport { host_canvas: canvas, ..Default::default() });
     let mut node = crate::node::Node::new(UiStyle {
         display: UiDisplay::Block,
         overflow: if no_scrolling { UiOverflow::Hidden } else { viewport.overflow },
         scrollbar_width: if no_scrolling { 0.0 } else { viewport.scrollbar_width },
-        rgba: match viewport.canvas_rgba {
-            0 if viewport.dark && canvas == 0xFFFF_FFFF => CANVAS_DARK,
-            0 => canvas,
-            page => page,
-        },
+        rgba: viewport.shown_canvas(),
         ..UiStyle::initial()
     });
     node.name = Some("#viewport".into());

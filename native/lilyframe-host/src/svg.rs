@@ -19,18 +19,21 @@ pub fn render_area(text: &str, w: u32, h: u32, box_w: f64, box_h: f64, area: [f6
 /// set in its page's fonts as the texts around it (speedtest.net's gauge had its numbers in Arial, not Montserrat). An
 /// address the sites' faces were not registered for reads the platform's, as before.
 fn know_site_faces(text: &str) {
-    static KNOWN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    use lilyframe_compiler::site;
     if !text.contains("<text") {
         return;
     }
-    let faces = lilyframe_compiler::site::site_faces();
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if *known != faces {
-        // (A face of some characters alone, `unicode-range`, has a name no family list holds.)
-        for (face, file) in faces.iter().filter(|(face, _)| !lilyframe_compiler::site::is_subset_face(face)) {
-            lilyframe_svg::register_face(face, file);
+    // (A face of some characters alone, `unicode-range`, has a name no family list holds.)
+    let faces: Vec<String> = site::site_faces().into_iter().filter(|face| !site::is_subset_face(face)).collect();
+    if faces.is_empty() {
+        return;
+    }
+    // Those of the families it names: the others' fonts are not read for it.
+    let text = text.to_lowercase();
+    for face in faces.iter().filter(|face| text.contains(site::site_family(face).as_deref().unwrap_or(face))) {
+        if let Some(file) = site::site_face_file(face) {
+            lilyframe_svg::register_face(face, &file);
         }
-        *known = faces;
     }
 }
 

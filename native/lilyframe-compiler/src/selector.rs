@@ -5,9 +5,9 @@ use crate::casing::InvariantCase;
 use crate::html::{class_words, Dom, ElementId};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use crate::fast::HashSet;
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 mod prepared;
 
@@ -15,21 +15,20 @@ mod prepared;
 /// names thousands of times (VS Code's `.monaco-workbench`), each kept once.
 pub type Name = Arc<str>;
 
-thread_local! {
-    static NAMES: RefCell<HashSet<Name>> = RefCell::new(HashSet::new());
-}
+/// Those of the process, in parts that the threads reading a page's sheets (`sheets_ahead`) take in turn.
+static NAMES: [Mutex<Option<HashSet<Name>>>; 32] = [const { Mutex::new(None) }; 32];
 
 /// The interned name equal to `s`.
 pub fn intern(s: &str) -> Name {
-    NAMES.with(|names| {
-        let mut names = names.borrow_mut();
-        if let Some(n) = names.get(s) {
-            return n.clone();
-        }
-        let n: Name = Arc::from(s);
-        names.insert(n.clone());
-        n
-    })
+    let part = s.bytes().fold(s.len(), |h, b| h.wrapping_mul(31).wrapping_add(b as usize)) % NAMES.len();
+    let mut names = NAMES[part].lock().unwrap_or_else(|e| e.into_inner());
+    let names = names.get_or_insert_default();
+    if let Some(n) = names.get(s) {
+        return n.clone();
+    }
+    let n: Name = Arc::from(s);
+    names.insert(n.clone());
+    n
 }
 
 /// Selector specificity (ids, classes and the like, types), compared in that order.
@@ -948,16 +947,16 @@ thread_local! {
     /// The element the `:has()` being matched is on.
     static HAS_ANCHOR: std::cell::Cell<Option<ElementId>> = const { std::cell::Cell::new(None) };
     /// The elements `:has()` was asked of in the pass, and how (`HAS_BELOW`, `HAS_AFTER`, `HAS_WIDE`).
-    static HAS_ASKED: RefCell<std::collections::HashMap<ElementId, u8>> = RefCell::new(std::collections::HashMap::new());
+    static HAS_ASKED: RefCell<crate::fast::HashMap<ElementId, u8>> = RefCell::new(crate::fast::HashMap::default());
     /// Whether the compound being matched is its rule's subject (through the lists it is in).
     static IN_SUBJECT: Cell<bool> = const { Cell::new(true) };
     static PASS: Cell<PassState> = const { Cell::new(NO_PASS) };
     /// How many passes started on this thread (`pass_number`).
     static PASSES: Cell<u64> = const { Cell::new(0) };
     /// The pass's `Places`, by parent: the DOM does not change during a pass.
-    static PLACES: RefCell<std::collections::HashMap<ElementId, std::rc::Rc<Places>>> = RefCell::new(std::collections::HashMap::new());
+    static PLACES: RefCell<crate::fast::HashMap<ElementId, std::rc::Rc<Places>>> = RefCell::new(crate::fast::HashMap::default());
     /// The pass's ancestor filters, by parent: the filter of its children (`ancestors_of`).
-    static ANCESTORS: RefCell<std::collections::HashMap<ElementId, std::rc::Rc<AncestorFilter>>> = RefCell::new(std::collections::HashMap::new());
+    static ANCESTORS: RefCell<crate::fast::HashMap<ElementId, std::rc::Rc<AncestorFilter>>> = RefCell::new(crate::fast::HashMap::default());
     static STATS: bool = std::env::var_os("LILYFRAME_MATCH_STATS").is_some();
 }
 
@@ -967,9 +966,9 @@ thread_local! {
 pub struct MatchPass {
     window: PageWindow,
     outer: PassState,
-    outer_places: std::collections::HashMap<ElementId, std::rc::Rc<Places>>,
-    outer_ancestors: std::collections::HashMap<ElementId, std::rc::Rc<AncestorFilter>>,
-    outer_asked: std::collections::HashMap<ElementId, u8>,
+    outer_places: crate::fast::HashMap<ElementId, std::rc::Rc<Places>>,
+    outer_ancestors: crate::fast::HashMap<ElementId, std::rc::Rc<AncestorFilter>>,
+    outer_asked: crate::fast::HashMap<ElementId, u8>,
     kind: &'static str,
     started: std::time::Instant,
 }
@@ -1031,7 +1030,7 @@ impl MatchPass {
 
     /// The elements `:has()` was asked of in the pass so far, and how (`HAS_BELOW`, `HAS_AFTER`, `HAS_WIDE`); the
     /// pass goes on with none.
-    pub fn take_has_asked(&self) -> std::collections::HashMap<ElementId, u8> {
+    pub fn take_has_asked(&self) -> crate::fast::HashMap<ElementId, u8> {
         HAS_ASKED.with(|a| a.take())
     }
 
@@ -1126,9 +1125,9 @@ pub(crate) fn spend(n: u64, unknown: &mut Option<String>) -> bool {
 #[derive(Default)]
 struct Places {
     /// Each element child: its index among the children (text too), the element siblings before it, and those of its type.
-    of: std::collections::HashMap<ElementId, [u32; 3]>,
+    of: crate::fast::HashMap<ElementId, [u32; 3]>,
     elements: u32,
-    types: std::collections::HashMap<String, u32>,
+    types: crate::fast::HashMap<String, u32>,
 }
 
 /// An element's place among its siblings: its index among its parent's children (text too), the element siblings

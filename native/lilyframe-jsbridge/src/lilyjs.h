@@ -85,6 +85,9 @@ LILYJS_API void lilyjs_result(lilyjs *js, const char *text, size_t length);
 
 /* The same, an ArrayBuffer of these bytes (copied). */
 LILYJS_API void lilyjs_result_buffer(lilyjs *js, const uint8_t *bytes, size_t length);
+/* The same over the bytes themselves; `keep(runtime, owner, bytes, size)` is told when the buffer goes (size 0) or wants
+   another length (the new bytes returned, NULL when it cannot); 0: not taken. */
+LILYJS_API int lilyjs_result_lent(lilyjs *js, uint8_t *bytes, size_t length, void *(*keep)(void *, void *, void *, size_t), void *owner);
 
 /* Bytes QuickJS has allocated for this world. */
 LILYJS_API size_t lilyjs_memory_used(lilyjs *js);
@@ -146,6 +149,8 @@ LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind);
 /* The user pointer given to lilyjs_new (the bridge's World: what a world is known by, not its address). */
 /* From any thread: stops the world's scripts at their next interrupt check, and every one after. */
 LILYJS_API void lilyjs_interrupt(lilyjs *js);
+/* From any thread: a break for the host ("held.turn") at the world's next interrupt check. */
+LILYJS_API void lilyjs_ask_turn(lilyjs *js);
 /* The main realm's kind (0 main, 2 a worker's world), set before its scripts run. */
 LILYJS_API void lilyjs_set_main_kind(lilyjs *js, int kind);
 LILYJS_API void *lilyjs_user(lilyjs *js);

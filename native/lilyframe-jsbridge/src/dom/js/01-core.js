@@ -10,6 +10,8 @@
   // The world's DOM state an iframe's realm shares with its parent's, given by the engine (never a global a page reads).
   const realmShared = globalThis.__lily_realm_shared;
   const newRealm = globalThis.__lily_new_realm;
+  // An iframe's realm let go by the engine once its page is gone (086-frames.js's retire): freed when nothing holds it.
+  const releaseRealm = typeof globalThis.__lily_release_realm === 'function' ? globalThis.__lily_release_realm : null;
   // A worker's scope, isolated (its own realm, native DOM and copy of this script: 0865-workers.js): this realm is one
   // when the engine gave it its options (JSON: href, name, type, port).
   const workerOptions = typeof globalThis.__lily_worker === 'string' ? JSON.parse(globalThis.__lily_worker) : null;
@@ -41,7 +43,7 @@
   const nativeErrorWhere = globalThis.__lily_error_where;
   // LFJS_CONSOLE_DETAIL: the console's detailed text for developers (07-window.js), told by the engine to every realm.
   const consoleDetail = globalThis.__lily_console_detail === true;
-  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm',
+  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm', '__lily_release_realm',
     '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary', '__lily_base64', '__lily_utf8', '__lily_from_utf8', '__lily_time_zone', '__lily_value_kind',
     '__lily_error_where', '__lily_console_detail']) delete globalThis[k];
   // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.

@@ -1,0 +1,148 @@
+<p>[ab]</p>	bold	<p><b>[ab]</b></p>	true
+<p>[ab]</p>	italic	<p><i>[ab]</i></p>	true
+<p>[ab]</p>	underline	<p><u>[ab]</u></p>	true
+<p>a[b]c</p>	bold	<p>a<b>[b]</b>c</p>	true
+<p>a[b]c</p>	italic	<p>a<i>[b]</i>c</p>	true
+<p>a[b]c</p>	underline	<p>a<u>[b]</u>c</p>	true
+<p>[ab</p><p>cd]</p>	bold	<p><b>[ab</b></p><p><b>cd]</b></p>	true
+<p>[ab</p><p>cd]</p>	italic	<p><i>[ab</i></p><p><i>cd]</i></p>	true
+<p>[ab</p><p>cd]</p>	underline	<p><u>[ab</u></p><p><u>cd]</u></p>	true
+<p>a[b</p><p>c]d</p>	bold	<p>a<b>[b</b></p><p><b>c]</b>d</p>	true
+<p>a[b</p><p>c]d</p>	italic	<p>a<i>[b</i></p><p><i>c]</i>d</p>	true
+<p>a[b</p><p>c]d</p>	underline	<p>a<u>[b</u></p><p><u>c]</u>d</p>	true
+<p><b>[ab]</b></p>	bold	<p>[ab]</p>	false
+<p><b>[ab]</b></p>	italic	<p><b><i>[ab]</i></b></p>	true
+<p><b>[ab]</b></p>	underline	<p><b><u>[ab]</u></b></p>	true
+<p><b>a[b]c</b></p>	bold	<p><b>a</b>[b]<b>c</b></p>	false
+<p><b>a[b]c</b></p>	italic	<p><b>a<i>[b]</i>c</b></p>	true
+<p><b>a[b]c</b></p>	underline	<p><b>a<u>[b]</u>c</b></p>	true
+<p><strong>a[b]c</strong></p>	bold	<p><strong>a</strong>[b]<strong>c</strong></p>	false
+<p><strong>a[b]c</strong></p>	italic	<p><strong>a<i>[b]</i>c</strong></p>	true
+<p><strong>a[b]c</strong></p>	underline	<p><strong>a<u>[b]</u>c</strong></p>	true
+<p>a[<b>b</b>]c</p>	bold	<p>a[b]c</p>	false
+<p>a[<b>b</b>]c</p>	italic	<p>a<b><i>[b]</i></b>c</p>	true
+<p>a[<b>b</b>]c</p>	underline	<p>a<b><u>[b]</u></b>c</p>	true
+<p>a[<b>b</b>c]</p>	bold	<p>a[bc]</p>	false
+<p>a[<b>b</b>c]</p>	italic	<p>a<i><b>[b</b>c]</i></p>	true
+<p>a[<b>b</b>c]</p>	underline	<p>a<u><b>[b</b>c]</u></p>	true
+<p>[a<b>b</b>]</p>	bold	<p><b>[ab]</b></p>	true
+<p>[a<b>b</b>]</p>	italic	<p><i>[a<b>b]</b></i></p>	true
+<p>[a<b>b</b>]</p>	underline	<p><u>[a<b>b]</b></u></p>	true
+<p><b>[a</b>b]</p>	bold	<p>[ab]</p>	false
+<p><b>[a</b>b]</p>	italic	<p><i><b>[a</b>b]</i></p>	true
+<p><b>[a</b>b]</p>	underline	<p><u><b>[a</b>b]</u></p>	true
+<p><b>a[b</b>c]</p>	bold	<p><b>a</b>[bc]</p>	false
+<p><b>a[b</b>c]</p>	italic	<p><b>a<i>[b</i></b><i>c]</i></p>	true
+<p><b>a[b</b>c]</p>	underline	<p><b>a<u>[b</u></b><u>c]</u></p>	true
+<p><i>a[b]c</i></p>	bold	<p><i>a<b>[b]</b>c</i></p>	true
+<p><i>a[b]c</i></p>	italic	<p><i>a</i>[b]<i>c</i></p>	false
+<p><i>a[b]c</i></p>	underline	<p><i>a<u>[b]</u>c</i></p>	true
+<p><b><i>a[b]c</i></b></p>	bold	<p><i><b>a</b>[b]<b>c</b></i></p>	false
+<p><b><i>a[b]c</i></b></p>	italic	<p><b><i>a</i>[b]<i>c</i></b></p>	false
+<p><b><i>a[b]c</i></b></p>	underline	<p><b><i>a<u>[b]</u>c</i></b></p>	true
+<p><i><b>a[b]c</b></i></p>	bold	<p><i><b>a</b>[b]<b>c</b></i></p>	false
+<p><i><b>a[b]c</b></i></p>	italic	<p><b><i>a</i>[b]<i>c</i></b></p>	false
+<p><i><b>a[b]c</b></i></p>	underline	<p><i><b>a<u>[b]</u>c</b></i></p>	true
+<p><b>[ab]<br>c</b></p>	bold	<p>[ab]<br><b>c</b></p>	false
+<p><b>[ab]<br>c</b></p>	italic	<p><b><i>[ab]</i><br>c</b></p>	true
+<p><b>[ab]<br>c</b></p>	underline	<p><b><u>[ab]</u><br>c</b></p>	true
+<p>[a<br>b]</p>	bold	<p><b>[a<br>b]</b></p>	true
+<p>[a<br>b]</p>	italic	<p><i>[a<br>b]</i></p>	true
+<p>[a<br>b]</p>	underline	<p><u>[a<br>b]</u></p>	true
+<p><span style="font-weight: bold;">a[b]c</span></p>	bold	<p><span style="font-weight: bold;">a</span>[b]<span style="font-weight: bold;">c</span></p>	false
+<p><span style="font-weight: bold;">a[b]c</span></p>	italic	<p><span style="font-weight: bold;">a<i>[b]</i>c</span></p>	true
+<p><span style="font-weight: bold;">a[b]c</span></p>	underline	<p><span style="font-weight: bold;">a<u>[b]</u>c</span></p>	true
+<p><span class="x">a[b]c</span></p>	bold	<p><span class="x">a<b>[b]</b>c</span></p>	true
+<p><span class="x">a[b]c</span></p>	italic	<p><span class="x">a<i>[b]</i>c</span></p>	true
+<p><span class="x">a[b]c</span></p>	underline	<p><span class="x">a<u>[b]</u>c</span></p>	true
+<p><a href="#x">a[b]c</a></p>	bold	<p><a href="#x">a<b>[b]</b>c</a></p>	true
+<p><a href="#x">a[b]c</a></p>	italic	<p><a href="#x">a<i>[b]</i>c</a></p>	true
+<p>a[b</p><p><br></p><p>c]d</p>	bold	<p>a<b>[b</b></p><p><b><br></b></p><p><b>c]</b>d</p>	true
+<p>a[b</p><p><br></p><p>c]d</p>	italic	<p>a<i>[b</i></p><p><i><br></i></p><p><i>c]</i>d</p>	true
+<p>a[b</p><p><br></p><p>c]d</p>	underline	<p>a<u>[b</u></p><p><u><br></u></p><p><u>c]</u>d</p>	true
+a[b]c	bold	a<b>[b]</b>c	true
+a[b]c	italic	a<i>[b]</i>c	true
+a[b]c	underline	a<u>[b]</u>c	true
+<h1>a[b]c</h1>	italic	<h1>a<i>[b]</i>c</h1>	true
+<h1>a[b]c</h1>	underline	<h1>a<u>[b]</u>c</h1>	true
+<p style="font-weight: bold;">a[b]c</p>	italic	<p style="font-weight: bold;">a<i>[b]</i>c</p>	true
+<p style="font-weight: bold;">a[b]c</p>	underline	<p style="font-weight: bold;">a<u>[b]</u>c</p>	true
+<p>[a ]b</p>	bold	<p><b>[a ]</b>b</p>	true
+<p>[a ]b</p>	italic	<p><i>[a ]</i>b</p>	true
+<p>[a ]b</p>	underline	<p><u>[a ]</u>b</p>	true
+<p>[<br>]</p>	bold	<p>[<br>]</p>	true
+<p>[<br>]</p>	italic	<p>[<br>]</p>	true
+<p>[<br>]</p>	underline	<p>[<br>]</p>	true
+<p><b>a</b>[b]<b>c</b></p>	bold	<p><b>a[b]c</b></p>	true
+<p><b>a</b>[b]<b>c</b></p>	italic	<p><b>a</b><i>[b]</i><b>c</b></p>	true
+<p><b>a</b>[b]<b>c</b></p>	underline	<p><b>a</b><u>[b]</u><b>c</b></p>	true
+<p><b>a</b>[b]c</p>	bold	<p><b>a[b]</b>c</p>	true
+<p><b>a</b>[b]c</p>	italic	<p><b>a</b><i>[b]</i>c</p>	true
+<p><b>a</b>[b]c</p>	underline	<p><b>a</b><u>[b]</u>c</p>	true
+<p>a[b]<b>c</b></p>	bold	<p>a<b>[b]c</b></p>	true
+<p>a[b]<b>c</b></p>	italic	<p>a<i>[b]</i><b>c</b></p>	true
+<p>a[b]<b>c</b></p>	underline	<p>a<u>[b]</u><b>c</b></p>	true
+<p><u>a[b]c</u></p>	bold	<p><u>a<b>[b]</b>c</u></p>	true
+<p><u>a[b]c</u></p>	italic	<p><u>a<i>[b]</i>c</u></p>	true
+<p><u>a[b]c</u></p>	underline	<p><u>a</u>[b]<u>c</u></p>	false
+<p><b class="x">a[b]c</b></p>	bold	<p><b class="x">a</b><span class="x">[b]</span><b class="x">c</b></p>	false
+<p><b class="x">a[b]c</b></p>	italic	<p><b class="x">a<i>[b]</i>c</b></p>	true
+<p><b class="x">a[b]c</b></p>	underline	<p><b class="x">a<u>[b]</u>c</b></p>	true
+<p><b style="color: red;">a[b]c</b></p>	bold	<p><b style="color: red;">a</b><span style="color: red;">[b]</span><b style="color: red;">c</b></p>	false
+<p><b style="color: red;">a[b]c</b></p>	italic	<p><b style="color: red;">a<i>[b]</i>c</b></p>	true
+<p><b style="color: red;">a[b]c</b></p>	underline	<p><b style="color: red;">a<u>[b]</u>c</b></p>	true
+<p>a|b</p>	bold=Z	<p>a<b>Z|</b>b</p>	true
+<p>a|b</p>	bold+bold=Z	<p>aZ|b</p>	true,false
+<p>a|b</p>	bold+italic=Z	<p>a<b><i>Z|</i></b>b</p>	true,true
+<p>a|b</p>	italic=Z	<p>a<i>Z|</i>b</p>	true
+<p>a|b</p>	underline=Z	<p>a<u>Z|</u>b</p>	true
+<p>ab|</p>	bold=Z	<p>ab<b>Z|</b></p>	true
+<p>ab|</p>	bold+bold=Z	<p>abZ|</p>	true,false
+<p>ab|</p>	bold+italic=Z	<p>ab<b><i>Z|</i></b></p>	true,true
+<p>ab|</p>	italic=Z	<p>ab<i>Z|</i></p>	true
+<p>ab|</p>	underline=Z	<p>ab<u>Z|</u></p>	true
+<p>|<br></p>	bold=Z	<p><b>Z|</b></p>	true
+<p>|<br></p>	bold+bold=Z	<p>Z|</p>	true,false
+<p>|<br></p>	bold+italic=Z	<p><b><i>Z|</i></b></p>	true,true
+<p>|<br></p>	italic=Z	<p><i>Z|</i></p>	true
+<p>|<br></p>	underline=Z	<p><u>Z|</u></p>	true
+<p><b>a|b</b></p>	bold=Z	<p><b>a</b>Z|<b>b</b></p>	false
+<p><b>a|b</b></p>	bold+bold=Z	<p><b>aZ|b</b></p>	false,true
+<p><b>a|b</b></p>	bold+italic=Z	<p><b>a</b><i>Z|</i><b>b</b></p>	false,true
+<p><b>a|b</b></p>	italic=Z	<p><b>a<i>Z|</i>b</b></p>	true
+<p><b>a|b</b></p>	underline=Z	<p><b>a<u>Z|</u>b</b></p>	true
+<p><b>ab|</b></p>	bold=Z	<p><b>ab</b>Z|</p>	false
+<p><b>ab|</b></p>	bold+bold=Z	<p><b>abZ|</b></p>	false,true
+<p><b>ab|</b></p>	bold+italic=Z	<p><b>ab</b><i>Z|</i></p>	false,true
+<p><b>ab|</b></p>	italic=Z	<p><b>ab<i>Z|</i></b></p>	true
+<p><b>ab|</b></p>	underline=Z	<p><b>ab<u>Z|</u></b></p>	true
+<p>a<b>|b</b></p>	bold=Z	<p>a<b>Z|b</b></p>	true
+<p>a<b>|b</b></p>	bold+bold=Z	<p>aZ|<b>b</b></p>	true,false
+<p>a<b>|b</b></p>	bold+italic=Z	<p>a<b><i>Z|</i>b</b></p>	true,true
+<p>a<b>|b</b></p>	italic=Z	<p>a<i>Z|</i><b>b</b></p>	true
+<p>a<b>|b</b></p>	underline=Z	<p>a<u>Z|</u><b>b</b></p>	true
+<p><b>a</b>|b</p>	bold=Z	<p><b>a</b>Z|b</p>	false
+<p><b>a</b>|b</p>	bold+bold=Z	<p><b>aZ|</b>b</p>	false,true
+<p><b>a</b>|b</p>	bold+italic=Z	<p><b>a</b><i>Z|</i>b</p>	false,true
+<p><b>a</b>|b</p>	italic=Z	<p><b>a<i>Z|</i></b>b</p>	true
+<p><b>a</b>|b</p>	underline=Z	<p><b>a<u>Z|</u></b>b</p>	true
+|	bold=Z	<b>Z|</b>	true
+|	bold+bold=Z	Z|	true,false
+|	bold+italic=Z	<b><i>Z|</i></b>	true,true
+|	italic=Z	<i>Z|</i>	true
+|	underline=Z	<u>Z|</u>	true
+<p><i>a|b</i></p>	bold=Z	<p><i>a<b>Z|</b>b</i></p>	true
+<p><i>a|b</i></p>	bold+bold=Z	<p><i>aZ|b</i></p>	true,false
+<p><i>a|b</i></p>	bold+italic=Z	<p><i>a</i><b>Z|</b><i>b</i></p>	true,false
+<p><i>a|b</i></p>	italic=Z	<p><i>a</i>Z|<i>b</i></p>	false
+<p><i>a|b</i></p>	underline=Z	<p><i>a<u>Z|</u>b</i></p>	true
+<p>a[b]c</p>	bold+bold	<p>a[b]c</p>	true,false
+<p>a[b]c</p>	bold+italic	<p>a<b><i>[b]</i></b>c</p>	true,true
+<p>a[b]c</p>	bold+undo	<p>a[b]c</p>	true,false
+<p>a[b]c</p>	bold+undo+redo	<p>a<b>[b]</b>c</p>	true,false,false
+<p>a[b]c</p>	bold=Z	<p>a<b>Z|</b>c</p>	true
+<p>a[b</p><p>c]d</p>	bold+bold	<p>a[b</p><p>c]d</p>	true,false
+<p>a[b</p><p>c]d</p>	bold+italic	<p>a<b><i>[b</i></b></p><p><b><i>c]</i></b>d</p>	true,true
+<p>a[b</p><p>c]d</p>	bold+undo	<p>a[b</p><p>c]d</p>	true,false
+<p>a[b</p><p>c]d</p>	bold+undo+redo	<p>a<b>[b</b></p><p><b>c]</b>d</p>	true,false,false
+<p>a[b</p><p>c]d</p>	bold=Z	<p>a<b>Z|</b>d</p>	true

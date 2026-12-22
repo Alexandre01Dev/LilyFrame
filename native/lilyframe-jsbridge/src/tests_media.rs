@@ -844,6 +844,8 @@ fn a_single_allocation_past_the_heap_stops_the_world_and_never_the_process() {
     for case in [
         "new Array(2 ** 24).fill(1.5); 'made'",
         "new Array(2 ** 25).fill(1.5); 'made'",
+        // (made outside V8's limit, then found by the watchdog's collection: V8 asks once for more, no last resort first)
+        "globalThis.kept = new Array(2 ** 24); for (;;);",
         "JSON.stringify(new Array(2e7).fill('abcdefgh')).length",
         "(() => { const a = []; for (;;) a.push(new Array(100000).fill(1.5)); })()",
     ] {
@@ -1587,6 +1589,45 @@ fn a_site_image_loads_with_its_size_and_draws() {
         let r = settle(&w, &format!("{IMAGES_JS} const [e, i] = await load('img/a.png'); return [e, i.naturalWidth, i.naturalHeight, i.complete, i.currentSrc, pixels(i, 4, 3)];"));
         assert_eq!(r, format!(r#"["load",4,3,true,"file:///site/img/a.png","{shown}"]"#), "the host tells sizes: {tells}");
     }
+}
+
+/// An img of the page's origin whose request was redirected to another origin is that origin's image: a canvas it is
+/// drawn into is tainted, and WebGL refuses it (SecurityError), as Blink's; one that stayed at its origin is not.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn an_image_redirected_to_another_origin_taints_and_webgl_refuses_it() {
+    let (png, _) = png_4x3();
+    let mut w = World::new();
+    w.host.files.insert("img/a.png".into(), png.clone());
+    w.host.files.insert("img/moved.png".into(), png);
+    w.host.redirects.insert("img/moved.png".into(), "https://elsewhere.example/a.png".into());
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS}
+             const gl = document.createElement('canvas').getContext('webgl');
+             const texture = (i) => {{ if (!gl) return 'no webgl'; gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+               return errors(() => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, i)); }};
+             const out = [];
+             for (const src of ['img/a.png', 'img/moved.png', 'https://elsewhere.example/b.png']) {{
+               const [, i] = await load(src);
+               out.push(src + ' ' + errors(() => pixels(i, 1, 1)) + ' ' + texture(i));
+             }}
+             return out;"
+        ),
+    );
+    let webgl = |e: &str| if cfg!(target_os = "macos") { e.to_string() } else { "no webgl".to_string() };
+    assert_eq!(
+        r,
+        format!(
+            r#"["img/a.png none {}","img/moved.png SecurityError {}","https://elsewhere.example/b.png SecurityError {}"]"#,
+            webgl("none"),
+            webgl("SecurityError"),
+            webgl("SecurityError")
+        )
+    );
 }
 
 /// The page with an img that shows (#shown, host id 21: its width and height attributes 100 and 80, laid out 50 x 40 with

@@ -7,7 +7,7 @@
   /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
   /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
   /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable */
-  /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable, opaqueOrigin:writable */
+  /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable, frameDue:writable, opaqueOrigin:writable */
 
   const mainDocument = N.main();
   shared.realms.set(mainDocument, makeWrapper);
@@ -379,14 +379,15 @@
     Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
     HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
     SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection, DataTransfer,
-    DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
+    DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, DOMQuad, WebKitCSSMatrix: DOMMatrix,
+    SVGAnimatedString, SVGTransform, SVGTransformList, SVGLength, SVGPointList, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, SVGRect: DOMRect, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
     Range, StaticRange, AbstractRange,
     MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver,
     AbortController, AbortSignal, MessageChannel, MessagePort, BroadcastChannel, CustomElementRegistry, Location, History, Storage,
     Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, ClipboardItem, ImageData, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, TextMetrics, Headers, Request,
     OffscreenCanvas, OffscreenCanvasRenderingContext2D, ImageBitmap, createImageBitmap,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
-    MediaMetadata, MediaSession, MediaDevices, Notification, TextTrack, TextTrackList, TextTrackCue, TextTrackCueList, VTTCue,
+    FontFace, FontFaceSetLoadEvent, MediaMetadata, MediaSession, MediaDevices, Notification, TextTrack, TextTrackList, TextTrackCue, TextTrackCueList, VTTCue,
     WebSocket,
     ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,
     ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
@@ -1244,10 +1245,12 @@
         const r = hostFetch(src.trim(), 'GET', new Headers(), null);
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
       } else {
-        code = hostCall('script.load', src);
+        // (A page from the web's by its address; as written, it is one of the folder the page is kept in.)
+        const first = networkPage ? comingName(src) : src;
+        code = hostCall('script.load', first);
         const address = code === undefined || code === null ? scriptAddress(src) : null;
-        const again = address === null ? null : sitePath(address);
-        if (again !== null && again !== src) code = hostCall('script.load', again);
+        const again = address === null ? null : networkPage ? src : sitePath(address);
+        if (again !== null && again !== first) code = hostCall('script.load', again);
       }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
@@ -1277,12 +1280,13 @@
   // The scripts with a src a page from the web inserted, their files on their way (`script.coming`): each runs in a task
   // of its own once its file is there, the page going on meanwhile, as in a browser; those the page made not `async`
   // in the order they were inserted. (Elsewhere a file is read at once: the script runs in the next task.)
+  const comingName = (src) => (src = src.trim(), src.startsWith('/') || /^https?:/i.test(src) ? src : sitePath(scriptAddress(src) || src));
   function runInsertedScript(id, module) {
     const run = () => { if (runScriptElement(id, module)) fireEvent(wrap(id), new Event('load')); };
     const ordered = wrap(id).async === false;
     const src = N.getAttr(id, 'src').trim();
     if (/^https?:/i.test(currentURL()) && src !== '' && !/^(blob|data):/i.test(src)) {
-      const name = src.startsWith('/') || /^https?:/i.test(src) ? src : sitePath(scriptAddress(src) || src);
+      const name = comingName(src);
       const coming = hostJson('script.coming', [name]);
       if ((coming && coming[0]) || (ordered && comingScripts.some((s) => s.ordered))) {
         comingScripts.push({ name, ordered, run });
@@ -1442,11 +1446,30 @@
   const SVG_ATTR_CASE = new Map(SVG_ATTRS.split(' ').map((t) => [t.toLowerCase(), t]));
   let pageModel = null;
   let pageSource = null;
-  let parsing = false;
+  // The document's parser at work (a script it runs may write in it), and its tree being read, a wait for a script's file
+  // in it included.
+  let parsing = false, treeRead = false;
+  // The document being read (readPage), null once it is loaded; the host told that it waits for scripts on their way;
+  // the async ones among them, which its load event waits for; whether it is there.
+  let pageRead = null, readWaits = false, asyncComing = 0, loadWaits = false;
   const parseInsertedByScript = [];
   // What the attributes of the element `buildNode` made ask for besides being set (buildChildren): a name the window
   // gives (1), pictures (2), a handler's text (4), a customized built-in (8).
   let modelAsks = 0;
+  // The page's body in its model, and its element when a script of the head opened it by what it wrote, before the
+  // model's was reached (openBody), with what its attributes ask for.
+  let bodyModel = null, openedBody = 0, openedAsks = 0;
+  function openBody() {
+    const there = bodyOf(mainDocument), html = documentElementOf(mainDocument);
+    if (there || !bodyModel || !html) return there;
+    openedBody = buildNode(bodyModel, HTML_NS);
+    openedAsks = modelAsks;
+    N.setRecording(false);
+    N.insert(html, openedBody, 0);
+    N.setRecording(true);
+    if (registered.size) queueChildList(html, [openedBody], [], N.prev(openedBody), 0);
+    return openedBody;
+  }
   function buildNode(n, ns) {
     modelAsks = 0;
     if (!('t' in n)) {
@@ -1499,8 +1522,9 @@
   // What a node asks for besides its place (a script, a picture, a name, a handler) is known from the model: the native
   // side, which has the same, is asked only when there is something to ask (some thirty calls a node, half the time a
   // Wikipedia article's 20,000 nodes took).
-  function buildChildren(model, root, rootNs, later) {
-    const lists = [[model.c || [], 0, root, rootNs]];
+  // `lists`: what is left to put in, each list with its place in it and where it goes. It stops at a script whose file is
+  // on its way ({ id, name }), to be called again once that ran; null: all of it is in.
+  function buildChildren(lists, later) {
     // (What is put in from the model, the host has: no change to say. What the page's own code does meanwhile is.)
     let quiet = false;
     const quieten = (on) => { if (quiet !== on) { quiet = on; N.setRecording(!on); } };
@@ -1516,7 +1540,8 @@
           if (registered.size) queueChildList(parent, [comment], [], N.prev(comment), 0);
           continue;
         }
-        const id = buildNode(c, ns), asks = modelAsks;
+        const opened = openedBody !== 0 && c === bodyModel ? openedBody : 0;
+        const id = opened || buildNode(c, ns), asks = opened ? openedAsks : modelAsks;
         const tag = 't' in c ? String(c.t) : null;
         if (tag === 'template' && isHtml(id, 'template')) {
           quieten(false);
@@ -1524,8 +1549,12 @@
           if (declared) { lists.push([c.c || [], 0, declared, HTML_NS]); continue; }
           quieten(true);
         }
-        N.insert(parent, id, 0);
-        if (registered.size) queueChildList(parent, [id], [], N.prev(id), 0);
+        if (opened) openedBody = 0;
+        else {
+          const before = openedBody !== 0 && N.parent(openedBody) === parent ? openedBody : 0;
+          N.insert(parent, id, before);
+          if (registered.size) queueChildList(parent, [id], [], N.prev(id), before);
+        }
         if (tag === null) continue;
         // (Scanned otherwise as the element is first wrapped.)
         if (asks & 4) materializeHandlersOf(id);
@@ -1555,20 +1584,35 @@
           if (kind === 'module' || (external && (N.getAttr(id, 'defer') !== null || N.getAttr(id, 'async') !== null))) {
             if (external) elementAhead(id);
             later.push([id, kind === 'module']);
-          }
-          else {
             checkpoint();
-            if (runScriptElement(id, false)) fireEvent(wrap(id), new Event('load'));
+            continue;
           }
-          checkpoint();
+          const name = external ? scriptComing(id) : null;
+          if (name !== null) return { id, name };
+          runParsedScript(id);
           continue;
         }
         if (isHtml(id, 'template')) lists.push([c.c || [], 0, N.templateContent(id), HTML_NS]);
         else lists.push([c.c || [], 0, id, childNs(id, namespaceOf(id))]);
       }
+      return null;
     } finally {
       quieten(false);
     }
+  }
+  // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
+  function runParsedScript(id) {
+    checkpoint();
+    if (runScriptElement(id, false)) fireEvent(wrap(id), new Event('load'));
+    checkpoint();
+  }
+  // The name of a script of the page whose file is on its way, null for one that is there: a page from the web is shown,
+  // and goes on, while its files come. (An iframe's waits for its own: its page is told of its load as it starts.)
+  function scriptComing(id) {
+    const src = (N.getAttr(id, 'src') || '').trim();
+    if (!networkPage || frameWorld || src === '' || /^(blob|data):/i.test(src)) return null;
+    const name = comingName(src), coming = hostJson('script.coming', [name]);
+    return coming && coming[0] ? name : null;
   }
   const namespaceOf = (id) => (N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS);
   // The tags whose elements do more than take their place as the page is read.
@@ -1661,7 +1705,7 @@
     const previous = connectedSteps;
     connectedSteps = (id) => {
       previous(id);
-      if (parsing && Number.isNaN(N.hostId(id))) parseInsertedByScript.push(id);
+      if (treeRead && Number.isNaN(N.hostId(id))) parseInsertedByScript.push(id);
     };
   }
   // document.write while the page is read (HTML's document.write() steps): the text parsed in at the insertion point,
@@ -1700,6 +1744,11 @@
     if (ahead.length) scriptsAhead(ahead);
     placeWritten(w, childIds(fragment));
   }
+  // What the parser leaves in the head ("in head" insertion mode): anything else written there ends it, and goes at the
+  // start of the body, after what the head's scripts wrote there before. (Kept in the head, it was never shown.)
+  const HEAD_CONTENT = new Set(['base', 'basefont', 'bgsound', 'link', 'meta', 'title', 'noscript', 'noframes', 'style', 'script', 'template', 'head']);
+  const staysInHead = (c) => (N.kind(c) === 1 ? N.ns(c) === 1 && HEAD_CONTENT.has(localNameOf(c)) : N.kind(c) === 8 || /^[\t\n\f\r ]*$/.test(N.string(c, 3)));
+  let writtenFromHead = 0;
   // The nodes written put in one after the other, their scripts run as they are reached; from a script with a src on,
   // kept until it ran.
   function placeWritten(w, nodes) {
@@ -1714,9 +1763,15 @@
       const blocking = external && N.getAttr(c, 'async') === null && N.getAttr(c, 'defer') === null;
       const inline = kind === 'classic' && !external;
       if (blocking || inline) { parserInserted.add(c); alreadyStarted.add(c); }
-      const tail = N.parent(w.last) === w.parent ? w.last : N.last(w.parent);
+      if (isHtml(w.parent, 'head') && !staysInHead(c) && openBody()) {
+        w.parent = bodyOf(mainDocument);
+        w.last = writtenFromHead;
+        w.opened = true;
+      }
+      const tail = w.last && N.parent(w.last) === w.parent ? w.last : w.opened ? 0 : N.last(w.parent);
       preInsert(c, w.parent, tail ? N.next(tail) : N.first(w.parent));
       w.last = c;
+      if (w.opened) writtenFromHead = c;
       if (!(blocking || inline) || N.getAttr(c, 'nomodule') !== null) continue;
       if (inline) runWritten(w, c);
       else w.blocked = c;
@@ -1998,7 +2053,7 @@
   // nothing, as in Blink.)
   function beforeInput(id, inputKind, data) {
     if (commanded) return true;
-    return fireEvent(wrap(id), new G.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: inputKind, data: data ?? null }));
+    return fireEvent(wrap(id), new G.InputEvent('beforeinput', { bubbles: true, cancelable: refusable(inputKind), composed: true, inputType: inputKind, data: data ?? null, isComposing: composes(inputKind) }));
   }
   // What of a text the control's maxlength lets the user put in place of start..end.
   function fittingText(id, start, end, text) {
@@ -2050,7 +2105,7 @@
     h.undone = [];
     h.open = true;
     h.value = el.value;
-    // (Made something else of it, as a type's own rules do: it cannot be put back.)
+    // (Made something else of it, as a type's own rules or an input method do: it cannot be put back.)
     if (h.value !== was.slice(0, at) + text + was.slice(at + old.length)) fieldEdits.delete(el);
   }
   // Ctrl+Z, Ctrl+Y there: nothing is asked when there is nothing to undo, as in Blink.
@@ -2368,8 +2423,121 @@
     return 'handled';
   }
 
+  // The document read and its scripts run, to its load event. It stops where a browser's parser or its deferred scripts
+  // wait for a file on its way (yielding its script's name, null for the async ones'), the page shown and going on
+  // meanwhile (timers, input, the scripts that came).
+  function* readPage(model, source) {
+    const later = [];
+    parsing = treeRead = true;
+    try {
+      if (source !== null) {
+        const scratch = N.createDocument();
+        N.setHtmlDocument(scratch, true);
+        const quirks = N.parseDocument(scratch, source);
+        N.setQuirks(mainDocument, quirks);
+        // The encoding its meta declares (an about:srcdoc page's is UTF-8).
+        const encoding = mainState().url === 'about:srcdoc' ? null : prescanEncoding(source);
+        if (encoding) documents.get(mainDocument).encoding = encoding;
+        const nodes = childIds(scratch);
+        for (const n of nodes) N.remove(n);
+        for (const n of nodes) N.adopt(n, mainDocument);
+        moveChildren(nodes, mainDocument, later);
+      } else {
+        N.insert(mainDocument, N.createDoctype(mainDocument, 'html', '', ''), 0);
+        N.setHostId(mainDocument, model.i ?? 0);
+        const root = model.t === 'html' ? model : (model.c || []).find((n) => n.t === 'html');
+        bodyModel = (root && root.c || []).find((n) => n.t === 'body') ?? null;
+        const lists = [[model.t === '#document' || model.t === '#fragment' ? model.c || [] : [model], 0, mainDocument, HTML_NS]];
+        for (let waits; (waits = buildChildren(lists, later)) !== null;) {
+          parsing = false;
+          yield waits.name;
+          parsing = true;
+          runParsedScript(waits.id);
+        }
+      }
+    } finally {
+      parsing = treeRead = false;
+      bodyModel = null;
+    }
+    reorderParseInserted();
+    for (const host of declaredHosts.splice(0)) N.resend(host);
+    updateTarget();
+    readyState = 'interactive';
+    timePage('domInteractive');
+    const run = (id, module) => {
+      if (runScriptElement(id, module) || module) fireEvent(wrap(id), new Event('load'));
+      checkpoint();
+    };
+    for (const [id, module] of later) {
+      const name = scriptComing(id);
+      if (name !== null && N.getAttr(id, 'async') !== null) {
+        asyncComing++;
+        comingScripts.push({ name, ordered: false, run: () => { run(id, module); if (--asyncComing === 0 && loadWaits) readOn(); } });
+        continue;
+      }
+      if (name !== null) yield name;
+      run(id, module);
+    }
+    currentScript = null;
+    fireEvent(documentObject, new Event('readystatechange'));
+    checkpoint();
+    reportTitle();
+    reportIcons();
+    timePage('domContentLoadedEventStart');
+    fireEvent(documentObject, new Event('DOMContentLoaded', { bubbles: true }));
+    checkpoint();
+    settlePageLinks();
+    documentFontsReady();
+    timePage('domContentLoadedEventEnd');
+    if (asyncComing) yield null;
+    timePage('domComplete');
+    readyState = 'complete';
+    fireEvent(documentObject, new Event('readystatechange'));
+    checkpoint();
+    timePage('loadEventStart');
+    fireEvent(G, new Event('load'), true);
+    checkpoint();
+    timePage('loadEventEnd');
+    // The document loaded: the page's powers no script took are gone (a script added later finds none).
+    withdrawLilyframe();
+    fireEvent(G, new PageTransitionEvent('pageshow', { persisted: false }), true);
+    checkpoint();
+  }
+  function readOn() {
+    loadWaits = false;
+    let value, done = true;
+    try { ({ value, done } = pageRead.next()); } finally {
+      if (done) {
+        pageRead = null;
+        if (readWaits) hostCall('page.reads', '');
+      }
+    }
+    if (done) return;
+    if (!readWaits) { readWaits = true; hostCall('page.reads', '1'); }
+    if (value === null) loadWaits = true;
+    else comingScripts.push({ name: value, ordered: false, run: readOn });
+  }
+
   let hostLoaded = false;
   const hostFunctions = {
+    // An iframe's realm made for the page its parent already holds (086-frames.js's realizeFrame: an about:blank or
+    // srcdoc page of the parent's origin, frameScripts off): its address, viewport and name; its document as it is,
+    // loaded (nothing parsed again, none of its scripts run, no load event: the parent's page fired its iframe's).
+    __lily_adopt(text) {
+      if (hostLoaded || !realmParent) return;
+      const m = JSON.parse(text);
+      const url = typeof m.href === 'string' ? m.href : 'about:blank';
+      mainState().url = url;
+      sessionHistory.length = 0;
+      sessionHistory.push({ url, state: null });
+      historyIndex = 0;
+      frameName = typeof m.name === 'string' ? m.name : '';
+      if (Array.isArray(m.viewport)) viewport = m.viewport;
+      timeOrigin = typeof m.timeOrigin === 'number' ? m.timeOrigin : Date.now();
+      hostLoaded = true;
+      readyState = 'complete';
+      clock = 0;
+    },
     __lily_load(text) {
       const m = JSON.parse(text);
       const url = m.href || 'about:blank';
@@ -2436,60 +2604,8 @@
       const source = pageSource;
       pageModel = pageSource = null;
       if (!model && source === null) return;
-      const later = [];
-      parsing = true;
-      try {
-        if (source !== null) {
-          const scratch = N.createDocument();
-          N.setHtmlDocument(scratch, true);
-          const quirks = N.parseDocument(scratch, source);
-          N.setQuirks(mainDocument, quirks);
-          // The encoding its meta declares (an about:srcdoc page's is UTF-8).
-          const encoding = mainState().url === 'about:srcdoc' ? null : prescanEncoding(source);
-          if (encoding) documents.get(mainDocument).encoding = encoding;
-          const nodes = childIds(scratch);
-          for (const n of nodes) N.remove(n);
-          for (const n of nodes) N.adopt(n, mainDocument);
-          moveChildren(nodes, mainDocument, later);
-        } else {
-          N.insert(mainDocument, N.createDoctype(mainDocument, 'html', '', ''), 0);
-          N.setHostId(mainDocument, model.i ?? 0);
-          if (model.t === '#document' || model.t === '#fragment') buildChildren(model, mainDocument, HTML_NS, later);
-          else buildChildren({ c: [model] }, mainDocument, HTML_NS, later);
-        }
-      } finally {
-        parsing = false;
-      }
-      reorderParseInserted();
-      for (const host of declaredHosts.splice(0)) N.resend(host);
-      updateTarget();
-      readyState = 'interactive';
-      timePage('domInteractive');
-      for (const [id, module] of later) {
-        if (runScriptElement(id, module) || module) fireEvent(wrap(id), new Event('load'));
-        checkpoint();
-      }
-      currentScript = null;
-      fireEvent(documentObject, new Event('readystatechange'));
-      checkpoint();
-      reportTitle();
-      reportIcons();
-      timePage('domContentLoadedEventStart');
-      fireEvent(documentObject, new Event('DOMContentLoaded', { bubbles: true }));
-      checkpoint();
-      settlePageLinks();
-      timePage('domContentLoadedEventEnd', 'domComplete');
-      readyState = 'complete';
-      fireEvent(documentObject, new Event('readystatechange'));
-      checkpoint();
-      timePage('loadEventStart');
-      fireEvent(G, new Event('load'), true);
-      checkpoint();
-      timePage('loadEventEnd');
-      // The document loaded: the page's powers no script took are gone (a script added later finds none).
-      withdrawLilyframe();
-      fireEvent(G, new PageTransitionEvent('pageshow', { persisted: false }), true);
-      checkpoint();
+      pageRead = readPage(model, source);
+      readOn();
     },
     __lily_event(text) {
       invalidateLayoutCache();
@@ -2513,8 +2629,8 @@
         : (command && lowerKey === 'v') || (k.shiftKey && keyName === 'Insert') ? 'paste'
           : (command && (lowerKey === 'c' || lowerKey === 'x' || keyName === 'Insert')) || (k.shiftKey && keyName === 'Delete') ? 'copy' : null;
       try {
-      if (m.class === 'pointer' || m.class === 'text') {
-        const r = m.class === 'pointer' ? pointerInput(m) : textInput(m);
+      if (m.class === 'pointer' || m.class === 'text' || m.class === 'compose') {
+        const r = m.class === 'pointer' ? pointerInput(m) : m.class === 'text' ? textInput(m) : composeInput(m);
         checkpoint();
         return r;
       }
@@ -2557,6 +2673,7 @@
         if (m.type === 'mousedown') for (let n = id; n && N.kind(n) === 1; n = N.parent(n)) N.setState(n, STATE_ACTIVE, true);
         if (m.type === 'mouseup') for (const n of N.elements(mainDocument, 0, '')) N.setState(n, STATE_ACTIVE, false);
       }
+      if (C === KeyboardEvent && composition) init.isComposing = true;
       const event = new C(m.type, init);
       const ok = fireEvent(target, event);
       if (ok && m.class === 'mouse' && m.type === 'mousedown' && id !== undefined) {
@@ -2566,7 +2683,8 @@
         focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
       }
       // A key the page did not cancel: its default action (in a text control, Tab, Enter on a button…).
-      const handled = ok && m.class === 'keyboard' && m.type === 'keydown' && keyDefault(m, id || 0);
+      // (229: the input method's, which has its say after it.)
+      const handled = ok && m.class === 'keyboard' && m.type === 'keydown' && (init.keyCode === 229 || keyDefault(m, id || 0));
       checkpoint();
       return ok && !handled ? '' : 'prevented';
       } finally { userClipboardKey = clipboardKeyBefore; }
@@ -2660,7 +2778,10 @@
       const hidden = text === 'hidden';
       if (hidden === pageHidden) return;
       pageHidden = hidden;
+      restTimers();
       if (hidden) releasePointerLock(false);
+      else if (frameDue !== null && frameDue <= clock) frameDue = nextFrame();
+      childRealms.each((r) => { if (r.__lily_visibility) r.__lily_visibility(hidden ? 'hidden' : 'visible'); });
       queueTask(() => fireEvent(documentObject, new Event('visibilitychange', { bubbles: true })));
     },
   };

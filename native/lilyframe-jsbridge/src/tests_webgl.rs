@@ -112,6 +112,49 @@ fn every_argument_is_checked_before_the_driver() {
     assert_eq!(out, "502 502 0 502 502 502 501 501 500 501 502 501 502 502 0 zeros true");
 }
 
+/// An array's start (srcOffset, dstOffset: Web IDL's unsigned long long) at 2^32 and past it is past the array, refused
+/// (INVALID_VALUE), never taken modulo 2^32 (`>>> 0` made 2^32 + 4 the start 4); a negative one too; NaN and infinities
+/// are 0, as Web IDL converts them. Byte offsets in a buffer (GLintptr) likewise.
+#[test]
+#[cfg(target_os = "macos")]
+fn array_starts_past_2_32_are_refused_not_wrapped() {
+    let w = page();
+    let out = w.eval(
+        "const gl = document.createElement('canvas').getContext('webgl2');
+         const r = [];
+         const e = (what) => r.push(what + ':' + gl.getError().toString(16));
+         const starts = [2 ** 32, 2 ** 32 + 4, 2 ** 53, -1, -(2 ** 32), NaN, Infinity, 0];
+         for (const at of starts) { gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(8), at); e('read ' + at); }
+         const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, 16, gl.STATIC_DRAW);
+         for (const at of starts) { gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(8), at, 4); e('sub ' + at); }
+         for (const at of [2 ** 32, -1, NaN]) { gl.bufferSubData(gl.ARRAY_BUFFER, at, new Uint8Array(4)); e('dst ' + at); }
+         for (const at of starts) { gl.getBufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(8), at, 4); e('get ' + at); }
+         for (const at of [2 ** 32, -1, NaN]) { gl.getBufferSubData(gl.ARRAY_BUFFER, at, new Uint8Array(4)); e('src ' + at); }
+         gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+         for (const at of starts) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(8), at); e('tex ' + at); }
+         r.join(' ')",
+    );
+    let mut want = Vec::new();
+    for op in ["read", "sub"] {
+        for (at, code) in [("4294967296", "501"), ("4294967300", "501"), ("9007199254740992", "501"), ("-1", "501"), ("-4294967296", "501"), ("NaN", "0"), ("Infinity", "0"), ("0", "0")] {
+            want.push(format!("{op} {at}:{code}"));
+        }
+    }
+    for at in ["4294967296:501", "-1:501", "NaN:0"] {
+        want.push(format!("dst {at}"));
+    }
+    for (at, code) in [("4294967296", "501"), ("4294967300", "501"), ("9007199254740992", "501"), ("-1", "501"), ("-4294967296", "501"), ("NaN", "0"), ("Infinity", "0"), ("0", "0")] {
+        want.push(format!("get {at}:{code}"));
+    }
+    for at in ["4294967296:501", "-1:501", "NaN:0"] {
+        want.push(format!("src {at}"));
+    }
+    for (at, code) in [("4294967296", "501"), ("4294967300", "501"), ("9007199254740992", "501"), ("-1", "501"), ("-4294967296", "501"), ("NaN", "0"), ("Infinity", "0"), ("0", "0")] {
+        want.push(format!("tex {at}:{code}"));
+    }
+    assert_eq!(out, want.join(" "));
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn a_pages_webgl_memory_is_bounded() {

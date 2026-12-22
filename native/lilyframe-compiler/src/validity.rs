@@ -246,7 +246,7 @@ fn calls_unresolved(value: &str) -> bool {
 }
 
 /// The index past a string's closing `quote`, from `i` just past its opening one (escapes skipped).
-fn past_string(b: &[u8], mut i: usize, quote: u8) -> usize {
+pub(crate) fn past_string(b: &[u8], mut i: usize, quote: u8) -> usize {
     while i < b.len() && b[i] != quote {
         i += if b[i] == b'\\' { 2 } else { 1 };
     }

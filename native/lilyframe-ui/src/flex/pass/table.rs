@@ -272,9 +272,14 @@ struct BorderSource {
     rows: usize,
     columns: usize,
     border: Edges,
+    /// Its `border-style: hidden` sides (`TableStyle::hidden_borders`).
+    hidden: u8,
     /// A cell: one that spans keeps the edges inside it from every other box.
     cell: bool,
 }
+
+/// An edge a `hidden` side suppressed: no width, and no box's border takes it (CSS 2 §17.6.2.1).
+const HIDDEN_EDGE: f64 = -1.0;
 
 impl BorderSource {
     fn spans(&self) -> bool {
@@ -297,6 +302,13 @@ impl BorderSource {
             right,
             bottom,
         } = self.border;
+        let hidden = self.hidden;
+        let (left, top, right, bottom) = (
+            if hidden & 8 != 0 { 1.0 } else { left },
+            if hidden & 1 != 0 { 1.0 } else { top },
+            if hidden & 2 != 0 { 1.0 } else { right },
+            if hidden & 4 != 0 { 1.0 } else { bottom },
+        );
         let has = |width: f64| width > 0.0;
         if !(has(left) || has(top) || has(right) || has(bottom)) {
             return None;
@@ -316,21 +328,23 @@ impl BorderSource {
     }
 
     /// Put the box's border on the edges around it, where it is wider than what they have (`MergeRowAxisBorder`,
-    /// `MergeColumnAxisBorder`); a spanning cell then keeps the edges inside it that have nothing
+    /// `MergeColumnAxisBorder`), a `hidden` side wherever it is (it wins every conflict: Blink's
+    /// `IsSourceMoreSpecificThanEdge`); a spanning cell then keeps the edges inside it that have nothing
     /// (`MarkInnerBordersAsDoNotFill`). In a row of edges, a column's are the one before it, then the one above it.
     fn merge(&self, edges: &mut [u32], per_row: usize) {
-        let mut raise = |index: usize, width: f64| {
-            if width > 0.0 && edge(edges, index).is_some_and(|have| width > have) {
-                set_edge(edges, index, width);
-            }
+        let mut raise = |index: usize, width: f64, hidden: bool| match edge(edges, index) {
+            Some(have) if hidden && !have.is_nan() => set_edge(edges, index, HIDDEN_EDGE),
+            Some(have) if width > 0.0 && have >= 0.0 && width > have => set_edge(edges, index, width),
+            _ => {}
         };
+        let hidden = |bit: u8| self.hidden & bit != 0;
         for column in self.column..self.column + self.columns {
-            raise(per_row * self.row + column * 2 + 1, self.border.top);
-            raise(per_row * (self.row + self.rows) + column * 2 + 1, self.border.bottom);
+            raise(per_row * self.row + column * 2 + 1, self.border.top, hidden(1));
+            raise(per_row * (self.row + self.rows) + column * 2 + 1, self.border.bottom, hidden(4));
         }
         for row in self.row..self.row + self.rows {
-            raise(per_row * row + self.column * 2, self.border.left);
-            raise(per_row * row + (self.column + self.columns) * 2, self.border.right);
+            raise(per_row * row + self.column * 2, self.border.left, hidden(8));
+            raise(per_row * row + (self.column + self.columns) * 2, self.border.right, hidden(2));
         }
         if self.spans() {
             self.keep_inner_edges(edges, per_row);
@@ -358,7 +372,7 @@ impl BorderSource {
 }
 
 /// The width of the edge at `index` of a collapsing table's edges (two words each); `None` past their end. NaN is an
-/// edge inside a spanning cell.
+/// edge inside a spanning cell, `HIDDEN_EDGE` one a `hidden` side suppressed.
 fn edge(edges: &[u32], index: usize) -> Option<f64> {
     let words = edges.get(index.checked_mul(2)?..)?.get(..2)?;
     Some(f64::from_bits(u64::from(words[0]) | u64::from(words[1]) << 32))
@@ -593,7 +607,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         self.ws.children.truncate(child_base);
         if style.table.collapse {
-            grid.collapsed = Some(self.collapse_borders(&grid, style.border, style.table.fixed)?);
+            let table = (style.border, style.table.hidden_borders);
+            grid.collapsed = Some(self.collapse_borders(&grid, table, style.table.fixed)?);
         } else {
             for cell in grid.cells..grid.cells + grid.cell_count {
                 let node = self.ws.table_cells[cell].node;
@@ -779,9 +794,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// (`GetCellBorders`): the edges are kept and read the same way here, so that a table whose only border is its
     /// first column's has that border after its second column too (Edge 158, WPT CSS2 `column-border-001`).
     ///
-    /// Border styles do not reach the core: a `hidden` border is one without a width here, and loses where it wins in
-    /// Blink (`IsSourceMoreSpecificThanEdge`).
-    fn collapse_borders(&mut self, grid: &Grid, table: Edges, fixed: bool) -> Result<Edges, PassError> {
+    /// Of the border styles only `hidden` reaches the core (document ABI 50): a side without a width that wins every
+    /// conflict, leaving its edge without one (CSS 2 §17.6.2.1; Blink's `IsSourceMoreSpecificThanEdge`, Edge 158, WPT
+    /// CSS2 `border-conflict-w-002`: a cell's hidden border 10 wide leaves the edges around it 0 wide).
+    fn collapse_borders(&mut self, grid: &Grid, table: (Edges, u8), fixed: bool) -> Result<Edges, PassError> {
         let rows = grid.row_count;
         let columns = self.border_columns(grid, fixed);
         // How many edges a row has and how many rows of edges there are: what the boxes with a border need.
@@ -844,12 +860,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// (`ColBordersMarker`), each run of columns of one group one box.
     fn column_sources(&self, grid: &Grid, columns: usize, visit: &mut dyn FnMut(BorderSource)) {
         let rows = grid.row_count;
-        let part = |column: usize, columns: usize, border: Edges| BorderSource {
+        let part = |column: usize, columns: usize, (border, hidden): (Edges, u8)| BorderSource {
             row: 0,
             column,
             rows,
             columns,
             border,
+            hidden,
             cell: false,
         };
         for column in 0..columns {
@@ -898,7 +915,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     fn collapse_sources(
         &self,
         grid: &Grid,
-        table: Edges,
+        table: (Edges, u8),
         columns: usize,
         visit: &mut dyn FnMut(BorderSource),
     ) {
@@ -908,28 +925,32 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if row >= rows || column >= columns {
                 continue;
             }
+            let (border, hidden) = if entry.index == ANONYMOUS {
+                (Edges::default(), 0)
+            } else {
+                let style = self.style(self.source_of(entry.node));
+                (style.border, style.table.hidden_borders)
+            };
             visit(BorderSource {
                 row,
                 column,
                 rows: (entry.rows.max(1) as usize).min(rows - row),
                 columns: (entry.columns.max(1) as usize).min(columns - column),
-                border: if entry.index == ANONYMOUS {
-                    Edges::default()
-                } else {
-                    self.style(self.source_of(entry.node)).border
-                },
+                border,
+                hidden,
                 cell: true,
             });
         }
         if columns == 0 || rows == 0 {
             return;
         }
-        let part = |row: usize, column: usize, rows: usize, columns: usize, border: Edges| BorderSource {
+        let part = |row: usize, column: usize, rows: usize, columns: usize, (border, hidden): (Edges, u8)| BorderSource {
             row,
             column,
             rows,
             columns,
             border,
+            hidden,
             cell: false,
         };
         for row in 0..rows {
@@ -947,12 +968,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         visit(part(0, 0, rows, columns, table));
     }
 
-    /// A table part's own border widths in the table's frame (none for an anonymous one).
-    fn part_border(&self, node: u32) -> Edges {
+    /// A table part's own border widths in the table's frame and its `hidden` sides (none for an anonymous one).
+    fn part_border(&self, node: u32) -> (Edges, u8) {
         if node == NONE {
-            Edges::default()
+            (Edges::default(), 0)
         } else {
-            self.style(node).border
+            let style = self.style(node);
+            (style.border, style.table.hidden_borders)
         }
     }
 

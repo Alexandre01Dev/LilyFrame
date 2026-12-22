@@ -14,10 +14,16 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 
 /** Frame kinds, main process to window. */
-const TO_WINDOW = Object.freeze({ TO_PAGE: 1, COMMAND: 2, REPLY: 3, INIT: 4 });
+const TO_WINDOW = Object.freeze({ TO_PAGE: 1, COMMAND: 2, REPLY: 3, INIT: 4, REPLY_BYTES: 5, REPLY_START: 6, REPLY_PIECE: 7, REPLY_END: 8 });
 /** Frame kinds, window to main process. */
-const FROM_WINDOW = Object.freeze({ HELLO: 0, FROM_PAGE: 1, EVENT: 2, REQUEST: 3 });
+const FROM_WINDOW = Object.freeze({ HELLO: 0, FROM_PAGE: 1, EVENT: 2, REQUEST: 3, FORGET: 4 });
 const MAX_FRAME = 512 * 1024 * 1024;
+/** The longest body an answer carries beside its text: what fitted in base64 in a string (512 MB) before. */
+const MAX_BYTES = 384 * 1024 * 1024;
+/** How much of a body may wait for its window to read it before the network is no longer read. */
+const MOST_WAITING = 1024 * 1024;
+/** What a window's socket takes at once on macOS once a body goes to it (`widen`). */
+const SEND_BUFFER = 1024 * 1024;
 /** How long a window has to say who it is. */
 const HELLO_TIMEOUT_MS = 15000;
 
@@ -75,6 +81,8 @@ class WindowLink extends EventEmitter {
     this.socket = socket;
     this.reader = reader;
     this.closed = false;
+    // (Each body on its way listens for its end.)
+    this.setMaxListeners(0);
     socket.on('close', () => {
       this.closed = true;
       this.emit('close');
@@ -91,6 +99,97 @@ class WindowLink extends EventEmitter {
   /** The answer to a window's request (`id` is its u64 id, as the 8 bytes it came with). */
   reply(idBytes, text) {
     return this.send(TO_WINDOW.REPLY, Buffer.concat([idBytes, Buffer.from(text, 'utf8')]));
+  }
+  /** The same, `bytes` beside its text and not in it (REPLY_BYTES), for a request that asked for it: nothing copied. */
+  replyBytes(idBytes, text, bytes) {
+    if (this.closed) return false;
+    if (bytes.length > MAX_BYTES) throw new RangeError(`an answer of ${bytes.length} bytes`);
+    this.widen();
+    const said = Buffer.from(text, 'utf8');
+    const head = Buffer.allocUnsafe(17);
+    head.writeUInt32LE(1 + 8 + 4 + said.length + bytes.length, 0);
+    head[4] = TO_WINDOW.REPLY_BYTES;
+    idBytes.copy(head, 5, 0, 8);
+    head.writeUInt32LE(said.length, 13);
+    this.socket.cork();
+    this.socket.write(head);
+    this.socket.write(said);
+    const sent = this.socket.write(bytes);
+    this.socket.uncork();
+    return sent;
+  }
+  /**
+   * The same, its body as the network brings it: each piece of `stream` (a Readable, decoded) sent as it comes, so that
+   * a long body crosses to its window while it downloads, held whole nowhere here (gathered first, 100 MB took both
+   * times one after the other, and this process copied it whole, answering nothing else meanwhile). `expected`: its
+   * length when known (0 otherwise), a hint. `piece` is told each piece. Resolves once it is all sent; rejects, the
+   * window told its request failed, when the stream fails or the body is longer than an answer may have.
+   */
+  async replyStream(idBytes, text, stream, expected = 0, piece = null) {
+    this.widen();
+    const said = Buffer.from(text, 'utf8');
+    const start = Buffer.allocUnsafe(8);
+    start.writeUInt32LE(said.length, 0);
+    start.writeUInt32LE(Math.min(expected, MAX_BYTES), 4);
+    this.send(TO_WINDOW.REPLY_START, Buffer.concat([idBytes, start, said]));
+    const gone = () => stream.destroy();
+    this.once('close', gone);
+    let length = 0;
+    try {
+      for await (const bytes of stream) {
+        if (this.closed) return;
+        length += bytes.length;
+        if (length > MAX_BYTES) throw new RangeError(`an answer of more than ${MAX_BYTES} bytes`);
+        if (piece) piece(bytes);
+        const head = Buffer.allocUnsafe(13);
+        head.writeUInt32LE(9 + bytes.length, 0);
+        head[4] = TO_WINDOW.REPLY_PIECE;
+        idBytes.copy(head, 5, 0, 8);
+        this.socket.cork();
+        this.socket.write(head);
+        this.socket.write(bytes);
+        this.socket.uncork();
+        if (this.socket.writableLength > MOST_WAITING) await this.drained();
+      }
+      this.send(TO_WINDOW.REPLY_END, Buffer.concat([idBytes, Buffer.from([1])]));
+    } catch (e) {
+      this.send(TO_WINDOW.REPLY_END, Buffer.concat([idBytes, Buffer.from([0])]));
+      throw e;
+    } finally {
+      this.off('close', gone);
+    }
+  }
+  /** Once the window has read what waits for it, or is gone. */
+  drained() {
+    if (this.closed || !this.socket.writableNeedDrain) return Promise.resolve();
+    this._drained ||= new Promise((resolve) => {
+      const done = () => {
+        this.socket.off('drain', done);
+        this.off('close', done);
+        this._drained = null;
+        resolve();
+      };
+      this.socket.on('drain', done);
+      this.on('close', done);
+    });
+    return this._drained;
+  }
+  /**
+   * macOS gives a Unix domain socket 8 KB (net.local.stream.sendspace), its sender and its reader waking each other for
+   * each: 1 MB took 0.7 to 0.8 ms, 0.4 to 0.5 of them this process's; with a buffer of 1 MB, 0.1. Node has no call for
+   * it: the main process's own addon does it, when there is one (nothing waits for it). Its load is 16 ms the first time:
+   * asked for once a page of the web is loaded, or while its first request is out (`widenSoon`), not before an answer.
+   */
+  widen() {
+    if (this._wide || process.platform !== 'darwin') return;
+    this._wide = true;
+    require('./cocoa.cjs').loadSoon((native) => {
+      const fd = !this.closed && this.socket._handle ? this.socket._handle.fd : -1;
+      if (fd >= 0 && native.sendBuffer) native.sendBuffer(fd, SEND_BUFFER);
+    });
+  }
+  widenSoon() {
+    if (!this._wide) setImmediate(() => this.widen());
   }
   close() {
     this.socket.end();

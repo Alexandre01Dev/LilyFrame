@@ -1,8 +1,9 @@
-//! A page from the web's @font-face fonts are asked of the authority on its addresses at the same time (an Electron
-//! app's main process, which fetches them), each face's first source before any is read (`resolve_ahead`), each answer
-//! then taken as the face is read (`scheme_file`). Before, each font was asked only when it was read, the next one
-//! after its answer: Claude's sign-in page read its 38 fonts one at a time, its window white meanwhile. A file of the
-//! site's own disk is never asked ahead.
+//! A page's @font-face fonts are looked for when a text is set in them, as a browser loads them: one no text uses is
+//! never asked for. Those a page from the web draws with are asked of the authority on its addresses (an Electron app's
+//! main process, which fetches them) at the same time: the ones it preloads with its other files, and with the first a
+//! text needs, the other weights of its family a page writes in (`resolve_ahead`). Before, every font was fetched and
+//! decoded before the page was laid out: Discord's sign-in page waited for its 48, four of which it draws with. A file
+//! of the site's own disk is never asked ahead.
 use std::sync::Mutex;
 
 use lilyframe_compiler::site::{compile_site, desktop_options, full_path, set_scheme_files, set_scheme_files_ahead, set_scheme_site};
@@ -20,7 +21,7 @@ fn ahead(address: &str) {
 }
 
 #[test]
-fn a_page_from_the_webs_fonts_are_asked_at_once() {
+fn a_page_from_the_web_asks_for_the_fonts_it_draws_with() {
     set_scheme_files(files);
     set_scheme_files_ahead(ahead);
     let folder = std::env::temp_dir().join(format!("lilyframe-fonts-ahead-{}", std::process::id()));
@@ -30,13 +31,16 @@ fn a_page_from_the_webs_fonts_are_asked_at_once() {
     std::fs::write(site.join("media").join("own.ttf"), b"not a font").unwrap();
     std::fs::write(
         site.join("index.html"),
-        "<!DOCTYPE html><html><head><style>\n\
-         @font-face { font-family: A; src: url(/fonts/a.woff2) format('woff2'), url(/fonts/a.woff) format('woff'); }\n\
-         @font-face { font-family: B; src: url('fonts/b.woff2?v=2') format('woff2'); }\n\
+        "<!DOCTYPE html><html><head><link rel=preload as=font href=/fonts/first.woff2><style>\n\
+         @font-face { font-family: A; font-weight: 400; src: url(/fonts/a4.woff2) format('woff2'), url(/fonts/a4.woff) format('woff'); }\n\
+         @font-face { font-family: A; font-weight: 700; src: url('fonts/a7.woff2?v=2') format('woff2'); }\n\
+         @font-face { font-family: A; font-weight: 900; src: url(/fonts/a9.woff2) format('woff2'); }\n\
+         @font-face { font-family: A; font-weight: 400; font-style: italic; src: url(/fonts/ai.woff2) format('woff2'); }\n\
+         @font-face { font-family: B; src: url(https://cdn.test/b.woff2) format('woff2'); }\n\
          @font-face { font-family: C; src: url(https://cdn.test/c.woff2) format('woff2'); }\n\
          @font-face { font-family: Own; src: url(file:///nowhere/own.ttf), url(media/own.ttf); }\n\
          .a { font-family: A } .b { font-family: B } .c { font-family: C } .o { font-family: Own }\n\
-         </style></head><body><p class=a>a</p><p class=b>b</p><p class=c>c</p><p class=o>o</p></body></html>",
+         </style></head><body><p class=a>a</p><p class=c>c</p><p class=o>o</p></body></html>",
     )
     .unwrap();
     let root = full_path(&site.to_string_lossy());
@@ -44,15 +48,18 @@ fn a_page_from_the_webs_fonts_are_asked_at_once() {
     compile_site(&site.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
     let asked = ASKED.lock().unwrap().clone();
     let _ = std::fs::remove_dir_all(&folder);
-    let first_read = asked.iter().position(|a| a.starts_with("file ")).expect("the fonts were read");
-    let mut early: Vec<&str> = asked[..first_read].iter().map(String::as_str).collect();
-    early.sort();
     assert_eq!(
-        early,
-        ["ahead https://app.test/fonts/a.woff2", "ahead https://app.test/fonts/b.woff2?v=2", "ahead https://cdn.test/c.woff2"],
-        "each face's first source of the web asked before any font is read, none of the site's own disk: {asked:?}"
+        asked,
+        [
+            "ahead https://app.test/fonts/first.woff2",
+            "ahead https://app.test/fonts/a4.woff2",
+            "ahead https://app.test/fonts/a7.woff2?v=2",
+            "file https://app.test/fonts/a4.woff2",
+            "file https://app.test/fonts/a4.woff",
+            "file https://cdn.test/c.woff2",
+            // (Its own copy of a file is asked for as it is read, never ahead.)
+            "file https://app.test/media/own.ttf",
+        ],
+        "the fonts the texts are set in, each asked once"
     );
-    for font in ["https://app.test/fonts/a.woff2", "https://app.test/fonts/b.woff2?v=2", "https://cdn.test/c.woff2"] {
-        assert!(asked.contains(&format!("file {font}")), "{font} read as its face is: {asked:?}");
-    }
 }

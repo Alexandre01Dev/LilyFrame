@@ -746,9 +746,11 @@ impl Compilation {
                 c.list_markers = c.list_style_type != "none" || c.list_style_image.is_some();
             }
             "clip" => {
-                // CSS 2 §11.1.2: an absolutely positioned box shows only the rectangle; one of no area (the visually
-                // hidden pattern) shows nothing of it; another is not drawn clipped yet.
-                c.clip_empty = false;
+                // CSS 2 §11.1.2: an absolutely positioned box shows only the rectangle, its edges from the border box's
+                // top and left (auto: the border box's edge); one of no area (the visually hidden pattern) shows nothing
+                // of it; another is drawn, and the pointer finds nothing outside it, as clip-path: rect() is
+                // (`Computed::positioned_clip`; Chromium hit-tests a point outside the rectangle past the box too).
+                (c.clip_empty, c.clip_rect) = (false, None);
                 if wide || value == "auto" {
                     return;
                 }
@@ -776,7 +778,13 @@ impl Compilation {
                 let (top, right, bottom, left) = (side(0), side(1), side(2), side(3));
                 c.clip_empty = matches!((right, left), (Some(r), Some(l)) if r <= l) || matches!((bottom, top), (Some(b), Some(t)) if b <= t);
                 if !c.clip_empty {
-                    not_drawn.insert("clip: rect() of some area (drawn unclipped)".into());
+                    let edge = |side: Option<f64>| side.map_or("auto".to_string(), |v| format!("{v}px"));
+                    let finite = [top, right, bottom, left].iter().all(|side| side.is_none_or(f64::is_finite));
+                    let shape = format!("rect({} {} {} {})", edge(top), edge(right), edge(bottom), edge(left));
+                    c.clip_rect = finite.then(|| crate::clip_path::ClipPath::parse(&shape, None)).flatten().map(std::rc::Rc::new);
+                    if c.clip_rect.is_none() {
+                        not_drawn.insert("clip: rect() of some area (drawn unclipped)".into());
+                    }
                 }
             }
             "transition" => {
@@ -1236,24 +1244,30 @@ impl Compilation {
                 c,
             ),
             "page-break-inside" => flag(f::AVOID_BREAK_INSIDE, match value { "avoid" => Some(true), "auto" => Some(false), _ => None }, c),
-            "break-before" | "break-after" => flag(
-                if property == "break-before" { f::BREAK_BEFORE } else { f::BREAK_AFTER },
-                match value {
-                    "column" | "page" | "always" => Some(true),
-                    "auto" | "avoid" | "avoid-page" | "avoid-column" | "left" | "right" | "recto" | "verso" | "region" | "avoid-region" => Some(false),
-                    _ => None,
-                },
-                c,
-            ),
-            "page-break-before" | "page-break-after" => flag(
-                if property == "page-break-before" { f::BREAK_BEFORE } else { f::BREAK_AFTER },
-                match value {
-                    "always" => Some(true),
-                    "auto" | "avoid" | "left" | "right" => Some(false),
-                    _ => None,
-                },
-                c,
-            ),
+            // A forced break (column, page, always) or one to avoid in columns (avoid, avoid-column: Blink's
+            // `IsAvoidBreakValue` in a multi-column container; avoid-page avoids none there).
+            "break-before" | "break-after" | "page-break-before" | "page-break-after" => {
+                let (forced, avoid) =
+                    if property.ends_with("before") { (f::BREAK_BEFORE, f::AVOID_BREAK_BEFORE) } else { (f::BREAK_AFTER, f::AVOID_BREAK_AFTER) };
+                let bits = if wide {
+                    Some(if inherit { parent.multicol_flags & (forced | avoid) } else { 0 })
+                } else if property.starts_with("page-") {
+                    match value {
+                        "always" => Some(forced),
+                        "avoid" => Some(avoid),
+                        "auto" | "left" | "right" => Some(0),
+                        _ => None,
+                    }
+                } else {
+                    match value {
+                        "column" | "page" | "always" => Some(forced),
+                        "avoid" | "avoid-column" => Some(avoid),
+                        "auto" | "avoid-page" | "left" | "right" | "recto" | "verso" | "region" | "avoid-region" => Some(0),
+                        _ => None,
+                    }
+                };
+                bits.map(|bits| c.multicol_flags = (c.multicol_flags & !(forced | avoid)) | bits).is_some()
+            }
             "column-wrap" => {
                 let bits = match value {
                     _ if wide => Some(if inherit { parent.multicol_flags & f::WRAP } else { 0 }),

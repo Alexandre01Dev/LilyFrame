@@ -2083,7 +2083,11 @@ impl LiveSite {
     /// `compile`, the compiled page shown to `inspect` before it becomes the bundle: a bench reads there what the
     /// compiler approximated and each element's display (by the ids of `dom`), without compiling the page twice.
     pub fn compile_inspected(&mut self, inspect: impl FnOnce(&CompiledPage)) -> Result<Bundle, String> {
-        let dom = std::mem::take(&mut self.dom.dom);
+        let mut dom = std::mem::take(&mut self.dom.dom);
+        // A page with declarative shadow roots is compiled as its flat tree (`compile_dom`): the site keeps its DOM as read,
+        // for its scripts, which attach them as they start.
+        lilyframe_compiler::compiler::mark_platform(&mut dom, &self.options);
+        let read = (!self.options.xhtml && lilyframe_compiler::html::has_declarative_shadows(&dom)).then(|| dom.clone());
         let mut page = compile_dom(dom, CompileOptions { viewport_width: self.width, viewport_height: self.height, ..self.options.clone() });
         inspect(&page);
         self.compiles += 1;
@@ -2096,7 +2100,7 @@ impl LiveSite {
         };
         let eligible = archive.is_some() && page.can_defer_styles();
         let ratio = page.pixel_ratio_asked().unwrap_or(0.0);
-        let dom = std::mem::take(&mut page.dom);
+        let dom = read.unwrap_or_else(|| std::mem::take(&mut page.dom));
         let bundle = self.bundle(page, &dom);
         if let (Some(cache), Ok(b)) = (archive, &bundle) {
             let picture = b.write_page();
@@ -2247,11 +2251,14 @@ impl LiveSite {
             }
         }
         map.sort_unstable();
+        // (A page from the web is shown before its scripts' files are there, as a browser shows one: they were sent for as it
+        // was compiled, and each is asked for as it runs, `script.load`.)
         let mut sources = HashMap::new();
         let directory = &self.directory;
+        let read = self.frame.is_some() || !crate::electron::network_page();
         for n in nodes_and_self(dom, DOCUMENT) {
             let e = &dom[n];
-            if e.tag == "script" {
+            if e.tag == "script" && read {
                 // The site's own files only, found as its style sheets and images are (`site::resolve`: from its root or
                 // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
                 if let Some(src) = e.attr("src")
@@ -2272,7 +2279,8 @@ impl LiveSite {
             // What states do not read: the elements' list and the reports.
             (page.elements, page.unsupported, page.warnings, page.not_drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             page.built = Default::default();
-            page.dom = dom.clone();
+            // (As it was compiled: the flat tree of its declarative shadow roots, `compile_dom`.)
+            page.dom = if self.options.xhtml { None } else { lilyframe_compiler::html::flat_tree(dom) }.unwrap_or_else(|| dom.clone());
             bundle.live = Some(LiveStates::placed(page, at, self.epoch));
         }
         Ok(bundle)
@@ -2316,7 +2324,9 @@ impl LiveSite {
             json::quote_into(out, v);
         }
         out.push('}');
-        if e.tag == "script" || e.tag == "style" {
+        // (A noscript read as raw text, as a page that runs its scripts has it: a lazy picture's real one is there, its
+        // script reads it by `textContent`. Without it apple.com's pictures were the wrong ones, or none.)
+        if e.tag == "script" || e.tag == "style" || e.tag == "noscript" && e.text.is_some() {
             out.push_str(&format!(",\"r\":{}}}", json::quote(e.text.as_deref().unwrap_or(""))));
             return;
         }
@@ -3353,6 +3363,14 @@ mod tests {
     }
 
     #[test]
+    fn a_noscripts_text_reaches_the_scripts() {
+        // As in a browser running scripts: a lazy picture's real one is read there (`noscript.textContent`).
+        let live = static_site("<!doctype html><title>t</title><div><noscript><img src=\"a.png\"></noscript></div>");
+        let document = live.tree_json(&live.dom, DOCUMENT);
+        assert!(document.contains(r#""t":"noscript","a":{},"r":"<img src=\"a.png\">"}"#), "{document}");
+    }
+
+    #[test]
     fn prepared_nodes_open_before_compilation_and_resume_for_size_and_theme() {
         use crate::prepared::during_open;
         // The archive is valid only on a host with no registered site fonts.
@@ -3576,6 +3594,24 @@ mod tests {
             assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
             assert_eq!(size(&states.page, "in").0, width);
         }
+    }
+
+    /// A page's declarative shadow roots: compiled, its states' copy of its DOM too, as the flat tree; its DOM as read kept
+    /// for its scripts (its template there, which they attach themselves).
+    #[test]
+    fn a_declarative_shadow_root_is_compiled_and_the_scripts_dom_keeps_its_template() {
+        let html = "<!doctype html><style>p:hover { color: red }</style><body><div id=host><template shadowrootmode=open>\
+                    <style>p { width: 20px; height: 21px }</style><p id=in></p><slot></slot></template><p id=light></p></div></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let bundle = live.compile().unwrap();
+        let host = live.dom().find_by_id(DOCUMENT, "host").unwrap();
+        assert!(live.dom()[host].children.iter().any(|&c| live.dom()[c].tag == "template"));
+        assert!(bundle.dom.as_ref().unwrap().document.contains("shadowrootmode"));
+        let states = bundle.live.expect("a page with :hover has states");
+        assert!(states.page.dom[host].shadow != 0);
+        let style = &states.page.tree.nodes.iter().find(|n| n.name.as_deref() == Some("in")).expect("the shadow tree's p").style;
+        assert_eq!((style.width.value, style.height.value), (20.0, 21.0));
+        assert!(states.page.tree.nodes.iter().any(|n| n.name.as_deref() == Some("light")), "the slotted p");
     }
 
     /// Rows asleep that a script builds again as they were (the worst-case page at each hover: its whole list made again,

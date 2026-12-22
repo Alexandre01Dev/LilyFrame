@@ -245,7 +245,7 @@ pub struct World {
     pub(crate) depth: u32,
     result: Option<String>,
     /// Its result as bytes (lilyjs_result_bytes), an ArrayBuffer to the script.
-    result_bytes: Option<Vec<u8>>,
+    result_bytes: Option<crate::ResultBytes>,
     text: Vec<u8>,
     error: Vec<u8>,
     pub(crate) dom: *mut DomWorld,
@@ -326,7 +326,7 @@ fn host_call(w: &mut World, a: &mut dyn Args) -> Ret {
         return Ret::Throw(result.unwrap_or_else(|| "the host refused the operation".into()));
     }
     match result {
-        _ if bytes.is_some() => Ret::Buffer(bytes.unwrap_or_default()),
+        _ if bytes.is_some() => Ret::Buffer(bytes.map(crate::ResultBytes::into_vec).unwrap_or_default()),
         Some(text) => Ret::Str(text.into_bytes()),
         None => Ret::Undefined,
     }
@@ -894,7 +894,7 @@ pub unsafe fn lilyjs_result(js: *mut Lfjs, text: *const c_char, length: usize) {
 }
 
 /// Inside a host call: `__lily_host` returns an ArrayBuffer of these bytes, taken as they are, not copied.
-pub unsafe fn lilyjs_result_bytes(js: *mut Lfjs, bytes: Vec<u8>) {
+pub unsafe fn lilyjs_result_bytes(js: *mut Lfjs, bytes: crate::ResultBytes) {
     let w = unsafe { &mut *(js as *mut World) };
     if w.in_host > 0 {
         w.result_bytes = Some(bytes);
@@ -943,6 +943,9 @@ pub unsafe fn lilyjs_interrupt(js: *mut Lfjs) {
         e.interrupt();
     }
 }
+
+/// (No breaks in these engines' scripts.)
+pub unsafe fn lilyjs_ask_turn(_js: *mut Lfjs) {}
 
 pub unsafe fn lilyjs_user(js: *mut Lfjs) -> *mut c_void {
     if js.is_null() { std::ptr::null_mut() } else { unsafe { (*(js as *mut World)).user } }

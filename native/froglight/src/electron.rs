@@ -149,6 +149,7 @@ pub struct ElectronWindow {
     title: Option<String>,
     /// The page's icons, as last told (`page_icons`).
     icons: Option<String>,
+    started: bool,
     loaded_sent: bool,
     ready_sent: bool,
     /// A frame was drawn in the window (the engine's window shown before it shows an empty one).
@@ -314,6 +315,7 @@ impl ElectronWindow {
             fullscreen: false,
             title: None,
             icons: None,
+            started: false,
             loaded_sent: false,
             ready_sent: false,
             drawn: false,
@@ -357,7 +359,7 @@ impl ElectronWindow {
         {
             self.ns = window_motion::mac::ns_window(Self::glfw(e, window));
             if let Some(ns) = self.ns {
-                window_motion::mac::watch_full_screen(ns);
+                window_motion::mac::watch(ns);
             }
         }
     }
@@ -586,19 +588,20 @@ impl ElectronWindow {
         electron::send_event("{\"ev\":\"close\"}");
     }
 
-    /// The page's document loaded (its scripts ran through `load`): `did-finish-load`.
-    pub fn page_loaded(&mut self) {
-        if !self.loaded_sent {
+    /// The page's scripts started; `loaded`: they ran through `load`, its document loaded: `did-finish-load`.
+    pub fn page_started(&mut self, loaded: bool) {
+        self.started = true;
+        if loaded && !self.loaded_sent {
             self.loaded_sent = true;
             electron::send_event("{\"ev\":\"did-finish-load\"}");
         }
     }
 
-    /// A frame was drawn: once the page loaded, its first one is `ready-to-show` (and a window asked to show before then
+    /// A frame was drawn: once the page's scripts started, its first one is `ready-to-show` (and a window asked to show before then
     /// is shown now, a frame in it).
     pub fn frame_drawn(&mut self, e: &Engine, window: i32) {
         self.drawn = true;
-        if self.loaded_sent && !self.ready_sent {
+        if self.started && !self.ready_sent {
             self.ready_sent = true;
             electron::send_event("{\"ev\":\"ready-to-show\"}");
         }

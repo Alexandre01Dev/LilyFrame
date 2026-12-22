@@ -164,7 +164,8 @@ class HttpCache {
     const method = String(init.method || 'GET').toUpperCase();
     const { cache, ...rest } = init;
     const plain = { ...rest, cache: cache === 'validate' || cache === 'no-cache' ? 'validate' : ['bypass', 'reload', 'no-store'].includes(cache) ? 'bypass' : null };
-    if (!this._on || init.stream) return send(url, plain);
+    // (`stream`: the main process's own request, never kept; a page's says so, `stream` 'page', and is.)
+    if (!this._on || (init.stream && init.stream !== 'page')) return send(url, plain);
     if (method !== 'GET') {
       const answer = await send(url, plain);
       // (What it may have changed is no longer known: RFC 9111's 4.4.)
@@ -193,7 +194,7 @@ class HttpCache {
       if (!validate && age < life.fresh + life.stale) {
         if (!this._asking.has(name)) {
           this._asking.add(name);
-          const { signal, ...later } = plain;
+          const { signal, stream, ...later } = plain;
           this._ask(name, site, url, later, asks, kept, condition, send)
             .catch(() => {})
             .finally(() => this._asking.delete(name));
@@ -225,12 +226,16 @@ class HttpCache {
       else await this._forget(name);
       return { ...this._answer(again), setCookies: answer.setCookies };
     }
-    const life = Buffer.isBuffer(answer.bytes) ? lifetime(answer.status, answer.headers, asked, came) : null;
-    if (life && this._on && answer.bytes.length <= this._on.max / 8) {
+    const life = answer.stream || Buffer.isBuffer(answer.bytes) ? lifetime(answer.status, answer.headers, asked, came) : null;
+    const most = this._on ? this._on.max / 8 : 0;
+    if (life && this._on && (answer.stream ? answer.length || 0 : answer.bytes.length) <= most) {
       const vary = {};
       for (const n of String(small(answer.headers).vary || '').split(',')) if (n.trim()) vary[n.trim().toLowerCase()] = mark(asks[n.trim().toLowerCase()]);
-      const meta = { site, url, status: answer.status, statusText: answer.statusText || '', headers: { ...answer.headers }, vary, life, came, length: answer.bytes.length };
-      this._later(this._write(name, meta, answer.bytes, false));
+      const meta = { site, url, status: answer.status, statusText: answer.statusText || '', headers: { ...answer.headers }, vary, life, came };
+      const write = (bytes) => this._later(this._write(name, { ...meta, length: bytes.length }, bytes, false));
+      // (A body that comes as it is read is kept once its reader has it whole, if it is not too long then: `keep`.)
+      if (answer.stream) answer.keep = { most, write };
+      else write(answer.bytes);
     } else if (kept) await this._forget(name);
     return answer;
   }

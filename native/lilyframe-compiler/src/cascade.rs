@@ -12,7 +12,7 @@ use crate::selector::{self, Complex, Match, MatchState, Simple, Specificity, Sub
 use crate::validity;
 use std::cmp::Ordering;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
@@ -475,6 +475,11 @@ impl SeedSnapshot {
 }
 
 impl CascadeSeed {
+    /// Whether no compilation gave it anything yet: the next one parses all its stylesheets.
+    pub fn is_new(&self) -> bool {
+        self.inputs.is_empty()
+    }
+
     pub fn snapshot(&self) -> SeedSnapshot {
         SeedSnapshot { inputs: self.inputs.clone(), states: self.states.clone(), entries: self.entries.clone(), orders: self.orders.clone(), font_faces: self.font_faces.clone() }
     }
@@ -508,6 +513,8 @@ const CONTAINER_MARK: char = '\u{1}';
 pub struct Cascade {
     /// The style sheets of the page's shadow trees.
     pub trees: Rc<Trees>,
+    /// The selectors of the sheet being added that another core read (`sheets_ahead`).
+    selectors_read: crate::sheets_ahead::Selectors,
     /// The ones being added (`SheetInput::sheets`).
     adding: u64,
     /// The query containers, by element, as their styles are computed (ancestors first): what an @container rule asks.
@@ -634,7 +641,7 @@ pub struct ByKey<T> {
 
 impl<T> Default for ByKey<T> {
     fn default() -> Self {
-        ByKey { tags: HashMap::new(), ids: HashMap::new(), classes: HashMap::new(), root: None }
+        ByKey { tags: HashMap::default(), ids: HashMap::default(), classes: HashMap::default(), root: None }
     }
 }
 
@@ -1451,20 +1458,21 @@ impl Cascade {
     pub fn new(media: Media, load: Option<Loader>) -> Cascade {
         Cascade {
             trees: Rc::default(),
+            selectors_read: Default::default(),
             adding: DOCUMENT_SHEETS,
-            containers: HashMap::new(),
+            containers: HashMap::default(),
             query_box: std::cell::Cell::new(None),
             container_rules: false,
             conditions: Rc::from(Vec::new()),
             index: None,
-            holds: HashMap::new(),
+            holds: HashMap::default(),
             viewport: media,
             ratio: crate::device::get().pixel_ratio,
             ratio_asked: std::cell::Cell::new(false),
             load,
             entries: Vec::new(),
             orders: Vec::new(),
-            layer_ids: HashMap::new(),
+            layer_ids: HashMap::default(),
             layer_paths: vec![(Rc::from(Vec::new()), 0)],
             layer_journal: Vec::new(),
             unsupported_journal: Vec::new(),
@@ -1477,8 +1485,8 @@ impl Cascade {
             all_conditions: None,
             state_ancestors: None,
             state_reach_unbounded: false,
-            state_reach: HashMap::new(),
-            matched_rules: HashMap::new(),
+            state_reach: HashMap::default(),
+            matched_rules: HashMap::default(),
             alike: None,
             kept: None,
             inline_styles: InlineStyles::default(),
@@ -1487,10 +1495,10 @@ impl Cascade {
             invalidation_cache: Default::default(),
             subject_cache: Default::default(),
             positional: None,
-            unsupported: HashSet::new(),
+            unsupported: HashSet::default(),
             warnings: Vec::new(),
-            keyframes: HashMap::new(),
-            registered: HashMap::new(),
+            keyframes: HashMap::default(),
+            registered: HashMap::default(),
             starting: Vec::new(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
@@ -1704,7 +1712,10 @@ impl Cascade {
 
     /// Adds a stylesheet; its media list and layer, as a `<link media>` or an `@import` gives them.
     pub fn add(&mut self, css: &str, origin: Origin, source: &str, media_list: Option<&str>, layer: Option<&str>) {
-        let sheet = css_parser::parse_stylesheet(css);
+        let (sheet, selectors) = match crate::sheets_ahead::take(css) {
+            Some(read) => (read.sheet, read.selectors),
+            None => (css_parser::parse_stylesheet(css), Default::default()),
+        };
         let mut key = unlayered();
         let mut prefix = None;
         if let Some(layer) = layer {
@@ -1720,8 +1731,10 @@ impl Cascade {
             key = direct_rules(&path);
             prefix = Some(p);
         }
-        let mut values = SheetDeclarations { source: Rc::from(source), values: HashSet::new() };
+        let mut values = SheetDeclarations { source: Rc::from(source), values: HashSet::default() };
+        let outer = std::mem::replace(&mut self.selectors_read, selectors);
         self.with_condition(media_list, |c| c.flatten(&sheet.rules, origin, &mut values, &key, prefix.as_deref(), None));
+        self.selectors_read = outer;
     }
 
     fn flatten(&mut self, rules: &[Rule], origin: Origin, sheet: &mut SheetDeclarations, layer: &Rc<[i32]>, layer_name: Option<&str>, unknown: Option<&str>) {
@@ -1969,7 +1982,8 @@ impl Cascade {
     }
 
     fn add_style_rule(&mut self, selectors: &str, declarations: &[Declaration], origin: Origin, sheet: &mut SheetDeclarations, layer: &Rc<[i32]>, unknown: Option<&str>) {
-        let list = match selector::parse(selectors, false) {
+        let read = if self.selectors_read.is_empty() { None } else { self.selectors_read.remove(&(selectors.as_ptr() as usize)) };
+        let list = match read.unwrap_or_else(|| selector::parse(selectors, false)) {
             Ok(list) => list,
             Err(selector::ParseError::Unsupported(u)) => {
                 self.note_unsupported(format!("{u} ({selectors})"));
@@ -2056,6 +2070,7 @@ impl Cascade {
 
     /// `cascade`, its pseudo-elements' declarations as the list kept of them.
     pub fn cascade_shared(&mut self, dom: &Dom, element: ElementId, inline_style: Option<&str>) -> (Vec<Cascaded>, OfPseudo) {
+        crate::breaks::step();
         let cur_state = selector::state();
         // An inspector's edits (`set_edits`): applied, and nothing cached while they are set.
         let edits = inspect::edits();
@@ -2722,7 +2737,7 @@ impl Cascade {
         let old: Vec<usize> = before.stateful().rules.clone();
         self.stateful();
         let new = &self.stateful.as_ref().unwrap().rules;
-        let mut by_pointer: HashMap<*const Entry, usize> = HashMap::with_capacity(new.len());
+        let mut by_pointer: HashMap<*const Entry, usize> = HashMap::with_capacity_and_hasher(new.len(), Default::default());
         for (place, &i) in new.iter().enumerate() {
             by_pointer.insert(Rc::as_ptr(&self.entries[i]), place);
         }
@@ -2732,7 +2747,7 @@ impl Cascade {
                 let entry = &before.entries[i];
                 by_pointer.get(&Rc::as_ptr(entry)).copied().or_else(|| {
                     let contents = by_content.get_or_insert_with(|| {
-                        let mut m = HashMap::with_capacity(new.len());
+                        let mut m = HashMap::with_capacity_and_hasher(new.len(), Default::default());
                         for (place, &j) in new.iter().enumerate() {
                             m.entry(content_hash(&self.entries[j])).or_insert(place);
                         }
@@ -2845,8 +2860,8 @@ impl Cascade {
     /// Drop the per-element matches and their backing tables as soon as the cascade goes dormant. They must be
     /// forgotten on reuse anyway, and a page may keep several dormant cascades alongside its current one.
     pub(crate) fn set_aside(&mut self) {
-        self.state_reach = HashMap::new();
-        self.matched_rules = HashMap::new();
+        self.state_reach = HashMap::default();
+        self.matched_rules = HashMap::default();
         if let Some(alike) = &mut self.alike {
             alike.forget();
         }
@@ -3153,7 +3168,7 @@ impl Cascade {
         self.set_media(from);
         let before: Vec<Option<bool>> = all.iter().map(|c| self.evaluate(c)).collect();
         self.set_media(to);
-        let mut flipped = HashSet::new();
+        let mut flipped = HashSet::default();
         for (i, c) in all.iter().enumerate() {
             if self.evaluate(c) != before[i] {
                 flipped.insert(c.clone());
@@ -3660,7 +3675,7 @@ struct Lists {
 impl Lists {
     fn new(lists: HashMap<selector::Name, Vec<u32>>) -> Lists {
         let mut items = Vec::with_capacity(lists.values().map(Vec::len).sum());
-        let mut by_name = HashMap::with_capacity(lists.len());
+        let mut by_name = HashMap::with_capacity_and_hasher(lists.len(), Default::default());
         for (name, list) in lists {
             by_name.insert(name, (items.len() as u32, list.len() as u32));
             items.extend_from_slice(&list);
@@ -3675,7 +3690,7 @@ impl Lists {
     /// `old`'s lists after a change of the rules (`Splice::list`), each with its name's list in `added`.
     fn spliced(old: &Lists, splice: &reuse::Splice, added: &Lists, offset: u32) -> Lists {
         let mut items: Vec<u32> = Vec::with_capacity(old.items.len() + added.items.len());
-        let mut by_name = HashMap::with_capacity(old.by_name.len() + added.by_name.len());
+        let mut by_name = HashMap::with_capacity_and_hasher(old.by_name.len() + added.by_name.len(), Default::default());
         let slice = |(at, len): (u32, u32)| -> std::ops::Range<usize> { at as usize..(at + len) as usize };
         for (name, &place) in &old.by_name {
             let start = items.len();
@@ -3832,12 +3847,12 @@ fn add_index_ms(since: std::time::Instant) {
 impl RuleIndex {
     fn new(entries: &[Rc<Entry>], rules: Vec<usize>) -> RuleIndex {
         let (mut by_id, mut by_class, mut by_tag, mut anywhere) =
-            (HashMap::<selector::Name, Vec<u32>>::new(), HashMap::<selector::Name, Vec<u32>>::new(), HashMap::<selector::Name, Vec<u32>>::new(), Vec::new());
+            (HashMap::<selector::Name, Vec<u32>>::default(), HashMap::<selector::Name, Vec<u32>>::default(), HashMap::<selector::Name, Vec<u32>>::default(), Vec::new());
         let mut buckets: Vec<(u8, selector::Name)> = Vec::with_capacity(rules.len());
         // How many rules' last compounds name each class: a rule goes under the rarest class of its last compound (an
         // element must have them all), `.codicon.codicon-gear` under codicon-gear, not under codicon, which VS Code's
         // hundreds of icon rules name: its buttons were each tried against 400 rules.
-        let mut named: HashMap<&selector::Name, usize> = HashMap::new();
+        let mut named: HashMap<&selector::Name, usize> = HashMap::default();
         for &r in &rules {
             for p in &entries[r].selector.compounds.last().unwrap().parts {
                 if let Simple::Class(n) = p {
@@ -3868,17 +3883,17 @@ impl RuleIndex {
         drop(named);
         // Each crowded bucket's rules naming ancestors, each under the ancestor key the fewest of them need (an element
         // must have them all above it): `.row .u7:hover > span` under u7, not under row.
-        let mut crowd: HashMap<&(u8, selector::Name), Vec<u32>> = HashMap::new();
+        let mut crowd: HashMap<&(u8, selector::Name), Vec<u32>> = HashMap::default();
         for (i, bucket) in buckets.iter().enumerate() {
             if !entries[rules[i]].ancestor_keys.is_empty() {
                 crowd.entry(bucket).or_default().push(i as u32);
             }
         }
         crowd.retain(|_, list| list.len() > CROWDED);
-        let mut under: HashMap<(u8, selector::Name), HashMap<u64, Vec<u32>>> = HashMap::new();
+        let mut under: HashMap<(u8, selector::Name), HashMap<u64, Vec<u32>>> = HashMap::default();
         let mut moved = vec![false; rules.len()];
         for (bucket, list) in &crowd {
-            let mut needed: HashMap<u64, usize> = HashMap::new();
+            let mut needed: HashMap<u64, usize> = HashMap::default();
             for &i in list {
                 for &key in entries[rules[i as usize]].ancestor_keys.iter() {
                     *needed.entry(key).or_default() += 1;
@@ -4136,8 +4151,45 @@ mod tests {
             }
             held
         }
-        let mut seen: HashSet<usize> = HashSet::new();
+        let mut seen: HashSet<usize> = HashSet::default();
         seed.states.iter().map(|state| count(&state.warnings, &mut seen) + count(&state.unsupported, &mut seen) + count(&state.layers, &mut seen)).sum()
+    }
+
+    /// A sheet read on another core (`sheets_ahead`) gives the cascade the one read here gives: its rules in order, their
+    /// selectors, what of it was dropped and why; one short, or never asked for, is no trouble.
+    #[test]
+    fn a_sheet_read_on_another_core_gives_the_same_cascade() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let of = |i: usize| -> Rc<str> {
+            let mut css = format!("@import url(none{i}.css); @layer a, b; @font-face {{ font-family: F{i}; src: url(f.woff2) }} ");
+            for k in 0..200 {
+                css.push_str(&format!(".r{i}-{k}, #x{k} > a:not(.b, .c{k})::before {{ color: rgb({k}, 0, 0); --v{k}: {{ a }} }} "));
+                css.push_str(&format!("@media (min-width: {}px) {{ @layer b {{ p:bogus{k} {{ color: red }} .n{k} {{ color: blue; &:hover {{ color: red !important }} }} }} }} ", k * 10));
+                css.push_str(&format!("@supports (display: nothing{k}) {{ .never {{ color: red }} }} @keyframes k{k} {{ from {{ top: 0 }} 50% {{ top: {k}px }} }} "));
+            }
+            css.into()
+        };
+        let sheets: Vec<Rc<str>> = (0..9).map(of).chain([Rc::from("p { color: red }")]).collect();
+        let input = |css: &Rc<str>| SheetInput { css: css.clone(), origin: Origin::Author, source: "s.css".into(), media: None, sheets: 0 };
+        let made = |ahead: bool| {
+            if ahead {
+                sheets.iter().for_each(crate::sheets_ahead::begin);
+                crate::sheets_ahead::begin(&of(99));
+            }
+            let mut cascade = Cascade::new(media, None);
+            cascade.add_all(sheets.iter().map(input).collect(), None);
+            assert!(cascade.selectors_read.is_empty());
+            crate::sheets_ahead::end();
+            cascade
+        };
+        let (here, there) = (made(false), made(true));
+        assert_eq!(here.entries.len(), there.entries.len());
+        assert!(here.entries.len() > 9 * 600);
+        for (a, b) in here.entries.iter().zip(&there.entries) {
+            assert_eq!((&a.selector, &a.selectors, &a.declarations, &a.layer, &a.conditions), (&b.selector, &b.selectors, &b.declarations, &b.layer, &b.conditions));
+        }
+        assert_eq!((&here.orders, &here.warnings, &here.unsupported_journal, &here.layer_paths), (&there.orders, &there.warnings, &there.unsupported_journal, &there.layer_paths));
+        assert_eq!(here.font_faces, there.font_faces);
     }
 
     /// The audit of main's merge 2, S5: 600 stylesheets of 200 layers each made the seed's states hold 72 million layer
@@ -4265,6 +4317,42 @@ mod tests {
         let mut same = Cascade::new(media, None);
         same.add_all(added, Some(&seed));
         assert_eq!(same.keyframes, whole.keyframes);
+    }
+
+    /// A cascade made again from its seed (a stylesheet a script added) has the @property registrations, the
+    /// @starting-style rules and the @counter-style rules of the stylesheets it shares: without them its registrations
+    /// seemed changed, and every element of the page was restyled (VS Code's workbench, twice a start).
+    #[test]
+    fn a_cascade_made_again_from_its_seed_keeps_the_property_starting_and_counter_style_rules() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None, sheets: 0 };
+        let inputs = vec![
+            sheet("a.css", "@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg } .a { color: red }"),
+            sheet(
+                "b.css",
+                "@starting-style { .b { opacity: 0 } } @counter-style thumbs { system: cyclic; symbols: '+'; suffix: ' ' } \
+                 @property --size { syntax: '<length>'; inherits: true; initial-value: 4px }",
+            ),
+        ];
+        let seed = RefCell::new(CascadeSeed::default());
+        let mut first = Cascade::new(media, None);
+        first.add_all(inputs.clone(), Some(&seed));
+        assert_eq!((first.registered.len(), first.starting.len(), first.counter_styles.len()), (2, 1, 1));
+        let mut added = inputs.clone();
+        added.push(sheet("c.css", ".nothing { color: red }"));
+        let mut again = Cascade::new(media, None);
+        again.add_all(added.clone(), Some(&seed));
+        let mut whole = Cascade::new(media, None);
+        whole.add_all(added.clone(), None);
+        assert_eq!(
+            (&again.registered, &again.starting, &again.counter_styles),
+            (&whole.registered, &whole.starting, &whole.counter_styles)
+        );
+        assert!(!again.changed_since(&first).all, "not every element restyled");
+        // The same stylesheets once more: all of them shared.
+        let mut same = Cascade::new(media, None);
+        same.add_all(added, Some(&seed));
+        assert_eq!((&same.registered, &same.starting, &same.counter_styles), (&whole.registered, &whole.starting, &whole.counter_styles));
     }
 
     #[test]
@@ -4674,10 +4762,10 @@ mod tests {
         assert!(!changed.may_match(&dom[b]));
         let rule = c.matched_rules(&dom, a, None).remove(0);
         let key = EditKey { order: rule.order, selectors: rule.selectors, sheet: rule.sheet, index: 0 };
-        set_edits(&HashMap::from([(key, DeclarationEdit::Disabled)]));
+        set_edits(&HashMap::from_iter([(key, DeclarationEdit::Disabled)]));
         let first = c.cascade(&dom, a, None, &mut Vec::new());
         let second = c.cascade(&dom, b, None, &mut Vec::new());
-        set_edits(&HashMap::new());
+        set_edits(&HashMap::default());
         assert!(first.is_empty());
         assert_eq!(second[0].declaration.value, "red");
         assert!(Rc::ptr_eq(&c.cascade(&dom, a, None, &mut Vec::new())[0].declaration, &second[0].declaration));
@@ -4765,7 +4853,7 @@ mod tests {
         let mut c = Cascade::new(media, None);
         c.add("div { display: block }", Origin::UserAgent, "ua", None, None);
         c.add(css, Origin::Author, "s", None, None);
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         // Twice: the second from the element's rules kept (`cached_cascade`).
         for _ in 0..2 {
             out.clear();

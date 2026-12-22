@@ -115,3 +115,42 @@ fn a_width_that_makes_a_cell_of_content_beside_a_caption_restyles_as_compiled_th
         assert_eq!(kids(&p, named(&p, "f")), kids(&compiled(PAGE, width), named(&compiled(PAGE, width), "f")), "at {width}");
     }
 }
+
+/// A generated table part's content gets the anonymous boxes an element's does: a row group's text is in an anonymous
+/// row; a column and a column group show none (Chromium 152, WPT CSS2 `after-content-display-008` and `-012`).
+#[test]
+fn a_generated_table_parts_text_is_in_its_anonymous_boxes() {
+    let p = page(
+        r#"<style>#g::after { content: "g"; display: table-row-group } #h::before { content: "h"; display: table-header-group }
+           #col::after { content: "c"; display: table-column } #cols::after { content: "s" url(x.png); display: table-column-group }
+           #r::after { content: "r"; display: table-row }</style>
+           <div id="g">a</div><div id="h">b</div><div id="col">c</div><div id="cols">d</div><div id="r">e</div>"#,
+    );
+    let generated = |id: &str, which: &str| -> String {
+        let at = p.tree.descendants_and_self(named(&p, id)).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(which));
+        kids(&p, at.unwrap_or_else(|| panic!("#{id}{which}")))
+    };
+    assert_eq!(generated("g", "::after"), r#"row["g"]"#);
+    assert_eq!(generated("h", "::before"), r#"row["h"]"#);
+    assert_eq!(generated("col", "::after"), "");
+    assert_eq!(generated("cols", "::after"), "");
+    // A row's text is the core's to put in an anonymous cell.
+    assert_eq!(generated("r", "::after"), r#""r""#);
+}
+
+/// In an inline box, white space alone after a block-level box (a table cell here, in its anonymous table) makes no box,
+/// whatever follows it; after a float it stays (Chromium 152, WPT CSS2 `table-anonymous-objects-167` and `-181`: "a",
+/// a space, "bc", then "d" with no space before it, and none after "bc" at the span's end).
+#[test]
+fn white_space_after_a_block_level_box_in_an_inline_box_makes_no_box() {
+    let p = page(
+        concat!(
+            r#"<span id="t"><span id="a">a</span> <span class="c">b</span> <span class="c">c</span> <span id="d">d</span> </span>"#,
+            r#"<span id="e">e <span class="c">f</span><span class="c">g</span> </span>"#,
+            r#"<span id="f"><span id="fl" style="float: left">f</span> <span id="g">g</span></span>"#,
+        ),
+    );
+    assert_eq!(kids(&p, named(&p, "t")), r#"a " " #anonymous-table d " ""#);
+    assert_eq!(kids(&p, named(&p, "e")), r#""e " #anonymous-table"#);
+    assert_eq!(kids(&p, named(&p, "f")), r#"fl " " g"#);
+}

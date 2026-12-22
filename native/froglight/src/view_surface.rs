@@ -21,6 +21,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lilyframe_host::draw::Rect;
@@ -64,6 +65,7 @@ unsafe extern "C" {
     fn CFDictionarySetValue(dict: *mut c_void, key: *const c_void, value: *const c_void);
     fn CFNumberCreate(alloc: *const c_void, kind: isize, value: *const c_void) -> *const c_void;
     fn CFRelease(cf: *const c_void);
+    fn CFRetain(cf: *const c_void) -> *const c_void;
 }
 
 #[link(name = "IOSurface", kind = "framework")]
@@ -154,18 +156,30 @@ impl Surface {
         }
     }
 
-    /// Its pixels, locked for writing (a test's).
-    #[cfg(test)]
-    fn write(&self, f: impl FnOnce(&mut [u8], usize)) {
+    /// Its pixels, locked for writing: none of the GPU's work is under way on them.
+    fn write<R>(&self, f: impl FnOnce(&mut [u8], usize) -> R) -> Option<R> {
+        // SAFETY: locked while the slice lives; its length is the surface's rows times their stride.
         unsafe {
-            assert_eq!(IOSurfaceLock(self.0, 0, std::ptr::null_mut()), 0);
+            if IOSurfaceLock(self.0, 0, std::ptr::null_mut()) != 0 {
+                return None;
+            }
             let stride = IOSurfaceGetBytesPerRow(self.0);
             let base = IOSurfaceGetBaseAddress(self.0) as *mut u8;
-            f(std::slice::from_raw_parts_mut(base, stride * self.height() as usize), stride);
+            let r = (!base.is_null()).then(|| f(std::slice::from_raw_parts_mut(base, stride * self.height() as usize), stride));
             IOSurfaceUnlock(self.0, 0, std::ptr::null_mut());
+            r
         }
     }
 }
+
+/// The surface the last frame was drawn into, for another thread to read: nothing else is drawn there until it goes.
+pub struct Shot {
+    pub io: Surface,
+    _read: Arc<()>,
+}
+
+// SAFETY: an IOSurface is used from any thread; this reference is the shot's own.
+unsafe impl Send for Shot {}
 
 impl Drop for Surface {
     fn drop(&mut self) {
@@ -539,6 +553,8 @@ struct Slot {
     announced: bool,
     /// When a frame was last drawn into it.
     used: Instant,
+    /// Held by who reads it (`Shot`) too.
+    read: Arc<()>,
 }
 
 impl Slot {
@@ -569,11 +585,11 @@ impl Slot {
                 return Err(format!("a framebuffer on the surface: CGLTexImageIOSurface2D {bound}, status {status:#x}"));
             }
         }
-        Ok(Slot { id, io, tex, fbo, w, h, out: false, announced: false, used: Instant::now() })
+        Ok(Slot { id, io, tex, fbo, w, h, out: false, announced: false, used: Instant::now(), read: Arc::default() })
     }
 
     fn free(&self) -> bool {
-        !self.out && !self.io.in_use()
+        !self.out && Arc::strong_count(&self.read) == 1 && !self.io.in_use()
     }
 }
 
@@ -634,9 +650,32 @@ impl Pool {
         Ok(Some(fbo))
     }
 
+    /// What holds each surface: the window not done with it (`out`), or what shows it (a trace's line).
+    pub fn held_by(&self) -> String {
+        self.slots.iter().map(|s| format!(" {}:{}{}", s.id, if s.out { "out" } else { "" }, if s.free() { "free" } else { "" })).collect()
+    }
+
     /// Whether every surface is on screen or on its way: a frame would have none to be drawn into.
     pub fn full(&self) -> bool {
         self.slots.len() >= MAX_SURFACES && !self.slots.iter().any(Slot::free)
+    }
+
+    /// The surface acquired, filled by `f` rather than drawn into (its bytes, and those of a row).
+    pub fn fill<R>(&self, f: impl FnOnce(&mut [u8], usize) -> R) -> Option<R> {
+        self.slots.get(self.drawing?)?.io.write(f)
+    }
+
+    /// The surface acquired let go of: nothing was drawn into it that is worth showing.
+    pub fn abandon(&mut self) {
+        self.drawing = None;
+    }
+
+    /// The surface drawn last (`Shot`).
+    pub fn last(&self) -> Option<Shot> {
+        let slot = self.slots.iter().max_by_key(|s| s.used)?;
+        // SAFETY: a live surface, a reference of it taken for the shot, which gives it back.
+        let io = unsafe { Surface(CFRetain(slot.io.raw()) as IOSurfaceRef) };
+        Some(Shot { io, _read: slot.read.clone() })
     }
 
     /// The frame asked of the GPU into the surface acquired: on its way to the window, which is told once it is whole

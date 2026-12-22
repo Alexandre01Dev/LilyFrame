@@ -23,6 +23,7 @@
 use std::rc::Rc;
 use std::time::Instant;
 
+use crate::composing::{Composing, TextCaret};
 use crate::draw::{DrawList, Rect};
 use crate::frames::{FrameSite, Worlds};
 use crate::grants::Grants;
@@ -219,6 +220,8 @@ pub struct RemotePage {
     pub cursor: CursorShape,
     /// Its draggable regions, in its points.
     pub regions: Vec<Region>,
+    /// The caret of what takes text in it, in its points.
+    pub caret: Option<TextCaret>,
     /// The latest complete frame it sent: what the window shows.
     pub frame: Option<Frame>,
 }
@@ -359,6 +362,9 @@ pub struct ViewPages {
     /// The window's pixels per point, and whether it is focused (a page host's page is told whether it has the keys).
     scale: f32,
     window_focused: bool,
+    /// Nothing of the window can be seen: its pages rest, unless its app has them go on (`viewLayout`'s `awake`).
+    covered: bool,
+    awake: bool,
     /// The frames a second of the window's screen (0: not known).
     hz: f32,
     /// Where the window is on the screen, as the page hosts were last told.
@@ -395,6 +401,8 @@ impl ViewPages {
             remote_identity: None,
             scale: 1.0,
             window_focused: false,
+            covered: false,
+            awake: false,
             hz: 0.0,
             origin: (0.0, 0.0),
             gone: Vec::new(),
@@ -462,6 +470,15 @@ impl ViewPages {
         }
     }
 
+    /// Whether nothing of the window can be seen (covered, in the Dock, the screen locked), each turn: the page hosts
+    /// told when that changes, theirs then hidden as another tab's is.
+    pub fn set_covered(&mut self, covered: bool) {
+        if covered != self.covered {
+            self.covered = covered;
+            self.send_layouts();
+        }
+    }
+
     /// The frames a second of the screen the window is on, each turn: the page hosts told when that changes.
     pub fn set_refresh_rate(&mut self, hz: f32) {
         let origin = crate::session::screen_origin();
@@ -474,13 +491,14 @@ impl ViewPages {
     /// Each page host told its view's layout, when it changed.
     fn send_layouts(&mut self) {
         let (scale, focused) = (self.scale, self.window_focused.then_some(self.focused).flatten());
+        let resting = self.covered && !self.awake;
         for r in &mut self.remotes {
             let shown = r.place.shown();
             let layout = Layout {
                 width: r.place.bounds.w,
                 height: r.place.bounds.h,
                 scale,
-                visible: r.place.visible && !shown.is_empty(),
+                visible: r.place.visible && !shown.is_empty() && !resting,
                 focused: focused == Some(r.id),
                 background: r.place.background,
                 hz: self.hz,
@@ -516,7 +534,7 @@ impl ViewPages {
             background: DEFAULT_BACKGROUND,
             plain: false,
         });
-        self.remotes.push(RemotePage { id, place, link, sent: None, pointer: None, cursor: CursorShape::Default, regions: Vec::new(), frame: None });
+        self.remotes.push(RemotePage { id, place, link, sent: None, pointer: None, cursor: CursorShape::Default, regions: Vec::new(), caret: None, frame: None });
         self.reorder_remotes();
         self.send_layouts();
         self.settle = 3;
@@ -553,6 +571,7 @@ impl ViewPages {
                     view_link::kind::DROP => {
                         news.dropped.extend(view_link::parse_drop(&text).into_iter().map(|s| (r.id, s)));
                     }
+                    view_link::kind::CARET => r.caret = TextCaret::parse(&text),
                     view_link::kind::REGIONS => {
                         r.regions = view_link::parse_regions(&text);
                         news.changed = true;
@@ -717,7 +736,10 @@ impl ViewPages {
                     self.drop_page(host, id);
                 }
             }
-            "viewLayout" => self.layout(&parse_layout(&cmd)),
+            "viewLayout" => {
+                self.awake = cmd.get("awake").and_then(Json::boolean).unwrap_or(false);
+                self.layout(&parse_layout(&cmd));
+            }
             // (`webContents.focus()` of a view whose page runs in a page host: that page has the keys, told so by its
             // layout. One drawn here hears it on its own link, `before_frame`.)
             "viewFocus" => {
@@ -1233,6 +1255,31 @@ impl ViewPages {
         true
     }
 
+    /// What an input method did: the focused page's, true when there is one.
+    pub fn compose(&mut self, host: &mut dyn Host, c: &Composing) -> bool {
+        let Some(id) = self.focused else { return false };
+        if let Some(r) = self.remote(id) {
+            r.send(Input::Compose(c.clone()));
+            return true;
+        }
+        let Some(page) = self.pages.iter_mut().find(|q| q.id == id) else { return false };
+        let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
+        as_page(linked, id, || session.compose(view, host, c));
+        self.settle = 3;
+        true
+    }
+
+    /// The caret of what takes text in the focused page, in the window: None when no page here has the keys, Some(None)
+    /// when nothing takes text in the one that has.
+    pub fn text_caret(&mut self) -> Option<Option<TextCaret>> {
+        let id = self.focused?;
+        let caret = match self.remote(id) {
+            Some(r) => r.caret.map(|c| c.moved(r.place.bounds.x, r.place.bounds.y)),
+            None => self.pages.iter_mut().find(|q| q.id == id)?.view.text_caret(),
+        };
+        Some(caret.map(|c| TextCaret { owner: c.owner ^ (id as u32) << 24, ..c }))
+    }
+
     /// The system's theme changed: every page restyled for it, its scripts told.
     pub fn color_scheme(&mut self, dark: bool) {
         for page in &mut self.pages {
@@ -1610,6 +1657,14 @@ mod tests {
             ]
         );
 
+        // What the window's input method did goes to it, and where its caret is comes back, in the window's points.
+        let mark = Composing::Mark { text: "^".into(), from: 1, count: 0 };
+        assert!(pages.compose(&mut host, &mark));
+        assert_eq!(page_host.inputs(1), vec![Input::Compose(mark)]);
+        assert_eq!(pages.text_caret(), Some(None), "it takes no text yet");
+        let caret = TextCaret { place: Rect::new(10.0, 20.0, 1.0, 18.0), owner: 4 };
+        page_host.send(crate::view_link::kind::CARET, &TextCaret::to_json(Some(caret)));
+
         assert!(pages.layers().iter().all(|l| l.surface.is_none()), "no frame yet");
         page_host.send(crate::view_link::kind::FRAME, &Frame { surface: 7, width: 400, height: 200, seq: 1, input: 0, dropped: vec![] }.to_json());
         page_host.send(crate::view_link::kind::CURSOR, r#"{"cursor":3}"#);
@@ -1620,6 +1675,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(news.frames.len(), 1);
+        assert_eq!(pages.text_caret().flatten().map(|c| c.place), Some(Rect::new(110.0, 20.0, 1.0, 18.0)));
         let layers = pages.layers();
         assert_eq!(layers.len(), 2);
         assert_eq!((layers[0].id, layers[0].background), (0, 0x0000_FFFF), "the plain view under it, as laid out");
@@ -1724,6 +1780,31 @@ mod tests {
         assert_eq!(layout.map(|l| l.focused), Some(true), "told it has the keys: {heard:?}");
         assert_eq!(pages.key(&mut host, keys::A, keys::PRESS, 0, Some('a')), Some(true));
         assert_eq!(page_host.inputs(1), vec![Input::Key { key: keys::A, action: keys::PRESS, mods: 0, typed: Some('a' as u32) }]);
+    }
+
+    /// A covered window's page is hidden, as another tab's is, unless its app has it go on (`backgroundThrottling: false`,
+    /// `--disable-backgrounding-occluded-windows`).
+    #[cfg(unix)]
+    #[test]
+    fn a_covered_window_s_pages_rest_unless_kept_awake() {
+        let mut page_host = FakePageHost::new("covered");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.set_window(2.0, true);
+        let laid = |awake| format!(r#"{{"op":"viewLayout","awake":{awake},"views":[{{"id":5,"x":0,"y":0,"width":200,"height":100}}]}}"#);
+        assert!(pages.command(&mut host, &laid(false)));
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        let mut visible = || page_host.heard(1).iter().rfind(|(k, _)| *k == crate::view_link::kind::LAYOUT).map(|(_, b)| Layout::parse(b).unwrap().visible);
+        assert_eq!(visible(), Some(true));
+        pages.set_covered(true);
+        assert_eq!(visible(), Some(false), "nobody sees it");
+        assert!(pages.command(&mut host, &laid(true)));
+        assert_eq!(visible(), Some(true), "its app has it go on");
+        assert!(pages.command(&mut host, &laid(false)));
+        assert_eq!(visible(), Some(false));
+        pages.set_covered(false);
+        assert_eq!(visible(), Some(true), "seen again");
     }
 
     /// A view's page host connected to again (the window told `viewRemote` once more): the earlier link is gone first,

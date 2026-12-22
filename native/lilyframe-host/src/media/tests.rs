@@ -171,6 +171,39 @@ fn find(b: &[u8], kind: &[u8; 4], nth: usize) -> usize {
     b.windows(4).enumerate().filter(|(_, w)| w == kind).nth(nth).unwrap().0 - 4
 }
 
+/// A film that loops keeps its pieces: its second turn asks for none. One that does not lets go of those it has read.
+#[test]
+fn a_looping_file_is_asked_for_once() {
+    const PIECE: usize = 1000;
+    let whole: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+    for stays in [false, true] {
+        let mut web = file::Web::default();
+        (web.stays, web.length) = (stays, Some(whole.len() as u64));
+        let mut asked = 0;
+        for _turn in 0..2 {
+            for at in (0..whole.len()).step_by(100) {
+                let mut bytes = Bytes::Web(std::mem::take(&mut web));
+                let got = loop {
+                    match bytes.read(at as u64, 100) {
+                        Ok(got) => break got,
+                        Err(file::Stop::Need(from)) => {
+                            let (Bytes::Web(web), from) = (&mut bytes, from as usize) else { unreachable!() };
+                            web.put(from as u64, whole[from..(from + PIECE).min(whole.len())].to_vec());
+                            asked += 1;
+                        }
+                        Err(e) => panic!("{e:?}"),
+                    }
+                };
+                assert_eq!(got, whole[at..at + 100]);
+                let Bytes::Web(back) = bytes else { unreachable!() };
+                web = back;
+            }
+        }
+        // (Not looping: the first piece, and those read last, are still there.)
+        assert!(if stays { asked == 200 } else { asked > 380 }, "{asked} pieces asked for, stays {stays}");
+    }
+}
+
 #[test]
 fn a_source_buffer_places_and_replaces() {
     let mut s = Source::new(Segments::Mp4);

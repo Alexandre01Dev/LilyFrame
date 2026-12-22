@@ -2142,6 +2142,10 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                         script_viewport = Some(size);
                     }
                     s.frame(w, &mut view);
+                    if electron_start.is_some() && !loaded_sent && !s.reads_page() {
+                        loaded_sent = true;
+                        lilyframe_host::electron::send_event("{\"ev\":\"did-finish-load\"}");
+                    }
                 }
                 None if view.frames >= 1 => {
                     // An Electron window's preload (its main process's runtime and the app's own) runs before the
@@ -2158,7 +2162,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                         grants.clone(),
                         preload.as_deref().map(|p| ("unbound-electron-preload.js", p)),
                     );
-                    if electron_start.is_some() && !loaded_sent {
+                    if electron_start.is_some() && !loaded_sent && !s.reads_page() {
                         loaded_sent = true;
                         lilyframe_host::electron::send_event("{\"ev\":\"did-finish-load\"}");
                     }
@@ -2313,8 +2317,8 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         last_frame = Instant::now();
-        // (Once the page loaded, its first frame drawn is an Electron window's `ready-to-show`.)
-        if loaded_sent && !ready_sent && shown.is_some() {
+        // (Once the page's scripts started, its first frame drawn is an Electron window's `ready-to-show`.)
+        if electron_start.is_some() && scripts.is_some() && !ready_sent && shown.is_some() {
             ready_sent = true;
             lilyframe_host::electron::send_event("{\"ev\":\"ready-to-show\"}");
         }

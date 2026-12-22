@@ -125,7 +125,7 @@ impl Alike {
     }
 
     fn of(reads: Rc<Reads>, eased: Option<Rc<RuleIndex>>, others: Option<Rc<RuleIndex>>) -> Alike {
-        Alike { reads, eased, others, shared: Default::default(), classes: HashMap::new(), above: Default::default(), pass: 0 }
+        Alike { reads, eased, others, shared: Default::default(), classes: HashMap::default(), above: Default::default(), pass: 0 }
     }
 
     /// The same for `entries`, whose rules from `first` to `was` are now those from `first` to `now`: what the rules
@@ -143,7 +143,7 @@ impl Alike {
         };
         let [eased, others] = added;
         let (eased, others) = (spliced(&self.eased, eased), spliced(&self.others, others));
-        let classes = if Rc::ptr_eq(&reads, &self.reads) { self.classes.clone() } else { HashMap::new() };
+        let classes = if Rc::ptr_eq(&reads, &self.reads) { self.classes.clone() } else { HashMap::default() };
         Alike { classes, ..Alike::of(reads, eased, others) }
     }
 

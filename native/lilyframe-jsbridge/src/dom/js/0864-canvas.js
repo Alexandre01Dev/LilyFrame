@@ -98,7 +98,9 @@
       const o = +offset;
       if (!Number.isFinite(o)) throw new TypeError(`${what}: The provided double value is non-finite.`);
       if (o < 0 || o > 1) throw fail('IndexSizeError', `${what}: The provided value (${o}) is outside the range (0.0, 1.0).`);
-      g.stops.push([o, canvasColor(String(color))]);
+      const c = parsedColor(String(color));
+      if (!c) throw fail('SyntaxError', `${what}: The value provided ('${color}') could not be parsed as a color.`);
+      g.stops.push([o, c]);
     }
   }
   function newGradient(kind, params) {
@@ -205,7 +207,7 @@
   class CanvasPattern { setTransform() {} }
   class TextMetrics {}
   // A Path2D's subpaths, in its own space (filled through the context's transform). Made from another Path2D: a copy of
-  // its subpaths; from SVG path data: empty for now.
+  // its subpaths; from SVG path data: its commands (0862-svg-geometry.js).
   const path2DSlots = canvasSlots();
   const path2DOf = (p) => {
     const path = path2DSlots.get(p);
@@ -219,7 +221,7 @@
       if (other) {
         path.cmds = other.cmds.slice();
         path.m = other.m;
-      }
+      } else if (from !== undefined) path.cmds = pathDataCommands(from);
       path2DSlots.set(this, path);
     }
     addPath(other, transform) {
@@ -249,27 +251,28 @@
       Object.defineProperty(Path2D.prototype, k, { value: methods[k], writable: true, enumerable: true, configurable: true });
     }
   }
-  const NAMED_COLORS = { black: [0, 0, 0, 255], white: [255, 255, 255, 255], red: [255, 0, 0, 255], green: [0, 128, 0, 255],
-    blue: [0, 0, 255, 255], transparent: [0, 0, 0, 0], gray: [128, 128, 128, 255], grey: [128, 128, 128, 255] };
-  function canvasColor(s) {
-    if (typeof s !== 'string') return [0, 0, 0, 0];
-    const v = s.trim().toLowerCase();
-    if (NAMED_COLORS[v]) return NAMED_COLORS[v];
-    let m = /^#([0-9a-f]{3,8})$/.exec(v);
-    if (m) {
-      const h = m[1];
-      const x = (i, n) => Number.parseInt(h.substr(i, n), 16) * (n === 1 ? 17 : 1);
-      if (h.length === 3 || h.length === 4) return [x(0, 1), x(1, 1), x(2, 1), h.length === 4 ? x(3, 1) : 255];
-      if (h.length === 6 || h.length === 8) return [x(0, 2), x(2, 2), x(4, 2), h.length === 8 ? x(6, 2) : 255];
+  // The canvas's colours, read by the page's own colour reader (canvas2d.rs: `color`): each text once. Its bytes with
+  // its alpha, and `css` as a browser gives it back: #rrggbb, or rgba() when it is not opaque; the functions of CSS Color
+  // 4 as they were written.
+  const canvasColors = new Map();
+  function parsedColor(text) {
+    let c = canvasColors.get(text);
+    if (c !== undefined) return c;
+    const v = N.cssColor(text);
+    if (v === -2) return parsedColor('#000000');
+    c = null;
+    if (v >= 0) {
+      const a = v % 256, b = Math.floor(v / 256) % 256, g = Math.floor(v / 65536) % 256, r = Math.floor(v / 16777216);
+      c = [r, g, b, a];
+      const two = Math.round(a / 2.55) / 100, alpha = Math.round(two * 255) === a ? two : Math.round(a / 0.255) / 1000;
+      if (/^\s*(?:lab|lch|oklab|oklch|color|color-mix)\(/i.test(text)) c.css = text.trim();
+      else c.css = a === 255 ? `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, '0')}` : `rgba(${r}, ${g}, ${b}, ${alpha})`;
     }
-    m = /^rgba?\(([^)]*)\)$/.exec(v);
-    if (m) {
-      const p = m[1].split(/[\s,/]+/).filter(Boolean).map((t) => (t.endsWith('%') ? Number.parseFloat(t) * 2.55 : Number.parseFloat(t)));
-      const a = p.length > 3 ? p[3] : 1;
-      return [p[0] | 0, p[1] | 0, p[2] | 0, Math.round((a > 1 ? a / 255 : a) * 255)];
-    }
-    return [0, 0, 0, 255];
+    if (canvasColors.size >= 512) canvasColors.clear();
+    if (text.length <= 256) canvasColors.set(text, c);
+    return c;
   }
+  const canvasColor = (text) => (typeof text === 'string' && parsedColor(text)) || [0, 0, 0, 255];
 
   // ---- Bitmaps. A context's slots: its canvas (an element's wrapper, or an OffscreenCanvas's record), its drawing
   // state, its bitmap (px, w, h: made again, cleared, when the canvas's size changed; null when the canvas has no pixels:
@@ -883,7 +886,8 @@
         const urls = [getA(id, 'src'), ...srcsetURLs(getA(id, 'srcset'))].filter((u) => u !== null && u !== '');
         if (urls.length === 0) return null;
         const pixels = imagePixelsOf(rec);
-        const clean = (rec.cors === true && getA(id, 'crossorigin') !== null) || urls.every((u) => urlOriginClean(u, id));
+        // (Its bytes read for the first time just above: `tainted`, they came from another origin after a redirect.)
+        const clean = (rec.cors === true && getA(id, 'crossorigin') !== null) || (!rec.tainted && urls.every((u) => urlOriginClean(u, id)));
         return { px: pixels ? pixels.px : null, w: rec.w, h: rec.h, clean, opaque: false };
       }
       if (isHtml(id, 'video')) {
@@ -922,6 +926,12 @@
     set(v) {
       const s = ctxSlots(this);
       if ((k === 'fillStyle' || k === 'strokeStyle') && v instanceof CanvasPattern && patternClean.get(v) === false) s.clean = false;
+      // A colour (HTML's canvas: one it cannot read leaves the one before).
+      if (k === 'shadowColor' || (k === 'fillStyle' || k === 'strokeStyle') && !(v instanceof CanvasPattern || v instanceof CanvasGradient)) {
+        const c = parsedColor(String(v));
+        if (!c) return;
+        v = c.css;
+      }
       // (As a browser's: an alpha out of 0..1 and an operator it does not know are ignored; smoothing is a boolean.)
       if (k === 'globalAlpha') {
         const a = +v;
@@ -979,7 +989,7 @@
       else if ([a, b, c, d, e, f].every((v) => Number.isFinite(+v))) s.state.m = [+a, +b, +c, +d, +e, +f];
     },
     resetTransform() { ctxSlots(this).state.m = [1, 0, 0, 1, 0, 0]; },
-    getTransform() { const [a, b, c, d, e, f] = ctxSlots(this).state.m; return G.DOMMatrix ? new G.DOMMatrix([a, b, c, d, e, f]) : { a, b, c, d, e, f }; },
+    getTransform() { const [a, b, c, d, e, f] = ctxSlots(this).state.m; return new DOMMatrix([a, b, c, d, e, f]); },
     clearRect(x, y, w, h) {
       const s = ctxSlots(this);
       if (![x, y, w, h].every((v) => Number.isFinite(+v))) return;

@@ -376,6 +376,21 @@ const H2_IDLE_MS = 120000;
 /** What a TLS connection offers by ALPN, as Chromium offers it (net/socket/ssl_client_socket.cc's next protos). */
 const ALPN = ['h2', 'http/1.1'];
 
+/**
+ * How much an HTTP/2 server may send before it is told it was read, a stream and the whole connection: Chromium's
+ * (http_network_session.cc, spdy_session.h). With the protocol's own 64 KB a connection gave 64 KB a round trip: the
+ * 275 sheets and 311 scripts Discord's sign-in page names took 3.5 s to come, at 20 ms from its server.
+ */
+const H2_STREAM_WINDOW = 6 * 1024 * 1024;
+const H2_SESSION_WINDOW = 15 * 1024 * 1024;
+const H2_SETTINGS = { headerTableSize: 65536, enablePush: false, initialWindowSize: H2_STREAM_WINDOW, maxHeaderListSize: 262144 };
+
+/**
+ * What a request over HTTP/2 says of its place among the others (RFC 9218), by its destination, as Chromium does: what
+ * the first picture waits for comes before the scripts, and those before the pictures.
+ */
+const H2_PRIORITY = { document: 'u=0, i', iframe: 'u=0, i', style: 'u=0', font: 'u=0', script: 'u=1', empty: 'u=1, i', image: 'i', video: 'i', audio: 'i' };
+
 /** The HTTP/2 connections, one per origin, its requests multiplexed on it as Chromium's SpdySessionPool does. */
 const h2Sessions = new Map();
 
@@ -392,7 +407,10 @@ function adoptSession(origin, socket) {
     socket.destroy();
     return;
   }
-  const session = require('node:http2').connect(origin, { createConnection: () => socket });
+  const session = require('node:http2').connect(origin, { createConnection: () => socket, settings: H2_SETTINGS, maxSessionMemory: 64 });
+  session.once('connect', () => {
+    if (!session.destroyed) session.setLocalWindowSize(H2_SESSION_WINDOW);
+  });
   session.unboundActive = 0;
   const drop = () => {
     if (h2Sessions.get(origin) === session) h2Sessions.delete(origin);
@@ -407,6 +425,73 @@ function adoptSession(origin, socket) {
   h2Sessions.set(origin, session);
 }
 
+/** The connections opened ahead (`preconnect`) to origins that speak HTTP/1.1, each kept a moment for its first request. */
+const spareSockets = new Map();
+const SPARE_MS = 10000;
+const MOST_SPARES = 8;
+
+function spareSocket(origin) {
+  const spare = spareSockets.get(origin);
+  if (!spare) return null;
+  spareSockets.delete(origin);
+  clearTimeout(spare.timer);
+  spare.socket.removeListener('close', spare.gone);
+  spare.socket.removeListener('error', spare.gone);
+  if (spare.socket.destroyed || !spare.socket.writable) return null;
+  spare.socket.ref();
+  return spare.socket;
+}
+
+/**
+ * A connection to an https address's origin opened before its first request (Session.preconnect, Chromium's
+ * preconnect): its name, its TCP and its TLS cost three round trips, half a second to a far server. Nothing is sent
+ * on it, no cookie and no address but the host's name. Nothing where one is open, or is being opened.
+ */
+function preconnect(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return;
+  }
+  const { origin } = u;
+  if (u.protocol !== 'https:' || (u.port !== '' && RESTRICTED_PORTS.has(Number(u.port)))) return;
+  if (liveSession(origin) || probing.has(origin) || spareSockets.has(origin) || spareSockets.size >= MOST_SPARES) return;
+  if (Object.keys(httpsAgent.freeSockets).some((name) => name.startsWith(`${u.hostname}:${u.port || 443}:`))) return;
+  const opened = new Promise((resolve) => {
+    const hostname = u.hostname.replace(/^\[|\]$/g, '');
+    const socket = tls.connect({ host: hostname, port: Number(u.port) || 443, servername: net.isIP(hostname) ? '' : hostname, ALPNProtocols: ALPN });
+    const gone = () => {
+      clearTimeout(timer);
+      if (spareSockets.get(origin)?.socket === socket) spareSockets.delete(origin);
+      socket.destroy();
+      resolve();
+    };
+    const timer = setTimeout(gone, SPARE_MS);
+    timer.unref();
+    // (What is wrong with it, the request itself will say.)
+    socket.on('error', gone);
+    socket.once('close', gone);
+    socket.once('secureConnect', () => {
+      if (socket.alpnProtocol === 'h2') {
+        clearTimeout(timer);
+        socket.removeListener('close', gone);
+        socket.removeListener('error', gone);
+        adoptSession(origin, socket);
+      } else {
+        socket.unref();
+        spareSockets.set(origin, { socket, timer, gone });
+      }
+      resolve();
+    });
+  });
+  // (A request made meanwhile waits for it, as for a first request's: `probing`.)
+  probing.set(origin, opened);
+  opened.then(() => {
+    if (probing.get(origin) === opened) probing.delete(origin);
+  });
+}
+
 /**
  * The https connections of HTTP/1.1, kept alive between requests: each made with ALPN offering h2 and http/1.1, as
  * Chromium's are. One whose server picks h2 is handed to the HTTP/2 connections, and the request it was made for is
@@ -414,6 +499,11 @@ function adoptSession(origin, socket) {
  */
 class AlpnAgent extends https.Agent {
   createConnection(options, callback) {
+    const ready = spareSocket(options.unboundOrigin);
+    if (ready) {
+      callback(null, ready);
+      return;
+    }
     const socket = tls.connect({
       host: options.host,
       port: options.port,
@@ -618,12 +708,14 @@ function streamAnswerOf(status, statusText, pairs, source, upper) {
     delete headers['content-length'];
     return { status, statusText: statusText || '', headers, setCookies, stream: null };
   }
+  // (Its length as the reader will have it, where the server said it: `length`.)
+  const length = encodingsOf(headers['content-encoding']).length ? 0 : Number(headers['content-length']) || 0;
   const { stream, decoded } = decodeStream(source, headers['content-encoding']);
   if (decoded) {
     delete headers['content-encoding'];
     delete headers['content-length'];
   }
-  return { status, statusText: statusText || '', headers, setCookies, stream };
+  return { status, statusText: statusText || '', headers, setCookies, stream, length };
 }
 
 /** A failure a request on a connection kept alive or shared may meet when the server closed it meanwhile: sent again. */
@@ -643,6 +735,19 @@ function onAbort(signal, abort) {
 }
 
 /** One request over HTTP/1.1 (http, or https whose server picked it), on a connection kept alive. */
+/** An answer told to who listens to it as it comes (`heard`, early.cjs), beside who waits for it whole. */
+function hear(heard, u, status, pairs, source) {
+  const headers = {};
+  const setCookies = [];
+  for (const [k, v] of pairs) {
+    const name = String(k).toLowerCase();
+    if (name === 'set-cookie') setCookies.push(...[].concat(v).map(String));
+    else if (name[0] !== ':') headers[name] = headers[name] === undefined ? String(v) : `${headers[name]}, ${v}`;
+  }
+  heard.head(u.href, status, headers, setCookies);
+  source.on('data', (c) => heard.body(c));
+}
+
 /**
  * One request over HTTP/1.1 (a connection kept alive by the agent; over TLS, ALPN's first, AlpnAgent). `opts`:
  * { signal, stream }. Its answer once its body is whole (answerOf), or, with `stream`, as soon as its headers come, its
@@ -683,6 +788,7 @@ function sendHttp1(u, upper, list, payload, opts = {}) {
         return;
       }
       const chunks = [];
+      if (opts.heard) hear(opts.heard, u, res.statusCode, pairs, res);
       res.on('data', (c) => chunks.push(c));
       res.on('error', (e) => {
         clearTimeout(timer);
@@ -705,6 +811,8 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
   return new Promise((resolve, reject) => {
     const headers = { ':method': upper, ':authority': u.host, ':scheme': 'https', ':path': u.pathname + u.search };
     for (const [k, v] of list) if (!NOT_H2.has(k.toLowerCase())) headers[k.toLowerCase()] = v;
+    const priority = H2_PRIORITY[headers['sec-fetch-dest']];
+    if (priority && headers.priority === undefined) headers.priority = priority;
     session.unboundActive++;
     session.ref();
     let stream;
@@ -740,6 +848,7 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
       status = Number(h[':status']);
       pairs = Object.entries(h);
       if (opts.stream) finish(null, streamAnswerOf(status, '', pairs, stream, upper));
+      else if (opts.heard) hear(opts.heard, u, status, pairs, stream);
     });
     if (!opts.stream) stream.on('data', (c) => chunks.push(c));
     stream.on('end', () => {
@@ -786,7 +895,8 @@ async function send(url, init = {}) {
   if (cache === 'validate' && !has('cache-control')) reload['Cache-Control'] = 'max-age=0';
   const headers = { ...reload, ...own };
   const answer = await cronet.send(chosen.service, url, { ...rest, headers, signal, timeoutMs: stream ? STREAM_HEADERS_TIMEOUT_MS : REQUEST_TIMEOUT_MS });
-  if (!stream) return answer;
+  // (A page's, whole already: given so.)
+  if (!stream || stream === 'page') return answer;
   const { bytes, ...head } = answer;
   const upper = String(rest.method || 'GET').toUpperCase();
   if (upper === 'HEAD' || answer.status === 204 || answer.status === 304) return { ...head, stream: null };
@@ -807,7 +917,7 @@ async function send(url, init = {}) {
  * requests: net.fetch, net.request), it answers as soon as the headers come, its body a Readable `stream` for `bytes`
  * (streamAnswerOf), as Electron's net streams a response.
  */
-async function nodeSend(url, { method = 'GET', headers = {}, body = null, cache = null, signal = null, stream = false } = {}, again = false) {
+async function nodeSend(url, { method = 'GET', headers = {}, body = null, cache = null, signal = null, stream = false, heard = null } = {}, again = false) {
   const u = new URL(url);
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw Object.assign(new Error(`not an address of the web: ${url}`), { code: 'ERR_UNKNOWN_URL_SCHEME' });
   if (u.port !== '' && RESTRICTED_PORTS.has(Number(u.port))) throw Object.assign(new Error(`bad port: ${url}`), { code: 'ERR_UNSAFE_PORT' });
@@ -816,7 +926,7 @@ async function nodeSend(url, { method = 'GET', headers = {}, body = null, cache 
   const hasBody = body != null && upper !== 'GET' && upper !== 'HEAD';
   const payload = !hasBody ? null : Buffer.isBuffer(body) ? body : ArrayBuffer.isView(body) ? Buffer.from(body.buffer, body.byteOffset, body.byteLength) : body instanceof ArrayBuffer ? Buffer.from(body) : Buffer.from(String(body));
   const list = wireHeaders(u, upper, headers, payload ? payload.length : null, cache);
-  const opts = { signal, stream };
+  const opts = { signal, stream, heard };
   try {
     if (u.protocol === 'http:') return await sendHttp1(u, upper, list, payload, opts);
     const origin = u.origin;
@@ -836,12 +946,13 @@ async function nodeSend(url, { method = 'GET', headers = {}, body = null, cache 
       if (probing.get(origin) === sent) probing.delete(origin);
     }
   } catch (e) {
-    if (!again && e && e.unboundStale && !(signal && signal.aborted)) return nodeSend(url, { method, headers, body, cache, signal, stream }, true);
+    if (!again && e && e.unboundStale && !(signal && signal.aborted)) return nodeSend(url, { method, headers, body, cache, signal, stream, heard }, true);
     throw e;
   }
 }
 
 module.exports = {
+  preconnect,
   NET_ERRORS,
   failure,
   netError,

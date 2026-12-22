@@ -9,10 +9,13 @@ description = "What a LilyFrame host does around the core, shared by every host:
 crate-type = ["rlib", "cdylib"]
 
 [features]
-default = ["inspector"]
+default = ["inspector", "webgl"]
 # The inspector (docs/inspector.md): its protocol, its UI's files, its endpoint and its C ABI. A host that offers none
 # leaves it out, and its application carries nothing of it.
 inspector = []
+# std.webgl for a page written in Froglet (src/froglet/dom/webgl.rs; its contexts are lilyframe-webgl's, as a JavaScript
+# page's are): without it webgl2() gives null.
+webgl = ["dep:lilyframe_webgl"]
 
 [dependencies]
 # The core, linked in: FrogLight and the C ABI build call it directly.
@@ -23,6 +26,8 @@ lilyframe_compiler = { path = "../lilyframe-compiler" }
 lilyframe_svg = { path = "../lilyframe-svg" }
 # The TrueType reader the compiler and the SVG engine read fonts with, measured here as Edge measures.
 lilyframe_truetype = { path = "../lilyframe-truetype" }
+# WebGL's contexts (and its graphic-angle on macOS): no outside dependency of their own.
+lilyframe_webgl = { path = "../lilyframe-webgl", optional = true }
 # The memory budget (frog-memory), at a fixed rev of its forge repository. The forge takes SSH keys only: where the
 # key sits in an agent cargo's own git does not reach, build with CARGO_NET_GIT_FETCH_WITH_CLI=true.
 frog-memory = { git = "ssh://git@192.168.0.78/alexandre/frog-memory.git", rev = "59dd4db9dd7ef16b1aa697a95a5d9ad7952aab4d" }

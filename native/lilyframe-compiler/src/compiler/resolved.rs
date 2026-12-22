@@ -151,9 +151,14 @@ impl Compilation {
             .map(Option::unwrap_or_default)
     }
 
-    /// A custom property's value as the element (or its pseudo-element) has it; None when it has none.
+    /// A custom property's computed value as the element (or its pseudo-element) has it, its `var()` replaced; None when
+    /// it has none.
     pub(super) fn resolved_custom(&mut self, element: ElementId, pseudo: Option<&str>, name: &str) -> Option<String> {
-        self.with_resolved(element, pseudo, |_, c, _| c.custom.get(name).map(|v| v.trim().to_string()))??
+        self.with_resolved(element, pseudo, |it, c, _| {
+            let (value, layer) = c.custom.find(name)?;
+            let value = if super::apply::has_substitution(value) { it.substitute_static(value, layer, 0)? } else { value.to_string() };
+            Some(value.trim().to_string())
+        })??
     }
 
     /// `f` on the computed values of the element (or of its pseudo-element) and of what it inherits from. An element
@@ -1341,6 +1346,30 @@ mod tests {
             true => page.resolved_custom(e, pseudo, name).unwrap_or_default(),
             false => page.resolved_style(e, pseudo, used, Some(name)).expect("in the document").pop().map_or(String::new(), |(_, v)| v),
         }
+    }
+
+    /// A custom property inherits as computed (CSS Variables 1 §3): its `var()` are those of the element that declares
+    /// it, whatever an element under it declares; getPropertyValue gives the computed one.
+    #[test]
+    fn a_custom_property_reads_the_others_where_it_is_declared() {
+        let deep = (0..20).map(|i| format!("<div style='--d{i}: {i}'>")).collect::<String>();
+        let mut p = page(&format!(
+            "<style>:root {{ --b: rgb(1, 2, 3); --a: var(--b); --n: 4; --u: calc(var(--n) * 2px); --bad: var(--none); --x: var(--y); --y: 1px;
+                 --c: hsla(var(--v, 120), 50%, 50%, 1) }}
+               .x {{ --b: rgb(9, 9, 9); --n: 9; --v: 240; --y: var(--x) }} .x p, #in {{ color: var(--a); width: var(--u); height: var(--y) }}
+               #back {{ --a: 1px; --a: inherit; color: var(--a) }}</style>
+             <div class=x id=x><p id=p>a</p><p id=back>b</p></div>{deep}<div class=x><b id=in style='display:block'>c</b></div>"
+        ));
+        for id in ["p", "in"] {
+            assert_eq!(value(&mut p, id, None, None, "--a"), "rgb(1, 2, 3)", "{id}");
+            assert_eq!(value(&mut p, id, None, None, "color"), "rgb(1, 2, 3)", "{id}");
+            assert_eq!(value(&mut p, id, None, None, "width"), "8px", "{id}");
+            // (No cycle: .x's --y reads the --x of the root, which reads the root's --y.)
+            assert_eq!(value(&mut p, id, None, None, "height"), "1px", "{id}");
+        }
+        assert_eq!(value(&mut p, "x", None, None, "--c"), "hsla(120, 50%, 50%, 1)");
+        assert_eq!(value(&mut p, "x", None, None, "--bad"), "");
+        assert_eq!(value(&mut p, "back", None, None, "color"), "rgb(1, 2, 3)");
     }
 
     /// Each declaration's longhands as Chromium 152's getComputedStyle writes them (`resolved_chromium.tsv`: the

@@ -1,14 +1,14 @@
 //! Unicode character classes as .NET 10's char methods answer them for the BMP (generated from char.IsPunctuation,
 //! char.IsLetterOrDigit, char.IsLetter, char.IsDigit and GetUnicodeCategory's combining marks): what the C# compiler
-//! decides with them, decided the same way. Characters past the BMP fall back to Rust's own classes.
+//! decides with them, decided the same way. Characters past the BMP fall back to Rust's own classes, and punctuation
+//! there to Unicode 16's (Rust has no general category).
 
-/// char.IsPunctuation (Pc, Pd, Ps, Pe, Pi, Pf, Po).
+/// char.IsPunctuation (Pc, Pd, Ps, Pe, Pi, Pf, Po), and the same categories past the BMP (Chromium 152, WPT CSS2
+/// `first-letter-punctuation-334`: an Aegean word separator, U+10100, goes with the first letter).
 pub fn is_punctuation(c: char) -> bool {
     let u = c as u32;
-    if u > 0xFFFF {
-        return false;
-    }
-    RANGES_IS_PUNCTUATION.binary_search_by(|&(a, b)| if u < a { std::cmp::Ordering::Greater } else if u > b { std::cmp::Ordering::Less } else { std::cmp::Ordering::Equal }).is_ok()
+    let ranges = if u > 0xFFFF { RANGES_IS_PUNCTUATION_PAST_THE_BMP } else { RANGES_IS_PUNCTUATION };
+    ranges.binary_search_by(|&(a, b)| if u < a { std::cmp::Ordering::Greater } else if u > b { std::cmp::Ordering::Less } else { std::cmp::Ordering::Equal }).is_ok()
 }
 
 static RANGES_IS_PUNCTUATION: &[(u32, u32)] = &[
@@ -35,6 +35,21 @@ static RANGES_IS_PUNCTUATION: &[(u32, u32)] = &[
     (0xFE54, 0xFE61), (0xFE63, 0xFE63), (0xFE68, 0xFE68), (0xFE6A, 0xFE6B), (0xFF01, 0xFF03), (0xFF05, 0xFF0A), 
     (0xFF0C, 0xFF0F), (0xFF1A, 0xFF1B), (0xFF1F, 0xFF20), (0xFF3B, 0xFF3D), (0xFF3F, 0xFF3F), (0xFF5B, 0xFF5B), 
     (0xFF5D, 0xFF5D), (0xFF5F, 0xFF65), 
+];
+
+/// Unicode 16's punctuation (General_Category P*) past the BMP.
+static RANGES_IS_PUNCTUATION_PAST_THE_BMP: &[(u32, u32)] = &[
+    (0x10100, 0x10102), (0x1039F, 0x1039F), (0x103D0, 0x103D0), (0x1056F, 0x1056F), (0x10857, 0x10857), (0x1091F, 0x1091F),
+    (0x1093F, 0x1093F), (0x10A50, 0x10A58), (0x10A7F, 0x10A7F), (0x10AF0, 0x10AF6), (0x10B39, 0x10B3F), (0x10B99, 0x10B9C),
+    (0x10D6E, 0x10D6E), (0x10EAD, 0x10EAD), (0x10F55, 0x10F59), (0x10F86, 0x10F89), (0x11047, 0x1104D), (0x110BB, 0x110BC),
+    (0x110BE, 0x110C1), (0x11140, 0x11143), (0x11174, 0x11175), (0x111C5, 0x111C8), (0x111CD, 0x111CD), (0x111DB, 0x111DB),
+    (0x111DD, 0x111DF), (0x11238, 0x1123D), (0x112A9, 0x112A9), (0x113D4, 0x113D5), (0x113D7, 0x113D8), (0x1144B, 0x1144F),
+    (0x1145A, 0x1145B), (0x1145D, 0x1145D), (0x114C6, 0x114C6), (0x115C1, 0x115D7), (0x11641, 0x11643), (0x11660, 0x1166C),
+    (0x116B9, 0x116B9), (0x1173C, 0x1173E), (0x1183B, 0x1183B), (0x11944, 0x11946), (0x119E2, 0x119E2), (0x11A3F, 0x11A46),
+    (0x11A9A, 0x11A9C), (0x11A9E, 0x11AA2), (0x11B00, 0x11B09), (0x11BE1, 0x11BE1), (0x11C41, 0x11C45), (0x11C70, 0x11C71),
+    (0x11EF7, 0x11EF8), (0x11F43, 0x11F4F), (0x11FFF, 0x11FFF), (0x12470, 0x12474), (0x12FF1, 0x12FF2), (0x16A6E, 0x16A6F),
+    (0x16AF5, 0x16AF5), (0x16B37, 0x16B3B), (0x16B44, 0x16B44), (0x16D6D, 0x16D6F), (0x16E97, 0x16E9A), (0x16FE2, 0x16FE2),
+    (0x1BC9F, 0x1BC9F), (0x1DA87, 0x1DA8B), (0x1E5FF, 0x1E5FF), (0x1E95E, 0x1E95F),
 ];
 
 /// char.IsLetterOrDigit (L* and Nd).

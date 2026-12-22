@@ -97,6 +97,8 @@ struct lilyjs {
     int interrupted;
     /* Told to stop from another thread (lilyjs_interrupt: a worker terminated): every script it runs ends. */
     volatile int stop_requested;
+    /* A break asked from another thread (lilyjs_ask_turn). */
+    volatile int turn_requested;
     /* What the main realm is (LILYJS_REALM_MAIN; a worker's world: LILYJS_REALM_WORKER, workers.rs). */
     int main_kind;
     int depth;           /* entry points in progress (a host call may call back in) */
@@ -157,6 +159,10 @@ struct lilyjs_realm {
     int kind;
     void *dom;
     JSValue entries;
+    /* Let go (release_realm_call): `ctx` is no reference of the bridge's any more, only what its code that runs on is
+       known by while it lives (a context freed since, its address taken by a newer realm, is found in that one's slot
+       first: realm_of looks from the newest). */
+    int released;
 };
 
 void lfdom_free(void *w);
@@ -167,7 +173,7 @@ void dombind_install(JSContext *ctx);
 static struct lilyjs_realm *realm_of(lilyjs *js, JSContext *ctx, int *id)
 {
     if (ctx != js->ctx)
-        for (size_t i = 0; i < js->realm_count; i++)
+        for (size_t i = js->realm_count; i-- > 0;)
             if (js->realms[i].ctx == ctx) {
                 if (id)
                     *id = (int)i + 1;
@@ -212,6 +218,12 @@ LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind)
 LILYJS_API void lilyjs_interrupt(lilyjs *js)
 {
     js->stop_requested = 1;
+}
+
+/* From any thread: a break for the host at the world's next interrupt check. */
+LILYJS_API void lilyjs_ask_turn(lilyjs *js)
+{
+    js->turn_requested = 1;
 }
 
 /* The main realm's kind (a worker's world is a worker's scope: every check by realm sees it so), set before its
@@ -748,6 +760,26 @@ void lilyjs_free_utf8(JSContext *ctx, const char *text, char *own)
         JS_FreeCString(ctx, text);
 }
 
+/* The host's break in the script running (lilyjs_ask_turn): it enters no script in it. */
+static void give_turn(lilyjs *js)
+{
+    static const char op[] = "held.turn";
+    JSValue result = js->result;
+    int realm = js->calling_realm, kind = js->calling_kind;
+    if (!js->host)
+        return;
+    js->result = JS_UNDEFINED;
+    js->calling_realm = 0;
+    js->calling_kind = js->main_kind;
+    js->in_host++;
+    js->host(js->user, js, op, sizeof op - 1, "", 0);
+    js->in_host--;
+    JS_FreeValue(js->ctx, js->result);
+    js->result = result;
+    js->calling_realm = realm;
+    js->calling_kind = kind;
+}
+
 static int interrupt_handler(JSContext *ctx, void *opaque)
 {
     lilyjs *js = (lilyjs *)opaque;
@@ -759,6 +791,10 @@ static int interrupt_handler(JSContext *ctx, void *opaque)
     if (js->deadline != 0 && now_ms() > js->deadline) {
         js->interrupted = 1;
         return 1;
+    }
+    if (js->turn_requested) {
+        js->turn_requested = 0;
+        give_turn(js);
     }
     return 0;
 }
@@ -1480,6 +1516,7 @@ static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
     r->kind = kind;
     r->dom = NULL;
     r->entries = JS_UNDEFINED;
+    r->released = 0;
     JS_SetContextOpaque(ctx, js);
 #ifndef LILYJS_BELLARD
     JS_AddIntrinsicDOMException(ctx);
@@ -1528,6 +1565,33 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     JS_DefinePropertyValueUint32(ctx, pair, 0, global, JS_PROP_C_W_E);
     JS_DefinePropertyValueUint32(ctx, pair, 1, JS_DupValue(realm, r->entries), JS_PROP_C_W_E);
     return pair;
+}
+
+/*
+ * __lily_release_realm(entries): an iframe's realm let go once its page is gone (086-frames.js's retire), found by the
+ * host entries its DOM registered: the bridge keeps neither its context nor its entries, so that it is freed once
+ * nothing of the page holds it (the engine's collector frees a context with its last object). Its code that runs on is
+ * still an iframe's realm's (realm_of). Nothing for the main realm or a worker's, nor for what is no realm's entries.
+ */
+static JSValue release_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    if (argc < 1 || !JS_IsObject(argv[0]))
+        return JS_UNDEFINED;
+    for (size_t i = 0; i < js->realm_count; i++) {
+        struct lilyjs_realm *r = &js->realms[i];
+        if (r->released || r->kind != LILYJS_REALM_FRAME || !JS_IsObject(r->entries)
+            || JS_VALUE_GET_PTR(r->entries) != JS_VALUE_GET_PTR(argv[0]))
+            continue;
+        JSValue entries = r->entries;
+        r->entries = JS_UNDEFINED;
+        r->released = 1;
+        JS_FreeValue(r->ctx, entries);
+        JS_FreeContext(r->ctx);
+        break;
+    }
+    return JS_UNDEFINED;
 }
 
 /* (A worker is a world of its own on a thread of its own, made by the bridge: workers.rs. No realm of this world is
@@ -1657,6 +1721,129 @@ static JSValue value_kind_call(JSContext *ctx, JSValueConst this_val, int argc, 
     return JS_NewString(ctx, kind);
 }
 
+/* The scripts of the bridge's own whose source the engine keeps (dombind.c's webglSetup and mediaSetup); the DOM's, by
+   its name when it is compiled with its debug information (LFJS_DOM_DEBUG). */
+static const char *const builtin_scripts[] = { "lily-dom.js", "lilyframe:media.js", "lilyframe:webgl.js" };
+/* How the engine ends a function it has no source of (its built-ins, the DOM's stripped bytecode). */
+static const char native_suffix[] = "() {\n    [native code]\n}";
+
+/*
+ * Function.prototype.toString: the engine's, with the bridge's own functions read as built-ins, in ECMAScript's
+ * NativeFunction form and as Chromium's DOM reads: `function querySelector() { [native code] }`. The DOM's bytecode is
+ * stripped of its source, and the engine already writes such a function (as its own built-ins) as native, on three
+ * lines: put on one. WebGL's and the media elements' scripts keep their source: their functions are known by their
+ * script's name. A page's function is unchanged; nothing is kept per function. data[0]: the engine's toString;
+ * data[1]: its Function.prototype.fileName getter, as the realm started (undefined without one).
+ */
+/* Whether a string is short enough to be a function's native form (a name and some 30 characters). */
+static int short_text(JSContext *ctx, JSValueConst text)
+{
+    JSValue length = JS_GetPropertyStr(ctx, text, "length");
+    int64_t n = -1;
+    if (!JS_IsNumber(length) || JS_ToInt64(ctx, &n, length) < 0)
+        n = -1;
+    JS_FreeValue(ctx, length);
+    return n >= 0 && n < 1024;
+}
+
+static JSValue function_to_string(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
+                                  JSValueConst *data)
+{
+    (void)argc;
+    (void)argv;
+    (void)magic;
+    /* (Its TypeError, for a receiver that is no function, is the engine's.) */
+    JSValue text = JS_Call(ctx, data[0], this_val, 0, NULL);
+    if (JS_IsException(text) || !JS_IsString(text))
+        return text;
+    /* Its script's name first; then, for a short text only (a page's function's source is never copied here), the
+       engine's native form. */
+    int ours = 0;
+    if (JS_IsFunction(ctx, data[1])) {
+        JSValue file = JS_Call(ctx, data[1], this_val, 0, NULL);
+        const char *f = JS_IsString(file) ? JS_ToCString(ctx, file) : NULL;
+        if (f != NULL) {
+            for (size_t i = 0; i < sizeof builtin_scripts / sizeof builtin_scripts[0]; i++)
+                ours |= strcmp(f, builtin_scripts[i]) == 0;
+            JS_FreeCString(ctx, f);
+        }
+        if (JS_IsException(file))
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, file);
+    }
+    JSValue result = JS_UNDEFINED;
+    if (ours) {
+        JSValue name = JS_GetPropertyStr(ctx, this_val, "name");
+        const char *m = JS_IsString(name) ? JS_ToCString(ctx, name) : NULL;
+        size_t length = m ? strlen(m) : 0;
+        char *line = (char *)malloc(length + 32);
+        if (line != NULL) {
+            int w = snprintf(line, length + 32, "function %s() { [native code] }", m ? m : "");
+            result = JS_NewStringLen(ctx, line, w > 0 ? (size_t)w : 0);
+            free(line);
+        }
+        if (m != NULL)
+            JS_FreeCString(ctx, m);
+        if (JS_IsException(name))
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, name);
+    } else if (short_text(ctx, text)) {
+        size_t n = 0;
+        const char *s = JS_ToCStringLen(ctx, &n, text);
+        if (s == NULL) {
+            JS_FreeValue(ctx, text);
+            return JS_EXCEPTION;
+        }
+        const size_t k = sizeof native_suffix - 1;
+        if (n >= k && memcmp(s + n - k, native_suffix, k) == 0) {
+            /* (The engine's own beginning kept: `function name`, `async function name`...) */
+            char *line = (char *)malloc(n - k + 22);
+            if (line != NULL) {
+                memcpy(line, s, n - k);
+                memcpy(line + n - k, "() { [native code] }", 21);
+                result = JS_NewStringLen(ctx, line, n - k + 20);
+                free(line);
+            }
+        }
+        JS_FreeCString(ctx, s);
+    }
+    if (JS_IsUndefined(result))
+        return text;
+    JS_FreeValue(ctx, text);
+    return result;
+}
+
+/* The realm's Function.prototype.toString made function_to_string (before any script of its own). */
+static void install_function_to_string(JSContext *ctx)
+{
+    /* (Function.prototype, as the realm started: Bellard's QuickJS has no JS_GetFunctionProto.) */
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue function = JS_GetPropertyStr(ctx, global, "Function");
+    JSValue proto = JS_GetPropertyStr(ctx, function, "prototype");
+    JS_FreeValue(ctx, function);
+    JS_FreeValue(ctx, global);
+    JSValue data[2] = { JS_GetPropertyStr(ctx, proto, "toString"), JS_UNDEFINED };
+    JSAtom file_name = JS_NewAtom(ctx, "fileName");
+    JSPropertyDescriptor desc;
+    if (file_name != JS_ATOM_NULL && JS_GetOwnProperty(ctx, &desc, proto, file_name) > 0) {
+        data[1] = desc.getter;
+        JS_FreeValue(ctx, desc.value);
+        JS_FreeValue(ctx, desc.setter);
+    }
+    if (file_name != JS_ATOM_NULL)
+        JS_FreeAtom(ctx, file_name);
+    if (JS_IsFunction(ctx, data[0])) {
+        JSValue ours = JS_NewCFunctionData(ctx, function_to_string, 0, 0, 2, data);
+        if (!JS_IsException(ours)) {
+            JS_DefinePropertyValueStr(ctx, ours, "name", JS_NewString(ctx, "toString"), JS_PROP_CONFIGURABLE);
+            JS_DefinePropertyValueStr(ctx, proto, "toString", ours, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        }
+    }
+    JS_FreeValue(ctx, data[0]);
+    JS_FreeValue(ctx, data[1]);
+    JS_FreeValue(ctx, proto);
+}
+
 /* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, its host entries, new realms
    (a worker's: nested workers only), bytes and base64, the time zone. */
 static void install_globals(lilyjs *js, JSContext *ctx, int kind)
@@ -1666,14 +1853,17 @@ static void install_globals(lilyjs *js, JSContext *ctx, int kind)
     JS_SetPropertyStr(ctx, global, "__lily_eval", JS_NewCFunction(ctx, eval_call, "__lily_eval", 3));
     JS_SetPropertyStr(ctx, global, "__lily_microtasks", JS_NewCFunction(ctx, microtasks_call, "__lily_microtasks", 0));
     JS_SetPropertyStr(ctx, global, "__lily_entries", JS_NewCFunction(ctx, entries_call, "__lily_entries", 1));
-    if (kind != LILYJS_REALM_WORKER)
+    if (kind != LILYJS_REALM_WORKER) {
         JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 3));
+        JS_SetPropertyStr(ctx, global, "__lily_release_realm", JS_NewCFunction(ctx, release_realm_call, "__lily_release_realm", 1));
+    }
     JS_SetPropertyStr(ctx, global, "__lily_bytes", JS_NewCFunction(ctx, bytes_call, "__lily_bytes", 1));
     JS_SetPropertyStr(ctx, global, "__lily_binary", JS_NewCFunction(ctx, binary_call, "__lily_binary", 1));
     JS_SetPropertyStr(ctx, global, "__lily_base64", JS_NewCFunction(ctx, base64_call, "__lily_base64", 1));
     JS_SetPropertyStr(ctx, global, "__lily_time_zone", JS_NewCFunction(ctx, time_zone_call, "__lily_time_zone", 0));
     learn_kind_classes(js, ctx);
     JS_SetPropertyStr(ctx, global, "__lily_value_kind", JS_NewCFunction(ctx, value_kind_call, "__lily_value_kind", 1));
+    install_function_to_string(ctx);
     /* LFJS_CONSOLE_DETAIL (set, and not "0"): the console's detailed text, the developer's (07-window.js). */
     const char *detail = getenv("LFJS_CONSOLE_DETAIL");
     if (detail != NULL && detail[0] != '\0' && strcmp(detail, "0") != 0)
@@ -1871,6 +2061,8 @@ LILYJS_API void lilyjs_free(lilyjs *js)
     JS_FreeValue(js->ctx, js->result);
     JS_FreeValue(js->ctx, js->entries);
     for (size_t i = 0; i < js->realm_count; i++) {
+        if (js->realms[i].released)
+            continue;
         JS_FreeValue(js->realms[i].ctx, js->realms[i].entries);
         JS_FreeContext(js->realms[i].ctx);
     }
@@ -2013,6 +2205,15 @@ LILYJS_API void lilyjs_result_buffer(lilyjs *js, const uint8_t *bytes, size_t le
     JS_FreeValue(js->ctx, js->result);
     /* (Out of memory: the exception stands, and is what __lily_host gives.) */
     js->result = JS_NewArrayBufferCopy(js->ctx, bytes, length);
+}
+
+LILYJS_API int lilyjs_result_lent(lilyjs *js, uint8_t *bytes, size_t length, void *(*keep)(void *, void *, void *, size_t), void *owner)
+{
+    if (js->in_host == 0)
+        return 0;
+    JS_FreeValue(js->ctx, js->result);
+    js->result = JS_NewArrayBuffer(js->ctx, bytes, length, 0, (JSReallocArrayBufferDataFunc *)keep, owner, false);
+    return !JS_IsException(js->result);
 }
 
 LILYJS_API size_t lilyjs_memory_used(lilyjs *js)

@@ -180,16 +180,17 @@ const spooled = (site) => String(site).split(/[\\/]/).some((part) => part.starts
 /**
  * A window's FrogLight: `site` its folder, `page` the page in it, `endpoint` and `token` the main process's link, `id`
  * the window's, `jsFlags` the app's V8 flags for its page (the bridge's LFJS_V8_FLAGS), `args` more of FrogLight's
- * arguments, `extra` false to leave out UNBOUND_ELECTRON_FROGLIGHT_ARGS (a WebContentsView's page host). Its output goes
- * to the main process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1: only its errors).
+ * arguments, `extra` false to leave out UNBOUND_ELECTRON_FROGLIGHT_ARGS (a WebContentsView's page host), `prepare` for one
+ * started before its page is known (prepare.cjs), `web` when that page will be an address's. Its output goes to the main
+ * process's stderr, each line marked with the window (UNBOUND_ELECTRON_QUIET=1: only its errors).
  */
-function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], extra = true, jsFlags = '', prepare = false }) {
+function spawnWindow({ site, page, endpoint, token, id, width, height, args = [], extra = true, jsFlags = '', prepare = false, web = false }) {
   const exe = froglightPath();
   if (!exe) throw new Error(`unbound-electron: ${missing()}`);
   const env = windowEnv(process.env, { token, engine: enginePath(), bridge: bridgePath(), jsFlags });
   // A page an address brought (protocol.cjs's folder, a new one at each run): its start-up snapshot would never be read
   // again, would cost its compilation while the page is shown, and would leave a site's page in the user's cache.
-  if (env.FROGLIGHT_STARTUP_SNAPSHOT === undefined && spooled(site)) env.FROGLIGHT_STARTUP_SNAPSHOT = '0';
+  if (env.FROGLIGHT_STARTUP_SNAPSHOT === undefined && (web || spooled(site))) env.FROGLIGHT_STARTUP_SNAPSHOT = '0';
   const argv = [
     '--site', site,
     '--page', page,

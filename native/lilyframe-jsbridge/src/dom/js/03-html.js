@@ -861,7 +861,8 @@
   function takesFocus(id) {
     if (isDisabledControl(id)) return false;
     if (getA(id, 'tabindex') !== null && parseInteger(getA(id, 'tabindex')) !== null) return true;
-    if (focusableByDefault(id)) return true;
+    // (A link being edited is text: it takes no focus from its editor, and is not followed.)
+    if (focusableByDefault(id)) return !['a', 'area'].includes(localNameOf(id)) || !editingHost(id);
     const v = getA(id, 'contenteditable');
     return v !== null && asciiLower(v) !== 'false';
   }
@@ -893,6 +894,7 @@
     if (by) focusRing.pressed = by === 'press';
     if (selectPopup && selectPopup.id !== id) closeSelectPopup();
     invalidateLayoutCache();
+    settleComposition();
     const old = focused;
     if (old) {
       N.setState(old, STATE_FOCUS | STATE_FOCUS_VISIBLE, false);
@@ -1216,7 +1218,7 @@
       };
     }
     if ((local === 'a' || local === 'area') && getA(id, 'href') !== null) {
-      return { run() { followHyperlink(id); } };
+      return editingHost(id) ? null : { run() { followHyperlink(id); } };
     }
     return null;
   }
@@ -1654,7 +1656,8 @@
     return m[3].includes('%') ? bytesToBinary(percentDecodeBytes(m[3])) : m[3];
   }
   // The host's answer for a file's bytes: { source: its base64 (or its text's bytes), type, response: the answer's type
-  // ('basic', 'cors', 'opaque') }, null when it has none (an error status; `failed`: the request was refused, CORS's
+  // ('basic', 'cors', 'opaque'), url: the address it ended at (after redirects; null when the host does not say) }, null
+  // when it has none (an error status; `failed`: the request was refused, CORS's
   // refusal or the network's error, as an Electron app's main process says it for an img's), undefined when it does not
   // answer. `request`: the request's mode, credentials and destination, when not a fetch's own.
   function imageFetch(href, request) {
@@ -1669,7 +1672,13 @@
     let type = '';
     for (const k of Object.keys(headers)) if (k.toLowerCase() === 'content-type') type = String(headers[k]);
     const source = typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
-    return { source, type, response: typeof r.type === 'string' ? r.type : 'basic' };
+    return { source, type, response: typeof r.type === 'string' ? r.type : 'basic', url: typeof r.url === 'string' ? r.url : null };
+  }
+  // Whether `url` is of the page's origin (an address that is no URL is not).
+  function sameOriginAsPage(url) {
+    let mine;
+    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
+    try { return new URL(url).origin === mine; } catch { return false; }
   }
   // An image's bytes when a canvas first draws it (src/dom/js/0864-canvas.js), as N.imageDecode takes them; null when
   // they are not to be had (the host let its copy go, or never kept one).
@@ -1678,7 +1687,15 @@
       case 'bytes': return rec.bytes;
       case 'data': return dataImageSource(rec.url);
       case 'kept': { const b64 = hostCall('image.bytes', rec.key); return typeof b64 === 'string' && b64 !== '' ? b64 : null; }
-      case 'fetch': { const f = imageFetch(rec.url); return f ? f.source : null; }
+      // (`picture`: an image the page has, its bytes read from the host's copy rather than asked of the network again.
+      // An answer that ended at another origin (a redirect) or came opaque is that origin's image: a canvas it is drawn
+      // into is tainted (`tainted`, 0864-canvas.js's imageSource), as Blink's image of a redirect to another origin.)
+      case 'fetch': {
+        const f = imageFetch(rec.url, { picture: true });
+        if (!f) return null;
+        if (f.response === 'opaque' || (f.url !== null && !sameOriginAsPage(f.url))) rec.tainted = true;
+        return f.source;
+      }
       default: return null;
     }
   }
@@ -2135,7 +2152,7 @@
       hostOf: (id) => (inDocument(id) === mainDocument ? N.hostId(id) : 0),
       newObjectURL: () => 'blob:' + G.location.origin + '/' + systemUUID(),
       matches: (query) => matchMedia(query).matches,
-      bytesOf: (base64) => (typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(base64) : Uint8Array.from(atobImpl(base64), (c) => c.charCodeAt(0))),
+      bytesOf: (base64) => base64ToBytes(base64),
       networkPage: () => networkPage, activated: () => hasBeenActive, activate: noteActivation,
       fullscreen: (el) => { el.requestFullscreen().catch(() => {}); },
     });
@@ -2843,6 +2860,7 @@
     set nonce(v) { setA(this[ID], 'nonce', String(v)); }
     get autofocus() { return getA(this[ID], 'autofocus') !== null; }
   }
+  class SVGAnimatedString {}
   const animated = new WeakMap(); // element's wrapper -> Map(attribute -> its animated string)
   function animatedString(id, attr) {
     const w = wrap(id);
@@ -2850,27 +2868,19 @@
     if (!strings) animated.set(w, (strings = new Map()));
     let a = strings.get(attr);
     if (!a) {
-      a = Object.freeze({
+      a = Object.freeze(Object.defineProperties(new SVGAnimatedString(), Object.getOwnPropertyDescriptors({
         get baseVal() { return getA(id, attr) ?? ''; },
         set baseVal(v) { setA(id, attr, String(v)); },
         get animVal() { return getA(id, attr) ?? ''; },
-      });
+      })));
       strings.set(attr, a);
       pins.set(a, w);
     }
     return a;
   }
-  class SVGGraphicsElement extends SVGElement {
-    getBBox() { const r = boxOf(this[ID]); return new DOMRect(0, 0, r.width, r.height); }
-    getCTM() { return null; }
-    getScreenCTM() { return null; }
-  }
-  class SVGGeometryElement extends SVGGraphicsElement {
-    getTotalLength() { return 0; }
-    getPointAtLength() { return new DOMPoint(); }
-    isPointInFill() { return false; }
-    isPointInStroke() { return false; }
-  }
+  // (Their boxes, matrices, lengths and animated attributes: 0862-svg-geometry.js.)
+  class SVGGraphicsElement extends SVGElement {}
+  class SVGGeometryElement extends SVGGraphicsElement {}
   const SVG_INTERFACES = Object.create(null);
   const svgInterface = (name, base, tags) => {
     const cls = class extends base {};
@@ -2881,7 +2891,6 @@
   };
   const SVGSVGElement = svgInterface('SVGSVGElement', SVGGraphicsElement, 'svg');
   Object.assign(SVGSVGElement.prototype, {
-    createSVGPoint() { return new DOMPoint(); }, createSVGRect() { return new DOMRect(); }, createSVGMatrix() { return null; },
     getElementById(id) { return this.querySelector('#' + CSS.escape(String(id))); }, suspendRedraw() { return 0; }, unsuspendRedraw() {},
     forceRedraw() {}, pauseAnimations() {}, unpauseAnimations() {}, getCurrentTime() { return 0; }, setCurrentTime() {},
   });

@@ -142,6 +142,14 @@ pub(crate) fn physical_edges(edges: Edges, frame: Frame) -> Edges {
     to_physical!(edges, frame, Edges)
 }
 
+/// `border-style: hidden` sides (`TableStyle::hidden_borders`: bit 0 top, 1 right, 2 bottom, 3 left) mapped as `map`
+/// maps edges.
+fn map_sides(sides: u8, map: impl Fn(Edges) -> Edges) -> u8 {
+    let side = |bit: u8| if sides & bit != 0 { 1.0 } else { 0.0 };
+    let mapped = map(Edges { left: side(8), top: side(1), right: side(2), bottom: side(4) });
+    u8::from(mapped.top > 0.0) | u8::from(mapped.right > 0.0) << 1 | u8::from(mapped.bottom > 0.0) << 2 | u8::from(mapped.left > 0.0) << 3
+}
+
 /// Edges in `from`'s terms in `to`'s.
 pub(crate) fn reframe(edges: Edges, from: Frame, to: Frame) -> Edges {
     if from == to {
@@ -201,6 +209,7 @@ pub(crate) fn logical(style: &Style, frame: Frame, root: bool) -> Style {
         view.padding = logical_lengths(style.padding, frame);
         view.inset = logical_lengths(style.inset, frame);
         view.border = logical_edges(style.border, frame);
+        view.table.hidden_borders = map_sides(style.table.hidden_borders, |edges| logical_edges(edges, frame));
         sides(&mut view, frame);
     }
     if root && view.display == Display::Block {
@@ -223,6 +232,7 @@ pub(crate) fn relogical(style: &Style, from: Frame, to: Frame) -> Style {
     physical.padding = physical_lengths(style.padding, from);
     physical.inset = physical_lengths(style.inset, from);
     physical.border = physical_edges(style.border, from);
+    physical.table.hidden_borders = map_sides(style.table.hidden_borders, |edges| physical_edges(edges, from));
     sides(&mut physical, from);
     logical(&physical, to, false)
 }

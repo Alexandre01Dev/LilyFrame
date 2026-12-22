@@ -1,0 +1,256 @@
+new DOMMatrix().toString()
+matrix(1, 0, 0, 1, 0, 0)
+new DOMMatrix([1,2,3,4,5,6]).toString()
+matrix(1, 2, 3, 4, 5, 6)
+new DOMMatrix('translate(10px, 20px) scale(2)').toString()
+matrix(2, 0, 0, 2, 10, 20)
+new DOMMatrix('rotate(90deg)').toString()
+matrix(0, 1, -1, 0, 0, 0)
+new DOMMatrix('rotate(45deg) skewX(10deg)').toString()
+matrix(0.7071067811865476, 0.7071067811865476, -0.5824247774214424, 0.8317887849516528, 0, 0)
+new DOMMatrix('translate3d(1px,2px,3px)').toString()
+matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1)
+new DOMMatrix('translateX(1in) translateY(1cm)').toString()
+matrix(1, 0, 0, 1, 96, 37.7952766418457)
+new DOMMatrix('matrix(1,0,0,1,5,6)').is2D
+true
+new DOMMatrix('perspective(100px)').toString()
+matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.01, 0, 0, 0, 1)
+new DOMMatrix('none').isIdentity
+true
+new DOMMatrix('').isIdentity
+true
+new DOMMatrix('translate(10%)').toString()
+SyntaxError: Failed to construct 'DOMMatrix': Values must be resolvable at parse time
+new DOMMatrix('translate(1em)').toString()
+SyntaxError: Failed to construct 'DOMMatrix': Values must be resolvable at parse time
+new DOMMatrix('translate(10)').toString()
+SyntaxError: Failed to construct 'DOMMatrix': Failed to parse 'translate(10)'.
+new DOMMatrix('translate(0) rotate(0)').toString()
+matrix(1, 0, 0, 1, 0, 0)
+new DOMMatrix('nonsense').toString()
+SyntaxError: Failed to construct 'DOMMatrix': Failed to parse 'nonsense'.
+new DOMMatrix([1,2,3]).toString()
+TypeError: Failed to construct 'DOMMatrix': The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.
+new DOMMatrix({}).toString()
+SyntaxError: Failed to construct 'DOMMatrix': Failed to parse '[object Object]'.
+new DOMMatrix(new DOMMatrix([1,2,3,4,5,6])).toString()
+matrix(1, 2, 3, 4, 5, 6)
+new DOMMatrix(new Float32Array(16)).toString()
+matrix3d(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+new DOMMatrix(null).toString()
+SyntaxError: Failed to construct 'DOMMatrix': Failed to parse 'null'.
+new DOMMatrix([1,0,0,1,Infinity,0]).toString()
+InvalidStateError: Failed to execute 'toString' on 'DOMMatrixReadOnly': DOMMatrix cannot be serialized with NaN or Infinity values.
+new DOMMatrix().translate(5,6).scale(2,3).toString()
+matrix(2, 0, 0, 3, 5, 6)
+new DOMMatrix().scale(2).toString()
+matrix(2, 0, 0, 2, 0, 0)
+new DOMMatrix().scale(2,2,1,10,10).toString()
+matrix(2, 0, 0, 2, -10, -10)
+new DOMMatrix().scale3d(2,1,1,1).toString()
+matrix3d(2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, -1, -1, -1, 1)
+new DOMMatrix().scaleNonUniform(2,3).toString()
+matrix(2, 0, 0, 3, 0, 0)
+new DOMMatrix().rotate(90).toString()
+matrix(0, 1, -1, 0, 0, 0)
+new DOMMatrix().rotate(30).toString()
+matrix(0.8660254037844387, 0.49999999999999994, -0.49999999999999994, 0.8660254037844387, 0, 0)
+new DOMMatrix().rotate(10,20,30).toString()
+matrix3d(0.8137976813493738, 0.46984631039295416, -0.3420201433256687, 0, -0.44096961052988237, 0.8825641192593856, 0.16317591116653482, 0, 0.37852230636979245, 0.01802831123629725, 0.9254165783983234, 0, 0, 0, 0, 1)
+new DOMMatrix().rotateAxisAngle(1,1,0,45).toString()
+matrix3d(0.8535533905932737, 0.14644660940672619, -0.5, 0, 0.14644660940672619, 0.8535533905932737, 0.5, 0, 0.5, -0.5, 0.7071067811865476, 0, 0, 0, 0, 1)
+new DOMMatrix().rotateFromVector(1,1).toString()
+matrix(0.7071067811865476, 0.7071067811865476, -0.7071067811865476, 0.7071067811865476, 0, 0)
+new DOMMatrix().rotateFromVector(0,0).toString()
+matrix(1, 0, 0, 1, 0, 0)
+new DOMMatrix().skewX(45).toString()
+matrix(1, 0, 0.9999999999999999, 1, 0, 0)
+new DOMMatrix().skewY(30).toString()
+matrix(1, 0.5773502691896256, 0, 1, 0, 0)
+new DOMMatrix([1,2,3,4,5,6]).flipX().toString()
+matrix(-1, -2, 3, 4, 5, 6)
+new DOMMatrix([1,2,3,4,5,6]).flipY().toString()
+matrix(1, 2, -3, -4, 5, 6)
+new DOMMatrix([1,2,3,4,5,6]).inverse().toString()
+matrix(-2, 1, 1.5, -0.5, 1, -2)
+new DOMMatrix([2,0,0,2,10,20]).inverse().toString()
+matrix(0.5, 0, 0, 0.5, -5, -10)
+new DOMMatrix('translate3d(1px,2px,3px) rotateX(30deg)').inverse().toString()
+matrix3d(1, 0, 0, 0, 0, 0.8660254037844387, -0.49999999999999994, 0, 0, 0.49999999999999994, 0.8660254037844387, 0, -1, -3.232050807568877, -1.598076211353316, 1)
+new DOMMatrix([1,2,2,4,0,0]).inverse().is2D
+false
+String(new DOMMatrix([1,2,2,4,0,0]).inverse().a)
+NaN
+new DOMMatrix([1,2,3,4,5,6]).multiply(new DOMMatrix([6,5,4,3,2,1])).toString()
+matrix(21, 32, 13, 20, 10, 14)
+new DOMMatrix([1,2,3,4,5,6]).multiplySelf({a:2}).toString()
+matrix(2, 4, 3, 4, 5, 6)
+new DOMMatrix([1,2,3,4,5,6]).preMultiplySelf({e:2}).toString()
+matrix(1, 2, 3, 4, 7, 6)
+new DOMMatrix([1,2,3,4,5,6]).multiply({a:1,m11:2})
+TypeError: Failed to execute 'multiply' on 'DOMMatrixReadOnly': Property mismatch on matrix initialization.
+DOMMatrix.fromMatrix({m13:1}).toString()
+matrix3d(1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+DOMMatrix.fromMatrix({m13:1,is2D:true}).toString()
+TypeError: Failed to execute 'fromMatrix' on 'DOMMatrix': The is2D member is set to true but the input matrix is a 3d matrix.
+DOMMatrix.fromMatrix().toString()
+matrix(1, 0, 0, 1, 0, 0)
+DOMMatrixReadOnly.fromMatrix({a:3}).constructor.name
+DOMMatrixReadOnly
+DOMMatrix.fromFloat32Array(new Float32Array([1,2,3,4,5,6])).toString()
+matrix(1, 2, 3, 4, 5, 6)
+DOMMatrix.fromFloat64Array(new Float64Array([1,2,3,4,5,6])).toString()
+matrix(1, 2, 3, 4, 5, 6)
+DOMMatrix.fromFloat32Array([1,2,3,4,5,6]).toString()
+TypeError: Failed to execute 'fromFloat32Array' on 'DOMMatrix': parameter 1 is not of type 'Float32Array'.
+JSON.stringify(new DOMMatrix([1,2,3,4,5,6]))
+{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"m11":1,"m12":2,"m13":0,"m14":0,"m21":3,"m22":4,"m23":0,"m24":0,"m31":0,"m32":0,"m33":1,"m34":0,"m41":5,"m42":6,"m43":0,"m44":1,"is2D":true,"isIdentity":false}
+JSON.stringify(new DOMMatrix([1,2,3,4,5,6]).transformPoint({x:1,y:1}))
+{"x":9,"y":12,"z":0,"w":1}
+JSON.stringify(new DOMMatrix([1,2,3,4,5,6]).transformPoint())
+{"x":5,"y":6,"z":0,"w":1}
+JSON.stringify(new DOMPoint(1,2).matrixTransform({a:2,d:3,e:1}))
+{"x":3,"y":6,"z":0,"w":1}
+JSON.stringify(new DOMPoint(1,2,3).matrixTransform(new DOMMatrix('rotateY(90deg)')))
+{"x":3,"y":2,"z":-1,"w":1}
+Array.from(new DOMMatrix([1,2,3,4,5,6]).toFloat32Array()).join()
+1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1
+var m=new DOMMatrix(); m.m13=1; m.is2D+' '+m
+false matrix3d(1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+var m=new DOMMatrix(); m.m33=1; m.is2D+' '+m
+true matrix(1, 0, 0, 1, 0, 0)
+var m=new DOMMatrix(); m.a=4; m.f=2; m.m11+' '+m.m42+' '+m.isIdentity
+4 2 false
+var m=new DOMMatrixReadOnly(); m.a=4; m.a
+1
+var m=new DOMMatrix(); m.setMatrixValue('scale(2)')===m && m.toString()
+matrix(2, 0, 0, 2, 0, 0)
+var m=new DOMMatrix([1,2,2,4,0,0]); m.invertSelf()===m && isNaN(m.b)
+true
+var m=new DOMMatrix(); m.translateSelf(1,2).scaleSelf(2).rotateSelf(90).skewXSelf(45).toString()
+matrix(0, 2, -2, 1.9999999999999998, 1, 2)
+new DOMMatrix() instanceof DOMMatrixReadOnly
+true
+WebKitCSSMatrix === DOMMatrix
+true
+Object.prototype.toString.call(new DOMMatrix())
+[object DOMMatrix]
+JSON.stringify(DOMQuad.fromRect({x:1,y:2,width:3,height:4}))
+{"p1":{"x":1,"y":2,"z":0,"w":1},"p2":{"x":4,"y":2,"z":0,"w":1},"p3":{"x":4,"y":6,"z":0,"w":1},"p4":{"x":1,"y":6,"z":0,"w":1}}
+JSON.stringify(new DOMQuad({x:5,y:1},{x:2,y:7},{x:0,y:3}).getBounds())
+{"x":0,"y":0,"width":5,"height":7,"top":0,"right":5,"bottom":7,"left":0}
+JSON.stringify(DOMQuad.fromQuad({p1:{x:1}}).p1)
+{"x":1,"y":0,"z":0,"w":1}
+shape('path','d="M10 10 L110 10"').getTotalLength()
+100
+shape('path','d="M0 0h10v10h-10z"').getTotalLength()
+40
+Math.round(shape('path','d="M0 0C0 50 100 50 100 0"').getTotalLength()*10)
+1395
+Math.round(shape('path','d="M0 0Q50 100 100 0T200 0"').getTotalLength()*10)
+2958
+Math.round(shape('path','d="M10 80 A 45 45 0 0 0 55 125"').getTotalLength()*10)
+707
+Math.round(shape('path','d="M10 80a45 45 0 1145 45"').getTotalLength()*10)
+2121
+shape('path','d="M0 0L10 0X5 5"').getTotalLength()
+10
+shape('path','d="L10 0"').getTotalLength()
+0
+shape('path','').getTotalLength()
+0
+shape('rect','x="1" y="2" width="30" height="40"').getTotalLength()
+140
+shape('line','x1="0" y1="0" x2="3" y2="4"').getTotalLength()
+5
+shape('polyline','points="0,0 3,4 3,10"').getTotalLength()
+11
+shape('polygon','points="0,0 3,4 3,0"').getTotalLength()
+12
+point(shape('path','d="M10 10 L110 10"').getPointAtLength(30))
+40 10
+point(shape('path','d="M10 10 L110 10"').getPointAtLength(-5))
+10 10
+point(shape('path','d="M10 10 L110 10"').getPointAtLength(500))
+110 10
+point(shape('path','d="M0 0h10v10"').getPointAtLength(15))
+10 5
+point(shape('circle','cx="50" cy="50" r="10"').getPointAtLength(0))
+60 50
+point(shape('path','d="M0 0C0 50 100 50 100 0"').getPointAtLength(70))
+50.27 37.5
+box(shape('rect','x="1" y="2" width="30" height="40"').getBBox())
+1 2 30 40
+box(shape('circle','cx="50" cy="50" r="10"').getBBox())
+40 40 20 20
+box(shape('path','d="M0 0C0 50 100 50 100 0"').getBBox())
+0 0 100 37.5
+box(shape('path','d="M10 80 A 45 45 0 0 0 55 125"').getBBox())
+10 80 45 45
+box(shape('line','x1="1" y1="5" x2="3" y2="4"').getBBox())
+1 4 2 1
+box(shape('g','','<rect width="10" height="10" transform="translate(5 5)"/><circle cx="30" cy="0" r="5"/>').getBBox())
+5 -5 30 20
+box(shape('g','transform="scale(2)"','<rect width="10" height="10"/>').getBBox())
+0 0 10 10
+box(shape('g','').getBBox())
+0 0 0 0
+shape('rect','transform="rotate(90 10 10)"').getCTM().a
+0
+var r=shape('rect','transform="rotate(90 10 10)"').getCTM(); [r.a,r.b,r.c,r.d,r.e,r.f].map(v=>Math.round(v*1000)/1000).join()
+0,1,-1,0,20,0
+var r=shape('rect','transform="translate(10,20) scale(2)"').getCTM(); [r.a,r.b,r.c,r.d,r.e,r.f].join()
+2,0,0,2,10,20
+shape('rect','transform="translate(10,20) scale(2)"').transform.baseVal.numberOfItems
+2
+shape('rect','transform="translate(10,20) scale(2)"').transform.baseVal.getItem(0).type
+2
+var r=shape('rect','transform="translate(10,20) scale(2)"').transform.baseVal.consolidate().matrix; [r.a,r.b,r.c,r.d,r.e,r.f].join()
+2,0,0,2,10,20
+var e=shape('rect','transform="translate(10,20) scale(2)"'); e.transform.baseVal.consolidate(); e.getAttribute('transform')
+translate(10,20) scale(2)
+shape('rect','').transform.baseVal.consolidate()
+null
+shape('rect','transform="rotate(30)"').transform.baseVal.getItem(0).angle
+30
+var e=shape('rect','transform="rotate(30)"'); e.transform.baseVal.getItem(0).setTranslate(4,5); e.getAttribute('transform')
+translate(4 5)
+var e=shape('rect',''); var t=e.ownerSVGElement.createSVGTransform(); t.setTranslate(3,4); e.transform.baseVal.appendItem(t); e.getAttribute('transform')
+translate(3 4)
+shape('rect','transform="translate(10,20)"').transform.baseVal.getItem(3)
+IndexSizeError: Failed to execute 'getItem' on 'SVGTransformList': The index provided (3) is greater than the maximum bound (1).
+shape('rect','x="10" width="5cm"').x.baseVal.value
+10
+Math.round(shape('rect','x="10" width="5cm"').width.baseVal.value)
+189
+shape('rect','width="50%"').width.baseVal.value
+100
+shape('rect','width="50%"').width.baseVal.unitType
+2
+shape('rect','x="10"').x.baseVal.valueAsString
+10
+var e=shape('rect','x="10"'); e.x.baseVal.value=7; e.getAttribute('x')
+7
+var v=shape('rect','').ownerSVGElement.viewBox.baseVal; [v.x,v.y,v.width,v.height].join()
+0,0,200,100
+shape('polygon','points="0,0 3,4 3,0"').points.numberOfItems
+3
+shape('polygon','points="0,0 3,4 3,0"').points.getItem(1).y
+4
+var e=shape('polygon','points="0,0 3,4 3,0"'); e.points.getItem(1).y=9; e.points.getItem(1).y
+9
+shape('rect','width="10" height="10"').isPointInFill(pointAt(5,5))
+true
+shape('rect','width="10" height="10"').isPointInFill(pointAt(15,5))
+false
+shape('path','fill-rule="evenodd" d="M0 0h30v30h-30zM10 10h10v10h-10z"').isPointInFill(pointAt(15,15))
+false
+shape('path','d="M0 0h30v30h-30zM10 10h10v10h-10z"').isPointInFill(pointAt(15,15))
+true
+shape('path','stroke-width="4" d="M0 0h30"').isPointInStroke(pointAt(15,1))
+true
+document.createElementNS('http://www.w3.org/2000/svg','svg').createSVGMatrix().translate(4,5).e
+4
+new Path2D('M0 0L10 10') instanceof Path2D
+true

@@ -186,7 +186,7 @@ impl<'a> Names<'a> {
         for i in at..selector.compounds.len() - 1 {
             let next = &selector.compounds[i + 1];
             let mut found: Vec<ElementId> = Vec::new();
-            let mut seen: HashSet<ElementId> = HashSet::new();
+            let mut seen: HashSet<ElementId> = HashSet::default();
             if selector.combinators[i] == b' ' && self.by_name(next, &here, looks, &mut found) {
                 here = Vec::new();
             }
@@ -259,7 +259,7 @@ impl Invalidation {
     /// What the rules it follows (`wide`) reach from `e`, whose names changed as they name them, and what the others
     /// reach (`may_match`, `siblings`): with those there were too many to follow, told by their subject alone.
     pub fn followed(mut self, names: &Names, e: ElementId) -> (HashSet<ElementId>, Invalidation) {
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         let wide = std::mem::take(&mut self.wide);
         if wide.is_empty() {
             return (out, self);
@@ -288,7 +288,7 @@ impl Invalidation {
 
     /// What the rules it follows reach in the whole page (they were added, taken out or changed), and what the others do.
     pub fn followed_anywhere(mut self, names: &Names) -> (HashSet<ElementId>, Invalidation) {
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         let wide = std::mem::take(&mut self.wide);
         if wide.is_empty() {
             return (out, self);

@@ -87,6 +87,7 @@ impl FrogletWorld {
         if self.dom.is_none() {
             return;
         }
+        self.web_content(p);
         let at = self.records.len();
         match self.batch.parents.get_mut(&p) {
             Some((_, records)) => records.push(at),
