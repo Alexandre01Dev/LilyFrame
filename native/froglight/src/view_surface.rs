@@ -421,6 +421,15 @@ unsafe extern "C" {
     fn glBindTexture(target: u32, id: u32);
     fn glGenFramebuffers(n: i32, out: *mut u32);
     fn glDeleteFramebuffers(n: i32, ids: *const u32);
+    fn glGenRenderbuffers(n: i32, out: *mut u32);
+    fn glDeleteRenderbuffers(n: i32, ids: *const u32);
+    fn glBindRenderbuffer(target: u32, id: u32);
+    fn glRenderbufferStorage(target: u32, internal: u32, w: i32, h: i32);
+    fn glFramebufferRenderbuffer(target: u32, attachment: u32, kind: u32, id: u32);
+    fn glClear(mask: u32);
+    fn glIsEnabled(what: u32) -> u8;
+    fn glEnable(what: u32);
+    fn glDisable(what: u32);
     fn glBindFramebuffer(target: u32, id: u32);
     fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, tex: u32, level: i32);
     fn glCheckFramebufferStatus(target: u32) -> u32;
@@ -447,6 +456,10 @@ const GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
 const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
 const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
 const GL_READ_FRAMEBUFFER_BINDING: u32 = 0x8CAA;
+const GL_RENDERBUFFER: u32 = 0x8D41;
+const GL_RENDERBUFFER_BINDING: u32 = 0x8CA7;
+const GL_RGBA8: u32 = 0x8058;
+const GL_SCISSOR_TEST: u32 = 0x0C11;
 const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 const GL_NEAREST: u32 = 0x2600;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
@@ -625,6 +638,35 @@ impl Drop for Slot {
     }
 }
 
+/// A pixel of its own cleared: macOS's OpenGL keeps the last framebuffer drawn into, with its surface, deleted or not,
+/// until something is drawn into another.
+fn draw_elsewhere() {
+    let (mut was_fbo, mut was_buffer) = (0i32, 0i32);
+    let (mut buffer, mut fbo) = (0u32, 0u32);
+    // SAFETY: the current context's objects, made and deleted here; its bindings and its scissor put back as they were.
+    unsafe {
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mut was_fbo);
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &mut was_buffer);
+        let scissor = glIsEnabled(GL_SCISSOR_TEST) != 0;
+        glGenRenderbuffers(1, &mut buffer);
+        glBindRenderbuffer(GL_RENDERBUFFER, buffer);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 1, 1);
+        glGenFramebuffers(1, &mut fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, buffer);
+        glDisable(GL_SCISSOR_TEST);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFlush();
+        if scissor {
+            glEnable(GL_SCISSOR_TEST);
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, was_fbo as u32);
+        glBindRenderbuffer(GL_RENDERBUFFER, was_buffer as u32);
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteRenderbuffers(1, &buffer);
+    }
+}
+
 /// A page host's surfaces: up to four (one on screen, one the window shows next, one the GPU draws, one the window gave
 /// back that the system still holds).
 #[derive(Default)]
@@ -725,6 +767,9 @@ impl Pool {
             !goes
         });
         self.drawing = None;
+        if self.slots.is_empty() && !dropped.is_empty() {
+            draw_elsewhere();
+        }
         std::mem::take(dropped)
     }
 
@@ -767,6 +812,15 @@ impl Pool {
             s.announced = false;
         }
         self.dropped.clear();
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        if !self.slots.is_empty() {
+            self.slots.clear();
+            draw_elsewhere();
+        }
     }
 }
 
@@ -1333,6 +1387,44 @@ mod tests {
         assert_eq!(pool.rest(Instant::now() + Duration::from_secs(2)), vec![1, 2]);
         assert_eq!(pool.slots.iter().map(|s| s.id).collect::<Vec<_>>(), vec![3, 4]);
         assert!(pool.rest(Instant::now() + Duration::from_secs(9)).is_empty(), "two stay");
+    }
+
+    /// A page nobody sees, and a page host done with its warm page, leave no surface to OpenGL. (Before, the last one drawn
+    /// into stayed whole, deleted, until the next frame.)
+    #[test]
+    fn a_page_nobody_sees_keeps_no_surface() {
+        unsafe extern "C" {
+            fn IOSurfaceGetID(surface: IOSurfaceRef) -> u32;
+            fn IOSurfaceLookup(id: u32) -> IOSurfaceRef;
+        }
+        if context().is_none() {
+            eprintln!("no OpenGL here: not tested");
+            return;
+        }
+        let lives = |id: u32| {
+            // SAFETY: a surface's number; the reference taken is given back.
+            let io = unsafe { IOSurfaceLookup(id) };
+            (!io.is_null()).then(|| Surface(io)).is_some()
+        };
+        for hidden in [true, false] {
+            let mut pool = Pool::default();
+            let fbo = pool.acquire(64, 64).unwrap().unwrap();
+            // SAFETY: a live surface; the framebuffer over it, the context current here.
+            let id = unsafe {
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glClear(GL_COLOR_BUFFER_BIT);
+                IOSurfaceGetID(pool.slots[0].io.raw())
+            };
+            finish();
+            assert!(lives(id));
+            if hidden {
+                pool.finish();
+                assert_eq!(pool.trim(true), vec![1]);
+            } else {
+                drop(pool);
+            }
+            assert!(!lives(id), "hidden {hidden}");
+        }
     }
 
     /// A view's page host linked again (the window told `viewRemote` once more) sends its surfaces anew at once: those
