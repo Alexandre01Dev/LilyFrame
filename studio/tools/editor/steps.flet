@@ -1,0 +1,78 @@
+/// The steps a flow can ask of the computer that runs it. LilyFrame Studio wrote this file; the project may add its own
+/// functions, which the Studio then offers with these. A step that fails stops the flow, unless a `try` is around it.
+include std.dom;
+include flows.data as json;
+
+String studioReply = "";
+String studioTrouble = "";
+
+/// The computer hands the answer of a step back here.
+export fun studioAnswered(text: String, trouble: String): Void {
+    studioReply = text;
+    studioTrouble = trouble;
+}
+
+fun ask(step: String, values: List<String>): String {
+    studioReply = "";
+    studioTrouble = "";
+    send(step, "[" + values.map((v: String) -> json.quote(v)).join(",") + "]");
+    if (studioTrouble != "") { throw Error("step", studioTrouble); }
+    return studioReply;
+}
+
+/// Reads an address and answers what it holds.
+export fun get(address: String): String {
+    return ask("request", ["GET", address, "", ""]);
+}
+
+/// Sends JSON to an address and answers what comes back.
+export fun post(address: String, body: String): String {
+    return ask("request", ["POST", address, "Content-Type: application/json", body]);
+}
+
+/// Any request. The headers are lines: `Authorization: Bearer …`.
+export fun request(method: String, address: String, headers: String, body: String): String {
+    return ask("request", [method, address, headers, body]);
+}
+
+/// Asks one of the project's own programs: its name in lily.connector.toml, a path, and the JSON it is sent.
+export fun program(name: String, path: String, body: String): String {
+    return ask("program", [name, path, body]);
+}
+
+/// Asks the project's Postgres. The values take the place of $1, $2… and are never read as SQL. Answers JSON rows.
+export fun query(sql: String, values: List<String>): String {
+    List<String> all = [sql];
+    for (v in values) { all.add(v); }
+    return ask("query", all);
+}
+
+/// Sends an e-mail. In the Studio it goes to the project's test mailbox.
+export fun mail(to: String, subject: String, text: String): Void {
+    ask("mail", [to, subject, text]);
+}
+
+/// Keeps a text under a name, from one run to the next.
+export fun keep(name: String, text: String): Void {
+    ask("keep", [name, text]);
+}
+
+/// What was kept under a name, or an empty text.
+export fun kept(name: String): String {
+    return ask("kept", [name]);
+}
+
+/// A secret of the flow, from this computer's keychain.
+export fun secret(name: String): String {
+    return ask("secret", [name]);
+}
+
+/// Waits.
+export fun wait(milliseconds: Int): Void {
+    ask("wait", [str(milliseconds)]);
+}
+
+/// Writes a line in the log.
+export fun say(text: String): Void {
+    ask("say", [text]);
+}

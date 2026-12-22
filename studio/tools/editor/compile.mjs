@@ -77,6 +77,21 @@ function rewriteSheets(folder) {
     }
 }
 
+/// The page runtime of the self-compiled Froglet of 2026-12-21 keeps the listeners of `onMessage` but gives no way to
+/// reach them. The documented one is `froglet.message(channel, payload)` (Docs/froglet/web.md, "Hooks"): this adds it to a
+/// runtime that lacks it.
+export function withMessages(runtime) {
+    if (runtime.includes(".message=") || !runtime.includes("message(c,p){") || !runtime.includes("const fail=x=>")) { return runtime; }
+    return runtime.replace("const fail=x=>", "{const h=globalThis.froglet??={};h.message??=(c,p)=>$fl.message(c,p)}\nconst fail=x=>");
+}
+
+function completeRuntime(folder) {
+    const path = join(folder, "froglet-vm.js");
+    if (!existsSync(path)) { return; }
+    const before = readFileSync(path, "utf8"), after = withMessages(before);
+    if (after !== before) { writeFileSync(path, after); }
+}
+
 export class Compiler {
     constructor(files, frog) {
         this.files = files;
@@ -85,6 +100,8 @@ export class Compiler {
         this.builds = new Map();
         this.last = Promise.resolve();
         this.wanted = new Map();
+        /// The sources of the last preview: its flows are built from the same.
+        this.sources = new Map();
     }
 
     /// The folder the project keeps its modules in, and the one its site is published to (project.pad).
@@ -106,7 +123,23 @@ export class Compiler {
         return turn;
     }
 
-    async make(texts, removed) {
+    /// Builds one module as a program of its own, every function kept: { out, problems }.
+    program(path, texts, removed = []) {
+        const turn = this.last.then(async () => {
+            const { sources, copy } = this.copied(texts, removed);
+            const out = join(this.work, randomBytes(12).toString("hex"));
+            const r = await run(this.frog, ["build", "--target", "web", `${sources}/${path}`, "-o", out, "--keep-all"], { cwd: copy });
+            if (r.code === 0 && existsSync(out)) { return { out, problems: [] }; }
+            rmSync(out, { recursive: true, force: true });
+            const found = problems(r.err + "\n" + r.out, copy);
+            return { out: "", problems: found.length > 0 ? found : [{ level: "error", code: "", message: (r.err || r.out || "frog").trim().slice(0, 600), path: "", line: 0, column: 0, help: "" }] };
+        });
+        this.last = turn.catch(() => {});
+        return turn;
+    }
+
+    /// The project as the editor holds it, in a folder of the editor's.
+    copied(texts, removed) {
         const { sources } = this.folders();
         const copy = join(this.work, "project");
         rmSync(copy, { recursive: true, force: true });
@@ -123,6 +156,11 @@ export class Compiler {
             mkdirSync(dirname(to), { recursive: true });
             writeFileSync(to, text);
         }
+        return { sources, copy };
+    }
+
+    async make(texts, removed) {
+        const { sources, copy } = this.copied(texts, removed);
         const id = randomBytes(12).toString("hex");
         const out = join(this.work, id);
         const started = Date.now();
@@ -136,10 +174,13 @@ export class Compiler {
             return { id: "", problems: found, time: Date.now() - started };
         }
         rewriteSheets(out);
+        completeRuntime(out);
         this.builds.set(id, out);
+        this.sources.set(id, { texts, removed });
         for (const [old, folder] of this.builds) {
             if (this.builds.size <= KEPT) { break; }
             this.builds.delete(old);
+            this.sources.delete(old);
             rmSync(folder, { recursive: true, force: true });
         }
         return { id, problems: found, time: Date.now() - started };
@@ -155,7 +196,8 @@ export class Compiler {
 
     /// Builds what is saved and writes the site into the project's own folder for it. Only the files of the build are
     /// written; what else is in that folder stays, and is named in the answer.
-    async publish() {
+    /// `transport`, when the project has flows, is the script that links its pages to them.
+    async publish(transport = "") {
         const made = await this.build("publish", {});
         if (!made.id) { return { ...made, folder: "", files: [], others: [] }; }
         const { site } = this.folders();
@@ -164,8 +206,11 @@ export class Compiler {
         const files = listed(from);
         for (const path of files) {
             mkdirSync(dirname(join(to, path)), { recursive: true });
-            copyFileSync(join(from, path), join(to, path));
+            if (transport && path.endsWith(".html")) {
+                writeFileSync(join(to, path), linked(readFileSync(join(from, path), "utf8"), "../".repeat(path.split("/").length - 1) + "flows.js"));
+            } else { copyFileSync(join(from, path), join(to, path)); }
         }
+        if (transport) { writeFileSync(join(to, "flows.js"), transport); files.push("flows.js"); }
         const others = listed(to).filter((p) => !files.includes(p));
         return { ...made, folder: to, files: files.map((path) => ({ path, size: statSync(join(to, path)).size })), others };
     }
@@ -174,6 +219,9 @@ export class Compiler {
         rmSync(this.work, { recursive: true, force: true });
     }
 }
+
+/// A page with a script before every other one.
+export const linked = (page, script) => page.replace(/<head>/i, (head) => `${head}\n<script src="${script}"></script>`);
 
 function listed(folder) {
     return readdirSync(folder, { withFileTypes: true, recursive: true })

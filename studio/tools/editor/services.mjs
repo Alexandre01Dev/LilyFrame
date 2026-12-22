@@ -15,6 +15,9 @@
 //   env = ["LOG_LEVEL=info"]
 //   secrets = ["STRIPE_KEY"]                 # names only: the values are in the computer's keychain
 //
+//   [flow.order]
+//   when = "page"                            # see flows.mjs
+//
 // The file format is the one studio/tools/lily-services.mjs already reads, with [backend.*] added. Nothing is
 // downloaded without being asked: starting a service whose image is not on this computer answers what would be
 // downloaded, from where and how large, and waits for `download: true`.
@@ -29,6 +32,7 @@ import { fail } from "./files.mjs";
 
 export const DECLARED_IN = "lily.connector.toml";
 const NAME = /^[a-z][a-z0-9-]{0,30}$/;
+const FLOW = /^[a-z][A-Za-z0-9]{0,40}$/;
 const IMAGE = /^[a-z0-9]+(?:[._/:-][a-z0-9._-]+)*(?::[A-Za-z0-9._-]+)?(?:@sha256:[a-f0-9]{64})?$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const MOST_LINES = 2000;
@@ -51,17 +55,17 @@ function value(text) {
 
 const unquoted = (s) => s.replace(/\\(["\\])/g, "$1");
 
-/// The sections [local.<name>] and [backend.<name>] of the file.
+/// The sections [local.<name>], [backend.<name>] and [flow.<name>] of the file.
 export function declared(text) {
-    const services = [], backends = [];
+    const services = [], backends = [], flows = [];
     let current = null;
     text.split(/\r?\n/).forEach((raw, i) => {
         const line = raw.trim();
         const section = /^\[([^\]]+)\]/.exec(line);
         if (section) {
-            const [, group, name] = /^(local|backend)\.(.+)$/.exec(section[1].trim()) ?? [];
-            current = group && NAME.test(name) ? { name, line: i + 1 } : null;
-            if (current) { (group === "local" ? services : backends).push(current); }
+            const [, group, name] = /^(local|backend|flow)\.(.+)$/.exec(section[1].trim()) ?? [];
+            current = group && (group === "flow" ? FLOW : NAME).test(name) ? { name, line: i + 1 } : null;
+            if (current) { ({ local: services, backend: backends, flow: flows })[group].push(current); }
             return;
         }
         const pair = /^([A-Za-z_][\w-]*)\s*=\s*(.+)$/.exec(line);
@@ -70,6 +74,7 @@ export function declared(text) {
     return {
         services: services.filter((s) => typeof s.image === "string" && IMAGE.test(s.image)),
         backends: backends.filter((b) => typeof b.command === "string" && b.command.trim() !== ""),
+        flows,
     };
 }
 
@@ -137,8 +142,9 @@ export class Services {
         this.count = 0;
     }
 
-    read() {
-        return existsSync(join(this.files.root, DECLARED_IN)) ? declared(this.files.read(DECLARED_IN).text) : { services: [], backends: [] };
+    /// What the project declares: as it is saved, or as the editor holds it.
+    read(text = null) {
+        return text !== null ? declared(text) : declared(existsSync(join(this.files.root, DECLARED_IN)) ? this.files.read(DECLARED_IN).text : "");
     }
 
     say(source, text, level = "") {

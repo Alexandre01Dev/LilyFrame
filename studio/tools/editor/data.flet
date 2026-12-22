@@ -1,0 +1,238 @@
+/// Reading JSON, with the names of std.json: `include flows.data as json;` becomes `include std.json as json;` the day the
+/// compiler carries that module into a page. What is missing reads as nothing: an empty text, zero, no items.
+
+export class Data {
+    /// object, list, text, number, bool, null, or nothing for what is not there.
+    var kind: String = "nothing";
+    var text: String = "";
+    var int: Int = 0;
+    var float: Float = 0.0;
+    var bool: Bool = false;
+    var length: Int = 0;
+    var names: List<String> = [];
+    var values: List<Data> = [];
+
+    init(kind: String) {
+        this.kind = kind;
+    }
+
+    /// A member of an object.
+    fun get(name: String): Data {
+        var i = this.names.length - 1;
+        while (i >= 0) {
+            if (this.names[i] == name) { return this.values[i]; }
+            i -= 1;
+        }
+        return Data("nothing");
+    }
+
+    fun has(name: String): Bool {
+        return this.names.contains(name);
+    }
+
+    /// An item of a list, from 0.
+    fun at(index: Int): Data {
+        return if (this.kind == "list" && index >= 0 && index < this.values.length) this.values[index] else Data("nothing");
+    }
+
+    fun items(): List<Data> {
+        List<Data> none = [];
+        return if (this.kind == "list") this.values else none;
+    }
+
+    fun keys(): List<String> {
+        return this.names;
+    }
+
+    /// The JSON it was read from, written again.
+    fun written(): String {
+        if (this.kind == "text") { return quote(this.text); }
+        if (this.kind == "list") { return "[" + this.values.map((v: Data) -> v.written()).join(",") + "]"; }
+        if (this.kind == "object") {
+            List<String> parts = [];
+            for (i in 0..this.names.length) { parts.add(quote(this.names[i]) + ":" + this.values[i].written()); }
+            return "{" + parts.join(",") + "}";
+        }
+        return if (this.text == "") "null" else this.text;
+    }
+}
+
+const PLAIN = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+class DataReader {
+    var source: String = "";
+    var at: Int = 0;
+
+    init(source: String) {
+        this.source = source;
+    }
+
+    fun peek(): String {
+        while (this.at < this.source.length && " \n\t\r".contains(this.source.substring(this.at, 1))) { this.at += 1; }
+        return if (this.at < this.source.length) this.source.substring(this.at, 1) else "";
+    }
+
+    fun wrong(): Error {
+        return Error("not-json", "this is not JSON, at character ${this.at + 1}: ${this.source.substring(0, if (this.source.length > 60) 60 else this.source.length)}");
+    }
+
+    fun take(c: String) {
+        if (this.peek() != c) { throw this.wrong(); }
+        this.at += 1;
+    }
+
+    fun value(depth: Int): Data {
+        String c = this.peek();
+        if (depth > 200) { throw this.wrong(); }
+        if (c == "\"") {
+            Data made = Data("text");
+            made.text = this.string();
+            made.length = made.text.length;
+            return made;
+        }
+        if (c == "{" || c == "[") { return this.many(c, depth); }
+        if (c != "" && "-0123456789".contains(c)) { return this.number(); }
+        for (w in ["true", "false", "null"]) {
+            if (this.at + w.length <= this.source.length && this.source.substring(this.at, w.length) == w) {
+                this.at += w.length;
+                Data made = Data(if (w == "null") "null" else "bool");
+                made.text = w;
+                made.bool = w == "true";
+                return made;
+            }
+        }
+        throw this.wrong();
+    }
+
+    fun many(open: String, depth: Int): Data {
+        Data made = Data(if (open == "{") "object" else "list");
+        String close = if (open == "{") "}" else "]";
+        this.at += 1;
+        if (this.peek() != close) {
+            while (true) {
+                if (open == "{") {
+                    if (this.peek() != "\"") { throw this.wrong(); }
+                    made.names.add(this.string());
+                    this.take(":");
+                }
+                made.values.add(this.value(depth + 1));
+                if (this.peek() != ",") { break; }
+                this.at += 1;
+            }
+        }
+        this.take(close);
+        made.length = made.values.length;
+        return made;
+    }
+
+    fun number(): Data {
+        Int start = this.at;
+        while (this.at < this.source.length && "-+.eE0123456789".contains(this.source.substring(this.at, 1))) { this.at += 1; }
+        Data made = Data("number");
+        made.text = this.source.substring(start, this.at - start);
+        var digits = 0;
+        var count = 0;
+        var point = 0;
+        var pointed = false;
+        var i = if (made.text.startsWith("-")) 1 else 0;
+        while (i < made.text.length && "0123456789.".contains(made.text.substring(i, 1))) {
+            String c = made.text.substring(i, 1);
+            if (c == ".") {
+                if (pointed) { throw this.wrong(); }
+                pointed = true;
+            } else if (count < 18) {
+                digits = digits * 10 + "0123456789".indexOf(c);
+                if (digits > 0) { count += 1; }
+                if (pointed) { point -= 1; }
+            } else if (!pointed) { point += 1; }
+            i += 1;
+        }
+        if (i < made.text.length) {
+            if (made.text.substring(i, 1).toLower() != "e") { throw this.wrong(); }
+            point += this.whole(made.text.substring(i + 1));
+        }
+        if (made.text.startsWith("-")) { digits = 0 - digits; }
+        made.float = Float(digits) * 1.0;
+        made.int = digits;
+        for (step in 0..(if (point < 0) 0 - point else point)) {
+            if (step >= 400) { break; }
+            made.float = if (point < 0) made.float / 10.0 else made.float * 10.0;
+        }
+        if (point != 0) { made.int = Int(made.float); }
+        return made;
+    }
+
+    /// The number of an exponent: `-3`, `+12`.
+    fun whole(text: String): Int {
+        String plain = if (text.startsWith("-") || text.startsWith("+")) text.substring(1) else text;
+        var out = 0;
+        if (plain == "") { throw this.wrong(); }
+        for (i in 0..plain.length) {
+            Int digit = "0123456789".indexOf(plain.substring(i, 1));
+            if (digit < 0) { throw this.wrong(); }
+            if (out < 1000) { out = out * 10 + digit; }
+        }
+        return if (text.startsWith("-")) 0 - out else out;
+    }
+
+    fun string(): String {
+        List<String> out = [];
+        this.at += 1;
+        var from = this.at;
+        while (this.at < this.source.length) {
+            String c = this.source.substring(this.at, 1);
+            if (c == "\"") {
+                out.add(this.source.substring(from, this.at - from));
+                this.at += 1;
+                return out.join("");
+            }
+            if (c == "\\") {
+                out.add(this.source.substring(from, this.at - from));
+                out.add(this.escaped());
+                from = this.at;
+                continue;
+            }
+            this.at += 1;
+        }
+        throw this.wrong();
+    }
+
+    fun escaped(): String {
+        if (this.at + 1 >= this.source.length) { throw this.wrong(); }
+        String c = this.source.substring(this.at + 1, 1);
+        this.at += 2;
+        if (c == "n") { return "\n"; }
+        if (c == "t") { return "\t"; }
+        if (c == "r") { return "\r"; }
+        if (c == "b" || c == "f") { return " "; }
+        if (c != "u") { return c; }
+        // Froglet has no way yet to make a character from its number: the computer that runs a flow hands its answers over
+        // with the characters themselves, and only plain letters are read here.
+        Int code = this.hex();
+        return if (code >= 32 && code < 127) PLAIN.substring(code - 32, 1) else "?";
+    }
+
+    fun hex(): Int {
+        if (this.at + 4 > this.source.length) { throw this.wrong(); }
+        var out = 0;
+        for (i in 0..4) {
+            Int digit = "0123456789abcdef".indexOf(this.source.substring(this.at + i, 1).toLower());
+            if (digit < 0) { throw this.wrong(); }
+            out = out * 16 + digit;
+        }
+        this.at += 4;
+        return out;
+    }
+}
+
+export fun parse(text: String): Data {
+    DataReader reader = DataReader(text);
+    Data made = reader.value(0);
+    if (reader.peek() != "") { throw reader.wrong(); }
+    return made;
+}
+
+/// A text as JSON writes it, its quotes included.
+export fun quote(text: String): String {
+    return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r") + "\"";
+}

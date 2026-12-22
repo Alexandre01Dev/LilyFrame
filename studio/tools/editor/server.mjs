@@ -10,7 +10,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Compiler, findFrog, problems, run } from "./compile.mjs";
+import { Compiler, findFrog, linked, problems, run } from "./compile.mjs";
+import { Flows, SILENT, TRANSPORT } from "./flows.mjs";
 import { ProjectFiles, fail } from "./files.mjs";
 import { Services } from "./services.mjs";
 import { Keychain } from "./keychain.mjs";
@@ -58,7 +59,7 @@ function listen(port, handler) {
     });
 }
 
-async function body(request) {
+async function words(request) {
     const parts = [];
     let size = 0;
     for await (const part of request) {
@@ -66,7 +67,12 @@ async function body(request) {
         if (size > LARGEST_REQUEST) { fail(413, "too-large"); }
         parts.push(part);
     }
-    try { return JSON.parse(Buffer.concat(parts).toString("utf8")); } catch { return fail(400, "bad-request"); }
+    return Buffer.concat(parts).toString("utf8");
+}
+
+async function body(request) {
+    const text = await words(request);
+    try { return JSON.parse(text); } catch { return fail(400, "bad-request"); }
 }
 
 /// Builds the editor's own page with the same compiler as the project's.
@@ -78,7 +84,7 @@ export async function buildEditor(frog, out) {
     return { out, locales };
 }
 
-export async function launch({ folder, frog: asked, engine: askedEngine, port = 0, keychain = new Keychain(), choices, containers }) {
+export async function launch({ folder, frog: asked, engine: askedEngine, port = 0, keychain = new Keychain(), choices, containers, flowStore }) {
     const files = new ProjectFiles(folder);
     const { frog, version } = await findFrog(asked);
     const engine = findEngine(askedEngine);
@@ -86,19 +92,30 @@ export async function launch({ folder, frog: asked, engine: askedEngine, port = 
     const { out, locales } = await buildEditor(frog, join(compiler.work, "editor"));
     const services = new Services(files, { keychain, engine: containers ?? "docker" });
     const assistant = new Assistant({ keychain, choices });
+    const flows = new Flows({ files, compiler, services, keychain, folder: flowStore });
     const token = randomBytes(32).toString("base64url");
     const heard = new Map();
 
     const preview = await listen(0, async (request, response, url) => {
         response.setHeader("Content-Security-Policy", `frame-ancestors ${editor.origin}`);
+        // A page of the preview runs a flow. The build's name is a secret of this window, and only its own pages may ask.
+        const [, of, flow] = /^\/([0-9a-f]{24})\/flows\/([a-zA-Z0-9]+)$/.exec(url.pathname) ?? [];
+        if (flow && request.method === "POST") {
+            if (request.headers.origin !== preview.origin || !compiler.sources.has(of)) { fail(403, "bad-origin"); }
+            return new File(Buffer.from(await flows.answer(flow, await words(request), compiler.sources.get(of))), "text/plain; charset=utf-8");
+        }
         if (request.method !== "GET") { fail(405, "read-only"); }
+        if (/^\/[0-9a-f]{24}\/flows\.js$/.test(url.pathname)) { return new File(Buffer.from(TRANSPORT), TYPES[".js"]); }
+        if (url.pathname === "/silent.js") { return new File(Buffer.from(SILENT), TYPES[".js"]); }
         if (url.pathname === "/bridge.js") { return new File(readFileSync(join(out, "bridge.js")), TYPES[".js"]); }
         const [, build, path] = /^\/([0-9a-f]{24})\/(.+)$/.exec(decodeURIComponent(url.pathname)) ?? [];
         const bytes = build ? compiler.file(build, path) : null;
         if (bytes === null) { return undefined; }
         const type = TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
-        if (!path.endsWith(".html") || !url.searchParams.has("canvas")) { return new File(bytes, type); }
-        return new File(bytes.toString("utf8").replace(/<head>/i, (head) => `${head}<script src="/bridge.js" data-editor="${editor.origin}"></script>`), type);
+        if (!path.endsWith(".html")) { return new File(bytes, type); }
+        const page = bytes.toString("utf8");
+        if (!url.searchParams.has("canvas")) { return new File(Buffer.from(linked(page, `/${build}/flows.js`)), type); }
+        return new File(page.replace(/<head>/i, (head) => `${head}<script src="/silent.js"></script><script src="/bridge.js" data-editor="${editor.origin}"></script>`), type);
     });
 
     const operations = {
@@ -114,7 +131,18 @@ export async function launch({ folder, frog: asked, engine: askedEngine, port = 
             if (!Object.values(texts).every((t) => typeof t === "string")) { fail(400, "bad-request"); }
             return compiler.build(slot, texts, removed ?? []);
         },
-        "POST publish": () => compiler.publish(),
+        "POST publish": async () => {
+            const pages = services.read().flows.some((f) => f.when === "page");
+            const made = await compiler.publish(pages ? TRANSPORT : "");
+            if (!made.folder) { return made; }
+            const server = await flows.publish(made.folder);
+            return { ...made, problems: [...made.problems, ...server.problems], server: server.files };
+        },
+        "GET flows": async () => ({ ...flows.kit(), ...(await flows.state()) }),
+        "POST flow/run": (wanted) => flows.start(wanted),
+        "GET flow/seen": (_, url) => flows.seen(url.searchParams.get("run"), Number(url.searchParams.get("since")) || 0),
+        "POST flow/stop": ({ run: id }) => flows.stop(id),
+        "POST flow/secret": ({ name, secret }) => flows.setSecret(name, secret),
         "POST picture": ({ name, data }) => {
             if (typeof name !== "string" || typeof data !== "string") { fail(400, "bad-request"); }
             return files.addPicture(`${compiler.folders().sources}/pictures`, name, Buffer.from(data, "base64"));
@@ -172,6 +200,7 @@ export async function launch({ folder, frog: asked, engine: askedEngine, port = 
     return {
         url: `${editor.origin}/#${token}`, token, editor: editor.origin, preview: preview.origin, version, files, compiler, services, assistant,
         async close() {
+            flows.close();
             await services.close();
             for (const s of [editor.server, preview.server]) { s.closeAllConnections(); s.close(); }
             compiler.close();
