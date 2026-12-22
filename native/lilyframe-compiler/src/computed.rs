@@ -253,9 +253,11 @@ pub struct RareComputed {
     pub unicode_bidi: UiTextFlags,
     /// Multi-column layout (document ABI 44), none of it inherited: `column-count` (0 auto, at most 65535),
     /// `column-width` in px (0 auto), the `LF_UI_MULTICOL_*` bits its properties set (`column-fill`, `column-span`,
-    /// `break-*`), the rule's width (medium, 3 px, at first), style (`LF_UI_RULE_*`) and colour (None: currentcolor).
+    /// `break-*`, `column-wrap`), the rule's width (medium, 3 px, at first), style (`LF_UI_RULE_*`) and colour (None:
+    /// currentcolor); `column-height` in px (0 auto).
     pub column_count: u32,
     pub column_width: f64,
+    pub column_height: f64,
     pub multicol_flags: u32,
     pub column_rule_width: f64,
     pub column_rule_style: u32,
@@ -499,6 +501,7 @@ impl RareComputed {
             unicode_bidi: UiTextFlags::None,
             column_count: 0,
             column_width: 0.0,
+            column_height: 0.0,
             multicol_flags: 0,
             column_rule_width: 3.0,
             column_rule_style: 0,
@@ -621,6 +624,9 @@ impl Computed {
         c.outline_width *= r;
         if c.column_width > 0.0 {
             c.column_width *= r;
+        }
+        if c.column_height > 0.0 {
+            c.column_height *= r;
         }
         c
     }

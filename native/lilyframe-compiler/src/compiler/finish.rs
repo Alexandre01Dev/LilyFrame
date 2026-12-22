@@ -9,6 +9,39 @@ impl Compilation {
     pub(crate) fn finish(&mut self, c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
         finish(c, parent, is_root, tag, sink, best_effort)
     }
+
+    /// Whether an element is the html element of a quirks-mode document, or its body, that fills the viewport (Quirks
+    /// Mode §3.5 and §3.6; Chromium's `LayoutBox::StretchesToViewport`): with `height: auto`, neither floating nor
+    /// absolutely positioned, block-level (`UiMarginTrim::Fills`). Horizontal only: the core's room is a height.
+    pub(crate) fn fills_viewport(&self, element: crate::html::ElementId, is_root: bool, c: &Computed, style: &UiStyle) -> bool {
+        let html = |id: crate::html::ElementId| self.root_element == Some(id) && self.dom[id].tag == "html";
+        // The body element: the html element's first child that is a body or a frameset (HTML §3.1.3).
+        let body = || {
+            self.dom[element].tag == "body"
+                && self.dom[element].parent.is_some_and(|parent| {
+                    html(parent)
+                        && self.dom.elements(parent).find(|&e| matches!(self.dom[e].tag.as_str(), "body" | "frameset")) == Some(element)
+                })
+        };
+        ((is_root && html(element)) || body())
+            && style.height.unit == UiLength::Auto.unit
+            && style.float == UiFloat::None
+            && c.position != "absolute"
+            && c.position != "fixed"
+            && !matches!(
+                style.display,
+                UiDisplay::None
+                    | UiDisplay::Contents
+                    | UiDisplay::Inline
+                    | UiDisplay::InlineBlock
+                    | UiDisplay::InlineFlex
+                    | UiDisplay::InlineTable
+                    | UiDisplay::InlineGrid
+                    | UiDisplay::InlineMath
+            )
+            && style.writing_mode == UiWritingMode::HorizontalTb
+            && !self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom))
+    }
 }
 
 /// Display, position, borders, overflow: what decides the core's style.
@@ -265,7 +298,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // column-gap: normal is 1em in a multi-column container, a block container with a count or a width (document ABI 44:
     // the core takes the style's column gap; Blink: ComputedStyle::ColumnGap's normal, the font size).
     if c.column_gap_normal
-        && (c.column_count > 0 || c.column_width > 0.0)
+        && (c.column_count > 0 || c.column_width > 0.0 || c.column_height > 0.0)
         && matches!(s.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock)
     {
         s.column_gap = UiLength::Points(c.font_size);
@@ -356,16 +389,18 @@ pub fn baseline_flags_of(dom: &crate::html::Dom, element: crate::html::ElementId
     }
 }
 
-/// A box's columns (document ABI 44), None when it has none: a container's count, width, `column-fill: auto` and rule
-/// (a rule of style none or hidden has no width nor colour; its colour faded as the box's border), and any box's breaks
+/// A box's columns (document ABI 44), None when it has none: a container's count, width, height (document ABI 50: a
+/// box with a column height alone is a container, as in Chromium 152), `column-fill: auto`, `column-wrap` and rule (a
+/// rule of style none or hidden has no width nor colour; its colour faded as the box's border), and any box's breaks
 /// and span. The C# `MulticolOf`.
 pub fn multicol_of(c: &Computed) -> Option<UiMulticol> {
     use crate::ui::{column_rule, multicol_flags};
     let mut m = UiMulticol { flags: c.multicol_flags & multicol_flags::CHILD, ..UiMulticol::default() };
-    if c.column_count > 0 || c.column_width > 0.0 {
+    if c.column_count > 0 || c.column_width > 0.0 || c.column_height > 0.0 {
         m.column_count = c.column_count;
         m.column_width = c.column_width;
-        m.flags |= c.multicol_flags & multicol_flags::FILL_AUTO;
+        m.column_height = c.column_height;
+        m.flags |= c.multicol_flags & (multicol_flags::FILL_AUTO | multicol_flags::WRAP);
         m.rule_style = c.column_rule_style;
         if !matches!(c.column_rule_style, column_rule::NONE | column_rule::HIDDEN) {
             // Rounded as a line width (security audit N2: a rule 0.01 px wide was dotted at that pitch).

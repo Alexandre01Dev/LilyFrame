@@ -242,6 +242,10 @@ pub mod multicol_flags {
     pub const BREAK_BEFORE: u32 = 1 << 3;
     /// A child's `break-after: column`, `page` or `always`.
     pub const BREAK_AFTER: u32 = 1 << 4;
+    /// A container's `column-wrap: nowrap` or `wrap` (document ABI 49; neither for `auto`).
+    pub const WRAP_NOWRAP: u32 = 1 << 5;
+    pub const WRAP_WRAP: u32 = 1 << 6;
+    pub const WRAP: u32 = WRAP_NOWRAP | WRAP_WRAP;
     /// The bits a child carries (any box), the others a container's.
     pub const CHILD: u32 = SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER;
 }
@@ -277,9 +281,10 @@ pub mod lot48 {
     }
 }
 
-/// `lf_ui_multicol` (document ABI 44; the C# interop's `UiMulticol`, 32 bytes): a multi-column container's
+/// `lf_ui_multicol` (document ABI 44; the C# interop's `UiMulticol`, its first 32 bytes): a multi-column container's
 /// `column-count` (0 auto, at most `MAX_COUNT`), flags, `column-width` in points (0 auto) and rule (its width in points,
-/// colour and `LF_UI_RULE_*` style); a child's flags. Sent with `LF_UI_EXTRA_MULTICOL`, written as bundle prop MULTICOL.
+/// colour and `LF_UI_RULE_*` style), and since document ABI 50 its `column-height` in points (0 auto); a child's
+/// flags. Sent with `LF_UI_EXTRA_MULTICOL`, written as bundle prop MULTICOL.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiMulticol {
@@ -289,17 +294,18 @@ pub struct UiMulticol {
     pub rule_width: f64,
     pub rule_rgba: u32,
     pub rule_style: u32,
+    pub column_height: f64,
 }
-const _: () = assert!(core::mem::size_of::<UiMulticol>() == 32);
+const _: () = assert!(core::mem::size_of::<UiMulticol>() == 40);
 
 impl UiMulticol {
     /// The most columns a container may ask for (`LF_UI_MULTICOL_MAX_COUNT`; Blink keeps the count in 16 bits).
     pub const MAX_COUNT: u32 = 65535;
     /// The largest column or rule width the core takes, in points.
     pub const MAX_WIDTH: f64 = 1e9;
-    /// A container: a count or a width.
+    /// A container: a count, a width or a height.
     pub fn is_container(&self) -> bool {
-        self.column_count > 0 || self.column_width > 0.0
+        self.column_count > 0 || self.column_width > 0.0 || self.column_height > 0.0
     }
 }
 

@@ -451,10 +451,10 @@ fn scripts_change_a_text_in_place_and_count_what_needs_the_compiler() {
         calls: Vec::new(),
     };
     let scripts = lilyframe_host::scripts::Scripts::start(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0));
-    assert!(world.calls[0].starts_with("__lily_load"));
+    let load = world.calls.iter().find(|c| c.starts_with("__lily_load ")).expect("the page's load");
     // The scripts' prefers-color-scheme: the system's for a bundle, as LilyFrameDesktop compiled it (the C# 8fc8de90).
     let scheme = if lilyframe_compiler::site::platform_dark() { "dark" } else { "light" };
-    assert!(world.calls[0].contains(&format!("\"colorScheme\":\"{scheme}\"")), "{}", &world.calls[0][..120.min(world.calls[0].len())]);
+    assert!(load.contains(&format!("\"colorScheme\":\"{scheme}\"")), "{}", &load[..120.min(load.len())]);
     assert!(world.calls.iter().any(|c| c.starts_with("__lily_run")));
     assert_eq!(opened.view.page.nodes[3].text.as_deref(), Some("Bonjour wide world"));
     assert_eq!(scripts.texts_in_place, 1);
@@ -936,6 +936,52 @@ fn a_bundles_multicol_record_is_taken_and_one_out_of_the_cores_domain_left_out()
         let view = open(bad);
         assert_eq!(view.page.nodes[1].multicol, None);
         assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((0.0, 40.0)));
+    }
+}
+
+/// Document ABI 50: a MULTICOL record of 40 bytes carries the container's `column-height` after the 32 before it (the
+/// compiler writes it when the box has one): two columns 20 high, `column-wrap: nowrap`, for two empty blocks 40 high
+/// cut at the columns' ends, the second in the third and fourth columns, past the container. A height out of the core's
+/// domain leaves the record out.
+#[test]
+fn a_bundles_multicol_record_carries_its_column_height() {
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let record = |height: f64| {
+        let mut v = 2u32.to_le_bytes().to_vec();
+        v.extend_from_slice(&(1u32 << 5).to_le_bytes());
+        v.extend_from_slice(&0f64.to_le_bytes());
+        v.extend_from_slice(&0f64.to_le_bytes());
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(&height.to_le_bytes());
+        v
+    };
+    let open = |multicol: Vec<u8>| {
+        let mut card = block(0xEEEEEEFF);
+        card.set_length(88, Length::Points(300.0));
+        let mut child = block(0x00FF00FF);
+        child.set_length(104, Length::Points(40.0));
+        let nodes = vec![
+            box_node(-1, block(0xFFFFFFFF), Some("#viewport"), vec![]),
+            box_node(0, card, Some("card"), vec![(51, multicol)]),
+            box_node(1, child.clone(), None, vec![]),
+            box_node(1, child, None, vec![]),
+        ];
+        let path = write("multicol-height", &bundle(&nodes, &[], &[]));
+        let mut opened = lilyframe_host::open(&path, Some(options())).expect("opened");
+        let mut list = DrawList::new();
+        opened.view.frame(&mut FakeHost::default(), &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("laid out");
+        std::fs::remove_file(path).ok();
+        opened.view
+    };
+    let view = open(record(20.0));
+    assert_eq!(view.page.nodes[1].multicol.as_deref().map(|m| m.column_height), Some(20.0));
+    assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((300.0, 0.0)));
+    for bad in [f64::NAN, 2e9, -1.0] {
+        let view = open(record(bad));
+        assert_eq!(view.page.nodes[1].multicol, None, "{bad}");
     }
 }
 

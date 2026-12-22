@@ -110,6 +110,7 @@ impl UiMarginTrim {
     pub const InlineStart: Self = Self(8);
     pub const Block: Self = Self(Self::BlockStart.0 | Self::BlockEnd.0);
     pub const Inline: Self = Self(Self::InlineStart.0 | Self::InlineEnd.0);
+    pub const Fills: Self = Self(16);
 }
 impl core::ops::BitOr for UiMarginTrim { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
 impl core::ops::BitOrAssign for UiMarginTrim { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }

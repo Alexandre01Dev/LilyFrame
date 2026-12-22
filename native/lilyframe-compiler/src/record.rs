@@ -544,7 +544,8 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     }
     // MULTICOL (51), a box's columns (document ABI 44): a u32 column count, a u32 of LF_UI_MULTICOL_* flags, the column
     // width and the rule's width (doubles), the rule's colour (u32) and LF_UI_RULE_* style (u32), as the core's
-    // lf_ui_multicol. After MATH, before ANIMATIONS, as the C# writes it.
+    // lf_ui_multicol; then its column height (a double, document ABI 50) when it has one, which a reader of the 32
+    // bytes before leaves out (auto). After MATH, before ANIMATIONS, as the C# writes it.
     if let Some(m) = n.multicol.as_deref() {
         add(prop::MULTICOL, &|b| {
             b.u32(m.column_count);
@@ -553,6 +554,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
             b.f64(m.rule_width);
             b.u32(m.rule_rgba);
             b.u32(m.rule_style);
+            if m.column_height > 0.0 {
+                b.f64(m.column_height);
+            }
         });
     }
     if let Some(motion) = n.motion.as_deref()

@@ -1256,6 +1256,7 @@ impl Workspace {
             // An empty vector allocates nothing: a pass with no fragmented box keeps its steady state.
             fragment_tokens: Vec::new(),
             turned: [f64::NAN; 2],
+            filled: None,
         }
         .run(root, available);
         // A failed pass leaves the entries of rows it opened uncompleted: out, so that the list stays in order and
@@ -1646,6 +1647,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The first and last baselines, in its own writing mode (from its border box's block start; NaN for none), of
     /// the last box `across` turned into another one: a grid aligns such an item on them (`grid.rs`).
     turned: [f64; 2],
+    /// The content-box height a block that fills its room (`margin_trim::FILLS`, the html element of a quirks-mode
+    /// document) gives its children while they are laid out, its own height being auto: the room its body fills.
+    filled: Option<f64>,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -2466,13 +2470,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A subgrid lays out in its parent's tracks, which the key does not hold.
         // A box in a line clamp's formatting context ends where its lines run out, which the key does not hold.
         // So does a box whose content height its keyword height limit is measuring: laid out without those limits.
-        // So does a box whose `stretch` sizes fill a room of its own (`Pass::room`).
+        // So does a box whose `stretch` sizes fill a room of its own (`Pass::room`), and the body that fills the room
+        // its html element gives it (`Pass::filled`).
         let around = around
             || based
             || self.subgridded(node)
             || self.clamp.is_some_and(|left| left > 0)
             || self.measuring == node
-            || self.room.0 == node;
+            || self.room.0 == node
+            || (self.filled.is_some()
+                && cb_height.is_none()
+                && self.style(node).margin_trim & margin_trim::FILLS != 0);
         if !around && let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
         }
@@ -2697,7 +2705,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let span_width = self.span_width.filter(|_| self.carries_spanners(node, &style));
         let (bits, present) = key([
             cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
-            cb_height.filter(|_| percent_of_height(&style) || reads_room(&style, false)),
+            // (The html element that fills its room fills its containing block's height.)
+            cb_height.filter(|_| {
+                percent_of_height(&style) || reads_room(&style, false) || style.margin_trim & margin_trim::FILLS != 0
+            }),
             forced_width,
             forced_height,
             limit_width,
@@ -6983,6 +6994,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ..
         } = sizes;
         let style = self.style(node);
+        // The html element of a quirks-mode document or its body (`margin_trim::FILLS`), with an auto height, fills its
+        // room: its containing block's height, or the room an html element of auto height fills for its body.
+        let fill_room = (style.margin_trim & margin_trim::FILLS != 0
+            && height.is_none()
+            && style.height.is_auto()
+            && !self.frame.is_vertical())
+            .then_some(cb_height.or(self.filled))
+            .flatten();
         let width = match width {
             Some(width) => width,
             None => {
@@ -7123,6 +7142,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut run_end = 0usize;
         // The layout root's first block-level child in its flow is the root element.
         let mut root_element_seen = false;
+        // The room its body fills (`Pass::filled`): its own less its margins, border, padding and scrollbar.
+        let outer_filled = std::mem::replace(
+            &mut self.filled,
+            fill_room.map(|room| (room - margin.vertical() - extra_height - gutter_height).max(0.0)),
+        );
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             self.push_static(node, child, index >= run_end, (static_y, content_left, inner_width))?;
@@ -7755,6 +7779,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 break;
             }
         }
+        self.filled = outer_filled;
         let trim_end = style.margin_trim & margin_trim::BLOCK_END != 0;
         // When every child collapses through, their margins all adjoin the content's end: a block-end margin-trim
         // trims them, the ones joining this box's top margin too (Edge 158, WPT css-box `margin-trim/block-container-
@@ -7884,9 +7909,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             None => {
                 let offset = if own_bottom { 0.0 } else { trailing.resolve() };
-                let used =
-                    clamp_dimension(content_end(offset), &style, false, cb_height, extra_height);
-                if own_bottom && used != content_end(0.0) {
+                let content = content_end(offset);
+                // Filling its room, its margins as they collapse beside it (Chromium 152, `block_layout_algorithm.cc`:
+                // `CalculateQuirkyBodyMarginBlockSum`; WPT CSS2 `margin-collapse-quirks-mode-001`: a body whose top
+                // margin collapses with its first child's 16 is 976 high under a 1000 high viewport). Its last
+                // child's bottom margin still adjoins its own.
+                let natural = match fill_room {
+                    Some(room) => {
+                        let top = if own_top { first.with(margin.top) } else { MarginSet::of(margin.top) };
+                        let bottom =
+                            if own_bottom { trailing.with(margin.bottom) } else { MarginSet::of(margin.bottom) };
+                        f64::max(content, room - top.resolve() - bottom.resolve())
+                    }
+                    None => content,
+                };
+                let used = clamp_dimension(natural, &style, false, cb_height, extra_height);
+                if own_bottom && used != natural {
                     // A minimum or maximum height that changes the box's height drops its last child's bottom
                     // margin: the margins no longer adjoin, and it does not count inside either (LayoutNG drops the
                     // end margin strut; Edge 158: a 49 high child with a 10 margin in a `min-height: 50px` box,
@@ -7912,7 +7950,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && !independent_context(&style)
                 && self.multicol_of(node).is_none()
                 && !style.position.out_of_flow()
-                && !blocks_collapse_through(&style, padding, sizes.height, cb_height),
+                && !blocks_collapse_through(&style, padding, sizes.height, cb_height)
+                // A body that fills its room has a height.
+                && !(fill_room.is_some() && height > 0.0),
             adjoins_end: own_bottom,
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free

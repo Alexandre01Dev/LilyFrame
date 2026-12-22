@@ -309,6 +309,9 @@ impl Compilation {
         if style.width.unit == UiLength::Auto.unit && style.aspect_ratio == 0.0 && is_button(&self.dom, element) && shrinks_in_flow(&c, parent, &style) {
             style.width = UiLength::FitContent;
         }
+        if self.fills_viewport(element, is_root, &c, &style) {
+            style.margin_trim |= UiMarginTrim::Fills;
+        }
         let mut animations = match &before_finish {
             Some(before) => self.animations_of(element, before, parent, is_root, &tag, animated_opacity, &mut paint),
             None => None,

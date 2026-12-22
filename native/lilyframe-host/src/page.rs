@@ -1175,8 +1175,8 @@ impl Node {
                     rule_width: r.f64()?,
                     rule_rgba: r.u32()?,
                     rule_style: r.u32()?,
-                    // Not in the bundles' records yet (document ABI 50): auto.
-                    column_height: 0.0,
+                    // Document ABI 50: after the 32 bytes before it when the box has one, else auto.
+                    column_height: if bytes.len() >= 40 { r.f64()? } else { 0.0 },
                 };
                 // A record the core would refuse (the whole batch with it) is left out: the box laid out without columns.
                 self.multicol = m.valid().then(|| Box::new(m));

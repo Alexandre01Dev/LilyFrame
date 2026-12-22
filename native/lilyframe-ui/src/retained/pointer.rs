@@ -755,6 +755,8 @@ struct Spot {
     /// The same for the absolute boxes below, whose containing block is the nearest box on the way that is one: where the
     /// walk stood among its children, the clips and the scroll offsets since not theirs (CSS 2 §11.1.1).
     held: Held,
+    /// The same for the fixed boxes below, when a transformed box on the way is theirs; else they start over.
+    pinned: Option<Held>,
 }
 
 /// `Spot::held`: the point, and whether it is clipped and hidden.
@@ -768,7 +770,7 @@ struct Held {
 impl Spot {
     /// At a containing block: what is in it, absolute or not, takes the point alike.
     fn at(at: Point, clipped: bool) -> Spot {
-        Spot { at, clipped, hidden: false, held: Held { at, clipped, hidden: false } }
+        Spot { at, clipped, hidden: false, held: Held { at, clipped, hidden: false }, pinned: None }
     }
 }
 
@@ -827,7 +829,10 @@ impl Hit<'_> {
         }
         let node = self.node(slot)?;
         let spot = match style.layout.position {
-            Position::Fixed if Some(slot) != self.document.root => Spot::at(self.origin, self.root_clipped),
+            Position::Fixed if Some(slot) != self.document.root => match spot.pinned {
+                Some(held) => Spot { at: held.at, clipped: held.clipped, hidden: held.hidden, held, pinned: spot.pinned },
+                None => Spot::at(self.origin, self.root_clipped),
+            },
             Position::Absolute if style.layout.display != Display::Contents => {
                 let Held { at, clipped, hidden } = spot.held;
                 Spot { at, clipped, hidden, ..spot }
@@ -881,7 +886,12 @@ impl Hit<'_> {
         let (x, y) = self.document.scroll_of(slot);
         let at = (spot.at.0 + x, spot.at.1 + y);
         let held = if self.document.contains_absolute(slot) { Held { at, clipped, hidden } } else { spot.held };
-        Some(Spot { at, clipped, hidden, held })
+        let pinned = if Some(slot) != self.document.root && self.document.contains_fixed(slot) {
+            Some(Held { at, clipped, hidden })
+        } else {
+            spot.pinned
+        };
+        Some(Spot { at, clipped, hidden, held, pinned })
     }
 
     /// Its own box holds the point, outside its rounded corners, no clip cuts it off, and it takes pointers

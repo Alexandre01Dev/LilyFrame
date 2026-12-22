@@ -160,6 +160,50 @@ pub struct PaintCounts {
     pub over_budget: bool,
 }
 
+/// How far a slot's subtree reaches, top and bottom, where its parent lays it out (nothing in it: +inf, -inf): what
+/// cannot show is passed over without walking it (`Painter::out_of_band`, `Painter::unseen`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Extent {
+    /// Its own box with its in-flow content's.
+    flow: (f64, f64),
+    /// All that is in it, as far as it is known (`everywhere`).
+    whole: (f64, f64),
+    /// It holds a box painted out of the flow (positioned, or a stacking context), itself not counted.
+    layered: bool,
+    /// It has, or holds, an outline.
+    outlined: bool,
+    /// It is, or holds, a fixed box: where that one is drawn, `whole` does not say.
+    fixed: bool,
+    /// So does a sticky box, or one turned, not inside a clip of its own.
+    moved: bool,
+    /// So does an absolute box whose containing block is above it: neither its clips nor its scroll are.
+    loose: bool,
+}
+
+impl Default for Extent {
+    fn default() -> Extent {
+        let nowhere = (f64::INFINITY, f64::NEG_INFINITY);
+        Extent { flow: nowhere, whole: nowhere, layered: false, outlined: false, fixed: false, moved: false, loose: false }
+    }
+}
+
+impl Extent {
+    /// Something in it is drawn where `whole` does not say.
+    fn everywhere(&self) -> bool {
+        self.fixed || self.moved || self.loose
+    }
+}
+
+/// Every slot's extent, for one scene and document revision, and what the display list may hold at them.
+#[derive(Debug, Default)]
+pub(crate) struct Extents {
+    found_at: Option<(u64, u64)>,
+    budget: CommandBudget,
+    of: Vec<Extent>,
+    /// The walk's own, kept so that a warm document finds them without allocating.
+    stack: Vec<(u32, bool)>,
+}
+
 /// What a display list may hold ([`UiDocument::command_budget`]): its `Text` commands against its text, every other
 /// command against its nodes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -211,9 +255,18 @@ struct Frame {
     /// Its clip, if it has one, is closed while an absolute box below it, out of it, is painted (`Painter::escape`).
     closed: bool,
     /// It is, or is in, a box the host keeps on the screen as the page scrolls (fixed, sticky) or one drawn in a space of
-    /// its own: where the page's scroll puts it is not known here, so all of it is painted (`outside_window`).
+    /// its own: where the page's scroll puts it is not known here, so all of it is painted (`Painter::outside`).
     held: bool,
+    /// Where what is in it can show, top and bottom as drawn: within the clips it is in (`Painter::band_in`).
+    band: (f64, f64),
 }
+
+/// No clip: everything can show.
+const EVERYWHERE: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
+
+/// How much further than its clip a box is painted: what it draws out of its extent (a shadow, a letter's tail, a
+/// blur), and pictures a host makes ready before they scroll in.
+const BAND_MARGIN: f64 = 256.0;
 
 /// How the display list moves points from where they are laid out to where they are drawn: the scroll offsets of the
 /// boxes they are inside and the axis-aligned transformations of those boxes (document ABI 37), as
@@ -302,6 +355,7 @@ const NO_FRAME: Frame = Frame {
     outer: Map::IDENTITY,
     pushed: false,
     held: false,
+    band: EVERYWHERE,
     closed: false,
 };
 
@@ -599,28 +653,37 @@ pub(super) fn inner(radii: Radii, border: Edges) -> Radii {
 impl UiDocument {
     /// Write the committed document's display list into `sink`, allocating nothing, and count it.
     /// Paints from now on only the in-flow boxes some of whose in-flow content is in the band from `top` to `bottom`
-    /// of the page's space (a window's view of a long page, and a margin), or everything (None). What is positioned,
-    /// fixed, transformed or a stacking context is always painted, and so is all a fixed or sticky box holds (YouTube's
-    /// cookies, a fixed dialog, lost their text once the page was scrolled); a box that clips its content vertically bounds
-    /// it. A page of 60,000 rows painted every one of them, its glyphs and their commands kept and walked at each frame.
+    /// of the page's space (a window's view of a long page, and a margin), or everything (None). A box is left out with
+    /// all it holds, whatever layer it is painted in, when nothing of it reaches the band: not one that is or holds a
+    /// fixed or a sticky box (YouTube's cookies, a fixed dialog, lost their text once the page was scrolled) or a turned
+    /// one. A box that clips its content vertically bounds it, and with a band what it has scrolled out of its clip is
+    /// left out too (a chat's members, 300 rows painted again at each frame of a scroll for the 20 that show). A page of
+    /// 60,000 rows painted every one of them, its glyphs and their commands kept and walked at each frame.
     pub fn set_paint_window(&self, window: Option<(f64, f64)>) {
         self.paint_window.set(window.filter(|(top, bottom)| top <= bottom));
     }
 
-    /// The vertical extent of each slot's in-flow content, its own box with its in-flow children's (empty: +inf, -inf),
-    /// found again when the scene or the document changed since.
-    #[inline(never)]
-    pub(crate) fn flow_extent(&self, slot: u32) -> (f64, f64) {
-        {
-            let cached = self.flow_extents.borrow();
-            if cached.0 == self.scene_revision && cached.1 == self.document_revision {
-                return cached.2.get(slot as usize).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-            }
+    /// Each slot's extent (`Extent`), found again when the scene or the document changed since.
+    pub(crate) fn extents(&self) -> std::cell::Ref<'_, Extents> {
+        let stands = {
+            let kept = self.extents.borrow();
+            kept.found_at == Some((self.scene_revision, self.document_revision))
+        };
+        if !stands {
+            self.find_extents(&mut self.extents.borrow_mut());
         }
-        let mut extents = vec![(f64::INFINITY, f64::NEG_INFINITY); self.slots.len()];
+        self.extents.borrow()
+    }
+
+    #[inline(never)]
+    fn find_extents(&self, extents: &mut Extents) {
+        let Extents { found_at, budget, of, stack } = extents;
+        of.clear();
+        of.resize(self.slots.len(), Extent::default());
         if let Some(root) = self.root {
             // Post-order without recursion: a slot is summed once its children are.
-            let mut stack: Vec<(u32, bool)> = vec![(root, false)];
+            stack.clear();
+            stack.push((root, false));
             let mut steps = self.slots.len().saturating_mul(2) + 2;
             while let Some((slot, done)) = stack.pop() {
                 steps = match steps.checked_sub(1) {
@@ -628,58 +691,129 @@ impl UiDocument {
                     None => break,
                 };
                 let Some(node) = self.slots.get(slot as usize).and_then(|s| s.node.as_ref()) else { continue };
-                if !done {
-                    stack.push((slot, true));
-                    let mut child = node.first_child;
-                    let mut count = self.live_count;
-                    while let Some(c) = child {
-                        stack.push((c, false));
-                        count = match count.checked_sub(1) {
-                            Some(n) => n,
-                            None => break,
-                        };
-                        child = self.slots.get(c as usize).and_then(|s| s.node.as_ref()).and_then(|n| n.next_sibling);
-                    }
+                if done {
+                    of[slot as usize] = self.extent_of(slot, node, of);
                     continue;
                 }
-                let mut extent = match node.rect {
-                    Some(r) if r.y.is_finite() && r.height.is_finite() => (r.y, r.y + r.height.max(0.0)),
-                    _ => (f64::INFINITY, f64::NEG_INFINITY),
-                };
-                let clips_y = self.styles[slot as usize].layout.clip_axes().1;
-                if !(clips_y && node.rect.is_some()) {
-                    let mut child = node.first_child;
-                    let mut count = self.live_count;
-                    while let Some(c) = child {
-                        let layout = &self.styles[c as usize].layout;
-                        if layout.display != Display::None && self.layer(c) == Layer::Flow {
-                            let (top, bottom) = extents[c as usize];
-                            extent = (extent.0.min(top), extent.1.max(bottom));
-                        }
-                        count = match count.checked_sub(1) {
-                            Some(n) => n,
-                            None => break,
-                        };
-                        child = self.slots.get(c as usize).and_then(|s| s.node.as_ref()).and_then(|n| n.next_sibling);
-                    }
+                stack.push((slot, true));
+                let mut child = node.first_child;
+                let mut count = self.live_count;
+                while let Some(c) = child {
+                    stack.push((c, false));
+                    count = match count.checked_sub(1) {
+                        Some(n) => n,
+                        None => break,
+                    };
+                    child = self.slots.get(c as usize).and_then(|s| s.node.as_ref()).and_then(|n| n.next_sibling);
                 }
-                extents[slot as usize] = extent;
             }
         }
-        let found = extents.get(slot as usize).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-        *self.flow_extents.borrow_mut() = (self.scene_revision, self.document_revision, extents);
-        found
+        *budget = self.command_budget();
+        *found_at = Some((self.scene_revision, self.document_revision));
+    }
+
+    /// How far down from its top the lines of a text leaf that is a box of its own can reach, more than they do: what
+    /// does not fit its height is drawn below it, and the layout does not keep how far.
+    fn text_reach(&self, slot: u32, rect: Rect) -> f64 {
+        let style = &self.styles[slot as usize];
+        let Some(text) = &style.text else { return 0.0 };
+        // (In its container's lines, its box is its fragments'.)
+        if self.in_lines(slot) {
+            return 0.0;
+        }
+        let set = &text.style;
+        let string = &self.texts[slot as usize];
+        let letters = string.len() as f64;
+        let advance = letters * (1.2 * set.font_size + set.letter_spacing.abs()) + letters * set.word_spacing.abs();
+        let line = match set.line_height {
+            crate::text::LineHeight::Normal => 2.0 * set.font_size,
+            crate::text::LineHeight::Number(times) => (times * set.font_size).max(2.0 * set.font_size),
+            crate::text::LineHeight::Length(length) => length.max(2.0 * set.font_size),
+        };
+        let breaks = string.bytes().filter(|&byte| byte == b'\n').count() as f64 + 1.0;
+        let edges = style.layout.border.vertical() + rect.width.max(0.0);
+        let lines = match set.white_space {
+            crate::text::WhiteSpace::NoWrap | crate::text::WhiteSpace::Pre => breaks,
+            // Two lines that follow one another hold more than a width together: else they are one.
+            _ => breaks + 2.0 * advance / rect.width.max(1.0),
+        };
+        let down = if style.layout.writing_mode == crate::flex::WritingMode::HorizontalTb { 0.0 } else { advance };
+        edges + lines * line + down
+    }
+
+    /// `slot`'s extent from its children's.
+    fn extent_of(&self, slot: u32, node: &super::Node, of: &[Extent]) -> Extent {
+        const NOWHERE: (f64, f64) = (f64::INFINITY, f64::NEG_INFINITY);
+        let join = |a: (f64, f64), b: (f64, f64)| (a.0.min(b.0), a.1.max(b.1));
+        let style = &self.styles[slot as usize];
+        let own = match node.rect {
+            Some(r) if r.y.is_finite() && r.height.is_finite() => (r.y, r.y + r.height.max(0.0)),
+            _ => NOWHERE,
+        };
+        let set = match node.rect {
+            Some(r) => (own.0, own.1.max(own.0 + self.text_reach(slot, r))),
+            None => own,
+        };
+        let (mut flow, mut whole) = (set, set);
+        let (mut layered, mut outlined, mut fixed, mut moved, mut loose) = (false, style.outline, false, false, false);
+        let mut child = node.first_child;
+        let mut count = self.live_count;
+        while let Some(c) = child {
+            let layout = &self.styles[c as usize].layout;
+            if layout.display != Display::None {
+                let inside = &of[c as usize];
+                let layer = self.layer(c);
+                if layer == Layer::Flow {
+                    flow = join(flow, inside.flow);
+                }
+                whole = join(whole, inside.whole);
+                layered |= inside.layered || layer != Layer::Flow;
+                outlined |= inside.outlined;
+                fixed |= inside.fixed;
+                moved |= inside.moved;
+                loose |= inside.loose || layout.position == Position::Absolute;
+            }
+            count = match count.checked_sub(1) {
+                Some(n) => n,
+                None => break,
+            };
+            child = self.slots.get(c as usize).and_then(|s| s.node.as_ref()).and_then(|n| n.next_sibling);
+        }
+        loose &= !self.contains_absolute(slot);
+        // What it clips shows in its box, wherever it is moved inside it, but for what is out of the clip.
+        if style.layout.clip_axes().1 && node.rect.is_some() {
+            flow = own;
+            if !loose {
+                (whole, moved) = (own, false);
+            }
+        }
+        match style.transform {
+            Some(transform) => match node.rect {
+                Some(rect) if transform.axis_aligned() && style.layout.display != Display::Table => {
+                    let (_, sy, _, ty) = transform.axis_map(rect.x, rect.y, rect.width, rect.height);
+                    whole = (sy * whole.0 + ty, sy * whole.1 + ty);
+                }
+                _ => moved = true,
+            },
+            None => {}
+        }
+        fixed |= style.layout.position == Position::Fixed;
+        moved |= style.layout.position == Position::Sticky;
+        Extent { flow, whole, layered, outlined, fixed, moved, loose }
     }
 
     pub fn paint(&self, sink: &mut impl PaintSink) -> PaintCounts {
+        let extents = self.extents();
+        let budget = extents.budget;
         let mut painter = Painter {
             document: self,
+            extents,
             out: Counting {
                 sink,
                 counts: PaintCounts::default(),
                 clips: 0,
                 shift: Map::IDENTITY,
-                budget: self.command_budget(),
+                budget,
                 texts: 0,
                 rules: self.live_count.saturating_add(RULES_PAST_NODES),
                 fragments: self
@@ -769,8 +903,11 @@ impl UiDocument {
     fn containing_width(&self, child: u32, frames: &[Frame], parent: usize) -> f64 {
         match self.styles[child as usize].layout.position {
             Position::Absolute => {}
-            // A fixed box's is the root's padding box.
-            Position::Fixed => return frames[0].padding_width,
+            // A fixed box's is the padding box of the transformed box it is in, or the root's.
+            Position::Fixed => {
+                let at = (1..=parent).rev().find(|&at| self.contains_fixed(frames[at].slot));
+                return frames[at.unwrap_or(0)].padding_width;
+            }
             _ => return frames[parent].content_width,
         }
         let mut depth = parent;
@@ -787,6 +924,25 @@ impl UiDocument {
         Some(slot) == self.root
             || (style.layout.display != Display::Contents
                 && (style.layout.position != Position::Static || super::transformed(style)))
+    }
+
+    /// Whether `slot` is the containing block of the fixed boxes in it: a box with a transformation (CSS Transforms 1
+    /// §2), or the root.
+    pub(crate) fn contains_fixed(&self, slot: u32) -> bool {
+        Some(slot) == self.root || super::transformed(&self.styles[slot as usize])
+    }
+
+    /// The transformed box a fixed `slot` is placed in, which scrolls and clips it as an absolute one; None: the root,
+    /// which nothing moves.
+    pub(crate) fn fixed_in(&self, slot: u32) -> Option<u32> {
+        let mut at = slot;
+        for _ in 0..super::MAX_DEPTH {
+            at = self.slots.get(at as usize)?.node.as_ref()?.parent?;
+            if self.contains_fixed(at) {
+                return (Some(at) != self.root).then_some(at);
+            }
+        }
+        None
     }
 
     /// Whether an absolute box below `slot` is out of its clip and of its scroll: `slot` is no containing block of it
@@ -2573,6 +2729,7 @@ impl Sign {
 /// only once something inside them is painted.
 struct Painter<'d, 'a, S: PaintSink> {
     document: &'d UiDocument,
+    extents: std::cell::Ref<'d, Extents>,
     out: Counting<'a, S>,
     frames: [Frame; DEPTH],
     /// (slot, pushed, its scroll shift) for each clipping ancestor entered without painting it.
@@ -2659,13 +2816,34 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let floor = self.pending_floor;
         let hidden = self.hidden_at;
         let mut above = parent_depth;
-        if fixed {
+        // A fixed box in a transformed one is placed by it, in its clips: out of those between them alone, up to the
+        // nearest fixed box's, those above it being closed already.
+        let holder = if fixed {
+            (1..=parent_depth).rev().find(|&at| self.document.contains_fixed(self.frames[at].slot))
+        } else {
+            None
+        };
+        let fixed = fixed && holder.is_none();
+        let mut reopened = parent_depth;
+        if let Some(holder) = holder {
+            let outside = self.clips_from(parent_depth).max(holder + 1) - 1;
+            if outside < parent_depth {
+                reopened = self.leave_clips(outside, parent_depth);
+            }
+            if reopened == parent_depth {
+                self.flush();
+            }
+            if outside == parent_depth || reopened != parent_depth {
+                above = holder;
+            }
+        } else if fixed {
             self.close_clips(self.clips_from(parent_depth), parent_depth);
             self.pending_floor = self.pending_len;
             self.hidden_at = usize::MAX;
         } else {
             if position == Position::Absolute && parent.is_some() {
                 above = self.escape(parent_depth);
+                reopened = above;
             }
             if above == parent_depth {
                 self.flush();
@@ -2677,13 +2855,17 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             Some(_) => self.frames[above].inner,
             None => Map::IDENTITY,
         };
-        self.paint_context(slot, depth, containing, parent.is_some_and(|p| self.frames[p].held));
+        let band = match parent {
+            Some(_) if !fixed => self.frames[above].band,
+            _ => EVERYWHERE,
+        };
+        self.paint_context(slot, depth, containing, parent.is_some_and(|p| self.frames[p].held), band);
         if fixed {
             self.pending_floor = floor;
             self.hidden_at = hidden;
             self.open_clips(self.clips_from(parent_depth), parent_depth);
-        } else if above != parent_depth {
-            self.come_back(above, parent_depth, floor, hidden);
+        } else if reopened != parent_depth {
+            self.come_back(reopened, parent_depth, floor, hidden);
         }
     }
 
@@ -2822,10 +3004,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     }
 
     /// A stacking context's own box and its layers, `out` moved for it.
-    fn paint_context(&mut self, slot: u32, depth: usize, containing: Option<f64>, held: bool) {
+    fn paint_context(&mut self, slot: u32, depth: usize, containing: Option<f64>, held: bool, band: (f64, f64)) {
         let (entered, shown) = (self.mark(), !self.hidden());
         let (mut frame, enter) = self.paint_box(slot, containing);
         frame.held = held || self.holds(slot, &frame);
+        frame.band = self.band_in(slot, &frame, band);
         self.frames[depth] = frame;
         if enter && depth + 1 < DEPTH {
             let mark = self.pending_len;
@@ -2877,7 +3060,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 if depth + 2 < DEPTH {
                     self.flow(current, depth + 1);
                 }
-            } else if self.document.layer(current) == Layer::Flow && !self.outside_window(current, depth) {
+            } else if self.document.layer(current) == Layer::Flow && !self.out_of_band(current, depth) {
                 self.flow_box(current, depth);
             }
             child = self.next_sibling(current, &mut steps);
@@ -2889,23 +3072,65 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         frame.pushed || matches!(self.document.styles[slot as usize].layout.position, Position::Fixed | Position::Sticky)
     }
 
-    /// Whether the in-flow box `current` (a child of the box at `depth`) and all its in-flow content are painted out of
-    /// the band the document paints (`UiDocument::set_paint_window`), where the box at `depth` places them.
+    /// Whether the in-flow box `current` (a child of the box at `depth`) and all its in-flow content are painted where
+    /// nothing shows (`outside`).
     // Kept out of `flow`, which recurses as deep as the tree: inlined, its frame grew every level's.
     #[inline(never)]
-    fn outside_window(&self, current: u32, depth: usize) -> bool {
-        let Some((top, bottom)) = self.document.paint_window.get() else { return false };
-        if self.frames[depth].held {
+    fn out_of_band(&self, current: u32, depth: usize) -> bool {
+        self.extents.of.get(current as usize).is_some_and(|extent| self.outside(extent.flow, depth))
+    }
+
+    /// Whether nothing of `current`, a child of the box at `depth`, whatever layer it is painted in, shows: neither it
+    /// nor what it holds is walked. Not known of a box that holds a fixed or a sticky one, a turned one, or an absolute
+    /// one out of it.
+    #[inline(never)]
+    fn unseen(&self, current: u32, depth: usize) -> bool {
+        let Some(extent) = self.extents.of.get(current as usize).filter(|extent| !extent.everywhere()) else { return false };
+        // An absolute box is where its containing block takes it, not always the box it is in.
+        if self.document.styles[current as usize].layout.position == Position::Absolute
+            && !self.document.contains_absolute(self.frames[depth].slot)
+        {
             return false;
         }
-        let (from, to) = self.document.flow_extent(current);
+        self.outside(extent.whole, depth)
+    }
+
+    /// Whether what reaches from `from` to `to`, placed by the box at `depth`, is painted out of the band the document
+    /// paints (`UiDocument::set_paint_window`) or out of the clips it is in (`Frame::band`: the rows a list has
+    /// scrolled away).
+    fn outside(&self, (from, to): (f64, f64), depth: usize) -> bool {
+        let Some((top, bottom)) = self.document.paint_window.get() else { return false };
         if !(from <= to) {
             return false;
         }
-        let map = self.frames[depth].inner;
-        let (a, b) = (map.y(from), map.y(to));
+        let frame = &self.frames[depth];
+        let (a, b) = (frame.inner.y(from), frame.inner.y(to));
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        b < top || a > bottom
+        (!frame.held && (b < top || a > bottom)) || b < frame.band.0 || a > frame.band.1
+    }
+
+    /// Where what is in `slot`, painted as `frame` in a box whose content shows in `band`, can show: in its own clip
+    /// too. A box the host keeps on the screen, or one drawn in a space of its own, is not where `band` says: its own
+    /// clip alone.
+    #[inline(never)]
+    fn band_in(&self, slot: u32, frame: &Frame, band: (f64, f64)) -> (f64, f64) {
+        let layout = &self.document.styles[slot as usize].layout;
+        let band = if self.holds(slot, frame) { EVERYWHERE } else { band };
+        if self.document.paint_window.get().is_none()
+            || Some(slot) == self.document.root
+            || layout.display == Display::Contents
+            || !layout.clip_axes().1
+        {
+            return band;
+        }
+        let Some(geometry) = self.document.geometry(slot, None) else { return band };
+        let clip = geometry.clip_box;
+        let (a, b) = (frame.outer.y(clip.y), frame.outer.y(clip.y + clip.height));
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        if !(a <= b) {
+            return band;
+        }
+        (band.0.max(a - BAND_MARGIN), band.1.min(b + BAND_MARGIN))
     }
 
     /// `flow`'s step for an in-flow box that paints itself (`current`, a child of the box at `depth`): it, its
@@ -2915,6 +3140,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         self.out.shift = self.frames[depth].inner;
         let (mut frame, enter) = self.document.paint_node(current, containing, &mut self.out);
         frame.held = self.frames[depth].held || frame.pushed;
+        frame.band = self.band_in(current, &frame, self.frames[depth].band);
         self.frames[depth + 1] = frame;
         let atomic = self.outlines && self.atomic(current);
         if enter && depth + 2 < DEPTH {
@@ -2942,13 +3168,16 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 return;
             }
             match self.document.layer(current) {
+                _ if self.unseen(current, depth) => {}
                 Layer::Context(0) => {
                     self.context(current, depth + 1, Some(depth));
                 }
                 Layer::Context(_) => {}
                 Layer::Positioned => self.positioned_box(current, depth),
                 Layer::Flow => {
-                    if let Some(mark) = self.enter_unpainted(current, depth) {
+                    if self.extents.of.get(current as usize).is_none_or(|extent| extent.layered)
+                        && let Some(mark) = self.enter_unpainted(current, depth)
+                    {
                         self.positioned(current, depth + 1);
                         self.leave(mark);
                     }
@@ -2974,6 +3203,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         self.out.shift = self.frames[above].inner;
         let (mut frame, enter) = self.paint_box(current, containing);
         frame.held = self.frames[depth].held || self.holds(current, &frame);
+        frame.band = self.band_in(current, &frame, self.frames[above].band);
         self.frames[depth + 1] = frame;
         let inside = enter && depth + 2 < DEPTH;
         if inside {
@@ -3075,7 +3305,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             self.chain[depth + level].1 = mark;
             open = level + 1;
         }
-        if entered {
+        if entered && !self.unseen(context, depth + between) {
             self.context(context, depth + between + 1, Some(depth + between));
         }
         open
@@ -3185,7 +3415,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             }
             match self.document.layer(current) {
                 Layer::Context(layer) => {
-                    if layer == z {
+                    if layer == z && !self.unseen(current, depth) {
                         self.context(current, depth + 1, Some(depth));
                     }
                 }
@@ -3213,7 +3443,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
         while let Some(current) = child {
-            if self.document.layer(current) == Layer::Flow && !self.atomic(current) {
+            if self.document.layer(current) == Layer::Flow
+                && self.extents.of.get(current as usize).is_none_or(|extent| extent.outlined)
+                && !self.atomic(current)
+                && !self.unseen(current, depth)
+            {
                 self.descendant_outline(current, depth);
                 if let Some(mark) = self.enter_unpainted(current, depth) {
                     self.outlines(current, depth + 1);
@@ -3348,6 +3582,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             self.document
                 .transformed(slot, self.frames[above].inner, Some(geometry.border_box));
         let (own_x, own_y) = self.document.scroll_of(slot);
+        let band = self.frames[above].band;
         self.frames[depth + 1] = Frame {
             slot,
             clipped: false,
@@ -3358,8 +3593,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             // A transformed box is a context, painted by `context`, never entered unpainted with a push of its own.
             pushed: false,
             held: self.frames[depth].held,
+            band,
             closed: false,
         };
+        self.frames[depth + 1].band = self.band_in(slot, &self.frames[depth + 1], band);
         if empty {
             self.hide(slot, outer);
         } else if geometry.clips {

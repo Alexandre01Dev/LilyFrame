@@ -2269,8 +2269,8 @@ fn pointer_fields_round_trip_through_the_abi() {
     );
 }
 
-/// `margin_trim` (document ABI 20) decodes with the margins and encodes back; an unknown bit or a nonzero reserved
-/// word is malformed, and outside `LF_UI_FIELD_MARGIN` it must be zero.
+/// `margin_trim` (document ABI 20; the fill, ABI 51) decodes with the margins and encodes back; an unknown bit or a
+/// nonzero reserved word is malformed, and outside `LF_UI_FIELD_MARGIN` it must be zero.
 #[test]
 fn margin_trim_round_trips_through_the_abi() {
     use crate::flex::margin_trim;
@@ -2282,9 +2282,17 @@ fn margin_trim_round_trips_through_the_abi() {
     let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
     assert_eq!(style.layout.margin_trim, 9);
     assert_eq!(raw_style(&style), raw);
+    // The quirks-mode fill beside them (`LF_UI_MARGIN_FILLS`, ABI 51).
+    let fills = RawStyle {
+        margin_trim: u32::from(margin_trim::BLOCK_START | margin_trim::FILLS),
+        ..raw
+    };
+    let style = decode_style(&fills, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(style.layout.margin_trim, margin_trim::BLOCK_START | margin_trim::FILLS);
+    assert_eq!(raw_style(&style), fills);
     for malformed in [
         RawStyle {
-            margin_trim: 16,
+            margin_trim: 32,
             ..raw
         },
         RawStyle {

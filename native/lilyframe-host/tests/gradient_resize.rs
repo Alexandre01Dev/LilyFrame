@@ -61,8 +61,14 @@ impl Host for Recorder {
     }
 }
 
+/// The gradients made at the size they are drawn at (a large one's first frames show it from a small raster, made at once:
+/// `...|256x192|560x420`).
 fn gradient_uploads(host: &Recorder) -> usize {
-    host.uploads.iter().filter(|(k, _, _)| k.starts_with("lily-gradient:")).count()
+    let whole = |key: &str| {
+        let mut sizes = key.split('|').skip(1);
+        sizes.next().is_some_and(|made| sizes.next() == Some(made))
+    };
+    host.uploads.iter().filter(|(k, _, _)| k.starts_with("lily-gradient:") && whole(k)).count()
 }
 
 /// The gradients' image items in a frame: which (the panel's 135deg one, the bar's 100deg one), their texture, their size.
@@ -136,6 +142,7 @@ fn a_window_resized_live_makes_its_gradients_once_it_stands_still_and_never_draw
     assert_eq!(gradient_uploads(&host), 2, "{:?}", host.uploads);
     let first = gradients_drawn(&host, &list);
     assert!(drawn_at(&first, 800.0, 600.0), "{first:?}");
+    let at_first = host.uploads.len();
 
     // The border dragged: a new size every 50 ms, as scalpel's window took them (a SetWindowPos, its frame drawn in
     // WM_SIZE, and a frame or two after it), each drawn by frames 10 ms apart: long enough for a worker to make it.
@@ -150,7 +157,7 @@ fn a_window_resized_live_makes_its_gradients_once_it_stands_still_and_never_draw
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    assert_eq!(gradient_uploads(&host), 2, "no raster made while the size changes: {:?}", &host.uploads[2..]);
+    assert_eq!(host.uploads.len(), at_first, "no raster made while the size changes: {:?}", &host.uploads[at_first..]);
 
     // The window stands still: each one's size made, once, and the sizes before given back.
     settle(&mut view, &mut host, &mut list, w, h);
@@ -159,7 +166,7 @@ fn a_window_resized_live_makes_its_gradients_once_it_stands_still_and_never_draw
     assert!(drawn_at(&drawn, w, h), "{drawn:?}");
     for (d, b) in drawn.iter().zip(boxes(w, h)) {
         let (_, pw, ph) = &host.uploads[d.1 as usize - 1];
-        assert!(d.1 > 2 && ((*pw as f32) - b[0]).abs() <= 1.0 && ((*ph as f32) - b[1]).abs() <= 1.0, "{} made at {pw}x{ph} for {b:?}", d.0);
+        assert!(d.1 as usize > at_first && ((*pw as f32) - b[0]).abs() <= 1.0 && ((*ph as f32) - b[1]).abs() <= 1.0, "{} made at {pw}x{ph} for {b:?}", d.0);
     }
     for t in first.iter().map(|f| f.1) {
         assert!(host.forgotten.contains(&t), "the first sizes given back: {:?} ({first:?})", host.forgotten);

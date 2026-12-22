@@ -27,6 +27,8 @@ pub const PAINT: &[&str] = &[
     "columns", "column-count", "column-width", "column-fill", "column-span", "column-rule", "column-rule-width",
     "column-rule-style", "column-rule-color", "break-before", "break-after", "break-inside", "page-break-before",
     "page-break-after", "page-break-inside",
+    // Document ABI 50: CSS Multi-column 2's rows of columns.
+    "column-height", "column-wrap",
     // Document ABI 45: what makes a stacking context the core does not see (`context_reasons`), orphans and widows.
     "isolation", "transform-style", "view-transition-name", "will-change", "orphans", "widows",
     // Document ABI 48: integers and keywords the core keeps, applied here as orphans are.
@@ -1077,7 +1079,7 @@ impl Compilation {
             }
             "columns" | "column-count" | "column-width" | "column-fill" | "column-span" | "column-rule" | "column-rule-width"
             | "column-rule-style" | "column-rule-color" | "break-before" | "break-after" | "break-inside" | "page-break-before"
-            | "page-break-after" | "page-break-inside" => {
+            | "page-break-after" | "page-break-inside" | "column-height" | "column-wrap" => {
                 if !self.apply_multicol(c, parent, property, value) {
                     self.invalid(property, value);
                 }
@@ -1208,7 +1210,9 @@ impl Compilation {
     /// false for a value the browser drops. As Blink parses them (core/css/properties/css_parsing_utils.cc
     /// @158.0.8127.100: `ConsumeColumnCount`, a positive integer kept in 16 bits; `ConsumeColumnLength`, a length not
     /// below 0 and no percentage; `ConsumeColumnWidthOrCount` for `columns`). A width past 1e9 px is 1e9 (the core's
-    /// bound: one column all the same). The C# `ApplyMulticol`.
+    /// bound: one column all the same). The C# `ApplyMulticol`. CSS Multi-column 2 (document ABI 50, as Chromium 152
+    /// parses them, WPT css-multicol `parsing/columns-computed`): `column-height` a length as `column-width` is,
+    /// `column-wrap` (auto, nowrap, wrap), and `columns` ending in `/ <column-height>`, which it sets too.
     fn apply_multicol(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str) -> bool {
         use crate::ui::{column_rule, multicol_flags as f, UiMulticol};
         let wide = WIDE_KEYWORDS.contains(&value);
@@ -1250,12 +1254,25 @@ impl Compilation {
                 },
                 c,
             ),
-            "column-count" | "column-width" | "columns" if wide => {
-                if property != "column-width" {
+            "column-wrap" => {
+                let bits = match value {
+                    _ if wide => Some(if inherit { parent.multicol_flags & f::WRAP } else { 0 }),
+                    "auto" => Some(0),
+                    "nowrap" => Some(f::WRAP_NOWRAP),
+                    "wrap" => Some(f::WRAP_WRAP),
+                    _ => None,
+                };
+                bits.map(|bits| c.multicol_flags = (c.multicol_flags & !f::WRAP) | bits).is_some()
+            }
+            "column-count" | "column-width" | "column-height" | "columns" if wide => {
+                if property == "column-count" || property == "columns" {
                     c.column_count = if inherit { parent.column_count } else { 0 };
                 }
-                if property != "column-count" {
+                if property == "column-width" || property == "columns" {
                     c.column_width = if inherit { parent.column_width } else { 0.0 };
+                }
+                if property == "column-height" || property == "columns" {
+                    c.column_height = if inherit { parent.column_height } else { 0.0 };
                 }
                 true
             }
@@ -1273,8 +1290,28 @@ impl Compilation {
                 }
                 None => false,
             },
+            "column-height" => match self.column_length(value, c) {
+                Some(h) => {
+                    c.column_height = h;
+                    true
+                }
+                None => false,
+            },
             "columns" => {
-                let parts = tokens(value);
+                // `[ <'column-width'> || <'column-count'> ] [ / <'column-height'> ]?`.
+                let halves = split_top_level(value, '/');
+                let height = match halves.as_slice() {
+                    [_] => 0.0,
+                    [_, after] => match tokens(after).as_slice() {
+                        [one] => match self.column_length(one, c) {
+                            Some(height) => height,
+                            None => return false,
+                        },
+                        _ => return false,
+                    },
+                    _ => return false,
+                };
+                let parts = tokens(&halves[0]);
                 if parts.is_empty() || parts.len() > 2 {
                     return false;
                 }
@@ -1295,7 +1332,7 @@ impl Compilation {
                         return false;
                     }
                 }
-                (c.column_count, c.column_width) = (count.unwrap_or(0), width.unwrap_or(0.0));
+                (c.column_count, c.column_width, c.column_height) = (count.unwrap_or(0), width.unwrap_or(0.0), height);
                 true
             }
             "column-rule-width" => {

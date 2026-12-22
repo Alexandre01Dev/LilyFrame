@@ -358,9 +358,10 @@ impl Multicol {
     /// The most columns a container asks for (`column-count`); more is a malformed record.
     pub const MAX_COUNT: u32 = 65_535;
 
-    /// A multi-column container: `column-count` or `column-width` is not `auto`.
+    /// A multi-column container: `column-count`, `column-width` or `column-height` is not `auto` (Chromium 152: a
+    /// box with a column height alone is one, in one column; WPT css-multicol `column-height-012`).
     pub fn is_container(&self) -> bool {
-        self.count > 0 || self.width > 0.0
+        self.count > 0 || self.width > 0.0 || self.height > 0.0
     }
 
     /// Its columns are filled one after the other (`column-fill: auto`), not balanced.
@@ -971,7 +972,7 @@ pub struct Style {
     pub grid: GridStyle,
     /// CSS `margin-trim` (CSS Box 4 §3): [`margin_trim`] bits of the margins it trims at its edges. A block container
     /// trims its first in-flow child's block-start margin and its last one's block-end margin, with every margin that
-    /// collapses with them.
+    /// collapses with them. With [`margin_trim::FILLS`], a quirk beside them.
     pub margin_trim: u8,
     /// CSS `writing-mode`.
     pub writing_mode: WritingMode,
@@ -1026,6 +1027,10 @@ pub mod margin_trim {
     pub const BLOCK_END: u8 = 1 << 2;
     pub const INLINE_START: u8 = 1 << 3;
     pub const ALL: u8 = (1 << 4) - 1;
+    /// Not CSS `margin-trim`: the html element of a quirks-mode document, or its body, which fills its room (Quirks
+    /// Mode §3.5 and §3.6): with an auto height, its border box is at least its containing block's height (the
+    /// html element's: the room it fills itself when its own height is auto) less its margins as they collapse.
+    pub const FILLS: u8 = 1 << 4;
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its

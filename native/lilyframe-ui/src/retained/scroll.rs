@@ -55,8 +55,28 @@ impl UiDocument {
     pub fn scroll(&self, node: NodeId) -> Option<ScrollState> {
         committed_node(&self.slots, self.epoch, node)?;
         let (x, y) = self.scroll_of(node.slot);
-        let (max_x, max_y) = self.scroll_max(node.slot);
+        let (max_x, max_y) = self.scroll_room(node.slot);
         Some(ScrollState { x, y, max_x, max_y })
+    }
+
+    /// `scroll_max` of the committed document, walked once for each scene and document revision (scrolling changes
+    /// neither).
+    fn scroll_room(&self, slot: u32) -> (f64, f64) {
+        /// Past this many boxes asked about at once, the list is walked for longer than it saves.
+        const KEPT: usize = 256;
+        let mut rooms = self.scroll_rooms.borrow_mut();
+        if rooms.0 != self.scene_revision || rooms.1 != self.document_revision {
+            (rooms.0, rooms.1) = (self.scene_revision, self.document_revision);
+            rooms.2.clear();
+        }
+        if let Some(&(_, room)) = rooms.2.iter().find(|(s, _)| *s == slot) {
+            return room;
+        }
+        let room = self.scroll_max(slot);
+        if rooms.2.len() < KEPT {
+            rooms.2.push((slot, room));
+        }
+        room
     }
 
     /// Room for `count` more scrolled nodes, so that as many [`Self::set_scroll`] calls allocate nothing.
@@ -137,7 +157,12 @@ impl UiDocument {
         let mut out = false;
         for _ in 0..MAX_DEPTH {
             if self.styles[current as usize].layout.position == Position::Fixed {
-                break;
+                // (Placed by the transformed box it is in, and moved by what moves that one.)
+                let Some(holder) = self.fixed_in(current) else { break };
+                let (dx, dy) = self.scroll_of(holder);
+                (x, y) = (x + dx, y + dy);
+                (current, out) = (holder, false);
+                continue;
             }
             let Some(parent) = self.parent_slot(current) else {
                 break;

@@ -2410,9 +2410,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     Some(style)
 }
 
-/// `margin-trim` bits: any of the four `LF_UI_MARGIN_TRIM_*`.
+/// `margin-trim` bits: any of the four `LF_UI_MARGIN_TRIM_*`, and `LF_UI_MARGIN_FILLS` (document ABI 51, added to it).
 fn margin_trim_bits(raw: u32) -> Option<u8> {
-    (raw & !u32::from(crate::flex::margin_trim::ALL) == 0).then_some(raw as u8)
+    use crate::flex::margin_trim::{ALL, FILLS};
+    (raw & !u32::from(ALL | FILLS) == 0).then_some(raw as u8)
 }
 
 fn length(raw: &RawLength) -> Option<Length> {

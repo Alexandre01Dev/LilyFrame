@@ -616,6 +616,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_MARGIN_TRIM_INLINE_END (1u << 1)
 #define LF_UI_MARGIN_TRIM_BLOCK_END (1u << 2)
 #define LF_UI_MARGIN_TRIM_INLINE_START (1u << 3)
+/* Not CSS margin-trim (document ABI 51, added to it): the html element of a quirks-mode document, or its body (Quirks
+ * Mode 3.5, 3.6). With an auto height, its border box is at least its containing block's height (the html element's: the
+ * room it fills itself when its own height is auto) less its margins as they collapse. */
+#define LF_UI_MARGIN_FILLS (1u << 4)
 
 /* lf_ui_style.focus. */
 #define LF_UI_FOCUS_NONE 0u                 /* takes no focus; tab_index 0 */

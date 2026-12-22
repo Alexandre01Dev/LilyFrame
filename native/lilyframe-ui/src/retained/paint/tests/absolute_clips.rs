@@ -286,3 +286,32 @@ fn no_clip_is_pushed_for_absolute_boxes_alone() {
     assert_eq!(count(&rows(empty)), 21);
     assert_eq!(count(&rows(relative(empty))), 21);
 }
+
+/// A fixed box in a transformed one is placed, clipped, scrolled and hit as an absolute box it contains (CSS Transforms
+/// 1 §2), out of the clips between them alone: painted as the root's, it closed the clips around the transformed box
+/// inside its matrix.
+#[test]
+fn a_fixed_box_in_a_transformed_one_stays_in_it() {
+    // A quarter turn about its corner, moved back into the page.
+    let turned = Transform { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: 200.0, ..Transform::IDENTITY };
+    for (transform, corner) in [(Transform { f: 30.0, ..Transform::IDENTITY }, (10.0, 35.0)), (turned, (10.0, 5.0))] {
+        let mut holder = clipping(block(Some(200.0), Some(200.0)));
+        holder.transform = Some(transform);
+        let (document, ids) = build(&[
+            (0, clipping(block(Some(400.0), Some(300.0)))),
+            (1, holder),
+            (2, clipping(block(Some(50.0), Some(8.0)))),
+            (3, at(Position::Fixed, 10.0, 5.0, 60.0, 20.0)),
+            (4, at(Position::Fixed, 70.0, 80.0, 20.0, 20.0)),
+        ]);
+        assert_eq!(drawn_at(&document, &ids, 4), Some((corner, vec![0, 1, 2])));
+        let inner = drawn_at(&document, &ids, 5).unwrap();
+        assert_eq!(inner.1, [0, 1, 2]);
+        let drawn = document.node_boxes(ids[4]).unwrap().drawn_box;
+        let (x, y) = (drawn.x + drawn.width / 2.0, drawn.y + drawn.height / 2.0);
+        if transform.axis_aligned() {
+            assert_eq!((drawn.x, drawn.y), corner);
+        }
+        assert_eq!(hit(&document, &ids, x, y), 4, "{x} {y}");
+    }
+}

@@ -177,13 +177,17 @@ impl UiDocument {
         let mut current = slot;
         let mut out = false;
         for _ in 0..MAX_DEPTH {
-            if self.styles[current as usize].layout.position == Position::Fixed {
-                break;
-            }
-            let Some(parent) = self.slots[current as usize].node.as_ref().and_then(|node| node.parent) else {
+            // (A fixed box is placed by the transformed box it is in, else by the root.)
+            let fixed = self.styles[current as usize].layout.position == Position::Fixed;
+            let parent = if fixed {
+                self.fixed_in(current)
+            } else {
+                self.slots[current as usize].node.as_ref().and_then(|node| node.parent)
+            };
+            let Some(parent) = parent else {
                 break;
             };
-            out = self.passes_by(current, parent, out);
+            out = !fixed && self.passes_by(current, parent, out);
             if out {
                 current = parent;
                 continue;

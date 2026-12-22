@@ -6570,6 +6570,82 @@ fn margin_patches_carry_margin_trim() {
     assert_eq!(rects_of(&document, &ids[1..])[0].1, 1.0);
 }
 
+/// The html element of a quirks-mode document and its body fill the viewport (`margin_trim::FILLS`, Quirks Mode §3.5 and
+/// §3.6), with the boxes Chromium 152 gives: the html element's border box the viewport's height less its margins, the
+/// body's the html element's content box less its own margins as they collapse (WPT CSS2 `margin-collapse-quirks-mode-
+/// 001`: a first child's 16 above, the body's 8 below), empty or not; a definite html height is the body's room; the
+/// body's maximum bounds it; without the bit, a body is as tall as its content; the room follows the viewport.
+#[test]
+fn a_quirks_mode_html_element_and_body_fill_the_viewport() {
+    use crate::flex::{Position, margin_trim};
+    let block = |display: Display, height: Option<f64>, top: f64, bottom: f64, fills: bool| {
+        let mut style = sized(1000.0, height.unwrap_or(0.0));
+        style.layout.display = display;
+        style.layout.position = Position::Static;
+        style.layout.width = Length::Auto;
+        if height.is_none() {
+            style.layout.height = Length::Auto;
+        }
+        style.layout.margin.top = Length::Points(top);
+        style.layout.margin.bottom = Length::Points(bottom);
+        if fills {
+            style.layout.margin_trim = margin_trim::FILLS;
+        }
+        style
+    };
+    let mut viewport = sized(1000.0, 1000.0);
+    viewport.layout.display = Display::Block;
+    let html = block(Display::FlowRoot, None, 3.0, 9.0, true);
+    let body = block(Display::Block, None, 8.0, 8.0, true);
+    let child = block(Display::Block, Some(20.0), 16.0, 0.0, false);
+    let lay_out = |operations: &[Mutation]| {
+        let (mut document, _) = document();
+        let ids = apply(&mut document, operations, "");
+        rects_of(&document, &ids)
+    };
+    let rects = lay_out(&[
+        insert(None, viewport),
+        insert(Some(0), html),
+        insert(Some(1), body),
+        insert(Some(2), child),
+    ]);
+    assert_eq!((rects[1].1, rects[1].3), (3.0, 988.0));
+    assert_eq!((rects[2].1, rects[2].3), (19.0, 964.0));
+    assert_eq!((rects[3].1, rects[3].3), (19.0, 20.0));
+    // Empty: its own margins, each counted.
+    let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), body)]);
+    assert_eq!((rects[2].1, rects[2].3), (11.0, 972.0));
+    // An html element 500 high does not fill; its body fills its 500.
+    let rects = lay_out(&[
+        insert(None, viewport),
+        insert(Some(0), block(Display::FlowRoot, Some(500.0), 3.0, 9.0, true)),
+        insert(Some(1), body),
+    ]);
+    assert_eq!((rects[1].3, rects[2].3), (500.0, 484.0));
+    // Within its maximum; without the bit, its content's height.
+    let mut bounded = body;
+    bounded.layout.max_height = Length::Points(100.0);
+    let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), bounded)]);
+    assert_eq!((rects[1].3, rects[2].3), (988.0, 100.0));
+    let rects = lay_out(&[
+        insert(None, viewport),
+        insert(Some(0), html),
+        insert(Some(1), block(Display::Block, None, 8.0, 8.0, false)),
+        insert(Some(2), child),
+    ]);
+    assert_eq!((rects[1].3, rects[2].3), (988.0, 20.0));
+    // A shorter viewport: both laid out again, not taken from the cache.
+    let (mut document, _) = document();
+    let ids = apply(
+        &mut document,
+        &[insert(None, viewport), insert(Some(0), html), insert(Some(1), body), insert(Some(2), child)],
+        "",
+    );
+    apply(&mut document, &[patch(ids[0], fields::HEIGHT, sized(1000.0, 600.0))], "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].3, rects[2].1, rects[2].3), (588.0, 19.0, 564.0));
+}
+
 /// Floats (CSS 2.1 §9.5) with the boxes Edge 158 gives the same blocks in a 300 wide container: side by side and at
 /// the right, a block under them, a flow root beside them (narrowed), `clear` below them; a float that does not fit
 /// goes down, and none goes above an earlier one; a flow root holds its floats, a block does not; float margins; a
@@ -9203,14 +9279,13 @@ fn the_deepest_box_is_read_through_the_roots_transformation() {
         .unwrap();
 }
 
-/// A fixed box is read where the core draws and hit-tests it, through its own transformation and nothing above it
-/// (audit of 2026-11-25, F5, mutant C06). In a box that scrolls, as Edge 158 has it: the scroll (50) does not move it.
-/// In a translated box, which contains it (CSS Transforms 1 §2: laid out in its padding box, as Edge does), the core
-/// paints and hit-tests it untranslated (paint.rs `context`: a fixed box's map starts over; pointer.rs `visit`: the walk
-/// starts over from the point), and the drawn box follows them. Edge 158 (measured, the same page) gives 10, 10, 80 × 40
-/// without the translation, and draws it through the translation, 110, 60, 80 × 40 (not done: paint and hit test first).
+/// A fixed box is read where the core draws and hit-tests it, through its own transformation and that of the box that
+/// contains it (audit of 2026-11-25, F5, mutant C06). In a box that scrolls, as Edge 158 has it: the scroll (50) does
+/// not move it. In a translated box, which contains it (CSS Transforms 1 §2: laid out in its padding box, as Edge does),
+/// it is drawn and hit through the translation. Edge 158 (measured, the same page): 10, 10, 80 × 40 without the
+/// translation, 110, 60, 80 × 40 with it.
 #[test]
-fn a_fixed_box_is_read_through_its_own_transformation_and_nothing_above_it() {
+fn a_fixed_box_is_read_through_its_own_transformation_and_its_containing_block_s() {
     use crate::flex::Position;
     use crate::retained::Transform;
     for translated in [false, true] {
@@ -9250,12 +9325,13 @@ fn a_fixed_box_is_read_through_its_own_transformation_and_nothing_above_it() {
             let r = document.node_boxes(ids[index]).unwrap().drawn_box;
             (r.x, r.y, r.width, r.height)
         };
-        assert_eq!(drawn(3), (10.0, 10.0, 80.0, 40.0), "translated {translated}");
-        assert_eq!(drawn(4), (10.0, 10.0, 20.0, 20.0), "translated {translated}");
+        let (x, y) = if translated { (110.0, 60.0) } else { (10.0, 10.0) };
+        assert_eq!(drawn(3), (x, y, 80.0, 40.0), "translated {translated}");
+        assert_eq!(drawn(4), (x, y, 20.0, 20.0), "translated {translated}");
         assert_eq!(fills_of_node(&document, ids[3]), [drawn(3)], "translated {translated}");
         assert_eq!(fills_of_node(&document, ids[4]), [drawn(4)], "translated {translated}");
-        assert_eq!(document.hit_test(85.0, 45.0), Some(ids[3]), "translated {translated}");
-        assert_eq!(document.hit_test(25.0, 25.0), Some(ids[4]), "translated {translated}");
+        assert_eq!(document.hit_test(x + 75.0, y + 35.0), Some(ids[3]), "translated {translated}");
+        assert_eq!(document.hit_test(x + 15.0, y + 15.0), Some(ids[4]), "translated {translated}");
     }
 }
 
@@ -17204,6 +17280,64 @@ fn flow_roots_and_column_flex_containers_are_split_between_columns() {
     }
 }
 
+/// `column-height` and `column-wrap` (CSS Multi-column 2, document ABI 50), as Chromium 152 lays them out (WPT
+/// css-multicol `column-height-*`, css-gaps `multicol-gap-decorations-001`): columns that high in rows of the column
+/// count, `row-gap` apart, every row that high; the last row's content balanced in it, its fragments ending where it
+/// does (`-014`: 160 px in two columns 25 high, the last row's 10 px 5 high in each); filled in turn with
+/// `column-fill: auto` and the content box's height when wrapping without a column height (`-004`); one row with
+/// `nowrap`, the content overflowing in columns beside it, the container as high as its columns (`-030`). Rules in
+/// each row.
+#[test]
+fn a_column_height_makes_rows_of_columns() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let painted = |height: f64| {
+        let mut block = column_block(Some(height));
+        block.rgba = 0xcccc_ccff;
+        block
+    };
+    let with = |mut container: Style, count: u32, height: f64, flags: u32, row_gap: f64| {
+        let multicol = container.multicol.unwrap_or_default();
+        container.multicol = Some(Multicol { count, height, flags, ..multicol });
+        container.layout.row_gap = Length::Points(row_gap);
+        container
+    };
+    // Wrapping (auto, with a height), balanced.
+    let (mut page, _) = document();
+    let operations = [insert(None, root.clone()), insert(Some(0), with(ruled_columns(2), 2, 25.0, 0, 10.0)), insert(Some(1), painted(160.0))];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1], rects[2]), ((0.0, 0.0, 300.0, 130.0), (0.0, 0.0, 300.0, 110.0)));
+    let rows = [0.0, 35.0, 70.0];
+    let mut fills: Vec<_> = rows.iter().flat_map(|&y| [(0.0, y, 144.0, 25.0), (156.0, y, 144.0, 25.0)]).collect();
+    fills.extend([(0.0, 105.0, 144.0, 5.0), (156.0, 105.0, 144.0, 5.0)]);
+    assert_eq!(fills_of_node(&page, ids[2]), fills);
+    assert_eq!(rules_of(&page, ids[1]), [0.0, 35.0, 70.0, 105.0].map(|y| (149.0, y, 2.0, 25.0)));
+    // `column-wrap: wrap` and `column-fill: auto` in a content box 30 high: rows 30 high, 5 apart, past the container.
+    let (mut page, _) = document();
+    let mut container = with(columns_of_count(2), 2, 0.0, multicol_flags::WRAP_WRAP | multicol_flags::FILL_AUTO, 5.0);
+    container.layout.height = Length::Points(30.0);
+    let ids = apply(&mut page, &[insert(None, root.clone()), insert(Some(0), container), insert(Some(1), painted(180.0))], "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1], rects[2]), ((0.0, 0.0, 300.0, 30.0), (0.0, 0.0, 300.0, 100.0)));
+    // `nowrap`: one row of columns 100 high, the content in two more beside it.
+    let (mut page, _) = document();
+    let container = with(columns_of_count(2), 2, 100.0, multicol_flags::WRAP_NOWRAP, 0.0);
+    let ids = apply(&mut page, &[insert(None, root.clone()), insert(Some(0), container), insert(Some(1), painted(400.0))], "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1], rects[2]), ((0.0, 0.0, 300.0, 100.0), (0.0, 0.0, 612.0, 100.0)));
+    // Six blocks as high as the columns in rows of three, one in each column.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), with(columns_of_count(3), 3, 60.0, 0, 10.0))];
+    operations.extend((0..6).map(|_| insert(Some(1), painted(60.0))));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 130.0));
+    let placed: Vec<_> = [0.0, 70.0].iter().flat_map(|&y| [0.0, 104.0, 208.0].map(|x| (x, y, 92.0, 60.0))).collect();
+    assert_eq!(rects[2..], placed);
+}
+
 /// Audit of multicol step 2c, C2: a box is painted with its own fragments only. An empty record's layout identity
 /// starts where the list of children ends, and so did the next one the columns gave a cut box: a red block 10 high
 /// after an empty block cut in two was filled with that block's two fragments, outside the container. In two columns:
@@ -19782,6 +19916,9 @@ mod overflow_axes;
 /// Absolute boxes out of the clips and scrolls of the boxes that do not contain them.
 mod absolute_clips;
 
+/// A band of the page painted: what cannot show in it, or in the clips it is in, left out.
+mod bands;
+
 /// Text in a vertical writing mode.
 mod vertical_text;
 
@@ -20444,8 +20581,8 @@ fn a_leaf_of_white_space_alone_at_a_line_s_start_has_its_run() {
 }
 
 /// A paint window (`UiDocument::set_paint_window`): the rows of a long column painted are those in the band; a row
-/// whose child reaches into it is painted though its own box is out; a positioned box is painted wherever it is; no
-/// window paints them all.
+/// whose child reaches into it is painted though its own box is out; so is a positioned box in it, not one out of it;
+/// no window paints them all.
 #[test]
 fn a_paint_window_paints_the_rows_in_its_band() {
     let mut document = UiDocument::new().unwrap();
@@ -20466,11 +20603,12 @@ fn a_paint_window_paints_the_rows_in_its_band() {
     far.layout.margin = EdgeLengths { top: Length::Points(460.0), ..EdgeLengths::ZERO };
     far.rgba = 0x00ff_00ff;
     operations.push(insert(Some(3), far));
-    // A positioned box at the end of the column, painted with the positioned boxes, never culled.
+    // A positioned box at the end of the column, and one in row 25, painted with the positioned boxes.
     let mut positioned = sized(10.0, 10.0);
     positioned.layout.position = crate::flex::Position::Relative;
     positioned.rgba = 0x0000_ffff;
     operations.push(insert(Some(0), positioned));
+    operations.push(insert(Some(26), positioned));
     let ids = apply(&mut document, &operations, "");
     let fills = |document: &UiDocument| -> Vec<NodeId> {
         document
@@ -20484,11 +20622,11 @@ fn a_paint_window_paints_the_rows_in_its_band() {
             .collect()
     };
     let all = fills(&document);
-    assert_eq!(all.len(), 102);
+    assert_eq!(all.len(), 103);
     document.set_paint_window(Some((490.0, 530.0)));
     let band = fills(&document);
-    // Rows 24 to 26 (480 to 540), row 2 for its far child, the far child, the positioned box.
-    assert_eq!(band, vec![ids[3], ids[101], ids[25], ids[26], ids[27], ids[102]]);
+    // Rows 24 to 26 (480 to 540), row 2 for its far child, the far child, the positioned box in row 25.
+    assert_eq!(band, vec![ids[3], ids[101], ids[25], ids[26], ids[27], ids[103]]);
     document.set_paint_window(None);
     assert_eq!(fills(&document), all);
 }
@@ -20523,8 +20661,8 @@ fn a_paint_window_leaves_what_a_fixed_or_sticky_box_holds() {
         .filter_map(|c| if let PaintCommand::Fill { node, .. } = c { Some(*node) } else { None })
         .collect();
     painted.sort_by_key(|id| ids.iter().position(|i| i == id));
-    // (The relative box itself is, as before; not what it holds, scrolled away with the page.)
-    assert_eq!(painted, [&ids[2..8], &ids[8..9]].concat());
+    // (Neither the relative box nor what it holds, scrolled away with the page.)
+    assert_eq!(painted, ids[2..8]);
 }
 
 /// A multicolumn flex item in a column, as in the HTML/CSS gallery. Its four

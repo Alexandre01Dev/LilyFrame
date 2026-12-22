@@ -150,6 +150,54 @@ fn the_bundle_carries_the_record_as_the_core_takes_it() {
     assert_eq!(multicol(&p, "c").flags, multicol_flags::BREAK_AFTER);
 }
 
+/// CSS Multi-column 2 (document ABI 50), as Chromium 152 parses it (WPT css-multicol `parsing/columns-computed`,
+/// `column-height-012`): `column-height` a length (no percentage), a container alone; `column-wrap`; `columns` with
+/// `/ <column-height>`, which it resets when left out. The bundle carries the height after the 32 bytes before it.
+#[test]
+fn a_column_height_and_wrap_are_sent() {
+    let p = page(
+        "#a { column-height: 40px } #b { columns: 2 / 2.5em; column-wrap: nowrap } #c { columns: 10px 2 / auto }
+         #d { column-height: 40px; columns: 3 } #e { columns: 2; column-wrap: wrap } #f { columns: 2; column-height: 10% }
+         #g { columns: / 100px } #h { columns: 2 / } #i { columns: 2 / 3px 4px } #j { columns: 2; column-wrap: sometimes }
+         #k { columns: 2; column-wrap: wrap } #k2 { column-wrap: inherit; column-height: inherit; columns: 2 }",
+        "<div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div><div id=e>e</div><div id=f>f</div><div id=g>g</div>
+         <div id=h>h</div><div id=i>i</div><div id=j>j</div><div id=k><div id=k2>k2</div></div>",
+    );
+    use multicol_flags as f;
+    let a = multicol(&p, "a");
+    assert_eq!((a.column_count, a.column_width, a.column_height, a.flags), (0, 0.0, 40.0, 0));
+    // A container: column-gap normal is 1em.
+    assert_eq!(node(&p, "a").style.column_gap, UiLength::Points(16.0));
+    let b = multicol(&p, "b");
+    assert_eq!((b.column_count, b.column_height, b.flags), (2, 40.0, f::WRAP_NOWRAP));
+    let c = multicol(&p, "c");
+    assert_eq!((c.column_count, c.column_width, c.column_height), (2, 10.0, 0.0));
+    // The shorthand resets the height.
+    assert_eq!(multicol(&p, "d").column_height, 0.0);
+    assert_eq!(multicol(&p, "e").flags, f::WRAP_WRAP);
+    for bad in ["column-height: 10%", "column-wrap: sometimes"] {
+        assert!(p.warnings.iter().any(|w| w.ends_with(bad)), "{bad}: {:?}", p.warnings);
+    }
+    for id in ["f", "g", "h", "i", "j"] {
+        assert_eq!((multicol(&p, id).column_height, multicol(&p, id).flags), (0.0, 0), "#{id}");
+    }
+    // A slash with nothing before it or after it, or two heights: the declaration is dropped, no container.
+    for id in ["g", "h", "i"] {
+        assert!(node(&p, id).multicol.is_none(), "#{id}");
+    }
+    // Inherited only when asked: wrap, and no height.
+    assert_eq!((multicol(&p, "k2").flags, multicol(&p, "k2").column_height), (f::WRAP_WRAP, 0.0));
+    let index: std::collections::HashMap<NodeId, i32> = p.tree.descendants_and_self(p.root.unwrap()).into_iter().enumerate().map(|(i, n)| (n, i as i32)).collect();
+    let bytes = lilyframe_compiler::record::record(&p.tree, named(&p, "b"), &index);
+    let mut tagged = 51u16.to_le_bytes().to_vec();
+    tagged.extend_from_slice(&40u32.to_le_bytes());
+    tagged.extend_from_slice(&2u32.to_le_bytes());
+    tagged.extend_from_slice(&f::WRAP_NOWRAP.to_le_bytes());
+    tagged.extend_from_slice(&0f64.to_le_bytes());
+    let at = bytes.windows(tagged.len()).position(|w| w == tagged.as_slice()).expect("the MULTICOL prop, 40 bytes");
+    assert_eq!(bytes[at + tagged.len() + 16..at + tagged.len() + 24], 40f64.to_le_bytes());
+}
+
 const STATES: &str = "#m { columns: 3; column-rule: 1px solid } #m:hover { columns: 2 200px; column-rule-color: rgb(255, 0, 0) }
     @media (max-width: 600px) { #m { columns: 1; column-gap: 2em } #p { break-inside: avoid } }";
 const STATES_BODY: &str = "<div id=m><p id=p>one</p><p>two</p></div>";
@@ -175,11 +223,12 @@ fn a_restyle_gives_the_page_compiled_in_that_state_or_at_that_width() {
 #[test]
 fn the_record_is_laid_out_as_the_c_header_says() {
     let header = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../lilyframe-ui/include/lilyframe_ui.h")).unwrap();
-    // Since document ABI 50 the core's record is 40 bytes, column_height at 32; the compiler writes the first 32 (the
-    // host reads them and leaves column_height at 0, auto).
+    // Since document ABI 50 the core's record is 40 bytes, column_height at 32; the bundle carries it after the first
+    // 32 when it is not auto (`a_column_height_and_wrap_are_sent`).
     assert!(header.contains("} lf_ui_multicol;           /* size 40 */"));
     assert!(header.contains("double column_height;   /* offset 32"));
-    assert_eq!(core::mem::size_of::<UiMulticol>(), 32);
+    assert_eq!(core::mem::size_of::<UiMulticol>(), 40);
+    assert_eq!(core::mem::offset_of!(UiMulticol, column_height), 32);
     assert_eq!(core::mem::offset_of!(UiMulticol, column_width), 8);
     assert_eq!(core::mem::offset_of!(UiMulticol, rule_width), 16);
     assert_eq!(core::mem::offset_of!(UiMulticol, rule_rgba), 24);
@@ -190,6 +239,8 @@ fn the_record_is_laid_out_as_the_c_header_says() {
         ("LF_UI_MULTICOL_AVOID_BREAK_INSIDE (1u << 2)", multicol_flags::AVOID_BREAK_INSIDE),
         ("LF_UI_MULTICOL_BREAK_BEFORE (1u << 3)", multicol_flags::BREAK_BEFORE),
         ("LF_UI_MULTICOL_BREAK_AFTER (1u << 4)", multicol_flags::BREAK_AFTER),
+        ("LF_UI_MULTICOL_WRAP_NOWRAP (1u << 5)", multicol_flags::WRAP_NOWRAP),
+        ("LF_UI_MULTICOL_WRAP_WRAP (1u << 6)", multicol_flags::WRAP_WRAP),
     ] {
         assert!(header.contains(&format!("#define {define}")), "{define} {value}");
     }
