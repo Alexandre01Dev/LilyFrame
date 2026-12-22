@@ -107,6 +107,8 @@ struct State {
     /// Requests answered later whose asker went before their answer (`Later` dropped): their answers are dropped as
     /// they come, never kept.
     abandoned: HashSet<u64>,
+    /// Those of them that asked for an iframe's document (`ComingFrame`): the frame each answer names is told gone.
+    abandoned_frames: HashSet<u64>,
     /// The requests for pictures a page was built without (`picture_file`), by id, until their answers come.
     pictures: HashSet<u64>,
     /// The connection ended (the main process went): the window closes.
@@ -181,7 +183,7 @@ pub fn current_page() -> u64 {
     CURRENT.with(Cell::get)
 }
 
-/// An iframe of a page from the web whose document the main process loaded (`load_frame`), as Chromium's network
+/// An iframe of a page from the web whose document the main process loaded (`ask_frame`), as Chromium's network
 /// service loads a subframe's: its id there (its `WebFrameMain`'s routing id) and its address, the one it ended at.
 /// Its page's requests, files and cookies are asked of the main process as that frame's (`in_frame`): the frame's
 /// address is their initiator and what their root-relative names are read against, its origin their cookies'.
@@ -223,7 +225,7 @@ fn frame_member() -> String {
     current_frame().map(|f| format!(",\"frame\":{}", f.id)).unwrap_or_default()
 }
 
-/// An iframe's document as the main process loaded it (`load_frame`).
+/// An iframe's document as the main process loaded it (`ask_frame`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedFrame {
     /// The frame, at the address its document ended at (after redirects), its query and fragment kept.
@@ -244,16 +246,78 @@ pub struct LoadedFrame {
 /// which the main process keeps for the frame: no cookie of its address read or set by its script, and its requests
 /// made from the origin `null`, as Chromium makes a sandboxed frame's. Err with why it shows nothing (the network's
 /// error, or no main process).
-pub fn load_frame(url: &str, name: &str, opaque: bool) -> Result<LoadedFrame, String> {
+///
+/// It is asked for, and comes later (`ComingFrame::take`), the page around it shown and running meanwhile, as Chromium's
+/// is: waited for, an advertisement's server kept the whole of Le Monde's front page from the screen for 230 ms.
+pub fn ask_frame(url: &str, name: &str, opaque: bool) -> Result<ComingFrame, String> {
     if !network_page() {
         return Err("not a page from the web".into());
     }
     let parent = current_frame().map_or(0, |f| f.id);
-    let answer = request(&frame_load_request(url, name, parent, opaque)).ok_or("the main process did not answer")?;
-    loaded_frame(&answer)
+    let link = link().ok_or("no main process")?;
+    let id = send_request(&link, &frame_load_request(url, name, parent, opaque), false).ok_or("the main process is gone")?;
+    Ok(ComingFrame { link, id, taken: false })
 }
 
-/// What `load_frame` asks of the main process.
+/// An iframe's document asked of the main process (`ask_frame`), its answer not taken yet. The answer wakes the host's
+/// loop. Dropped before (its iframe gone), the frame made for it in the main process is told gone as its answer comes.
+pub struct ComingFrame {
+    link: Arc<Link>,
+    id: u64,
+    taken: bool,
+}
+
+impl ComingFrame {
+    /// Whether its answer came, or never will.
+    pub fn came(&self) -> bool {
+        let state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.taken || state.closed || state.replies.contains_key(&self.id)
+    }
+
+    /// Its answer once it came (taken: once), None while it has not come.
+    pub fn take(&mut self) -> Option<Result<LoadedFrame, String>> {
+        if self.taken {
+            return Some(Err("its answer was taken".into()));
+        }
+        let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = match state.replies.remove(&self.id) {
+            Some(answer) => loaded_frame(&answer),
+            None if state.closed => Err("the main process did not answer".into()),
+            None => return None,
+        };
+        self.taken = true;
+        Some(answer)
+    }
+}
+
+impl Drop for ComingFrame {
+    fn drop(&mut self) {
+        if self.taken {
+            return;
+        }
+        let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(answer) = state.replies.remove(&self.id) {
+            drop(state);
+            unwanted_frame(&self.link, &answer);
+        } else if !state.closed {
+            state.abandoned.insert(self.id);
+            state.abandoned_frames.insert(self.id);
+        }
+    }
+}
+
+/// The answer to an iframe's document nobody waits for any more: the frame the main process made for it told gone.
+fn unwanted_frame(link: &Link, answer: &str) {
+    if let Ok(loaded) = loaded_frame(answer) {
+        send_on(link, EVENT, frame_gone_event(loaded.frame.id).as_bytes());
+    }
+}
+
+fn frame_gone_event(id: u64) -> String {
+    format!("{{\"ev\":\"frame-gone\",\"frame\":{id}}}")
+}
+
+/// What `ask_frame` asks of the main process.
 fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool) -> String {
     format!(
         "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}}}",
@@ -275,7 +339,7 @@ fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
     Ok(LoadedFrame { frame: WebFrame { id, url: text("url")? }, file: text("file")?, root: text("root")?, base: text("base")?, status })
 }
 
-/// An iframe the main process loaded (`load_frame`) has its document up, its scripts run: Electron's
+/// An iframe the main process loaded (`ask_frame`) has its document up, its scripts run: Electron's
 /// `did-frame-finish-load` for it.
 pub fn frame_loaded(id: u64) {
     send_event(&format!("{{\"ev\":\"frame-loaded\",\"frame\":{id}}}"));
@@ -283,7 +347,7 @@ pub fn frame_loaded(id: u64) {
 
 /// An iframe the main process loaded is gone (taken out of its page, or its page with it): its `WebFrameMain` detached.
 pub fn frame_gone(id: u64) {
-    send_event(&format!("{{\"ev\":\"frame-gone\",\"frame\":{id}}}"));
+    send_event(&frame_gone_event(id));
 }
 
 /// Whether this window belongs to an Electron app's main process.
@@ -991,7 +1055,10 @@ fn answered(link: &Link, id: u64, text: String, body: Option<Vec<u8>>) {
         PICTURES_COME.fetch_add(1, Ordering::Relaxed);
     }
     // (A request answered later whose asker went: its answer is nobody's.)
-    if !state.abandoned.remove(&id) {
+    let mut unwanted = None;
+    if state.abandoned.remove(&id) {
+        unwanted = state.abandoned_frames.remove(&id).then_some(text);
+    } else {
         state.replies.insert(id, text);
         if let Some(body) = body {
             state.bodies.insert(id, body);
@@ -999,6 +1066,9 @@ fn answered(link: &Link, id: u64, text: String, body: Option<Vec<u8>>) {
     }
     link.answered.notify_all();
     drop(state);
+    if let Some(answer) = unwanted {
+        unwanted_frame(link, &answer);
+    }
     crate::plugins::wake();
 }
 
@@ -1671,6 +1741,61 @@ mod tests {
         assert_eq!(with_page(9101, || PAGE_PLUGIN.call("send", "{}")), "0");
         assert!(with_page(9101, closed));
         assert_eq!(with_page(9101, || request("{}")), None);
+    }
+
+    /// An iframe's document is asked for and nobody waits: its page is shown before it. One whose iframe went before its
+    /// answer has the frame made for it in the main process told gone, whether the answer came after or before.
+    #[cfg(unix)]
+    #[test]
+    fn an_iframes_document_comes_later_and_one_nobody_wants_is_told_gone() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let main = std::thread::spawn(move || {
+            let (kind, _) = read_frame(&mut main).unwrap().unwrap();
+            assert_eq!(kind, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            let mut asked = Vec::new();
+            for n in 1..=3 {
+                let (kind, body) = read_frame(&mut main).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                let text = String::from_utf8(body[8..].to_vec()).unwrap();
+                assert!(text.starts_with(&format!(r#"{{"t":"frame-load","url":"https://other.test/f{n}""#)), "{text}");
+                asked.push(body[..8].to_vec());
+            }
+            gone.recv().unwrap();
+            for (n, id) in asked.iter().enumerate() {
+                let mut reply = id.clone();
+                let n = n + 1;
+                let answer = format!(
+                    r#"{{"frame":{n},"url":"https://other.test/f{n}","file":"/s/f","root":"/s","base":"https://other.test","status":200}}"#
+                );
+                reply.extend_from_slice(answer.as_bytes());
+                write_frame(&mut main, REPLY, &reply).unwrap();
+            }
+            // The second's, dropped before its answer; then the third's, dropped after.
+            let gone: Vec<(u8, Vec<u8>)> = (0..2).map(|_| read_frame(&mut main).unwrap().unwrap()).collect();
+            assert_eq!(gone[0], (EVENT, br#"{"ev":"frame-gone","frame":2}"#.to_vec()));
+            assert_eq!(gone[1], (EVENT, br#"{"ev":"frame-gone","frame":3}"#.to_vec()));
+        });
+        connect_page_streams(9311, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let ask = |n: u32| with_page(9311, || ask_frame(&format!("https://other.test/f{n}"), "", false)).expect("sent");
+        let (mut first, second, third) = (ask(1), ask(2), ask(3));
+        assert!(!first.came() && first.take().is_none(), "not come yet, and nobody waited");
+        drop(second);
+        go.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !(first.came() && third.came()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let loaded = first.take().expect("come").expect("loaded");
+        assert_eq!((loaded.frame.id, loaded.frame.url.as_str(), loaded.status), (1, "https://other.test/f1", 200));
+        drop(first);
+        drop(third);
+        main.join().unwrap();
+        let link = with_page(9311, link).unwrap();
+        let state = link.state.lock().unwrap();
+        assert!(state.replies.is_empty() && state.abandoned.is_empty() && state.abandoned_frames.is_empty(), "nothing kept");
     }
 
     /// Requests answered later (`protocol_fetch_later`): three sent at once, the window waiting for none of them (each

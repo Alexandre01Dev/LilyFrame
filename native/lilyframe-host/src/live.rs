@@ -1792,7 +1792,7 @@ impl LiveSite {
         LiveSite::from_html(options, root, directory, href.to_owned(), html, Some(no_scrolling), width, height)
     }
 
-    /// The page of an iframe from the web whose document the main process loaded (`electron::load_frame`): its file
+    /// The page of an iframe from the web whose document the main process loaded (`electron::ask_frame`): its file
     /// `file`, kept in the folder `root` that stands for its origin (`site::set_scheme_site`), at the address `href` it
     /// ended at (query and fragment kept), for a frame of `width` by `height`. Its files are its origin's, asked of the
     /// main process by address as the page's are.

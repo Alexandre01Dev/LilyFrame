@@ -296,9 +296,9 @@ impl ViewPage {
         self.loaded
     }
 
-    /// Whether its scripts started (or it has none and drew its first frame): the page loaded.
+    /// Whether its scripts started (or it has none and drew its first frame), its iframes' documents come: the page loaded.
     fn has_loaded(&self) -> bool {
-        self.session.started() || (!self.session.has_world() && self.view.frames >= 1)
+        (self.session.started() || (!self.session.has_world() && self.view.frames >= 1)) && !self.view.frames_coming()
     }
 
     /// Whether its view shows any of it: visible, within the window and its clip, of some size.

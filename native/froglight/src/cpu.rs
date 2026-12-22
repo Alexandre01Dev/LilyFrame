@@ -2146,7 +2146,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                         script_viewport = Some(size);
                     }
                     s.frame(w, &mut view);
-                    if electron_start.is_some() && !loaded_sent && !s.reads_page() {
+                    if electron_start.is_some() && !loaded_sent && !s.reads_page() && !view.frames_coming() {
                         loaded_sent = true;
                         lilyframe_host::electron::send_event("{\"ev\":\"did-finish-load\"}");
                     }
@@ -2166,7 +2166,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                         grants.clone(),
                         preload.as_deref().map(|p| ("unbound-electron-preload.js", p)),
                     );
-                    if electron_start.is_some() && !loaded_sent && !s.reads_page() {
+                    if electron_start.is_some() && !loaded_sent && !s.reads_page() && !view.frames_coming() {
                         loaded_sent = true;
                         lilyframe_host::electron::send_event("{\"ev\":\"did-finish-load\"}");
                     }

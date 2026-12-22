@@ -240,7 +240,7 @@ struct HostData {
     /// What it posted to another iframe of the page around it (`frame.side`): that one's serial, the target origin, the
     /// message (`take_side_outbox`).
     side_outbox: Vec<(u64, String, String)>,
-    /// The iframe of a page from the web this world runs, as the main process loaded it (`electron::load_frame`): its
+    /// The iframe of a page from the web this world runs, as the main process loaded it (`electron::ask_frame`): its
     /// requests, files and cookies are asked of the main process as that frame's (`electron::in_frame`).
     web_frame: Option<crate::electron::WebFrame>,
     /// The user's own clipboard gesture being given to the page (`key_event`: Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X,
@@ -1039,7 +1039,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if !crate::frames::target_matches(target, &view.origin, &view.frame_origin(node)) {
                 return Some("0".into());
             }
-            let queued = view.post_to_frame(node, format!("{}\n{message}", crate::frames::serialized(&view.origin)));
+            let queued = view.post_to_frame(node, target, format!("{}\n{message}", crate::frames::serialized(&view.origin)));
             view.wake_now();
             Some(if queued { "1" } else { "0" }.into())
         }
@@ -1750,7 +1750,7 @@ impl Scripts {
     }
 
     /// As `start_named`, for an iframe of a page from the web whose document the main process loaded (`frame`,
-    /// `electron::load_frame`): its world asks the main process for its files, fetches and cookies as that frame's.
+    /// `electron::ask_frame`): its world asks the main process for its files, fetches and cookies as that frame's.
     #[allow(clippy::too_many_arguments)]
     pub fn start_web_frame(
         world: &mut dyn JsWorld,

@@ -71,6 +71,10 @@ impl FrameScripts {
 /// serial); the origin of the page that sent it, a newline, the bridge's message.
 pub(crate) struct Posted {
     pub from: Option<u64>,
+    /// The target origin it was posted with, and the origin of the page that posted it: looked at again as it is given,
+    /// for a frame's document that ended at another address than the one its iframe names (HTML's postMessage).
+    pub target: String,
+    pub origin: String,
     pub text: String,
 }
 
@@ -119,9 +123,12 @@ pub(crate) struct Frame {
     /// Its page's share of the MathML assembly glyphs of the page around (security audit R1): its key, given back
     /// when the frame goes.
     budget: Option<(std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, u64)>,
-    /// Its document as the main process loaded it, an iframe of a page from the web (`electron::load_frame`): the
+    /// Its document as the main process loaded it, an iframe of a page from the web (`electron::ask_frame`): the
     /// frame there, kept while it shows that page (compiled again for a new size, it is the same frame).
     web: Option<crate::electron::LoadedFrame>,
+    /// That document asked for and not come yet: the page around is shown and runs without it, and the frame starts at
+    /// the turn its answer wakes.
+    coming: Option<crate::electron::ComingFrame>,
     /// Whether the main process was told its document is up (`electron::frame_loaded`).
     web_loaded: bool,
 }
@@ -154,8 +161,14 @@ impl Frame {
             scripts: None,
             budget: None,
             web: None,
+            coming: None,
             web_loaded: false,
         }
+    }
+
+    /// Whether its page is to be started now: never yet, or its document came since it was asked for.
+    fn to_start(&self) -> bool {
+        !self.started || self.coming.as_ref().is_some_and(crate::electron::ComingFrame::came)
     }
 
     /// Its scripts' animation frames on the beats of the screen the page around it is on.
@@ -226,7 +239,7 @@ fn opaque_of(iframe: &Iframe) -> Option<bool> {
 }
 
 /// The address of the web an iframe of a page from the web shows (`electron::network_page`), which the main process
-/// loads as a frame of its own (`electron::load_frame`), as Chromium's network service loads a subframe's document:
+/// loads as a frame of its own (`electron::ask_frame`), as Chromium's network service loads a subframe's document:
 /// its `src` when that is an address of the web (another origin's page, Turnstile's challenge frame), or the address
 /// the site's file it names stands for (a path of the page's origin, kept in the spool that mirrors it). None for a
 /// srcdoc, a web view's, and in any other page.
@@ -285,8 +298,8 @@ impl View {
 
     /// A message for the page of iframe `n` (its scripts' `message` event, at the frame's next turn): false when it is
     /// dropped (too many wait: a frame that never starts keeps no unbounded queue).
-    pub(crate) fn post_to_frame(&mut self, n: usize, message: String) -> bool {
-        self.queue_for_frame(n, Posted { from: None, text: message })
+    pub(crate) fn post_to_frame(&mut self, n: usize, target: &str, message: String) -> bool {
+        self.queue_for_frame(n, Posted { from: None, target: target.to_owned(), origin: self.origin.clone(), text: message })
     }
 
     fn queue_for_frame(&mut self, n: usize, message: Posted) -> bool {
@@ -300,8 +313,9 @@ impl View {
     }
 
     /// The origin of iframe `n`'s page (`View::origin`): its page's once it started; else what it will be, an opaque
-    /// one for a sandbox without allow-same-origin (or a record that does not say), this page's for the others (a
-    /// srcdoc's, a file of this page's site).
+    /// one for a sandbox without allow-same-origin (or a record that does not say), its address's for one of the web
+    /// (its document may still end at another: a message is looked at again as it is given, `Posted::target`), this
+    /// page's for the others (a srcdoc's, a file of this page's site).
     pub(crate) fn frame_origin(&self, n: usize) -> String {
         if let Some(v) = self.iframes.get(&n).and_then(|f| f.view.as_ref()) {
             return v.origin.clone();
@@ -310,7 +324,11 @@ impl View {
             Some(f) => f.opaque,
             None => self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).and_then(opaque_of),
         };
-        if opaque == Some(false) { self.origin.clone() } else { String::new() }
+        if opaque != Some(false) {
+            return String::new();
+        }
+        let address = self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).and_then(web_address);
+        address.map_or_else(|| self.origin.clone(), |a| origin_of(&a))
     }
 
     /// The page's iframes listed for their pages, in document order, when they are not since the page last changed: each
@@ -384,7 +402,10 @@ impl View {
         let Some(s) = f.scripts.as_mut() else { return };
         let Some(view) = f.view.as_mut() else { return };
         if let Some(posts) = self.frame_posts.remove(&n) {
-            for Posted { from, text } in posts {
+            for Posted { from, target, origin, text } in posts {
+                if !target_matches(&target, &origin, &view.origin) {
+                    continue;
+                }
                 match from {
                     None => s.scripts.post_message(s.world.as_mut(), view, &text),
                     Some(serial) => s.scripts.post_side_message(s.world.as_mut(), view, serial, &text),
@@ -396,7 +417,7 @@ impl View {
             let Some(node) = self.frame_serials.iter().find(|(_, serial)| **serial == to).map(|(node, _)| *node) else { continue };
             if target_matches(&target, &view.origin, &self.frame_origin(node)) {
                 let text = format!("{}\n{text}", serialized(&view.origin));
-                self.queue_for_frame(node, Posted { from: self.frame_serials.get(&n).copied(), text });
+                self.queue_for_frame(node, Posted { from: self.frame_serials.get(&n).copied(), target, origin: view.origin.clone(), text });
                 self.wake_now();
             }
         }
@@ -481,9 +502,8 @@ impl View {
         let seen = content.intersect(&self.bounds);
         f.drawn = content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0;
         if f.drawn {
-            if !f.started {
-                self.list_frames();
-                self.start_frame(n, &mut f);
+            if f.to_start() {
+                self.start_or_wait(n, &mut f);
             }
             self.exchange_messages(n, &mut f);
             self.draw_frame(host, list, n, &mut f, scale);
@@ -492,9 +512,8 @@ impl View {
             // Just out of the view (within the paint's margin, so not undrawn either): its scripts go on as an undrawn
             // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of no size
             // (0 by 0: a frame that only does work), it loads and runs as an undrawn one does, nothing of it shown.
-            if !f.started {
-                self.list_frames();
-                self.start_frame(n, &mut f);
+            if f.to_start() {
+                self.start_or_wait(n, &mut f);
             }
             self.exchange_messages(n, &mut f);
             f.beat_as(self.frame_step);
@@ -572,6 +591,17 @@ impl View {
         withholds(self.frame_withheld, f.opaque)
     }
 
+    /// `start_frame`, the page's other iframes listed first. One whose document came (or never will) gives this page
+    /// another turn: it may be loaded now (`frames_coming`).
+    fn start_or_wait(&mut self, n: usize, f: &mut Frame) {
+        self.list_frames();
+        let waited = f.coming.is_some();
+        self.start_frame(n, f);
+        if waited && f.coming.is_none() {
+            self.wake_now();
+        }
+    }
+
     /// The frame's page compiled for its content box and a view made for it (laid out when it is drawn), its scripts
     /// run when it has any and may run them.
     pub(crate) fn start_frame(&self, n: usize, f: &mut Frame) {
@@ -596,7 +626,16 @@ impl View {
         if f.web.is_none()
             && let Some(address) = web_address(iframe)
         {
-            match crate::electron::load_frame(&address, iframe.name.as_deref().unwrap_or(""), is_opaque(f.opaque)) {
+            if f.coming.is_none() {
+                match crate::electron::ask_frame(&address, iframe.name.as_deref().unwrap_or(""), is_opaque(f.opaque)) {
+                    Ok(coming) => f.coming = Some(coming),
+                    Err(e) => f.error = Some(format!("{address}: {e}")),
+                }
+            }
+            // (Not there yet: its answer wakes this page, which starts it then, `to_start`.)
+            let Some(loaded) = f.coming.as_mut().and_then(crate::electron::ComingFrame::take) else { return };
+            f.coming = None;
+            match loaded {
                 Ok(loaded) => f.web = Some(loaded),
                 Err(e) => {
                     f.error = Some(format!("{address}: {e}"));
@@ -757,9 +796,8 @@ impl View {
                 v.frame_place = place;
             }
             f.place = place;
-            if !f.started {
-                self.list_frames();
-                self.start_frame(n, &mut f);
+            if f.to_start() {
+                self.start_or_wait(n, &mut f);
             }
             // Its scripts go on while it is not drawn (their timers, what they change compiled), its messages with them.
             self.exchange_messages(n, &mut f);
@@ -1033,15 +1071,26 @@ impl View {
     pub(crate) fn frames_wake_at(&self) -> Option<Instant> {
         let views = self.iframes.values().filter(|f| f.drawn).filter_map(|f| f.view.as_ref().and_then(|v| v.wake_at()));
         let timers = self.iframes.values().filter_map(|f| f.scripts.as_ref().and_then(|s| s.scripts.next_wake()));
-        let news = self.iframes.values().any(|f| f.scripts.as_ref().is_some_and(|s| s.world.pending())).then(Instant::now);
+        let news = self
+            .iframes
+            .values()
+            .any(|f| f.scripts.as_ref().is_some_and(|s| s.world.pending()) || f.started && f.coming.is_some() && f.to_start())
+            .then(Instant::now);
         views.chain(timers).chain(news).min()
+    }
+
+    /// Whether an iframe of this page (or of one inside it) still waits for its document: a page is loaded once its
+    /// frames are, as Chromium's `did-finish-load` has it.
+    pub fn frames_coming(&self) -> bool {
+        self.iframes.values().any(|f| f.coming.is_some() || f.view.as_ref().is_some_and(|v| v.frames_coming()))
     }
 
     /// Whether the scripts of an iframe's page (or of one inside it) have a timer due within `within` (a capture waits
     /// for those, `Scripts::wakes_within`).
     pub fn frame_timers_due_within(&self, within: std::time::Duration) -> bool {
         self.iframes.values().any(|f| {
-            f.scripts.as_ref().is_some_and(|s| s.scripts.wakes_within(within))
+            f.coming.is_some()
+                || f.scripts.as_ref().is_some_and(|s| s.scripts.wakes_within(within))
                 || f.view.as_ref().is_some_and(|v| v.frame_timers_due_within(within))
         })
     }

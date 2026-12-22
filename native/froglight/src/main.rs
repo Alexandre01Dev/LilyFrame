@@ -5511,7 +5511,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     #[cfg(not(target_os = "macos"))]
                     s.frame(w, &mut view);
                     if let Some(ew) = electron_window.as_mut() {
-                        ew.page_started(!s.reads_page());
+                        ew.page_started(!s.reads_page() && !view.frames_coming());
                     }
                 }
                 None if view.frames >= 1 => {
@@ -5540,7 +5540,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         preload.as_ref().map(|(name, p)| (*name, p.as_str())),
                     );
                     if let Some(ew) = electron_window.as_mut() {
-                        ew.page_started(!s.reads_page());
+                        ew.page_started(!s.reads_page() && !view.frames_coming());
                     }
                     w.set_budget(250);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
