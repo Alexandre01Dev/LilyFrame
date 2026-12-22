@@ -1939,9 +1939,9 @@ mod tests {
             }
             asked
         });
-        connect_page_streams(9303, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        connect_page_streams(9305, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
         let read = || {
-            with_page(9303, || {
+            with_page(9305, || {
                 scheme_file_ahead("https://page.test/a.css");
                 (scheme_file("https://page.test/a.css"), scheme_file("https://page.test/none.css"))
             })
@@ -1954,6 +1954,6 @@ mod tests {
             assert_eq!((sheet.as_deref(), none), (Some("/spool/a.css"), None));
         }
         assert_eq!(main.join().unwrap(), 2, "each file asked once");
-        drop_page(9303);
+        drop_page(9305);
     }
 }
