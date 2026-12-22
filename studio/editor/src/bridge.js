@@ -35,7 +35,8 @@
             let up = e.parentElement;
             while (up && !index.has(up)) { up = up.parentElement; }
             parts.push(e.dataset.n, e.dataset.use || "", Math.round(box.left + scrollX), Math.round(box.top + scrollY), Math.round(box.width), Math.round(box.height),
-                up ? index.get(up) : -1, flow(style), style.position === "absolute" || style.position === "fixed" ? 1 : 0);
+                up ? index.get(up) : -1, flow(style), style.position === "absolute" || style.position === "fixed" ? 1 : 0,
+                Math.round((e.offsetLeft ?? 0) - (parseFloat(style.marginLeft) || 0)), Math.round((e.offsetTop ?? 0) - (parseFloat(style.marginTop) || 0)));
         }
         const now = parts.join("|");
         if (now !== last) {

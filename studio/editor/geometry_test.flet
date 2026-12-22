@@ -19,6 +19,8 @@ fun page(): Layout {
         ["q#1", "", "20", "120", "200", "40", "4", "b", "0"]
     ]) {
         for (t in row) { out.add(t); }
+        out.add("0");
+        out.add("0");
     }
     return readLayout(Wire(pack(out)));
 }

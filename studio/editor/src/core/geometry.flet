@@ -15,6 +15,9 @@ export class Item {
     /// How it lays its children out: r row, c column, g grid, b block, n hidden.
     var flow: String = "b";
     var free: Bool = false;
+    /// Its place in what holds it, as `left` and `top` say it.
+    var left: Int = 0;
+    var top: Int = 0;
 
     init() {
         this.parent = -1;
@@ -94,6 +97,8 @@ export fun readLayout(wire: Wire): Layout {
         item.parent = wire.number();
         item.flow = wire.next();
         item.free = wire.flag();
+        item.left = wire.number();
+        item.top = wire.number();
         out.items.add(item);
     }
     return out;

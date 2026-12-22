@@ -9,11 +9,12 @@ import core.registry.{Registry, Property};
 import core.sheet.{Sheet, Token, Block, Declaration};
 import core.values.{sides, fromSides, asLength, asTyped, pixels, isColour, rounded};
 import core.scan.{splitOn, leadingInt};
+import core.geometry.{Layout, Item};
 import core.project.{Definition};
 import ui.words.{t, tt, known};
 import ui.kit.{Icon, Round, Quiet, Typed, placed};
 import ui.types.{Frame};
-import ui.desk.{project, followed, primary, setProperty, setAttribute, setText, setting, under, effective, shown, contrast, stylePlace, StylePlace, written, conditions, run, frameOf, settle, exists, themeTokens, host, selectNames, live, refuse};
+import ui.desk.{layoutOf, project, followed, primary, setProperty, setAttribute, setText, setting, under, effective, shown, contrast, stylePlace, StylePlace, written, conditions, run, frameOf, settle, exists, themeTokens, host, selectNames, live, refuse};
 import ui.names.{nodeLabel, placeOf, pageRoot, rootOfUse, isBox};
 import ui.canvas.{enter};
 import core.logic.{Logic, Routine, namesAt};
@@ -75,7 +76,10 @@ fun WordField(property: String, word: String): Node {
 fun Choice(property: String, word: String): Node {
     Property known_ = project().registry.find(property) as Property;
     return <div class={s.field(still: true)}><label class={s.tagged}>{t(word)}</label>
-        <select class={s.pick} aria-label={t(word)} onChange={fun(e: Event) { setProperty(property, (e.currentTarget as Element).value); }}>
+        <select class={s.pick} aria-label={t(word)} onChange={fun(e: Event) {
+            String v = (e.currentTarget as Element).value;
+            if (property == "position") { setPosition(v); } else { setProperty(property, v); }
+        }}>
             <option value="" selected={setting(property) == ""}>{"(" + (if (under(property) != "") under(property) else rounded(shown(cssName(property)))) + ")"}</option>
             {for (k in known_.keywords) <option value={k} selected={setting(property) == k}>{k}</option>}
         </select></div>;
@@ -403,6 +407,41 @@ fun Size(): Node {
         <Choice property="position" word="size.position"/>
         {if (["absolute", "fixed", "sticky", "relative"].contains(effective("position"))) <div><LengthField property="top" word="size.top"/><LengthField property="left" word="size.left"/></div>}
     </div>;
+}
+
+/// An element that leaves the flow stays where it is: its place in its parent is written with it, and the parent holds it.
+fun setPosition(value: String): Void {
+    Layout? found = layoutOf(board.active());
+    if (value != "absolute" || effective("position") == "absolute" || !isOne() || found == null || (found as Layout).places(primary()).length == 0) {
+        setProperty("position", value);
+        return;
+    }
+    Layout l = found as Layout;
+    Item item = l.items[l.places(primary())[0]];
+    var left = item.x;
+    var top = item.y;
+    List<Operation> operations = [];
+    if (item.parent >= 0) {
+        Item holder = l.items[item.parent];
+        left -= holder.x;
+        top -= holder.y;
+        if (exists(holder.name) && ["", "static"].contains(written(holder.name, "position", List<String>()))) { operations.add(styled(holder.name, "position", "relative")); }
+    }
+    operations.add(styled(primary(), "position", value));
+    operations.add(styled(primary(), "left", str(left) + "px"));
+    operations.add(styled(primary(), "top", str(top) + "px"));
+    if (effective("width") == "" && !["a", "button", "span", "img", "svg", "input", "select", "b", "i"].contains(mark().name)) { operations.add(styled(primary(), "width", str(item.w) + "px")); }
+    String me = primary();
+    if (run(operations, "step.style", "position")) { selectNames([me]); }
+}
+
+fun styled(node: String, property: String, value: String): Operation {
+    Operation op = Operation("style");
+    op.node = node;
+    op.name = property;
+    op.path = if (node == primary()) conditions() else List<String>();
+    op.value = value;
+    return op;
 }
 
 // ==== Colours ====

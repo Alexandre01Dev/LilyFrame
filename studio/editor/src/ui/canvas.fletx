@@ -285,9 +285,9 @@ fun begin(g: Gesture): Void {
     Item? item = itemOf(g.frame, g.nodes.last);
     if (item != null && (item as Item).free && g.nodes.length == 1 && isEditable(g.nodes[0])) {
         g.kind = "free";
-        g.left = pixels(shown("left"));
-        g.top = pixels(shown("top"));
         g.item = (layoutOf(g.frame) as Layout).places(g.nodes[0])[0];
+        g.left = (layoutOf(g.frame) as Layout).items[g.item].left;
+        g.top = (layoutOf(g.frame) as Layout).items[g.item].top;
         return;
     }
     g.kind = "move";
