@@ -3530,14 +3530,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // (FROGLIGHT_HELD=0: the page stands still while its scripts run, to compare.)
     #[cfg(target_os = "macos")]
     let holds_scroll = std::env::var_os("FROGLIGHT_HELD").is_none_or(|v| v != "0");
-    let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
-    unsafe {
-        (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
-        (e.window_get_size)(window, &mut win_w, &mut win_h);
-    }
+    // A page host's size is its view's, which the browser's window has told. (Its own window, never shown, is not asked:
+    // the first question took macOS 10 to 27 ms, on the way to the page's first picture.)
+    #[cfg(target_os = "macos")]
+    let of_view = view_sizes(&view_out);
+    #[cfg(not(target_os = "macos"))]
+    let of_view = None;
+    let (mut fb_w, mut fb_h, mut win_w, mut win_h) = of_view.unwrap_or_else(|| window_sizes(e, window));
     let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
     #[cfg(target_os = "macos")]
-    if unseen_window {
+    if unseen_window && of_view.is_none() {
         (win_w, win_h) = (width, height);
         (fb_w, fb_h) = ((width as f32 * scale).round() as i32, (height as f32 * scale).round() as i32);
     }
@@ -5052,23 +5054,20 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // The frame.
         built_since_trim |= trimmed;
-        unsafe {
-            (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
-            (e.window_get_size)(window, &mut win_w, &mut win_h);
-        }
+        #[cfg(target_os = "macos")]
+        let of_view = view_sizes(&view_out);
+        #[cfg(not(target_os = "macos"))]
+        let of_view = None;
+        (fb_w, fb_h, win_w, win_h) = of_view.unwrap_or_else(|| window_sizes(e, window));
         // A page host: laid out at its view's size, in its window's pixels.
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut view_scale: Option<f32> = None;
         #[cfg(target_os = "macos")]
-        if unseen_window {
+        if of_view.is_some() {
+            view_scale = view_out.as_ref().and_then(|v| v.laid_out()).map(|l| l.scale);
+        } else if unseen_window {
             (win_w, win_h) = (width, height);
             (fb_w, fb_h) = ((width as f32 * scale).round() as i32, (height as f32 * scale).round() as i32);
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(l) = view_out.as_ref().and_then(|v| v.laid_out()).filter(|l| l.width > 0.0 && l.height > 0.0) {
-            view_scale = Some(l.scale);
-            (fb_w, fb_h) = l.pixels();
-            (win_w, win_h) = ((fb_w as f32 / l.scale).round() as i32, (fb_h as f32 / l.scale).round() as i32);
         }
         if fb_w <= 0 || fb_h <= 0 {
             wait_for_input(e, 50);
@@ -6483,6 +6482,24 @@ const SPLASH_LOOK: Duration = Duration::from_millis(50);
 /// A frame's time on a screen whose rate is not known: the shortest a frame that animates but comes out as the picture
 /// on screen takes, waiting for input meanwhile, and the beat of the page's animation frames.
 const FRAME_STEP: Duration = Duration::from_micros(16_667);
+
+/// A window's size, as the window system says it: its pixels, then its units.
+fn window_sizes(e: &Engine, window: i32) -> (i32, i32, i32, i32) {
+    let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
+    unsafe {
+        (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
+        (e.window_get_size)(window, &mut win_w, &mut win_h);
+    }
+    (fb_w, fb_h, win_w, win_h)
+}
+
+/// The same for a page host, of the view its page is laid out for, once the browser's window has told it.
+#[cfg(target_os = "macos")]
+fn view_sizes(view_out: &Option<view_out::ViewOut>) -> Option<(i32, i32, i32, i32)> {
+    let l = view_out.as_ref()?.laid_out().filter(|l| l.width > 0.0 && l.height > 0.0 && l.scale > 0.0)?;
+    let (fb_w, fb_h) = l.pixels();
+    Some((fb_w, fb_h, (fb_w as f32 / l.scale).round() as i32, (fb_h as f32 / l.scale).round() as i32))
+}
 
 /// The time between two frames of the screen the window is on: its rate on macOS (120 a second on a ProMotion display),
 /// `FRAME_STEP` elsewhere.
