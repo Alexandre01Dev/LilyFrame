@@ -1,0 +1,74 @@
+/// What the assistant is told it may reach besides the page itself: the components, the functions and flows an element
+/// can be connected to, the pictures already in use and the properties a style takes. Names only, never their code.
+import core.project.{Project, Definition, folderOf, baseName};
+import core.registry.{Registry, Property};
+import core.logic.{Logic, Routine};
+import core.markup.{Screen, Mark, Attribute, Component};
+import core.sheet.{Sheet, Token};
+import core.values.{wordsOf};
+
+/// What can happen to an element that the assistant may connect to code already there.
+export fun happenings(): List<String> {
+    return ["onClick", "onDblClick", "onSubmit", "onInput", "onChange", "onFocus", "onBlur"];
+}
+
+/// The functions of a page an element can call: they ask for nothing.
+export fun callable(project: Project, page: String): List<String> {
+    List<String> out = [];
+    for (r in project.logic(page).routines) {
+        if (r.kind == "function" && r.name != "App" && r.parameters.trim() == "" && r.returns != "Node") { out.add(r.name); }
+    }
+    return out;
+}
+
+export fun flowsOf(project: Project): List<String> {
+    List<String> out = [];
+    for (path in project.files) {
+        if (folderOf(path) != project.sources + "flows/" || !path.endsWith(".flet")) { continue; }
+        String name = baseName(path);
+        if (name != "steps" && name != "data") { out.add(name); }
+    }
+    return out;
+}
+
+export fun inventory(project: Project, page: String): String {
+    List<String> components = [];
+    List<String> pictures = [];
+    for (path in project.files) {
+        if (!path.endsWith(".fletx")) { continue; }
+        Screen screen = project.screen(path);
+        for (c in screen.components) {
+            if (c.name != "App") { components.add("${c.name}(${c.parameters}) in ${path}"); }
+        }
+        for (m in screen.marks) {
+            for (a in m.attributes) {
+                if (a.name == "src" && a.kind == "text" && a.value != "" && !pictures.contains(a.value)) { pictures.add(a.value); }
+            }
+        }
+    }
+    List<String> out = [];
+    out.add("Components: " + listed(components));
+    out.add("Functions of the page to connect: " + listed(callable(project, page)));
+    out.add("Flows to connect: " + listed(flowsOf(project).map((f: String) -> "flow:" + f)));
+    out.add("Pictures in use: " + listed(pictures));
+    out.add("Style properties: " + project.registry.all.map((p: Property) -> p.name).join(", ") + ".");
+    return out.join("\n");
+}
+
+fun listed(names: List<String>): String {
+    return if (names.length == 0) "none." else names.join(", ") + ".";
+}
+
+/// The tokens whose value `written` repeats: a colour of the theme written out does not follow the theme.
+export fun repeated(project: Project, written: String): List<String> {
+    List<String> out = [];
+    String theme = project.themePath();
+    if (theme == "" || !written.contains("#")) { return out; }
+    for (word in wordsOf(written.replace(";", " ").replace("}", " ").replace("\n", " "))) {
+        if (!word.startsWith("#")) { continue; }
+        for (t in project.sheet(theme).tokens()) {
+            if (t.theme == "" && t.value.toLower() == word.toLower() && !out.contains(t.name)) { out.add(t.name); }
+        }
+    }
+    return out;
+}

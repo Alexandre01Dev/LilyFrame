@@ -783,14 +783,19 @@ fun askNative(): Void {
     board.setNativeOf(f.id);
     board.setNative("…");
     String page = board.page().substring(project().sources.length).replace(".fletx", ".html");
-    host("native", [f.id, board.build(), page, str(f.width), str(heightOf(f)), if (f.system == "") "web" else f.system, f.form]);
+    host("native", [f.id, board.build(), page, str(f.width), str(if (heightOf(f) > 4096) 4096 else heightOf(f)), if (f.system == "") "web" else f.system, f.form]);
+}
+
+fun nativeOfWeb(): Bool {
+    Frame? f = frameOf(board.nativeOf());
+    return f != null && (f as Frame).system == "";
 }
 
 fun NativePicture(): Node {
     return <div class={s.banner}>
         <b class={s.strongly}>{t("native.title")}</b>
         {if (board.native() == "…") <p class={s.para}>{t("native.drawing")}</p> else <img src={board.native()} alt={t("native.title")} width="360"/>}
-        <p class={s.para}>{t("native.note")}</p>
+        <p class={s.para}>{t(if (nativeOfWeb()) "native.note-web" else "native.note")}</p>
         <Quiet word="do.close" onPress={fun(): Void { board.setNative(""); }} small={true} boxed={true}/>
     </div>;
 }

@@ -6,14 +6,17 @@ include ui.board as board;
 import core.project.{Project, nodeRef, nodeName, Definition};
 import core.markup.{Screen, Mark, Link};
 import core.instrument.{numbered};
-import core.proposal.{Proposal, Piece, readProposal, trial};
+import core.proposal.{Proposal, Piece, readProposal, trial, firstTrial};
+import core.context.{inventory};
+import core.operations.{Operation};
 import core.history.{Draft};
 import core.geometry.{Layout, Item};
 import core.wire.{Wire};
-import ui.types.{Shape, Frame};
+import core.scan.{splitLines};
+import ui.types.{Shape, Frame, Problem};
 import ui.words.{t, tt, known};
 import ui.kit.{Icon, Drop, Round, Quiet, Strong};
-import ui.desk.{project, past, host, primary, askBuild, showFrames, keep, refuse, say, followed};
+import ui.desk.{project, past, host, primary, askBuild, showFrames, keep, refuse, say, followed, run, frameOf, heightOf};
 import ui.names.{nodeLabel, currentSection};
 
 /// Who answers, as the launcher says it.
@@ -125,10 +128,12 @@ fun materials(words: String): List<String> {
         parts.add(p.text(path));
         asked.read[path] = p.text(path);
     }
+    parts.add("within reach");
+    parts.add(inventory(p, page));
     List<String> about = [];
     for (n in board.selection()) { about.add("- ${n} (${nodeLabel(n)})"); }
     parts.add("selection");
-    parts.add((if (about.length == 0) "Nothing is selected: the asked is about the page ${page}." else "Selected on the page ${page}:\n" + about.join("\n")) + "\nPlatforms shown: " + board.frames().map((f: Frame) -> f.id + " " + str(f.width)).join(", ") + ".");
+    parts.add((if (about.length == 0) "Nothing is selected: the request is about the page ${page}." else "Selected on the page ${page}:\n" + about.join("\n")) + "\nPlatforms shown: " + board.frames().map((f: Frame) -> f.id + " " + str(f.width)).join(", ") + ".");
     List<String> out = [str(parts.length / 2)];
     for (x in parts) { out.add(x); }
     return out;
@@ -142,8 +147,14 @@ export fun ask(words: String, depth: String): Void {
         return;
     }
     drop();
+    prepare(words, depth, "");
+}
+
+/// `refusal` says why the answer before could not be done, for a corrected one.
+fun prepare(words: String, depth: String, refusal: String): Void {
     List<String> parts = [words.trim(), depth];
     for (x in materials(words.trim())) { parts.add(x); }
+    parts.add(refusal);
     question = words.trim();
     board.setAsking("preparing");
     host("prepare", parts);
@@ -183,27 +194,32 @@ export fun answered(wire: Wire): Void {
     proposal = got;
     board.setAsking("answer");
     board.setAfter(true);
-    if (got.pieces.length > 0) { tryIt(); } else { board.setProposal(board.proposal() + 1); }
+    if (got.pieces.length > 0) { tryAll(firstTrial(past(), got)); } else { board.setProposal(board.proposal() + 1); }
 }
 
 /// Tries the pieces kept on a copy, and builds that copy to show it.
-fun tryIt(): Void {
-    Proposal p = proposal as Proposal;
-    tried = trial(past(), p);
+fun tryIt(): Void { tryAll(trial(past(), proposal as Proposal)); }
+
+fun tryAll(made: Draft?): Void {
+    tried = made;
     board.setProposal(board.proposal() + 1);
     if (tried == null) {
+        board.setTrying(false);
         board.setProposalBuild("");
         showFrames();
         return;
     }
+    board.setTrying(true);
     proposalTicket = askBuild("proposal", (tried as Draft).project, true);
 }
 
-export fun proposalBuilt(of: Int, id: String): Void {
+export fun proposalBuilt(of: Int, id: String, problems: List<Problem>): Void {
     if (of != proposalTicket || proposal == null) { return; }
+    board.setTrying(false);
     if (id == "") {
         // The compiler refuses what the operations wrote: nothing of it may be kept.
         (proposal as Proposal).refusal = "does-not-compile";
+        (proposal as Proposal).refusedDetail = problems.map((x: Problem) -> x.path + " " + str(x.line) + ": " + x.message).join("\n");
         tried = null;
         board.setProposal(board.proposal() + 1);
         return;
@@ -216,6 +232,7 @@ export fun drop(): Void {
     proposal = null;
     tried = null;
     board.setAsking("");
+    board.setTrying(false);
     board.setProposal(board.proposal() + 1);
     if (board.proposalBuild() != "") {
         board.setProposalBuild("");
@@ -318,10 +335,10 @@ fun PieceTick(index: Int): Node {
         Int now = board.proposal();
         return piece.kept;
     };
-    return <button type="button" role="checkbox" class={s.piece(active: ticked())} aria-checked={ticked()} title={piece.why} onClick={fun(e: Event) {
-        piece.kept = !piece.kept;
+    return <button type="button" role={if ((proposal as Proposal).oneOf) "radio" else "checkbox"} class={s.piece(active: ticked(), round: (proposal as Proposal).oneOf)} aria-checked={ticked()} title={piece.why} onClick={fun(e: Event) {
+        (proposal as Proposal).choose(index);
         if (keptCount() > 0) { tryIt(); } else { board.setProposal(board.proposal() + 1); }
-    }}><i class={s.spot}><Icon name="check" size={12}/></i>{str(index + 1) + ". " + piece.title}</button>;
+    }}><i class={s.spot}><Icon name="check" size={12}/></i>{str(index + 1) + ". " + piece.title}{if (piece.repeats.length > 0) <em class={s.repeats} title={tt("assistant.repeats", piece.repeats.join(", "), "")}>{t("assistant.repeats-short")}</em>}</button>;
 }
 
 fun indexes(): List<Int> {
@@ -338,14 +355,44 @@ fun Answer(): Node {
                 <button type="button" class={s.flip(active: board.after())} aria-pressed={board.after()} onClick={fun(e: Event) { board.setAfter(true); showFrames(); }}>{t("assistant.after")}</button>
             </div>}
         </div>
-        {if (refusal() != "") <div class={s.pieces}><p class={s.note(bad: true)}>{t("assistant.refused") + " " + refusalWords()}</p><Quiet word="do.close" onPress={fun(): Void { drop(); }} boxed={true} small={true}/></div>}
+        {if (refusal() != "") <div class={s.pieces}><p class={s.note(bad: true)}>{t("assistant.refused") + " " + refusalWords()}</p><Quiet word="assistant.correct" onPress={fun(): Void { correct(); }} boxed={true} small={true}/><Quiet word="do.close" onPress={fun(): Void { drop(); }} boxed={true} small={true}/></div>}
         {if (refusal() == "") <div class={s.pieces}>
             {for (i in indexes()) key(str(i)) <PieceTick index={i}/>}
             <div class={s.spring}></div>
             <Quiet word={if (pieceCount() > 0) "assistant.none" else "do.close"} onPress={fun(): Void { drop(); }}/>
-            {if (keptCount() > 0) <button type="button" class={s.strong(teal: true)} onClick={fun(e: Event) { keepIt(); }}>{if (keptCount() == pieceCount()) t("assistant.keep") else tt("assistant.keep-some", str(keptCount()), str(pieceCount()))}</button>}
+            {if (board.trying() && keptCount() > 0) <span class={s.saved}>{t("save.building")}</span>}
+            {if (keptCount() > 0 && !board.trying()) <button type="button" class={s.strong(teal: true)} onClick={fun(e: Event) { keepIt(); }}>{if (keptCount() == pieceCount()) t("assistant.keep") else if ((proposal as Proposal).oneOf) t("assistant.keep-one") else tt("assistant.keep-some", str(keptCount()), str(pieceCount()))}</button>}
         </div>}
     </div>;
+}
+
+/// Asks again, with the answer that could not be done and the reason. It is shown before it leaves, like the first time.
+fun correct(): Void {
+    Proposal p = proposal as Proposal;
+    String why = (if (p.refusedPiece == "") "" else "Piece \"${p.refusedPiece}\": ") + p.refusal + " " + p.refusedDetail;
+    String words = question;
+    drop();
+    prepare(words, "medium", why);
+}
+
+String LEAVE = "feature lilyframe.ai runtime";
+
+/// A project says in its own manifest that its sources may go to a service outside this computer.
+fun mayLeave(): Bool {
+    if (helperNow().provider == "local") { return true; }
+    Project p = followed();
+    return p.has("project.pad") && splitLines(p.text("project.pad")).any((l: String) -> l.trim() == LEAVE);
+}
+
+fun allowLeaving(): Void {
+    if (!project().has("project.pad")) { return; }
+    String text = project().text("project.pad");
+    var last = -1;
+    for (i in 0..text.length) { if (text.substring(i, 1) == "}") { last = i; } }
+    Operation op = Operation("source");
+    op.sheet = "project.pad";
+    op.value = if (last < 0) text + LEAVE + "\n" else text.substring(0, last) + "    " + LEAVE + "\n" + text.substring(last);
+    run([op], "step.allow", "");
 }
 
 /// What leaves the computer, before it does: to whom, how much, and the whole of it.
@@ -357,8 +404,9 @@ fun Review(): Node {
             <p class={s.para}>{tt("assistant.sends", asked.to, sizeWords())}{if (asked.pictures.length > 0) " + " + asked.pictures.join(", ")}</p>
             <button type="button" class={s.source} aria-expanded={open} onClick={fun(e: Event) { open = !open; }}>{t(if (open) "assistant.hide" else "assistant.see")}</button>
             <Quiet word="do.cancel" onPress={fun(): Void { board.setAsking(""); }}/>
-            <Strong word="assistant.send" teal={true} onPress={fun(): Void { sendIt(); }}/>
+            {if (mayLeave()) <Strong word="assistant.send" teal={true} onPress={fun(): Void { sendIt(); }}/>}
         </div>
+        {if (!mayLeave()) <div class={s.pieces}><p class={s.note}>{t("assistant.not-allowed")}</p><Quiet word="assistant.allow" onPress={fun(): Void { allowLeaving(); }} boxed={true} small={true}/></div>}
         {if (open) <div class={s.sent} tabindex="0">{t("assistant.model") + " " + asked.model + "\n\n" + asked.text + "\n\n" + t("assistant.instructions") + "\n\n" + asked.instructions}</div>}
     </div>;
 }
@@ -370,14 +418,28 @@ fun sizeWords(): String {
 }
 
 fun ideas(): List<String> {
-    return if (board.selection().length == 0) ["section", "variants", "mobile", "theme", "access", "sketch"] else ["rewrite", "variants", "mobile", "theme", "access", "explain"];
+    return if (board.selection().length == 0) ["section", "variants", "mobile", "theme", "access", "sketch", "look"] else ["rewrite", "variants", "mobile", "theme", "access", "explain"];
 }
 
-/// The ideas are askeds written for the user: they go in the entry, to be read and changed before they are asked.
+/// Attaches the page as the native engine draws it.
+fun photograph(): Void {
+    if (!board.engine() || board.build() == "") {
+        refuse("no-engine", "");
+        return;
+    }
+    Frame? found = frameOf(board.active());
+    if (found == null) { return; }
+    Frame f = found as Frame;
+    String page = board.page().substring(project().sources.length).replace(".fletx", ".html");
+    host("photograph", [board.build(), page, str(f.width), str(if (heightOf(f) > 4096) 4096 else heightOf(f)), if (f.system == "") "web" else f.system, f.form]);
+}
+
+/// The ideas are requests written for the user: they go in the entry, to be read and changed before they are asked.
 fun Ideas(): Node {
     return <div class={s.ideas}>{for (i in ideas()) <button class={s.act} type="button" onPointerDown={fun(e: Event) { e.preventDefault(); }} onClick={fun(e: Event) {
         Element field = document.getElementById("ask") as Element;
         field.value = t("idea." + i + ".ask");
+        if (i == "look") { photograph(); }
         if (i == "sketch") { host("picture", ["ask"]); }
         host("focus", ["ask", ""]);
     }}>{t("idea." + i)}</button>}</div>;

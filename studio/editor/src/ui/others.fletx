@@ -74,7 +74,7 @@ export fun Preferences(): Node {
                     <Quiet word="do.keep" boxed={true} small={true} onPress={fun(): Void { host("secret", ["assistant", "key", "assistant-key"]); }}/>
                 </div>}
                 {if (isLocal()) <label class={s.tagged} for="local-address">{t("prefs.address")}</label>}
-                {if (isLocal()) <Typed id="local-address" value={fun(): String { return helperNow().address; }} hint={fun(): String { return "http://127.0.0.1:11434/v1"; }} take={fun(v: String): Void { choose("address", v.trim()); }}/>}
+                {if (isLocal()) <Typed id="local-address" value={fun(): String { return helperNow().address; }} hint={fun(): String { return "http://127.0.0.1:11434"; }} take={fun(v: String): Void { choose("address", v.trim()); }}/>}
                 {if (isLocal()) <label class={s.tagged} for="local-model">{t("prefs.local-model")}</label>}
                 {if (isLocal()) <Typed id="local-model" value={fun(): String { return helperNow().localModel; }} hint={fun(): String { return ""; }} take={fun(v: String): Void { choose("localModel", v.trim()); }}/>}
             </div>

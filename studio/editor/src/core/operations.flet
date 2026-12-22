@@ -5,6 +5,7 @@ import core.scan.{charAt, slice, startsAt, isWord, isLetter, isBlank, skipBlanks
 import core.edits.{TextEdit, edit, difference};
 import core.logic.{Logic, Routine, Body, Step, Slot, addStep, removeStep, moveStep, setSlot, isWhole, plainText};
 import core.declared.{DECLARED, withSecrets};
+import core.context.{happenings, callable, flowsOf};
 import core.markup.{Screen, Mark, Attribute, Component, Link, StyleUse, styleUse, markupText, parseMarkup};
 import core.sheet.{Sheet, Block, Declaration, Token, parseSheet, setDeclaration, addStyle, setToken, insertMember, tokenAt, tokenUses};
 import core.registry.{Registry, Property};
@@ -12,7 +13,7 @@ import core.project.{Project, NodeRef, nodeRef, nodeName, Anchor, Span, outerSpa
 
 export class Operation {
     /// insert, remove, move, duplicate, wrap, unwrap, text, attribute, variant, new-variant, style, new-style, own-style, token,
-    /// rename-token, extract, page, source; and on the logic: step-add, step-remove, step-move, step-set, happening.
+    /// rename-token, extract, page, source; and on the logic: step-add, step-remove, step-move, step-set, happening, bind.
     /// For those, `sheet` is the file, `parent` the body, `index` the place in it, `step` the step.
     var kind: String = "";
     /// The node (or the nodes) it is about: `src/home.fletx#12`.
@@ -87,6 +88,7 @@ export fun perform(draft: Project, op: Operation): List<Anchor> {
         declareSecrets(draft, op.sheet);
     }
     else if (kind == "happening") { selected = setHappening(draft, op); }
+    else if (kind == "bind") { selected = bindNode(draft, op); }
     else if (kind == "source") {
         if (draft.has(op.sheet)) { draft.change(op.sheet, difference(draft.text(op.sheet), op.value ?? "")); } else { draft.create(op.sheet, op.value ?? ""); }
     }
@@ -142,6 +144,24 @@ fun setHappening(draft: Project, op: Operation): List<Anchor> {
     draft.change(spot.path, [edit(after, 0, " ${op.name}={fun(e: Event) {${held}}}")]);
     bringModules(draft, spot.path, code);
     return [at];
+}
+
+/// Connects an element to code that exists: `value` is a function of its page, or `flow:name`. It writes no logic.
+fun bindNode(draft: Project, op: Operation): List<Anchor> {
+    String page = nodeRef(op.node).path;
+    String wanted = op.value ?? "";
+    if (!happenings().contains(op.name)) { throw Error("no-happening", op.name); }
+    Operation change = Operation("happening");
+    change.node = op.node;
+    change.name = op.name;
+    if (wanted.startsWith("flow:") && flowsOf(draft).contains(wanted.substring(5))) {
+        change.value = "send(\"${wanted.substring(5)}\", \"\");";
+    } else if (callable(draft, page).contains(wanted)) {
+        change.value = wanted + "();";
+    } else {
+        throw Error("nothing-to-call", wanted);
+    }
+    return setHappening(draft, change);
 }
 
 /// What the modules of a flow are written as when code calls them: `json.` needs its include, `get(` its import.
@@ -306,8 +326,25 @@ export fun checkedMarkup(markup: String): Screen {
     if (root.start != 24 || root.end != 24 + text.length) { throw Error("bad-markup", text); }
     for (m in read.marks) {
         if (["script", "style", "iframe", "object", "embed", "base", "meta", "link", "template"].contains(m.name)) { throw Error("refused-element", m.name); }
+        for (a in m.attributes) { refuseScript(a.name, a.kind == "code", a.value); }
     }
     return read;
+}
+
+/// A page's scripts are its Froglet: an attribute never carries another one, whoever writes it.
+fun refuseScript(name: String, code: Bool, value: String): Void {
+    String small = name.toLower();
+    if (!code && (small.startsWith("on") || small == "style" || small == "srcdoc")) { throw Error("refused-attribute", name); }
+    if (!["href", "src", "action", "formaction", "xlink:href", "data"].contains(small)) { return; }
+    var address = "";
+    for (i in 0..value.length) {
+        String c = value.substring(i, 1);
+        if (!isBlank(c) && c != "\"" && c != "\n" && c != "\t" && c != "\r") { address = address + c; }
+        if (address.length > 20) { break; }
+    }
+    for (scheme in ["javascript:", "vbscript:", "data:text/html"]) {
+        if (address.toLower().startsWith(scheme)) { throw Error("refused-attribute", name); }
+    }
 }
 
 fun insertNode(draft: Project, op: Operation): Anchor {
@@ -791,6 +828,7 @@ fun setAttribute(draft: Project, op: Operation): List<Anchor> {
         String c = op.name.substring(i, 1);
         if (!isWord(c) && c != "-" && c != ":") { throw Error("bad-name", op.name); }
     }
+    if (op.value != null) { refuseScript(op.name, op.code, op.value ?? ""); }
     Anchor at = draft.anchor(spot.path, mark.start);
     Attribute? now = mark.attribute(op.name);
     if (op.value == null) {

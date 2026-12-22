@@ -4,15 +4,18 @@
 import core.wire.{Wire};
 import core.scan.{splitOn};
 import core.project.{Project, NodeRef, nodeRef, nodeName, Anchor};
-import core.operations.{Operation, perform, nodeAt};
+import core.operations.{Operation, perform, nodeAt, checkedMarkup};
+import core.context.{repeated};
 import core.history.{History, Draft};
-import core.markup.{Screen, Mark};
+import core.markup.{Screen, Mark, Attribute};
 
 export class Piece {
     var title: String = "";
     var why: String = "";
     var operations: List<Operation> = [];
     var kept: Bool = true;
+    /// The colours of the theme it writes out instead of naming: they would not follow the theme.
+    var repeats: List<String> = [];
     /// The nodes it leaves, in the draft it was tried in: what the canvas outlines.
     var touched: List<String> = [];
 }
@@ -21,6 +24,8 @@ export class Proposal {
     var summary: String = "";
     var model: String = "";
     var pieces: List<Piece> = [];
+    /// The pieces are variants of one another: one at a time.
+    var oneOf: Bool = false;
     /// The texts of the files it was made for: once one of them has changed, its node numbers mean something else.
     var read: Map<String, String> = {};
     /// Why it was refused: the piece, the operation, the code and what it is about. Empty when it can be done.
@@ -33,6 +38,15 @@ export class Proposal {
             if (!project.has(path) || project.text(path) != text) { return true; }
         }
         return false;
+    }
+
+    /// Keeps or leaves a piece; among variants, keeping one leaves the others.
+    fun choose(index: Int) {
+        if (!this.oneOf) {
+            this.pieces[index].kept = !this.pieces[index].kept;
+            return;
+        }
+        for (i in 0..this.pieces.length) { this.pieces[i].kept = i == index; }
     }
 
     fun count(): Int {
@@ -70,6 +84,7 @@ export fun readProposal(text: String): Proposal {
     Proposal out = Proposal();
     out.summary = wire.next();
     out.model = wire.next();
+    out.oneOf = wire.flag();
     Int pieces = wire.number();
     for (i in 0..pieces) {
         Piece piece = Piece();
@@ -79,6 +94,8 @@ export fun readProposal(text: String): Proposal {
         for (j in 0..count) { piece.operations.add(readOperation(wire)); }
         out.pieces.add(piece);
     }
+    if (out.pieces.length < 2) { out.oneOf = false; }
+    if (out.oneOf) { out.choose(0); }
     return out;
 }
 
@@ -123,6 +140,35 @@ fun resolved(op: Operation, names: Names): Operation {
     return out;
 }
 
+/// The first look at an answer: every piece must be possible, even the variants not shown yet, or all of it is refused.
+export fun firstTrial(history: History, proposal: Proposal): Draft? {
+    for (piece in proposal.pieces) {
+        for (op in piece.operations) {
+            for (name in repeated(history.project, (op.value ?? "") + " " + op.moss)) {
+                if (op.kind != "token" && op.kind != "text" && !piece.repeats.contains(name)) { piece.repeats.add(name); }
+            }
+        }
+    }
+    if (proposal.oneOf) {
+        for (i in 0..proposal.pieces.length) {
+            proposal.choose(proposal.pieces.length - 1 - i);
+            if (trial(history, proposal) == null) { return null; }
+        }
+    }
+    return trial(history, proposal);
+}
+
+/// The assistant writes no behaviour: a wrong style is seen, a wrong behaviour is not. It connects with `bind`.
+fun refuseLogic(op: Operation): Void {
+    if (op.kind != "insert" && op.kind != "page") { return; }
+    if (!op.markup.trim().startsWith("<")) { return; }
+    for (m in checkedMarkup(op.markup).marks) {
+        for (a in m.attributes) {
+            if (a.name.toLower().startsWith("on") || (a.kind == "code" && (a.value.contains("fun(") || a.value.contains("->") || a.value.contains(";")))) { throw Error("refused-attribute", a.name); }
+        }
+    }
+}
+
 /// Tries the kept pieces, in order, on a copy of the project. The reason of a refusal is left in the proposal.
 export fun trial(history: History, proposal: Proposal): Draft? {
     Draft draft = Draft(history.project.copy());
@@ -145,6 +191,7 @@ export fun trial(history: History, proposal: Proposal): Draft? {
             if (piece.kept) {
                 at = piece.title;
                 for (op in piece.operations) {
+                    refuseLogic(op);
                     for (a in perform(draft.project, resolved(op, names))) {
                         // Followed through the pieces that come after.
                         Anchor kept = draft.project.anchor(a.path, a.offset);

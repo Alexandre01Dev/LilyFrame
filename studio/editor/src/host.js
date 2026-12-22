@@ -27,12 +27,12 @@
         history.replaceState(null, "", location.pathname);
     }
     const token = sessionStorage.getItem("token") ?? "";
-    async function ask(method, path, body) {
+    async function ask(method, path, body, raw = false) {
         let response;
         try {
             response = await fetch(`/api/${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
         } catch { throw Object.assign(new Error("gone"), { code: "launcher-gone", detail: "" }); }
-        if (response.headers.get("content-type")?.startsWith("image/")) { return URL.createObjectURL(await response.blob()); }
+        if (response.headers.get("content-type")?.startsWith("image/")) { return raw ? response.blob() : URL.createObjectURL(await response.blob()); }
         const answer = await response.json();
         if (!response.ok) { throw Object.assign(new Error(answer.error), { code: answer.error, detail: answer.detail ?? "" }); }
         return answer;
@@ -170,6 +170,8 @@
         async prepare(r) {
             const request = r.next(), depth = r.next();
             const parts = r.many(() => ({ title: r.next(), text: r.next() }));
+            const refusal = r.next();
+            if (refusal !== "") { parts.push({ title: "your previous answer", text: lastAnswer }, { title: "why it was refused", text: refusal }); }
             const p = await ask("POST", "assistant/prepare", { request, depth, parts, pictures });
             tell("prepared", p.id, p.to, p.model, p.size, p.text, p.instructions, ...list(p.pictures, (x) => [x.name, x.size]));
         },
@@ -178,8 +180,9 @@
             const pulse = setInterval(async () => { try { tell("heard", (await ask("GET", `assistant/heard?id=${id}`)).heard); } catch {} }, 700);
             try {
                 const a = await ask("POST", "assistant/send", { id });
+                lastAnswer = JSON.stringify({ summary: a.summary, variants: a.variants, pieces: a.pieces });
                 forgetPictures();
-                tell("answer", a.usage.input, a.usage.output, pack([a.summary, a.model, ...list(a.pieces, (p) => [p.title, p.why, ...list(p.operations.map(own), operation)])]));
+                tell("answer", a.usage.input, a.usage.output, pack([a.summary, a.model, flag(a.variants), ...list(a.pieces, (p) => [p.title, p.why, ...list(p.operations.map(own), operation)])]));
             } finally { clearInterval(pulse); }
         },
         async stop(r) { await ask("POST", "assistant/stop", { id: r.next() }); },
@@ -189,7 +192,7 @@
             input.addEventListener("change", async () => {
                 const file = input.files[0];
                 if (!file) { return; }
-                const data = await new Promise((done) => { const f = new FileReader(); f.onload = () => done(f.result.split(",")[1]); f.readAsDataURL(file); });
+                const data = await inBase64(file);
                 if (purpose === "ask") {
                     pictures.push({ name: file.name, type: file.type, data });
                     tell("pictures", ...list(pictures.map((p) => p.name)));
@@ -199,9 +202,18 @@
             });
             input.click();
         },
+        /// The page as the native engine draws it, attached to the next request: for what only a picture shows.
+        async photograph(r) {
+            const [build, page, width, height, platform, form] = r.rest();
+            const bytes = await ask("POST", "native", { build, page, width: Number(width), height: Number(height), platform, form }, true);
+            pictures.push({ name: page.replace(/\.html$/, "") + ".png", type: "image/png", data: await inBase64(bytes) });
+            tell("pictures", ...list(pictures.map((p) => p.name)));
+        },
         async "drop-pictures"() { forgetPictures(); },
     };
+    const inBase64 = (blob) => new Promise((done, no) => { const f = new FileReader(); f.onload = () => done(f.result.split(",")[1]); f.onerror = () => no(f.error); f.readAsDataURL(blob); });
     const pictures = [];
+    let lastAnswer = "";
     function forgetPictures() {
         pictures.length = 0;
         tell("pictures", 0);

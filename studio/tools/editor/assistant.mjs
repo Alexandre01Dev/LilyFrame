@@ -46,13 +46,15 @@ export const OPERATIONS = {
     "sheet-style": { sheet: text, style: text, path: texts, name: text, value: text },
     token: { name: text, theme: { enum: ["", "dark", "light"] }, value: text },
     extract: { node: text, name: text },
+    bind: { node: text, name: text, value: text },
     page: { name: text, markup: text, moss: text },
 };
 
 export const ANSWER = {
-    type: "object", additionalProperties: false, required: ["summary", "pieces"],
+    type: "object", additionalProperties: false, required: ["summary", "variants", "pieces"],
     properties: {
         summary: text,
+        variants: { type: "boolean" },
         pieces: {
             type: "array",
             items: {
@@ -80,11 +82,12 @@ Operations:
 - sheet-style: the same on a named style of a sheet, when several elements must change together.
 - token: gives a theme token a value; \`theme\` is "" for the base value.
 - extract: turns a node into a component called \`name\` (starts with a capital).
+- bind: connects a node to code that already exists. \`name\` is onClick, onDblClick, onSubmit, onInput, onChange, onFocus or onBlur; \`value\` is one of the functions or flows listed in the material "within reach". You never write logic.
 - page: a new page file; \`name\` is its file name, \`markup\` its root element.
 
 Rules of the language:
-- Everything visible is in the markup. No script, no iframe, no style attribute, no event handler, no class written as a string.
-- Property names are kebab-case CSS names, with these MOSS names: direction, wrap, justify, align, grow, shrink, basis, radius, shadow, grid, size. Write display: flex in a style that uses direction, justify, align or gap. Lengths need a unit (0 excepted).
+- Everything visible is in the markup. No script, no iframe, no style attribute, no event handler (use bind), no class written as a string.
+- Style properties are only those listed in the material "within reach". They are kebab-case CSS names, with these MOSS names: direction, wrap, justify, align, grow, shrink, basis, radius, shadow, grid, size. Write display: flex in a style that uses direction, justify, align or gap. Lengths need a unit (0 excepted).
 - A style holds declarations, states (:hover, :focus, :active, :disabled) and platform blocks. It never holds an element selector: give each element that needs a look a style of its own.
 - Prefer the project's tokens to raw values: write the token's name as the value (\`color: ink\`), or var(lf-ink) in a sheet that does not declare it. Token names with dots are written with hyphens inside var().
 - Width breakpoints are not drawn by the compiler in use: adapt with @mobile, @tablet and @desktop.
@@ -92,6 +95,9 @@ Rules of the language:
 
 How to answer:
 - Each piece is one visible thing the user would want to accept or refuse alone, with a title of a few words. Pieces must be independent of each other. Usually one to five.
+- When the user wants variants to compare, set \`variants\` to true: each piece is then one complete variant, tried alone on the page as it is, and the user keeps at most one. Otherwise \`variants\` is false.
+- When you are given your previous answer and why it was refused, answer again in full, corrected.
+- Keep the page usable by everyone: alt on every img, a label on every field, headings in order, a contrast of at least 4.5 for texts.
 - When the request is a question or an explanation, answer it in \`summary\` and leave \`pieces\` empty.
 - Write \`summary\`, \`title\` and \`why\` in the language of the user's request, in simple words. Write texts of the page in the language of the page.
 - Do only what is asked. Leave what is good alone. Do not invent facts, prices, names or numbers for the page: reuse what is there, or say in the summary what the user must fill in.
@@ -119,7 +125,11 @@ export class Choices {
         const next = { ...this.read() };
         if (change.provider !== undefined) { next.provider = ["anthropic", "local"].includes(change.provider) ? change.provider : fail(400, "bad-choice"); }
         if (change.model !== undefined) { next.model = MODELS.some((m) => m.id === change.model) ? change.model : fail(400, "bad-choice"); }
-        if (change.address !== undefined) { next.address = change.address === "" || loopback(change.address) ? change.address : fail(400, "not-this-computer"); }
+        if (change.address !== undefined) {
+            // The address is often copied with the path of its interface.
+            const address = String(change.address).trim().replace(/\/v1\/?$/, "");
+            next.address = address === "" || loopback(address) ? address : fail(400, "not-this-computer");
+        }
         if (change.localModel !== undefined) { next.localModel = String(change.localModel).slice(0, 100); }
         mkdirSync(dirname(this.path), { recursive: true });
         writeFileSync(this.path, JSON.stringify(next, null, 4) + "\n");
@@ -156,11 +166,13 @@ export function checked(answer) {
         });
         return { title: piece.title.slice(0, 200), why: isText(piece.why) ? piece.why.slice(0, 1000) : "", operations };
     });
-    return { summary: answer.summary, pieces };
+    return { summary: answer.summary, variants: answer.variants === true, pieces };
 }
 
 export class Assistant {
-    constructor({ keychain, choices = new Choices(), anthropic = process.env.LILY_ASSISTANT_TEST_ADDRESS, fetch: ask = fetch } = {}) {
+    constructor({ keychain, choices = new Choices(), anthropic = process.env.LILY_ASSISTANT_TEST_ADDRESS, fetch: ask = fetch, allowed = () => true } = {}) {
+        /// Whether the project says its sources may go to a service outside this computer.
+        this.allowed = allowed;
         this.keychain = keychain;
         this.choices = choices;
         // Only a server of this computer can stand in for Anthropic's: a test's.
@@ -211,6 +223,7 @@ export class Assistant {
     /// Sends what was prepared. `heard` is told how many characters of the answer came, for a sign of life.
     async send(id, heard = () => {}) {
         const kept = this.prepared.get(id) ?? fail(410, "prepare-again");
+        if (kept.choices.provider !== "local" && !this.allowed()) { fail(403, "not-allowed-here"); }
         this.prepared.delete(id);
         const stop = new AbortController();
         this.running.set(id, stop);

@@ -5,7 +5,9 @@ import core.history.{History, Draft};
 import core.markup.{parseMarkup, Screen, Mark};
 import core.wire.{Wire, pack};
 import core.instrument.{instrumented, numbered};
-import core.proposal.{Proposal, Piece, readProposal, trial};
+import core.proposal.{Proposal, Piece, readProposal, trial, firstTrial};
+import core.context.{inventory};
+import core.operations.{Operation};
 
 fun want(label: String, got: String, expected: String) {
     if (got != expected) { panic("${label}:\n--- got\n${got}\n--- want\n${expected}"); }
@@ -37,7 +39,7 @@ fun operation(kind: String, node: String, nodes: List<String>, parent: String, i
 }
 
 fun proposal(pieces: List<List<List<String>>>): Proposal {
-    List<String> out = ["Done", "test", str(pieces.length)];
+    List<String> out = ["Done", "test", "0", str(pieces.length)];
     for (p in pieces) {
         out.add("Piece ${out.length}");
         out.add("");
@@ -119,7 +121,74 @@ fun testNewPageWithStyles() {
     want("page", draft.project.text("src/flour.fletx"), "include std.dom;\ninclude \"site.moss\" as s;\n\nexport fun App(): Node {\n    return <main class={s.page2}>\n        <h1>Flour</h1>\n    </main>;\n}\n");
 }
 
+/// Variants are tried one at a time on the page as it is, and one that cannot be done refuses them all.
+fun testVariants() {
+    History h = opened();
+    List<String> none = [];
+    Proposal p = proposal([
+        [operation("text", id(h, "p"), none, "", 0, "", "Warm", "", "")],
+        [operation("style", id(h, "main"), none, "", 0, "color", "#111111", "", "")]
+    ]);
+    p.oneOf = true;
+    p.choose(0);
+    Draft first = firstTrial(h, p) ?? throw Error(p.refusal, p.refusedDetail);
+    want("the first alone", first.project.text("src/home.fletx"), home().replace("Fresh", "Warm"));
+    want("the sheet is as it was", first.project.text("src/site.moss"), h.project.text("src/site.moss"));
+    want("a colour of the theme", p.pieces[1].repeats.join(","), "ink");
+    p.choose(1);
+    Draft second = trial(h, p) ?? throw Error(p.refusal, p.refusedDetail);
+    want("then the second alone", second.project.text("src/home.fletx"), home());
+    want("one kept", str(p.count()), "1");
+    Operation wrong = p.pieces[1].operations[0];
+    wrong.name = "colour";
+    want("all refused", str(firstTrial(h, p) == null), "true");
+}
+
+/// The assistant connects elements to what exists and writes no logic.
+fun testBind() {
+    History h = opened();
+    List<String> none = [];
+    h.project.put("src/home.fletx", home().replace("    return <main", "    fun hide(): Void { }\n    return <main"));
+    h.project.put("src/flows/order.flet", "export fun order(input: String): String { return \"\"; }\n");
+    String reach = inventory(h.project, "src/home.fletx");
+    want("told", str(reach.contains("Components: Row(n: String) in src/home.fletx.") && reach.contains("connect: hide.") && reach.contains("flow:order")), "true");
+    Proposal p = proposal([
+        [operation("bind", id(h, "h1"), none, "", 0, "onClick", "hide", "", "")],
+        [operation("bind", id(h, "p"), none, "", 0, "onClick", "flow:order", "", "")]
+    ]);
+    Draft draft = trial(h, p) ?? throw Error(p.refusal, p.refusedDetail);
+    String text = draft.project.text("src/home.fletx");
+    want("a function", str(text.contains("<h1 onClick={fun(e: Event) { hide(); }}>Bread</h1>")), "true");
+    want("a flow", str(text.contains("<p onClick={fun(e: Event) { send(\"order\", \"\"); }}>Fresh</p>")), "true");
+    for (bad in ["hide(); steal", "nothing", "flow:other"]) {
+        want("refused", str(trial(h, proposal([[operation("bind", id(h, "p"), none, "", 0, "onClick", bad, "", "")]])) == null), "true");
+    }
+}
+
+/// Nothing the assistant writes can run: no handler, no address that is a script, no function in the markup.
+fun testNoScript() {
+    History h = opened();
+    List<String> none = [];
+    String main = id(h, "main");
+    List<List<String>> all = [
+        operation("attribute", id(h, "p"), none, "", 0, "onclick", "steal()", "", ""),
+        operation("attribute", id(h, "p"), none, "", 0, "style", "color: red", "", ""),
+        operation("insert", "", none, main, 0, "", null, "<a href=\"java\tScript:steal()\">x</a>", ""),
+        operation("insert", "", none, main, 0, "", null, "<p onmouseover=\"steal()\">x</p>", ""),
+        operation("insert", "", none, main, 0, "", null, "<p onClick={fun(e: Event) { steal(); }}>x</p>", ""),
+        operation("page", "", none, "", 0, "bad", null, "<main><img src={fun(): String { return \"\"; }}/></main>", "")
+    ];
+    for (op in all) {
+        Proposal p = proposal([[op]]);
+        want("refused " + op[0], str(trial(h, p) == null) + " " + p.refusal, "true refused-attribute");
+    }
+    want("a plain link", str(trial(h, proposal([[operation("insert", "", none, main, 0, "", null, "<a href=\"visit.html\">x</a>", "")]])) != null), "true");
+}
+
+testNoScript();
 testWire();
+testVariants();
+testBind();
 testInstrumented();
 testNamesFollow();
 testRefusedWhole();

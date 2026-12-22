@@ -83,7 +83,7 @@ fun built(wire: Wire): Void {
     String time = wire.next();
     List<Problem> problems = readProblems(wire);
     if (slot == "canvas") { wasBuilt(of, id, problems); }
-    if (slot == "proposal") { proposalBuilt(of, id); }
+    if (slot == "proposal") { proposalBuilt(of, id, problems); }
     if (slot == "preview" && of == previewTicket) {
         if (id == "") { refuse("does-not-compile", ""); } else { host("window", [id, pageAddress(board.page())]); }
     }

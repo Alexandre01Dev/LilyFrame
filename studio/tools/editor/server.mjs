@@ -91,7 +91,7 @@ export async function launch({ folder, frog: asked, engine: askedEngine, port = 
     const compiler = new Compiler(files, frog);
     const { out, locales } = await buildEditor(frog, join(compiler.work, "editor"));
     const services = new Services(files, { keychain, engine: containers ?? "docker" });
-    const assistant = new Assistant({ keychain, choices });
+    const assistant = new Assistant({ keychain, choices, allowed: () => /^\s*feature lilyframe\.ai runtime\s*$/m.test(files.read("project.pad").text) });
     const flows = new Flows({ files, compiler, services, keychain, folder: flowStore });
     const token = randomBytes(32).toString("base64url");
     const heard = new Map();
@@ -147,7 +147,7 @@ export async function launch({ folder, frog: asked, engine: askedEngine, port = 
             if (typeof name !== "string" || typeof data !== "string") { fail(400, "bad-request"); }
             return files.addPicture(`${compiler.folders().sources}/pictures`, name, Buffer.from(data, "base64"));
         },
-        "POST native": async (wanted) => new File(await nativePicture(engine, compiler, wanted), TYPES[".bmp"]),
+        "POST native": async (wanted) => new File(await nativePicture(engine, compiler, wanted), TYPES[".png"]),
         "POST test": async () => {
             const r = await run(frog, ["test"], { cwd: files.root, wait: 120000 });
             const said = (r.out + "\n" + r.err).trim();

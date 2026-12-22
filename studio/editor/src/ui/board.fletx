@@ -53,6 +53,8 @@ store {
     after: Bool = true
     proposal: Int = 0
     proposalBuild: String = ""
+    /// The proposal is being drawn: it cannot be kept before the compiler has read it.
+    trying: Bool = false
 
     logicFile: String = ""
     logicKey: String = ""
