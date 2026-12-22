@@ -86,7 +86,9 @@ impl Keeper for HeldPage<'_, '_> {
         // SAFETY: the engine's context is this thread's (a page's WebGL has contexts of its own API); the surface is
         // `begin_held`'s.
         unsafe { (self.e.engine_bind_render_target)(fbo, w, h) };
+        self.renderer.output = Some(fbo);
         self.renderer.draw(self.e, &picture.list, w, h, self.scale, clear);
+        self.renderer.output = None;
         self.out.end();
         // SAFETY: as above.
         unsafe { (self.e.engine_bind_window_framebuffer)(self.window) };

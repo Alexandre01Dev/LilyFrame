@@ -5878,7 +5878,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         let draw_started = Instant::now();
+        renderer.output = out_fbo;
         renderer.draw(e, &list, fb_w, fb_h, draw_scale, clear);
+        renderer.output = None;
         #[cfg(target_os = "macos")]
         {
             list_scale = draw_scale;
