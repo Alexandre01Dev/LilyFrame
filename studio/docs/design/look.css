@@ -1,4 +1,4 @@
-:root{--frame:#e3dfd9;--well:#f0ede9;--sheet:#fefdfc;--ink:#1f1b16;--dim:#68625c;--line:#e2dfdb;--soft:#f3f1ed;--raised:#fffffe;--you:#d4350b;--onyou:#fffcfc;--youbg:#ffe7e1;--ai:#046879;--onai:#f7fdfe;--aibg:#d9f0f6}
+:root{--frame:#e3dfd9;--well:#f0ede9;--sheet:#fefdfc;--ink:#1f1b16;--dim:#68625c;--line:#e2dfdb;--soft:#f3f1ed;--raised:#fffffe;--you:#cd330b;--onyou:#fffcfc;--youbg:#ffe7e1;--ai:#046879;--onai:#f7fdfe;--aibg:#d9f0f6}
 .dark{--frame:#141210;--well:#0e0d0b;--sheet:#22201d;--ink:#efece9;--dim:#ada8a3;--line:#393633;--soft:#302d2a;--raised:#4a4743;--you:#fe7f57;--onyou:#270d08;--youbg:#4d2d25;--ai:#72cede;--onai:#021c22;--aibg:#1b383e}
 .leaf{fill:#2f8f4e}.flower{fill:#ea5f98}
 .dark .leaf{fill:#4fb36b}.dark .flower{fill:#f78bb6}

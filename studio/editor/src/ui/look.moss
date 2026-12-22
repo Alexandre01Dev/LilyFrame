@@ -9,10 +9,10 @@ tokens {
     line: #e2dfdb
     soft: #f3f1ed
     raised: #fffffe
-    you: #d4350b
+    you: #cd330b
     onyou: #fffcfc
     youbg: #ffe7e1
-    youwash: #d4350b21
+    youwash: #cd330b21
     ai: #046879
     onai: #f7fdfe
     aibg: #d9f0f6
@@ -1035,6 +1035,7 @@ style code {
     white-space: pre
     overflow: auto
     user-select: text
+    :focus { shadow: inset 2px 0 0 you }
     ::selection { background: youbg }
 }
 
