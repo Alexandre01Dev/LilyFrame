@@ -217,6 +217,22 @@ pub struct CompiledViewport {
     /// The root element's used colour scheme is dark (CSS Color Adjust 1 §2.1): a window's canvas left to the host is
     /// then Canvas's dark colour, as Chromium's, not white (`site::viewport_root_in`).
     pub dark: bool,
+    /// The colour the host puts under a page that paints no canvas (`site::viewport_root_in`'s `canvas`: white for a
+    /// window, transparent for an iframe), kept so that a script's change of the canvas paints the viewport's node as
+    /// that function did (`CompiledPage::restructure`); 0 until the page is given its viewport's node.
+    pub host_canvas: u32,
+}
+
+impl CompiledViewport {
+    /// The colour the viewport's node paints: the page's canvas; else the host's, Canvas's dark colour for a window's page
+    /// of a dark used scheme (as Chromium's).
+    pub fn shown_canvas(&self) -> u32 {
+        match self.canvas_rgba {
+            0 if self.dark && self.host_canvas == 0xFFFF_FFFF => crate::site::CANVAS_DARK,
+            0 => self.host_canvas,
+            page => page,
+        }
+    }
 }
 
 /// Optional host window frame chrome hints read from the root element (`window-border`, `window-border-inactive`,
@@ -455,7 +471,8 @@ pub struct Compilation {
     pub(crate) element_of: NumberOf<ElementId>,
     pub(crate) hidden_elements: HashSet<ElementId>,
     pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
-    /// What the viewport was made from: the html element's and the body's overflow and background before it took them.
+    /// What the viewport was made from: the html element's and the body's overflow and background before it took them,
+    /// their colour as the last change of the DOM left it (`structure.rs`, `keep_viewport_inputs`).
     pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
     /// The root element's `overscroll-behavior` on the y axis, the viewport's (`CompiledViewport::overscroll_y`).
     pub(crate) root_overscroll_y: Overscroll,

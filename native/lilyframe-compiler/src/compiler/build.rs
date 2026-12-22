@@ -17,6 +17,13 @@ use std::collections::HashSet;
 
 pub const FILL_MARKER: u32 = 0x00000001;
 
+/// Whether a box's background is one the canvas takes (CSS Backgrounds 3 §2.11.2): a colour neither transparent nor the
+/// fill marker (which is no colour, only the mark of images), or images. `Compilation::viewport` asks it of the root
+/// element and then of the body, and so does a script's change of their colours (`structure.rs`, `recolour_canvas`).
+pub(super) fn paints_canvas(rgba: u32, background: Option<&Image>) -> bool {
+    (rgba & 0xFF != 0 && rgba != FILL_MARKER) || background.is_some()
+}
+
 impl Compilation {
     /// The viewport's overflow is the html element's, or the body's when the html element's is visible; the element it
     /// comes from keeps visible. Visible on the viewport is auto, clip is hidden.
@@ -44,10 +51,7 @@ impl Compilation {
         // CSS Backgrounds 3 §2.11.2; the C# host's d3979b61). Its colour is the canvas's; its images are the root
         // element's, positioned in its box and painted over the whole canvas (the host's view: the root element's
         // background images). A box with images and no colour has the fill marker for them, which is no colour.
-        let paints = |this: &Self, n: NodeId| {
-            let rgba = this.tree[n].style.rgba;
-            (rgba & 0xFF != 0 && rgba != FILL_MARKER) || this.tree[n].background.is_some()
-        };
+        let paints = |this: &Self, n: NodeId| paints_canvas(this.tree[n].style.rgba, this.tree[n].background.as_deref());
         let painted = if paints(self, html) { Some(html) } else { body.filter(|&b| paints(self, b)) };
         let canvas = match painted {
             Some(p) if self.tree[p].style.rgba != FILL_MARKER => self.tree[p].style.rgba,
@@ -74,6 +78,7 @@ impl Compilation {
             overscroll_y: self.root_overscroll_y,
             window_border: self.root_window_border,
             dark: self.root_dark,
+            host_canvas: 0,
         }
     }
 

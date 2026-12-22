@@ -2724,8 +2724,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     // The page opened (its HTML read, its style sheets compiled, its first layout's document built) on a thread of its
     // own while this one starts the engine and makes the window: the two took turns before, and the engine's start
-    // (Direct3D, the driver's DLLs, the fonts) is mostly waiting. An Electron window's page waits for its main process's
-    // options, and FROGLIGHT_SERIAL_START=1 keeps the old order (to compare).
+    // (Direct3D, the driver's DLLs, the fonts) is mostly waiting. An Electron window's page too: its main process's
+    // options (the title bar the page draws) are read by now. FROGLIGHT_SERIAL_START=1 keeps the old order (to compare).
     let overlay = {
         let o = &e.optional;
         o.window_set_decorated.is_some()

@@ -3128,7 +3128,16 @@ impl Scripts {
             let media = crate::app_window::viewport_media(view.bounds.w as f64, view.bounds.h as f64, lilyframe_compiler::site::platform_dark());
             app.theme_color = crate::app_window::theme_color_of(live.dom(), media);
         }
-        if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, records) {
+        // Every change the batch made undone or matched back to what was there (a list built again as it was): the
+        // page's tree is the DOM already, and compiling it again would only cost the whole page's time.
+        if (self.needs_compile > before || props) && compile && changes.is_empty() {
+            if crate::trace::enabled() {
+                eprintln!("trace: batch {} changed nothing once matched back", batch_kinds(records));
+            }
+            self.reclaim(view);
+            return;
+        }
+        if (self.needs_compile > before || props) && compile && self.restructure(view, &changes, records) {
             self.reclaim(view);
             return;
         }

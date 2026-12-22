@@ -4319,6 +4319,42 @@ mod tests {
         assert_eq!(same.keyframes, whole.keyframes);
     }
 
+    /// A cascade made again from its seed (a stylesheet a script added) has the @property registrations, the
+    /// @starting-style rules and the @counter-style rules of the stylesheets it shares: without them its registrations
+    /// seemed changed, and every element of the page was restyled (VS Code's workbench, twice a start).
+    #[test]
+    fn a_cascade_made_again_from_its_seed_keeps_the_property_starting_and_counter_style_rules() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None };
+        let inputs = vec![
+            sheet("a.css", "@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg } .a { color: red }"),
+            sheet(
+                "b.css",
+                "@starting-style { .b { opacity: 0 } } @counter-style thumbs { system: cyclic; symbols: '+'; suffix: ' ' } \
+                 @property --size { syntax: '<length>'; inherits: true; initial-value: 4px }",
+            ),
+        ];
+        let seed = RefCell::new(CascadeSeed::default());
+        let mut first = Cascade::new(media, None);
+        first.add_all(inputs.clone(), Some(&seed));
+        assert_eq!((first.registered.len(), first.starting.len(), first.counter_styles.len()), (2, 1, 1));
+        let mut added = inputs.clone();
+        added.push(sheet("c.css", ".nothing { color: red }"));
+        let mut again = Cascade::new(media, None);
+        again.add_all(added.clone(), Some(&seed));
+        let mut whole = Cascade::new(media, None);
+        whole.add_all(added.clone(), None);
+        assert_eq!(
+            (&again.registered, &again.starting, &again.counter_styles),
+            (&whole.registered, &whole.starting, &whole.counter_styles)
+        );
+        assert!(!again.changed_since(&first).all, "not every element restyled");
+        // The same stylesheets once more: all of them shared.
+        let mut same = Cascade::new(media, None);
+        same.add_all(added, Some(&seed));
+        assert_eq!((&same.registered, &same.starting, &same.counter_styles), (&whole.registered, &whole.starting, &whole.counter_styles));
+    }
+
     #[test]
     fn cascade_orders_layers_and_media() {
         let dom = parse("<p id=x class=a style='color: green'>t</p>", false);
