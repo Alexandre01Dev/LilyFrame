@@ -104,6 +104,7 @@ class HttpCache {
     this._ready = null;
     this._asking = new Set(); // the names asked of the server while their stale answer is used
     this._writes = new Set();
+    this._writing = new Map(); // name -> the write of it under way: who asks for it again waits for that
     this._count = 0;
   }
 
@@ -222,7 +223,7 @@ class HttpCache {
       }
       const life = lifetime(kept.meta.status, headers, asked, came);
       const again = { meta: { ...kept.meta, headers, life: life || { fresh: 0, stale: 0, age: 0 }, came }, bytes: kept.bytes };
-      if (life) this._later(this._write(name, again.meta, kept.bytes, true));
+      if (life) this._later(name, this._write(name, again.meta, kept.bytes, true));
       else await this._forget(name);
       return { ...this._answer(again), setCookies: answer.setCookies };
     }
@@ -232,7 +233,7 @@ class HttpCache {
       const vary = {};
       for (const n of String(small(answer.headers).vary || '').split(',')) if (n.trim()) vary[n.trim().toLowerCase()] = mark(asks[n.trim().toLowerCase()]);
       const meta = { site, url, status: answer.status, statusText: answer.statusText || '', headers: { ...answer.headers }, vary, life, came };
-      const write = (bytes) => this._later(this._write(name, { ...meta, length: bytes.length }, bytes, false));
+      const write = (bytes) => this._later(name, this._write(name, { ...meta, length: bytes.length }, bytes, false));
       // (A body that comes as it is read is kept once its reader has it whole, if it is not too long then: `keep`.)
       if (answer.stream) answer.keep = { most, write };
       else write(answer.bytes);
@@ -265,6 +266,8 @@ class HttpCache {
   /** What is kept under `name`, if it answers this request: whole, of this site and address, asked with the same
    *  headers where its answer depends on them. */
   async _read(name, site, url, asks) {
+    // (An answer a page has whole is asked for again at once by some: from what is being kept, not from the server.)
+    await this._writing.get(name);
     if (!this._kept.has(name)) return null;
     const folder = this._folder;
     let file;
@@ -340,10 +343,15 @@ class HttpCache {
     this._trim();
   }
 
-  /** A write nobody waits for (a full disk loses the page nothing), but `clear` and the tests (`settled`). */
-  _later(write) {
-    const done = write.catch(() => {}).finally(() => this._writes.delete(done));
+  /** A write nobody waits for (a full disk loses the page nothing), but who asks for the same address again, `clear` and
+   *  the tests (`settled`). */
+  _later(name, write) {
+    const done = write.catch(() => {}).finally(() => {
+      this._writes.delete(done);
+      if (this._writing.get(name) === done) this._writing.delete(name);
+    });
     this._writes.add(done);
+    this._writing.set(name, done);
   }
   async settled() {
     while (this._writes.size) await Promise.all(this._writes);

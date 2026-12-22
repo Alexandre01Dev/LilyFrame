@@ -692,8 +692,9 @@ function headerOf(headers, name) {
 
 /** The site a request is made for, by which the HTTP cache keeps its answer: its window's page's (Chromium's network
  *  isolation key), a window's page's own for the page itself. */
-function siteOf(url, wc, resourceType, initiator) {
-  const page = resourceType === 'mainFrame' ? url : (wc && wc.getURL && wc.getURL()) || initiator || url;
+function siteOf(url, wc, resourceType, initiator, coming) {
+  // (`coming`: the page on its way that names it, its window still on the one before.)
+  const page = resourceType === 'mainFrame' ? url : coming || (wc && wc.getURL && wc.getURL()) || initiator || url;
   try {
     const u = new URL(page);
     return `${u.protocol}//${require('./public-suffix.cjs').domainAndRegistry(u.hostname) || u.host}`;
@@ -817,6 +818,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
     referrer,
     timestamp: Date.now(),
     resourceType,
+    // (Not Electron's: the origin of the page that asks, as Chromium's own webRequest has it. A page on its way asks before
+    // its window's address is its own.)
+    ...(initiator ? { initiator: network.originOf(initiator) } : {}),
     // (The frame it is for: an iframe's own WebFrameMain when one asks, its page's main frame otherwise.)
     ...(wc ? { webContentsId: wc.id, webContents: wc, frame: (context && context.frame) || wc.mainFrame } : {}),
     ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.isBuffer(body) ? body : Buffer.from(String(body)) }] } : {}),
@@ -870,7 +874,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       Object.assign(preflightHeaders, network.fetchMetadata(url, { chain: Array.isArray(init.urlChain) ? init.urlChain : [], initiator, mode: 'cors', destination: 'empty' }) || {});
       preflightHeaders['Accept-Encoding'] = network.acceptEncoding(url, preflightHeaders);
       // (One answered a moment ago for this origin and address is not asked again, if it allows this request too.)
-      const key = JSON.stringify([siteOf(url, wc, resourceType, initiator), pageOrigin, credentials, url]);
+      const key = JSON.stringify([siteOf(url, wc, resourceType, initiator, context && context.coming), pageOrigin, credentials, url]);
       const before = ses._preflights.get(key);
       if (!before || network.preflightCheck(url, pageOrigin, credentials, upper, names, before.status, before.headers)) {
         let pre;
@@ -891,29 +895,59 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (answer) break;
   }
   if (!answer && !isWeb) return null;
+  // (headersReceived, asked once an answer: as its headers come where they are heard (a page's: `heard`), as Electron asks
+  // it, else once it is there.)
+  const askReceived = (status, statusText, headers, cookies) => {
+    const responseHeaders = headerValues(headers, true);
+    if (cookies.length) responseHeaders['set-cookie'] = cookies.slice();
+    return web._blocking('headersReceived', { ...details, statusCode: status, statusLine: `HTTP/1.1 ${status} ${statusText || ''}`.trim(), responseHeaders });
+  };
+  let receivedAhead = null;
   if (!answer) {
+    const refused = new AbortController();
     try {
       // (`cache`: a reload's, its Cache-Control the network's to add (http_network_transaction.cc).)
       // (`stream`: the main process's own request, or a page's ('page'), its body given as it comes (network.send).)
       // (A page loaded again without its cache (reloadIgnoringCache) loads all it names so.)
       const cache = init.cache || (wc && wc._ignoreCache && wc.isLoading() ? 'bypass' : null);
-      // (A page's answer, heard as it comes (early.cjs): not where a listener may still change or refuse it. The cookies it
-      // sets go with what it names, as Chromium's network service keeps them at the headers.)
-      const heard =
-        init.heard && !web._listeners.has('headersReceived')
-          ? {
-              head(at, status, headers, setCookies) {
-                if (withCookies) for (const line of setCookies) ses.cookies.setFromHeader(at, line);
-                init.heard.head(at, status, headers);
-              },
-              body: (chunk) => init.heard.body(chunk),
-            }
-          : null;
-      const asked = { method: upper, headers: requestHeaders, body, cache, signal: init.signal || null, stream: init.stream || false, heard };
-      answer = await ses._http.send(siteOf(url, wc, resourceType, initiator), url, asked, network.send);
+      // (A page's answer, heard as it comes (early.cjs), once the listener has let it through as it is; refused, its body is
+      // not waited for. A redirect's and a 304's are asked with their whole answer. The cookies it sets go with what it
+      // names, as Chromium's network service keeps them at the headers.)
+      let held = null;
+      let silent = false;
+      const heard = init.heard && {
+        head(at, status, statusText, headers, cookies) {
+          held = null;
+          silent = status >= 300 && status < 400;
+          if (silent) return;
+          const pieces = (held = []);
+          // (Its headers as its whole answer will have them, decoded.)
+          const shown = withoutHeader(withoutHeader(headers, 'content-length'), 'content-encoding');
+          const decision = askReceived(status, statusText, shown, cookies);
+          receivedAhead = { status, decision };
+          decision.then((received) => {
+            if (held !== pieces) return;
+            held = null;
+            silent = !!(received && (received.cancel || received.responseHeaders));
+            if (received && received.cancel) refused.abort();
+            if (silent) return;
+            if (withCookies) for (const line of cookies) ses.cookies.setFromHeader(at, line);
+            init.heard.head(at, status, headers);
+            for (const piece of pieces) init.heard.body(piece);
+          });
+        },
+        body(chunk) {
+          if (held) held.push(chunk);
+          else if (!silent) init.heard.body(chunk);
+        },
+      };
+      const signal = heard ? (init.signal ? AbortSignal.any([init.signal, refused.signal]) : refused.signal) : init.signal || null;
+      const asked = { method: upper, headers: requestHeaders, body, cache, signal, stream: init.stream || false, heard: heard || null };
+      answer = await ses._http.send(siteOf(url, wc, resourceType, initiator, context && context.coming), url, asked, network.send);
       // (One that fails before it is read is its reader's to hear of, then.)
       if (answer.stream) answer.stream.on('error', () => {});
     } catch (e) {
+      if (refused.signal.aborted) return fail();
       return failNetwork(network.netError(e));
     }
   }
@@ -925,10 +959,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
       setCookies = String(headerOf(answer.headers, 'set-cookie')).split(/\n/).filter(Boolean);
       answer.headers = withoutHeader(answer.headers, 'set-cookie');
     }
-    const statusLine = `HTTP/1.1 ${answer.status} ${answer.statusText || ''}`.trim();
-    const responseHeaders = headerValues(answer.headers, true);
-    if (setCookies.length) responseHeaders['set-cookie'] = setCookies.slice();
-    const received = await web._blocking('headersReceived', { ...details, statusCode, statusLine, responseHeaders });
+    const ahead = receivedAhead && receivedAhead.status === answer.status && !answer.fromCache;
+    const received = await (ahead ? receivedAhead.decision : askReceived(answer.status, answer.statusText, answer.headers, setCookies));
     if (received && received.cancel) return fail();
     if (received && received.responseHeaders && typeof received.responseHeaders === 'object') {
       const changed = received.responseHeaders;
