@@ -11,7 +11,7 @@ import core.registry.{Registry, Property};
 import core.project.{Project, NodeRef, nodeRef, nodeName, Anchor, Span, outerSpan, Definition, folderOf, baseName, joined};
 
 export class Operation {
-    /// insert, remove, move, duplicate, wrap, unwrap, text, attribute, variant, style, new-style, own-style, token,
+    /// insert, remove, move, duplicate, wrap, unwrap, text, attribute, variant, new-variant, style, new-style, own-style, token,
     /// rename-token, extract, page, source; and on the logic: step-add, step-remove, step-move, step-set, happening.
     /// For those, `sheet` is the file, `parent` the body, `index` the place in it, `step` the step.
     var kind: String = "";
@@ -63,6 +63,7 @@ export fun perform(draft: Project, op: Operation): List<Anchor> {
     else if (kind == "text") { selected = setText(draft, op); }
     else if (kind == "attribute") { selected = setAttribute(draft, op); }
     else if (kind == "variant") { selected = setVariant(draft, op); }
+    else if (kind == "new-variant") { selected = newVariant(draft, op); }
     else if (kind == "style") { selected = setStyle(draft, op); }
     else if (kind == "new-style") { newStyle(draft, op); }
     else if (kind == "own-style") { selected = ownStyle(draft, op); }
@@ -947,6 +948,30 @@ fun checkValue(value: String) {
 fun newStyle(draft: Project, op: Operation) {
     List<String> none = [];
     draft.change(op.sheet, addStyle(draft.sheet(op.sheet), op.name, op.style, none));
+}
+
+/// Adds a variant to a node's style, empty, and turns it on for that node.
+fun newVariant(draft: Project, op: Operation): List<Anchor> {
+    StyleUse used = styleUse(draft.mark(op.node)) ?? throw Error("no-style", op.node);
+    String path = draft.sheetPath(nodeRef(op.node).path, used.sheet);
+    if (path == "") { throw Error("no-sheet", used.sheet); }
+    Sheet sheet = draft.sheet(path);
+    // A variant that has a property's name could not be told from it.
+    if (!isPlainName(op.name) || draft.registry.find(op.name) != null) { throw Error("bad-name", op.name); }
+    if (sheet.variants(used.style).any((v: String) -> v == op.name || v.startsWith(op.name + ":"))) { throw Error("name-taken", op.name); }
+    Block block = sheet.style(used.style) ?? throw Error("no-style", used.style);
+    draft.change(path, [insertMember(sheet, block, "variant ${op.name} { }", true)]);
+    Operation chosen = Operation("variant");
+    chosen.node = op.node;
+    chosen.name = op.name;
+    chosen.value = "true";
+    return setVariant(draft, chosen);
+}
+
+fun isPlainName(name: String): Bool {
+    if (name == "" || !"abcdefghijklmnopqrstuvwxyz".contains(name.substring(0, 1))) { return false; }
+    for (i in 0..name.length) { if (!"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(name.substring(i, 1))) { return false; } }
+    return true;
 }
 
 /// Gives a node a style of its own, which starts as the one it shares: changing it leaves the other places alone.

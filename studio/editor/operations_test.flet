@@ -182,6 +182,30 @@ fun testTextAndAttributes() {
     want("bad name", refused(h, op), "bad-name");
 }
 
+fun testVariant() {
+    Project p = Project(Registry());
+    p.put(screen, home());
+    p.put("src/site.moss", site());
+    String row = "";
+    for (m in p.screen(screen).marks) { if (m.name == "h1") { row = nodeName(screen, m.id); } }
+    Operation op = Operation("new-variant");
+    op.node = row;
+    op.name = "loud";
+    perform(p, op);
+    Operation set = Operation("style");
+    set.node = row;
+    set.name = "font-size";
+    set.path = ["variant loud"];
+    set.value = "60px";
+    perform(p, set);
+    want("a variant", p.text("src/site.moss"), site().replace("    font-size: 40px\n}", "    font-size: 40px\n    variant loud { font-size: 60px }\n}"));
+    want("chosen", str(p.text(screen).contains("<h1 class={s.title(loud: true)}>")), "true");
+    var said = "";
+    try { op.name = "color"; perform(p, op); } catch (e: Error) { said = e.code; }
+    try { op.name = "loud"; perform(p, op); } catch (e: Error) { said = said + " " + e.code; }
+    want("refused", said, "bad-name name-taken");
+}
+
 fun testStyle() {
     History h = open();
     Operation op = Operation("style");
@@ -291,6 +315,7 @@ testRemove();
 testMove();
 testTextAndAttributes();
 testStyle();
+testVariant();
 testDragJoins();
 testTokens();
 testExtract();

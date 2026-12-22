@@ -689,5 +689,10 @@
  "publish.server": "The server of the flows",
  "publish.note-server": "Nothing is online yet. This project has flows: copy both folders to your host and start this small server, it shows the site and answers its pages.",
  "publish.needs": "To give it there, as environment variables:",
- "publish.copy": "Copy the command"
+ "publish.copy": "Copy the command",
+ "variant.new": "New variant, then Enter",
+ "variant.note": "A variant changes this style where it is chosen: “big”, “quiet”…",
+ "state.variant": "Variant {0}",
+ "step.new-variant": "New variant: {0}",
+ "error.name-taken": "This name is already taken: {0}"
 }

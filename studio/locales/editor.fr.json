@@ -689,5 +689,10 @@
  "publish.server": "Le serveur des flux",
  "publish.note-server": "Rien n'est encore en ligne. Ce projet a des flux : copiez les deux dossiers chez votre hébergeur et lancez ce petit serveur, il montre le site et répond aux pages.",
  "publish.needs": "À lui donner là-bas, comme variables d'environnement :",
- "publish.copy": "Copier la commande"
+ "publish.copy": "Copier la commande",
+ "variant.new": "Nouvelle variante, puis Entrée",
+ "variant.note": "Une variante change ce style là où elle est choisie : « grand », « discret »…",
+ "state.variant": "Variante {0}",
+ "step.new-variant": "Nouvelle variante : {0}",
+ "error.name-taken": "Ce nom est déjà pris : {0}"
 }

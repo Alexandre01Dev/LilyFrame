@@ -17,7 +17,7 @@ import ui.desk.{project, followed, primary, setProperty, setAttribute, setText, 
 import ui.names.{nodeLabel, placeOf, pageRoot, rootOfUse, isBox};
 import ui.canvas.{enter};
 import core.logic.{Logic, Routine, namesAt};
-import ui.flowdesk.{openHappening, happeningWord};
+import ui.flowdesk.{flowName, openHappening, happeningWord};
 
 fun mark(): Mark { return project().mark(primary()); }
 fun screen(): Screen { return project().screen(nodeRef(primary()).path); }
@@ -131,14 +131,23 @@ fun ScopeButton(scope: String): Node {
     </button>;
 }
 
-fun states(): List<String> { return ["", ":hover", ":focus-visible", ":active", ":disabled"]; }
+fun states(): List<String> {
+    List<String> out = if (["a", "button", "input", "textarea", "select"].contains(mark().name)) ["", ":hover", ":focus-visible", ":active", ":disabled"] else [""];
+    for (v in variantNames()) { if (!v.contains(":")) { out.add("variant " + v); } }
+    return out;
+}
+
+fun stateWords(state: String): String {
+    if (state.startsWith("variant ")) { return tt("state.variant", state.substring(8), ""); }
+    return t(if (state == "") "state.none" else "state" + state.replace(":", "."));
+}
 
 fun Scope(): Node {
     return <div>
         <div class={s.segments} role="group" aria-label={t("scope.title")}>{for (x in scopes()) <ScopeButton scope={x}/>}</div>
-        {if (["a", "button", "input", "textarea", "select"].contains(mark().name) || board.state() != "") <div class={s.field(still: true, below: true)}><label class={s.tagged}>{t("state.title")}</label>
+        {if (states().length > 1 || board.state() != "") <div class={s.field(still: true, below: true)}><label class={s.tagged}>{t("state.title")}</label>
             <select class={s.pick} aria-label={t("state.title")} onChange={fun(e: Event) { board.setState((e.currentTarget as Element).value); }}>
-                {for (x in states()) <option value={x} selected={board.state() == x}>{t(if (x == "") "state.none" else "state" + x.replace(":", "."))}</option>}
+                {for (x in states()) <option value={x} selected={board.state() == x}>{stateWords(x)}</option>}
             </select></div>}
         {if (board.scope() != "" && hasOwn(board.scope())) <Quiet word="scope.reset" small={true} boxed={true} onPress={fun(): Void { resetScope(); }}/>}
     </div>;
@@ -592,7 +601,19 @@ fun VariantLine(name: String): Node {
 }
 
 fun Variants(): Node {
-    return <div class={s.group}><h3 class={s.heading}>{t("variant.title")}</h3>{for (v in variantNames()) key(v) <VariantLine name={v}/>}</div>;
+    return <div class={s.group}><h3 class={s.heading}>{t("variant.title")}</h3>{for (v in variantNames()) key(v) <VariantLine name={v}/>}
+        <input id="new-variant" class={s.input} placeholder={t("variant.new")} aria-label={t("variant.new")} spellcheck="false" onKeyDown={fun(e: Event) {
+            e.stopPropagation();
+            Element field = e.currentTarget as Element;
+            if (e.key == "Escape") { field.value = ""; field.blur(); }
+            if (e.key == "Enter" && field.value.trim() != "") {
+                Operation op = Operation("new-variant");
+                op.node = primary();
+                op.name = flowName(field.value);
+                if (run([op], "step.new-variant", op.name)) { board.setState("variant " + op.name); }
+            }
+        }}/>
+        <p class={s.note}>{t("variant.note")}</p></div>;
 }
 
 // ==== The column ====
@@ -616,7 +637,8 @@ fun Structure(): Node {
                 Operation op = Operation("extract");
                 op.node = primary();
                 String typed = (e.currentTarget as Element).value.trim();
-                op.name = if (typed == "") "" else typed.substring(0, 1).toUpper() + typed.substring(1).replace(" ", "");
+                String joined = flowName(typed);
+                op.name = if (joined == "") "" else (if (typed.contains(" ")) joined.substring(0, 1).toUpper() + joined.substring(1) else typed.substring(0, 1).toUpper() + typed.substring(1));
                 if (run([op], "step.extract", op.name)) { board.setMenu(""); }
             }
         }}/>}
@@ -654,7 +676,7 @@ export fun Settings(): Node {
         {if (isOne() && board.selection().length == 1 && hasContent()) <Content/>}
         {if (isOne() && mark().kind == "component") <ComponentSettings/>}
         {if (isOne() && board.selection().length == 1 && mark().kind == "element") <Happenings/>}
-        {if (isOne() && variantNames().length > 0) <Variants/>}
+        {if (isOne() && stylePlace(primary()) != null) <Variants/>}
         {if (isOne() && isBox(primary())) <Layouts/>}
         {if (isOne() && mark().kind == "element") <Space/>}
         {if (isOne() && mark().kind == "element") <Colours/>}
