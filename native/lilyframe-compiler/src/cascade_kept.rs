@@ -82,8 +82,8 @@ impl Hasher for Same {
 }
 
 /// Sets and maps of what is hashed already.
-type Hashes = HashSet<u64, BuildHasherDefault<Same>>;
-pub(super) type ByHash<T> = HashMap<u64, T, BuildHasherDefault<Same>>;
+type Hashes = std::collections::HashSet<u64, BuildHasherDefault<Same>>;
+pub(super) type ByHash<T> = std::collections::HashMap<u64, T, BuildHasherDefault<Same>>;
 
 fn text(kind: u8, s: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -443,7 +443,7 @@ impl Features {
 /// Each element's signature, by its place in the page's elements; 0 for a text, and for what is not in the page.
 fn signatures(dom: &Dom, reads: &Reads) -> Vec<u64> {
     let mut out = vec![0u64; dom.nodes.len()];
-    let mut lists: ClassLists = HashMap::new();
+    let mut lists: ClassLists = HashMap::default();
     let none: Rc<[u64]> = Rc::from([]);
     let features = [&reads.own, &reads.above, &reads.beside];
     let of_type = features.iter().any(|f| f.places.values().flatten().any(|p| matches!(p.0, TYPE_FROM_START | TYPE_FROM_END | ONLY_OF_TYPE)));
@@ -455,7 +455,7 @@ fn signatures(dom: &Dom, reads: &Reads) -> Vec<u64> {
     while let Some((parent, above)) = parents.pop() {
         let elements = || dom[parent].children.iter().copied().filter(|&c| !dom[c].is_text());
         let mut place = Place { elements: elements().count() as i32, ..Default::default() };
-        let mut types: HashMap<&str, (i32, i32)> = HashMap::new();
+        let mut types: HashMap<&str, (i32, i32)> = HashMap::default();
         if of_type {
             elements().for_each(|c| types.entry(&dom[c].tag).or_default().1 += 1);
         }
@@ -549,7 +549,7 @@ impl Rules {
             reads: Reads::default(),
             all: 0,
         };
-        let mut holding: HashMap<*const String, (bool, u64)> = HashMap::new();
+        let mut holding: HashMap<*const String, (bool, u64)> = HashMap::default();
         // The rule the last entry was of: its place in its rule's list, its rule's hashes.
         let (mut nth, mut of_rule, mut declared) = (0u64, 0u64, 0u64);
         for (i, e) in entries.iter().enumerate() {
@@ -698,7 +698,7 @@ impl Kept {
         keys.iter().map(|k| self.rules.declares[k]).collect::<Vec<u64>>().write(&mut out);
         self.rules.reads.write(&mut out);
         let mut lists: Vec<Vec<u32>> = Vec::new();
-        let mut known: HashMap<Vec<u32>, u32> = HashMap::new();
+        let mut known: HashMap<Vec<u32>, u32> = HashMap::default();
         let mut elements: Vec<(u64, u32)> = Vec::with_capacity(self.shared.len());
         for (&signature, shared) in &self.shared {
             let mut list: Vec<u32> = shared.rules.iter().map(|&r| place[&self.rules.keys[r as usize]]).collect();

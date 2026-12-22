@@ -634,6 +634,11 @@ impl Pool {
         Ok(Some(fbo))
     }
 
+    /// What holds each surface: the window not done with it (`out`), or what shows it (a trace's line).
+    pub fn held_by(&self) -> String {
+        self.slots.iter().map(|s| format!(" {}:{}{}", s.id, if s.out { "out" } else { "" }, if s.free() { "free" } else { "" })).collect()
+    }
+
     /// Whether every surface is on screen or on its way: a frame would have none to be drawn into.
     pub fn full(&self) -> bool {
         self.slots.len() >= MAX_SURFACES && !self.slots.iter().any(Slot::free)

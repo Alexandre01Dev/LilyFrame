@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const net = require('node:net');
-const { frame, FrameReader, Server, TO_WINDOW, FROM_WINDOW, MAX_FRAME } = require('../lib/transport.cjs');
+const { frame, FrameReader, WindowLink, Server, TO_WINDOW, FROM_WINDOW, MAX_FRAME } = require('../lib/transport.cjs');
 
 test('frames: length, kind, body', () => {
   const f = frame(2, '{"op":"show"}');
@@ -39,6 +39,26 @@ function connect(endpoint) {
   const options = endpoint.startsWith('unix:') ? { path: endpoint.slice(5) } : { host: '127.0.0.1', port: Number(endpoint.split(':')[2]) };
   return net.connect(options);
 }
+
+test('an answer with its bytes beside its text', () => {
+  const wrote = [];
+  const socket = { on() {}, cork() {}, uncork() {}, write: (b) => (wrote.push(b), true) };
+  const link = new WindowLink(socket, new FrameReader());
+  const id = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  assert.equal(link.replyBytes(id, '{"a":"é"}', bytes), true);
+  assert.equal(link.replyBytes(id, '{}', Buffer.alloc(0)), true);
+  assert.equal(wrote[2], bytes, 'the bytes themselves, not a copy');
+  const [[kind, body], [, none]] = new FrameReader().push(Buffer.concat(wrote));
+  assert.equal(kind, TO_WINDOW.REPLY_BYTES);
+  assert.deepEqual(body.subarray(0, 8), id);
+  const end = 12 + body.readUInt32LE(8);
+  assert.equal(body.subarray(12, end).toString(), '{"a":"é"}');
+  assert.deepEqual(body.subarray(end), bytes);
+  assert.equal(none.length, 8 + 4 + 2);
+  link.closed = true;
+  assert.equal(link.replyBytes(id, '{}', bytes), false);
+});
 
 test('a window that says who it is with the token is given to the main process', async () => {
   let resolveWindow;

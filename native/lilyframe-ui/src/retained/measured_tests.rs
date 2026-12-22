@@ -279,8 +279,9 @@ fn leaf_max_width_remeasures_wrapping_height() {
     equal(40.0, boxes[0][3]);
 }
 
+/// As the flex engine's own test of the same name.
 #[test]
-fn indefinite_percent_basis_uses_content_not_preferred_width() {
+fn an_indefinite_percent_basis_leaves_the_row_its_items_preferred_width() {
     let (boxes, _) = lay_out(&[
         (None, flex::Style::DEFAULT, None),
         (
@@ -292,8 +293,9 @@ fn indefinite_percent_basis_uses_content_not_preferred_width() {
             text(0, 100),
         ),
     ]);
-    equal(100.0, boxes[0][2]);
-    equal(100.0, boxes[1][2]);
+    equal(10.0, boxes[0][2]);
+    // (Then half of it, its text being able to shrink: Chromium 152.)
+    equal(5.0, boxes[1][2]);
 }
 
 #[test]

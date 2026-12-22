@@ -60,6 +60,15 @@
   function setFrameStep(ms) {
     if (ms >= 1 && ms <= 100) frameStep = ms;
   }
+  // A page nobody can see (another tab chosen, its window covered): it has no frames, and its timers wake it once a second
+  // at most, on the clock's whole seconds, as Chromium has it; those of one that is heard keep their time. `timerWake`:
+  // when they may run next, null for any time.
+  let timerWake = null;
+  function restTimers() {
+    timerWake = pageHidden && !(mediaApi && mediaApi.audible()) ? (Math.floor(clock / 1000) + 1) * 1000 : null;
+  }
+  // (The engine's own, numbered below zero, are not held back.)
+  const timerDue = (id, t) => (timerWake !== null && id > 0 && t.due < timerWake ? timerWake : t.due);
   const frameCallbacks = new Map();
   let nextFrameCallback = 1;
   let renderingWanted = false;
@@ -189,8 +198,8 @@
       try { const t = r.__lily_next(); if (typeof t === 'string' && t !== '') d = +t; } catch { /* a worker gone wrong */ }
       if (d < due) due = d;
     });
-    for (const t of timers.values()) if (t.due < due) due = t.due;
-    if (frameDue !== null && frameDue < due) due = frameDue;
+    for (const [id, t] of timers.entries()) { const at = timerDue(id, t); if (at < due) due = at; }
+    if (frameDue !== null && !pageHidden && frameDue < due) due = frameDue;
     const workers = workersDue(clock);
     if (workers < due) due = workers;
     // The network under way (076-net.js): the host comes back soon to bring its events in.
@@ -234,7 +243,7 @@
       stats[what]++;
       if (ms > stats.longest) { stats.longest = ms; stats.what = what; }
     };
-    let ran = 0, yielded = false, turn = false, framed = false;
+    let ran = 0, yielded = false, turn = false, framed = false, ranTimers = false;
     for (;;) {
       if (++ran > 100000) break;
       const spent = pumpSlice > 0 && ran > 1 ? Date.now() - started : 0;
@@ -242,7 +251,7 @@
       // end would stop the page's animations.
       if (spent > 0 && spent >= pumpSlice) {
         yielded = true;
-        if (!framed && frameDue !== null && frameDue <= clock) {
+        if (!framed && frameDue !== null && !pageHidden && frameDue <= clock) {
           if (stats) stats.frames++;
           runFrame();
         }
@@ -261,8 +270,8 @@
         continue;
       }
       let id = 0, due = Infinity;
-      for (const [k, t] of timers) if (k < last && t.due <= clock && t.due < due) { id = k; due = t.due; }
-      if (frameDue !== null && frameDue <= clock && frameDue <= due) {
+      for (const [k, t] of timers) if (k < last && t.due < due && timerDue(k, t) <= clock) { id = k; due = t.due; }
+      if (frameDue !== null && !pageHidden && frameDue <= clock && frameDue <= due) {
         if (stats) stats.frames++;
         framed = true;
         runFrame();
@@ -281,12 +290,15 @@
         if (tasks.length) continue;
         break;
       }
+      if (id > 0) ranTimers = true;
       const t = timers.get(id);
       if (t.interval) t.due = Math.max(clock, t.due) + t.interval;
       else timers.delete(id);
       run(t.idle ? 'idle' : 'timers', () => t.handler(...t.args));
       if (t.interval && timers.has(id) && t.due <= clock) t.due = clock + 1;
     }
+    // (The second's timers all ran: the next ones at the next.)
+    if (ranTimers && !yielded || timerWake !== null && timerWake <= clock - 1000) restTimers();
     const next = nextDue();
     if (stats) {
       const ms = Date.now() - started;
@@ -1616,10 +1628,14 @@
     for (let i = 0; i < bytes.length; i++) if (bytes[i] > 127) return false;
     return true;
   }
+  // (The engine's own where it has one: the other calls a function for each byte.)
+  const fromBase64 = Uint8Array.fromBase64;
+  const base64ToBytes = (text) => typeof fromBase64 === 'function' ? fromBase64.call(Uint8Array, text) : Uint8Array.from(atobImpl(text), (c) => c.charCodeAt(0));
   const base64Of = (bytes) => nativeBase64 ? nativeBase64(bytes) : btoaImpl(bytesToBinary(bytes));
-  function hostAnswer(r) {
+  // `given`: its body's bytes, when they came beside it (laterFetchPoll).
+  function hostAnswer(r, given) {
     if (!r) return null;
-    const body = r.body64 !== undefined ? Uint8Array.from(atobImpl(r.body64), (c) => c.charCodeAt(0)) : new TextEncoderImpl().encode(r.body ?? '');
+    const body = given || (r.body64 !== undefined ? base64ToBytes(r.body64) : new TextEncoderImpl().encode(r.body ?? ''));
     return { status: r.status ?? 200, statusText: r.statusText ?? '', headers: r.headers || {}, bytes: body, url: r.url, redirected: !!r.redirected, type: r.type };
   }
   // A request the host answers later (its fetch.later: a page from the web's request of the web, which an Electron
@@ -1643,7 +1659,8 @@
   }
   // hostFetch's, answered later.
   function hostFetchLater(url, method, headers, bytes, extra, done) {
-    return hostRequestLater(hostRequest(url, method, headers, bytes, extra), (r) => done(hostAnswer(r)));
+    // (`raw`: its body taken as bytes, not in base64 in the answer's text.)
+    return hostRequestLater({ ...hostRequest(url, method, headers, bytes, extra), raw: true }, (r, body) => done(hostAnswer(r, body)));
   }
   // Its answer no longer wanted (aborted, opened again, timed out): dropped as it comes.
   function forgetLater(ticket) {
@@ -1653,11 +1670,17 @@
     if (!laterFetches.size) return;
     const answers = hostJson('fetch.answers', [...laterFetches.keys()]);
     if (!Array.isArray(answers)) return;
-    for (const [ticket, r] of answers) {
+    for (const [ticket, r, length] of answers) {
       const done = laterFetches.get(ticket);
       if (!done) continue;
       laterFetches.delete(ticket);
-      queueTask(() => done(r));
+      // (A body that came as bytes, taken now; one the host no longer has is a request that failed.)
+      if (length === undefined) queueTask(() => done(r));
+      else {
+        const body = hostCall('fetch.body', String(ticket));
+        if (body === undefined) queueTask(() => done(null));
+        else { const bytes = new Uint8Array(body); queueTask(() => done(r, bytes)); }
+      }
     }
   }
   function fetch(input, init) {
@@ -1752,7 +1775,7 @@
     beaconBytes += size;
     const done = () => { beaconBytes -= size; };
     if (netRoute(target, s)) { netFetch(s, bytes).then((r) => { done(); if (r.body) r.body.cancel(); }).catch(done); return true; }
-    if (hostFetchLater(target, 'POST', s.headers, bytes, { credentials: s.credentials, mode: s.mode }, done)) return true;
+    if (hostRequestLater(hostRequest(target, 'POST', s.headers, bytes, { credentials: s.credentials, mode: s.mode }), done)) return true;
     done();
     return false;
   }
@@ -3130,9 +3153,12 @@
     if (!s.constructed) throw fail('NotAllowedError', "Can't adopt non-constructed stylesheets.");
     return sheet;
   }
+  const adoptedTells = new Map(); // the main document -> its list told again
   const isPlace = (k) => typeof k === 'string' && /^(0|[1-9]\d*)$/.test(k);
   function adoptedList(root, sheets) {
-    const tell = () => N.adoptSheets(root, ...sheets.filter((s) => sheetState.has(s)).map(sheetNumber));
+    // (Last, the faces its scripts gave it: 0899-fonts.js.)
+    const tell = () => N.adoptSheets(root, ...sheets.filter((s) => sheetState.has(s)).map(sheetNumber), ...fontSheetNumbers(root));
+    if (root === N.main()) adoptedTells.set(root, tell);
     const list = new Proxy(sheets, {
       set(t, k, v) { t[k] = isPlace(k) ? adoptable(v) : v; tell(); return true; },
       defineProperty(t, k, d) { if (isPlace(k) && 'value' in d) adoptable(d.value); const done = Reflect.defineProperty(t, k, d); tell(); return done; },

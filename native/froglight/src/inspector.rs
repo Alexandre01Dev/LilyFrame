@@ -886,6 +886,19 @@ impl Panel {
         self.open && (self.bar.as_mut().is_some_and(|b| b.text(host, codepoint)) || self.pages.as_mut().is_some_and(|p| p.text(host, codepoint)))
     }
 
+    /// What an input method did: the UI's when its page is focused.
+    pub fn compose(&mut self, host: &mut dyn Host, c: &lilyframe_host::composing::Composing) -> bool {
+        self.open && (self.bar.as_mut().is_some_and(|b| b.compose(host, c)) || self.pages.as_mut().is_some_and(|p| p.compose(host, c)))
+    }
+
+    /// The caret in the UI's page when it is focused (`ViewPages::text_caret`).
+    pub fn text_caret(&mut self) -> Option<Option<lilyframe_host::composing::TextCaret>> {
+        if !self.open {
+            return None;
+        }
+        self.bar.as_mut().and_then(|b| b.text_caret()).or_else(|| self.pages.as_mut().and_then(|p| p.text_caret()))
+    }
+
     /// A pointer event (window coordinates): the panel's edge, its page, or the page in pick mode.
     pub fn pointer(&mut self, host: &mut dyn Host, view: &View, p: Pointer, mods: i32) -> Route {
         let mut route = Route::default();

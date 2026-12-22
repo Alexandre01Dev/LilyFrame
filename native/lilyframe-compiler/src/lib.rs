@@ -5,6 +5,7 @@
 pub mod arabic;
 pub mod atom;
 pub mod avif;
+pub mod breaks;
 pub mod brotli;
 pub mod by_element;
 pub mod cascade;
@@ -21,10 +22,12 @@ pub mod device;
 #[path = "../../lilyframe-jsbridge/src/dom/entities.rs"]
 pub mod entities;
 pub mod fallback;
+pub mod fast;
 mod hyphenate;
 pub mod filter;
 pub mod ffi;
 pub mod gradient;
+mod gradient_grammar;
 pub mod html;
 pub mod math_font;
 pub mod math_operators;
@@ -38,6 +41,7 @@ pub mod record;
 pub mod registered;
 pub mod anchor;
 pub mod selector;
+mod sheets_ahead;
 pub mod site;
 pub mod states;
 pub mod truetype;

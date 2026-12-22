@@ -38,7 +38,8 @@ pub struct World {
     /// The lock of the isolate while the host's call is in progress (dropped first: before `isolate`).
     locker: Option<v8::Locker<'static>>,
     context: Option<v8::Global<v8::Context>>,
-    realms: Vec<v8::Global<v8::Context>>,
+    /// Each realm's context, by realm id - 1; None once it was let go (`release_realm_call`).
+    realms: Vec<Option<v8::Global<v8::Context>>>,
     /// What each realm of `realms` is (its kind, its own DOM).
     realm_tags: Vec<RealmTag>,
     /// What the main realm is (0 the page's; a worker's world: REALM_WORKER, workers.rs).
@@ -54,6 +55,8 @@ pub struct World {
     /// and each module's name by its identity.
     modules: HashMap<String, v8::Global<v8::Module>>,
     module_names: HashMap<i32, String>,
+    /// The scripts of the bridge's own (BUILTIN_SCRIPTS) by their id, as `function_to_string` met them.
+    builtin_scripts: Vec<i32>,
     /// The current host call's result.
     result: Option<String>,
     /// Its result as bytes (lilyjs_result_bytes), an ArrayBuffer to the script.
@@ -131,6 +134,8 @@ struct WorldSlot(*mut World);
 struct RealmTag {
     kind: i32,
     dom: *mut DomWorld,
+    /// Let go (`release_realm_call`): its global's identity hash, what its code that still runs is known by.
+    released: Option<std::num::NonZeroI32>,
 }
 
 /// The current context's realm: (id, kind, its own DOM or null); 0 for the main one, found by the context's identity.
@@ -144,12 +149,21 @@ fn current_realm(scope: &v8::PinScope) -> (i32, i32, *mut DomWorld) {
         return (0, w.main_kind, std::ptr::null_mut());
     }
     for (i, r) in w.realms.iter().enumerate() {
-        if v8::Local::new(scope, r) == current {
-            let t = w.realm_tags.get(i).copied().unwrap_or(RealmTag { kind: 1, dom: std::ptr::null_mut() });
+        if let Some(r) = r
+            && v8::Local::new(scope, r) == current
+        {
+            let t = w.realm_tags.get(i).copied().unwrap_or(RealmTag { kind: 1, dom: std::ptr::null_mut(), released: None });
             return (i as i32 + 1, t.kind, t.dom);
         }
     }
-    (0, w.main_kind, std::ptr::null_mut())
+    // A realm let go whose code runs on (a page keeps an iframe's window after the iframe went): known by its global's
+    // identity hash. Any other context is none of the page's own: an iframe's realm, never the page's.
+    let hash = current.global(scope).get_identity_hash();
+    if let Some(i) = w.realm_tags.iter().position(|t| t.released == Some(hash)) {
+        let t = w.realm_tags[i];
+        return (i as i32 + 1, t.kind, t.dom);
+    }
+    (w.realms.len() as i32 + 1, crate::trust::REALM_FRAME, std::ptr::null_mut())
 }
 
 /// Stops a script that runs past its entry's deadline (`lilyjs_set_budget`): a thread waits for the deadline and asks
@@ -330,6 +344,23 @@ unsafe extern "C" fn memory_interrupt(_isolate: v8::UnsafeRawIsolatePtr, data: *
     }
 }
 
+/// A break in the world's script, on its thread (`lilyjs_ask_turn`): the host's, which enters no script in it.
+unsafe extern "C" fn turn_interrupt(_isolate: v8::UnsafeRawIsolatePtr, data: *mut c_void) {
+    // SAFETY: as `memory_interrupt`'s.
+    let w = unsafe { &mut *(data as *mut World) };
+    let Some(host) = w.host.filter(|_| w.depth > 0 && w.locker.is_some()) else { return };
+    const OP: &[u8] = b"held.turn";
+    let (result, calling) = (w.result.take(), std::mem::replace(&mut w.calling, (0, w.main_kind)));
+    let (user, me) = (w.user, w as *mut World as *mut Lfjs);
+    w.in_host += 1;
+    // SAFETY: the host's callback, as `host_call` calls it.
+    unsafe { host(user, me, OP.as_ptr().cast(), OP.len(), c"".as_ptr(), 0) };
+    // SAFETY: as above.
+    let w = unsafe { &mut *(data as *mut World) };
+    w.in_host -= 1;
+    (w.result, w.calling) = (result, calling);
+}
+
 /// V8's heap is near the world's limit. V8 ends the process unless the limit goes up, so it always does, by more than
 /// any one object can take (an array or a string of 1 GB at most), and the script is stopped: the world is finished.
 /// The one exception is V8's last-resort collection for an ArrayBuffer the world's allocator just refused: the heap is
@@ -339,9 +370,14 @@ unsafe extern "C" fn near_heap_limit(data: *mut c_void, current: usize, _initial
     let w = unsafe { &mut *(data as *mut World) };
     let for_a_buffer = w.buffers.as_ref().is_some_and(|b| b.refused.swap(false, Ordering::Relaxed));
     // A site's grant raised the world's limit past the heap's, which the isolate was made with (memory.rs): the heap
-    // grows to it, and the script goes on (the family's checks stop it past the limit).
-    if !for_a_buffer && current < w.memory_limit {
-        return w.memory_limit;
+    // grows to it, and the script goes on (the family's checks stop it past the limit). To more than it already holds:
+    // V8 asks once, then ends the process if the heap is still over (a young large object is made whatever the limit,
+    // and counts from the first full collection; the isolate's own limit starts a few MB under the world's).
+    if !for_a_buffer && current < w.memory_limit && w.locker.is_some() {
+        let heap = isolate_of(w).get_heap_statistics();
+        if heap.used_heap_size() < w.memory_limit {
+            return w.memory_limit.max(heap.total_heap_size().saturating_add(1 << 20));
+        }
     }
     if for_a_buffer {
         w.heap_raised = true;
@@ -783,9 +819,32 @@ fn entries_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
 /// The realm id the next realm made takes, its tag set on its context.
 fn tag_realm(scope: &v8::PinScope, realm: v8::Local<v8::Context>, kind: i32, dom: *mut DomWorld) -> i32 {
     let w = world(scope);
-    w.realms.push(v8::Global::new(scope, realm));
-    w.realm_tags.push(RealmTag { kind, dom });
+    w.realms.push(Some(v8::Global::new(scope, realm)));
+    w.realm_tags.push(RealmTag { kind, dom, released: None });
     w.realms.len() as i32
+}
+
+/// `__lily_release_realm(entries)`: an iframe's realm let go once its page is gone (086-frames.js's retire), found by the
+/// host entries its DOM registered: the bridge keeps neither its context nor its entries, its WebAssembly cloner or its
+/// modules, so that it is freed once nothing of the page holds it. Its code that runs on is still an iframe's realm's
+/// (`current_realm`). Nothing for the main realm or a worker's, nor for what is no realm's entries.
+fn release_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let Ok(entries) = v8::Local::<v8::Object>::try_from(args.get(0)) else { return };
+    let w = world(scope);
+    let Some(id) = w.entries.iter().position(|e| e.as_ref().is_some_and(|e| v8::Local::new(scope, e) == entries)) else { return };
+    if id == 0 || w.realm_tags.get(id - 1).is_none_or(|t| t.kind != crate::trust::REALM_FRAME) {
+        return;
+    }
+    let Some(Some(context)) = w.realms.get(id - 1) else { return };
+    let context = v8::Local::new(scope, context);
+    w.realm_tags[id - 1].released = Some(context.global(scope).get_identity_hash());
+    w.realms[id - 1] = None;
+    w.entries[id] = None;
+    if let Some(cloner) = w.wasm_clone.get_mut(id) {
+        *cloner = None;
+    }
+    let prefix = format!("{id}\u{0}");
+    w.modules.retain(|k, _| !k.starts_with(&prefix));
 }
 
 /// The entries a realm registered, as a local value (undefined before).
@@ -1085,9 +1144,82 @@ fn install_globals(scope: &mut v8::PinScope, worker: bool) {
         global.set(scope, k.into(), on.into());
     }
     if !worker {
-        put_functions!(scope, global, "__lily_new_realm" => new_realm_call);
+        put_functions!(scope, global, "__lily_new_realm" => new_realm_call, "__lily_release_realm" => release_realm_call);
     }
+    install_function_to_string(scope);
     install_wasm(scope);
+}
+
+/// The scripts of the bridge's own, by the name they are compiled under: the DOM, WebAssembly's, the media elements',
+/// WebGL's. Their functions are the page's built-ins (`function_to_string`).
+const BUILTIN_SCRIPTS: &[&str] = &["lily-dom.js", "lily-wasm.js", "lilyframe:media.js", "lilyframe:webgl.js"];
+
+/// The current realm's Function.prototype.toString made `function_to_string`, the engine's own kept as its data (each
+/// realm its own: its errors are that realm's).
+fn install_function_to_string(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+    let k = utf8(scope, b"Function");
+    let Some(function) = global.get(scope, k.into()).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()) else { return };
+    let k = utf8(scope, b"prototype");
+    let Some(proto) = function.get(scope, k.into()).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()) else { return };
+    let k = utf8(scope, b"toString");
+    let Some(engine) = proto.get(scope, k.into()).filter(|v| v.is_function()) else { return };
+    let Some(ours) = v8::Function::builder(function_to_string).data(engine).length(0).constructor_behavior(v8::ConstructorBehavior::Throw).build(scope) else { return };
+    ours.set_name(k);
+    proto.define_own_property(scope, k.into(), ours.into(), v8::PropertyAttribute::DONT_ENUM);
+}
+
+/// Function.prototype.toString: the engine's, except for a function of the bridge's own scripts (the DOM's methods,
+/// getters and interfaces, WebGL's, the media elements'), which reads as a built-in, as ECMAScript asks of one (its
+/// NativeFunction form) and as Chromium's DOM reads: `function querySelector() { [native code] }`. A page's function
+/// is unchanged; nothing is kept per function (its script's id is asked, and the bridge's few kept).
+fn function_to_string(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let this = args.this();
+    if let Ok(f) = v8::Local::<v8::Function>::try_from(this)
+        && builtin_function(scope, f)
+    {
+        let mut name = f.get_name(scope).to_rust_string_lossy(scope);
+        // (A function made anonymous and named after: its own `name`, a getter of the page's never run.)
+        if name.is_empty() {
+            let k = utf8(scope, b"name");
+            if let Some(d) = f.get_own_property_descriptor(scope, k.into()).and_then(|d| v8::Local::<v8::Object>::try_from(d).ok()) {
+                let k = utf8(scope, b"value");
+                if d.has_own_property(scope, k.into()) == Some(true)
+                    && let Some(v) = d.get(scope, k.into()).and_then(|v| v8::Local::<v8::String>::try_from(v).ok())
+                {
+                    name = v.to_rust_string_lossy(scope);
+                }
+            }
+        }
+        if let Some(text) = v8::String::new(scope, &format!("function {name}() {{ [native code] }}")) {
+            rv.set(text.into());
+        }
+        return;
+    }
+    let Ok(engine) = v8::Local::<v8::Function>::try_from(args.data()) else { return };
+    // (Its exception, for a receiver that is no function, goes on to the caller.)
+    if let Some(text) = engine.call(scope, this.into(), &[]) {
+        rv.set(text);
+    }
+}
+
+/// Whether `f` is of one of the bridge's own scripts (BUILTIN_SCRIPTS): known by its script's id, else by its script's
+/// name, then kept by its id.
+fn builtin_function(scope: &mut v8::PinScope, f: v8::Local<v8::Function>) -> bool {
+    let id = f.script_id();
+    if id <= 0 {
+        return false;
+    }
+    if world(scope).builtin_scripts.contains(&id) {
+        return true;
+    }
+    let Some(name) = f.get_script_origin(scope).resource_name().and_then(|n| v8::Local::<v8::String>::try_from(n).ok()) else { return false };
+    let name = name.to_rust_string_lossy(scope);
+    if !BUILTIN_SCRIPTS.contains(&name.as_str()) {
+        return false;
+    }
+    world(scope).builtin_scripts.push(id);
+    true
 }
 
 /// The realm whose script is in the host call in progress (lilyjs.c's lilyjs_calling_realm).
@@ -3220,6 +3352,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         calling: (0, 0),
         modules: HashMap::new(),
         module_names: HashMap::new(),
+        builtin_scripts: Vec::new(),
         result: None,
         result_bytes: None,
         body: None,
@@ -3710,6 +3843,13 @@ pub unsafe fn lilyjs_interrupt(js: *mut Lfjs) {
     unsafe { (*(js as *const World)).watchdog.interrupt() };
 }
 
+/// From any thread, the world alive: a break for the host in the script it runs (`turn_interrupt`), or in the next one.
+pub unsafe fn lilyjs_ask_turn(js: *mut Lfjs) {
+    // SAFETY: as `lilyjs_interrupt`'s.
+    let w = unsafe { &*(js as *const World) };
+    w.watchdog.handle.request_interrupt(turn_interrupt, js.cast());
+}
+
 /// The user pointer given to lilyjs_new (the bridge's World), as lilyjs.c's.
 pub unsafe fn lilyjs_user(js: *mut Lfjs) -> *mut c_void {
     if js.is_null() { std::ptr::null_mut() } else { unsafe { (*(js as *mut World)).user } }
@@ -3737,3 +3877,4 @@ pub unsafe fn lilyjs_install_dom(js: *mut Lfjs, dom_world: *mut c_void) {
         w.locker = None;
     }
 }
+

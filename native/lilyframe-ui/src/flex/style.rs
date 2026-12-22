@@ -523,7 +523,8 @@ pub struct TableStyle {
     /// (`pass/table.rs`).
     pub track_collapsed: bool,
     /// `border-style: hidden` on each side (bit 0 top, 1 right, 2 bottom, 3 left), which wins every conflict of
-    /// collapsed borders and draws nothing (CSS 2 §17.6.2.1). Decoded and kept (document ABI 50); no layout reads it yet.
+    /// collapsed borders and draws nothing (CSS 2 §17.6.2.1; document ABI 50): the edges it is on are 0 wide
+    /// (`pass/table.rs`).
     pub hidden_borders: u8,
     /// A cell's `colspan` (a column's or a column group's `span`) and `rowspan`; 0 is 1.
     pub column_span: u32,

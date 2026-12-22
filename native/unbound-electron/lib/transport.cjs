@@ -14,10 +14,12 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 
 /** Frame kinds, main process to window. */
-const TO_WINDOW = Object.freeze({ TO_PAGE: 1, COMMAND: 2, REPLY: 3, INIT: 4 });
+const TO_WINDOW = Object.freeze({ TO_PAGE: 1, COMMAND: 2, REPLY: 3, INIT: 4, REPLY_BYTES: 5 });
 /** Frame kinds, window to main process. */
 const FROM_WINDOW = Object.freeze({ HELLO: 0, FROM_PAGE: 1, EVENT: 2, REQUEST: 3 });
 const MAX_FRAME = 512 * 1024 * 1024;
+/** The longest body an answer carries beside its text: what fitted in base64 in a string (512 MB) before. */
+const MAX_BYTES = 384 * 1024 * 1024;
 /** How long a window has to say who it is. */
 const HELLO_TIMEOUT_MS = 15000;
 
@@ -91,6 +93,23 @@ class WindowLink extends EventEmitter {
   /** The answer to a window's request (`id` is its u64 id, as the 8 bytes it came with). */
   reply(idBytes, text) {
     return this.send(TO_WINDOW.REPLY, Buffer.concat([idBytes, Buffer.from(text, 'utf8')]));
+  }
+  /** The same, `bytes` beside its text and not in it (REPLY_BYTES), for a request that asked for it: nothing copied. */
+  replyBytes(idBytes, text, bytes) {
+    if (this.closed) return false;
+    if (bytes.length > MAX_BYTES) throw new RangeError(`an answer of ${bytes.length} bytes`);
+    const said = Buffer.from(text, 'utf8');
+    const head = Buffer.allocUnsafe(17);
+    head.writeUInt32LE(1 + 8 + 4 + said.length + bytes.length, 0);
+    head[4] = TO_WINDOW.REPLY_BYTES;
+    idBytes.copy(head, 5, 0, 8);
+    head.writeUInt32LE(said.length, 13);
+    this.socket.cork();
+    this.socket.write(head);
+    this.socket.write(said);
+    const sent = this.socket.write(bytes);
+    this.socket.uncork();
+    return sent;
   }
   close() {
     this.socket.end();

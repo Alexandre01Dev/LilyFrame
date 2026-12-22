@@ -182,6 +182,30 @@ fn visibility_collapse_marks_table_tracks_and_hides_the_rest() {
     assert_eq!(text_of(&p, "div").text_style.rgba & 0xFF, 0, "collapse hides as hidden does");
 }
 
+/// Document ABI 50: a `border-style: hidden` side is marked in `table_layout`'s bits 12 to 15 (it wins the conflicts of
+/// collapsed borders), its width 0; the table layout's own bits stay.
+#[test]
+fn hidden_border_sides_are_marked_in_table_layout() {
+    let p = page(
+        "table { border-collapse: collapse; table-layout: fixed } td { border: 5px solid }
+         #h { border: 10px hidden } #t { border-top-style: hidden } #l { border-left: 3px hidden; border-right-style: dotted }",
+        "<table id=f><tr id=r style='border-bottom: 2px hidden'><td id=h>a</td><td id=t>b</td><td id=l>c</td><td id=s>d</td></tr></table>",
+    );
+    compiled(&p);
+    let sides = |name: &str| node(&p, name).style.table_layout.0 & border_hidden::ALL;
+    assert_eq!(sides("h"), border_hidden::ALL);
+    assert_eq!(sides("t"), border_hidden::TOP);
+    assert_eq!(sides("l"), border_hidden::LEFT);
+    assert_eq!(sides("r"), border_hidden::BOTTOM);
+    assert_eq!(sides("s"), 0);
+    assert_eq!(sides("f"), 0);
+    assert_eq!(node(&p, "f").style.table_layout.0 & 0xff, UiTableLayout::Fixed.0);
+    // A hidden side has no width.
+    assert_eq!(node(&p, "h").style.border.top, 0.0);
+    assert_eq!(node(&p, "l").style.border.left, 0.0);
+    assert_eq!(node(&p, "t").style.border.left, 5.0);
+}
+
 #[test]
 fn safe_is_or_ed_into_the_four_alignments() {
     let safe = UiAlign::Safe.0;

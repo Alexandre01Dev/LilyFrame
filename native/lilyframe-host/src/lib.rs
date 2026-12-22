@@ -44,12 +44,16 @@ pub mod inspect;
 #[cfg(feature = "inspector")]
 pub mod inspect_agent;
 pub mod grants;
+pub mod held;
+#[cfg(test)]
+mod held_tests;
 pub mod images;
 pub mod inflate;
 mod input;
 pub mod json;
 pub mod jsbridge;
 pub mod keyboard;
+pub mod composing;
 pub mod language;
 pub mod live;
 mod mask;

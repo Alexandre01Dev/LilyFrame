@@ -171,7 +171,7 @@ impl Elements {
             if url.starts_with("file:") || !crate::electron::answers(url) {
                 return None;
             }
-            e.asked = Some(crate::electron::protocol_fetch_later(request)?);
+            e.asked = Some(crate::electron::protocol_fetch_raw_later(request)?);
             return Some("1".into());
         }
         let p = &e.player;
@@ -327,11 +327,13 @@ fn answer(a: &Answer) -> String {
 impl Element {
     /// What is said of a request that was answered (`null`: refused, or it failed), its bytes kept here.
     fn came(&mut self) -> Option<String> {
-        let answer = self.asked.as_mut()?.take()?;
+        let answer = self.asked.as_mut()?.take_raw()?;
         self.asked = None;
+        let (answer, raw) = answer.unzip();
         let Some(crate::json::Json::Object(mut said)) = answer.as_deref().and_then(crate::json::parse) else { return Some("null".into()) };
         let (bytes, text) = (said.remove("body64"), said.remove("body"));
         self.came = match bytes {
+            _ if raw.as_ref().is_some_and(Option::is_some) => raw.flatten(),
             Some(b) => b.str().and_then(crate::files::base64_decode),
             None => text.as_ref().and_then(crate::json::Json::str).map(|t| t.as_bytes().to_vec()),
         };

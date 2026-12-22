@@ -944,6 +944,9 @@ pub unsafe fn lilyjs_interrupt(js: *mut Lfjs) {
     }
 }
 
+/// (No breaks in these engines' scripts.)
+pub unsafe fn lilyjs_ask_turn(_js: *mut Lfjs) {}
+
 pub unsafe fn lilyjs_user(js: *mut Lfjs) -> *mut c_void {
     if js.is_null() { std::ptr::null_mut() } else { unsafe { (*(js as *mut World)).user } }
 }

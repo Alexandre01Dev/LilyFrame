@@ -10,6 +10,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use lilyframe_host::composing::TextCaret;
 use lilyframe_host::view_link::{self, Channel, Input, Layout, Listener, Region, kind};
 
 use crate::view_surface::{Awake, GpuWaiter, Pool, SurfaceSender};
@@ -32,6 +33,8 @@ pub struct ViewOut {
     input_sent: u64,
     cursor: Option<i32>,
     regions: Option<Vec<Region>>,
+    /// The caret the window was last told of.
+    caret: Option<Option<TextCaret>>,
     /// A frame was laid out but not drawn (every surface on screen or on its way): drawn once one is given back.
     pub starved: bool,
     /// Since when, and how many times in a row: drawn again soon (`retry_at`), a surface the last window showed being
@@ -73,6 +76,7 @@ impl ViewOut {
             input_sent: 0,
             cursor: None,
             regions: None,
+            caret: None,
             starved: false,
             retry: None,
             beat: None,
@@ -85,6 +89,11 @@ impl ViewOut {
     pub fn showing(&self) -> Option<Layout> {
         let layout = self.layout?;
         (self.link.is_some() && self.sender.is_some() && layout.visible && layout.width > 0.0 && layout.height > 0.0).then_some(layout)
+    }
+
+    /// What a window has of the view, for a trace.
+    pub fn shown_by(&self) -> String {
+        format!("a window's link {}, its port {}, layout {:?}", self.link.is_some(), self.sender.is_some(), self.layout)
     }
 
     /// The layout the page is laid out at: its window's, else the last window's (a view taken out of its window or
@@ -181,9 +190,9 @@ impl ViewOut {
                     }
                 }
                 kind::RELEASE => {
-                    let surface = lilyframe_host::json::parse(&text).and_then(|j| j.get("surface").and_then(lilyframe_host::json::Json::num));
-                    if let Some(s) = surface {
-                        self.pool.release(s as u32);
+                    if let Some(s) = released(&text) {
+                        trace_sent("given back: surface", s as u64);
+                        self.pool.release(s);
                         self.retry = None;
                         if std::mem::take(&mut self.starved) {
                             out.unstarved = true;
@@ -205,6 +214,7 @@ impl ViewOut {
         self.layout = None;
         self.pool.new_window();
         self.cursor = None;
+        self.caret = None;
         self.regions = None;
         self.starved = false;
         self.retry = None;
@@ -234,6 +244,7 @@ impl ViewOut {
 
     /// No surface to draw the frame into: drawn when one is given back, or soon (`retry_at`).
     fn starve(&mut self) {
+        trace_sent(&format!("no surface ({} ) after frame", self.pool.held_by()), self.seq);
         self.starved = true;
         let n = self.retry.map_or(0, |(_, n)| n + 1);
         self.retry = Some((Instant::now(), n));
@@ -259,17 +270,45 @@ impl ViewOut {
         }
     }
 
+    /// The input the window sent that no turn has taken yet (it stays for `poll`).
+    pub fn input_waiting(&self) -> Vec<Input> {
+        self.link.as_ref().map(|l| l.input_waiting()).unwrap_or_default()
+    }
+
+    /// As `begin`, for a frame drawn while the page is busy: the surfaces given back meanwhile are taken in; none free is
+    /// no matter, the next one comes a frame later.
+    pub fn begin_held(&mut self, w: i32, h: i32) -> Option<u32> {
+        let link = self.link.as_ref()?;
+        for body in link.take_kind(kind::RELEASE) {
+            if let Some(s) = released(&String::from_utf8_lossy(&body)) {
+                self.pool.release(s);
+            }
+        }
+        let fbo = self.pool.acquire(w, h).ok().flatten();
+        if fbo.is_none() {
+            trace_sent(&format!("held: no surface ({} ) after frame", self.pool.held_by()), self.seq);
+        }
+        fbo
+    }
+
     /// The frame drawn into the surface `begin` gave: its surface sent to the window if it never was, FRAME said once the
     /// GPU has drawn it. False when it could not be sent.
     pub fn end(&mut self) -> bool {
-        let Some((id, w, h, announce, dropped)) = self.pool.finish() else { return false };
+        let Some((id, w, h, announce, dropped)) = self.pool.finish() else {
+            trace_sent("not sent: no surface drawn, after frame", self.seq);
+            return false;
+        };
         let sent = !announce || match (self.sender.as_ref(), self.pool.surface(id)) {
             (Some(sender), Some(io)) => sender.send(self.view, id, io),
             _ => false,
         };
         self.pool.announced(id, sent);
-        let Some(link) = self.link.as_ref().filter(|_| sent) else { return false };
+        let Some(link) = self.link.as_ref().filter(|_| sent) else {
+            trace_sent(&format!("not sent: surface {id}, link {}, given {sent}, after frame", self.link.is_some()), self.seq);
+            return false;
+        };
         self.seq += 1;
+        trace_sent("sent: frame", self.seq);
         let frame = view_link::Frame { surface: id, width: w, height: h, seq: self.seq, input: std::mem::take(&mut self.input_sent), dropped };
         let (link, frame) = (link.clone(), frame.to_json());
         let done = move || link.send(kind::FRAME, &frame);
@@ -293,6 +332,16 @@ impl ViewOut {
         }
     }
 
+    /// The caret of what takes text in the page (the view's points), told when it changed.
+    pub fn caret(&mut self, caret: Option<TextCaret>) {
+        if let Some(link) = self.link.as_ref()
+            && self.caret != Some(caret)
+        {
+            self.caret = Some(caret);
+            link.send(kind::CARET, &TextCaret::to_json(caret));
+        }
+    }
+
     /// The page's draggable regions (the view's points), told when they changed.
     pub fn regions(&mut self, regions: Vec<Region>) {
         if let Some(link) = self.link.as_ref()
@@ -302,6 +351,26 @@ impl ViewOut {
             self.regions = Some(regions);
         }
     }
+}
+
+/// FROGLIGHT_TRACE_SENT=<file>: when each frame was given to the window (what the user sees move), a line each.
+fn trace_sent(what: &str, seq: u64) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("FROGLIGHT_TRACE_SENT")?;
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    });
+    if let Some(mut file) = file.as_ref() {
+        if let Err(why) = file.write_all(format!("{what} {seq} at {:.1} ms\n", view_link::now_us() as f64 / 1000.0).as_bytes()) {
+            eprintln!("view out: the trace of the frames sent is not written: {why}");
+        }
+    }
+}
+
+/// The surface a RELEASE gives back.
+fn released(text: &str) -> Option<u32> {
+    lilyframe_host::json::parse(text)?.get("surface").and_then(lilyframe_host::json::Json::num).map(|s| s as u32)
 }
 
 /// Whether a layout has a size to lay a page out at.

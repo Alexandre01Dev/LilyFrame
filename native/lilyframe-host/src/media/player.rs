@@ -1528,9 +1528,14 @@ impl Engine {
 
     /// Asks early for the bytes that follow those read.
     fn prefetch(&mut self, _now: Ticks, playing: bool) {
-        let Feed::File { bytes: Bytes::Web(web), .. } = &self.feed else { return };
+        let (looping, duration) = {
+            let s = self.state();
+            (s.looping, s.duration)
+        };
+        let Feed::File { bytes: Bytes::Web(web), .. } = &mut self.feed else { return };
+        web.stays = looping && web.length.is_some_and(|l| l <= super::file::MOST_LOOPED);
         // Some twenty seconds of it.
-        let pace = match (web.length, self.state().duration) {
+        let pace = match (web.length, duration) {
             (Some(l), Some(d)) if d > 0 => l as f64 / seconds(d),
             _ => 256e3,
         };

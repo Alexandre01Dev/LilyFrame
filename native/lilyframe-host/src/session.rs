@@ -7,6 +7,7 @@
 use std::time::Instant;
 
 use crate::bytecode::Bytecode;
+use crate::composing::Composing;
 use crate::grants::Grants;
 use crate::input::{Pointer, PointerKind, keys};
 use crate::keyboard::Named;
@@ -164,6 +165,25 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             let Some(c) = char::from_u32(cp).filter(|&c| (c as u32) >= 0x20 && c != '\u{7F}') else { return false };
             s.text_input(w, view, &c.to_string())
         }
+    }
+}
+
+/// Gives the page's scripts what an input method did, as `script_input` the rest; true when the page took it.
+pub fn script_compose(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, c: &Composing) -> bool {
+    if view.frame_focused() {
+        s.activated_by_frame();
+        return false;
+    }
+    match c {
+        // (keyCode 229, as browsers tell a key an input method had: Windows' VK_PROCESSKEY.)
+        &Composing::Key { key, action, mods } => {
+            let (name, _) = named_key(key, mods, None, true);
+            let k = KeyInput { kind: "keydown", key: &name, code: keys::code(key), key_code: 229, repeat: action == keys::REPEAT, mods };
+            s.key_event(w, view, &k)
+        }
+        Composing::Mark { text, from, count } => s.compose_input(w, view, "mark", text, *from, *count),
+        Composing::Commit { text } => s.compose_input(w, view, "commit", text, 0, 0),
+        Composing::Replace { text, from, count } => s.compose_input(w, view, "replace", text, *from, *count),
     }
 }
 
@@ -481,6 +501,18 @@ impl LiveScripts {
             view.key(host, key, action, mods);
         }
         taken
+    }
+
+    /// What an input method did (`composing.rs`): the scripts' first, then the view's.
+    pub fn compose(&mut self, view: &mut View, host: &mut dyn Host, c: &Composing) {
+        self.flush_move(view);
+        let taken = match (self.world.as_deref_mut(), self.scripts.as_mut()) {
+            (Some(w), Some(s)) => script_compose(w, s, view, c),
+            _ => false,
+        };
+        if !taken {
+            view.compose(host, c);
+        }
     }
 
     /// A character typed (after its key): nothing when the page took the key.

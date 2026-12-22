@@ -243,7 +243,7 @@ impl Compilation {
         node.strut = Some(self.strut_of(p).into());
         node.cursor = p.cursor.clone().unwrap_or_default();
         node.selectable = false;
-        node.no_pointer = p.pointer_none || p.inert || !p.visible;
+        node.no_pointer = p.out_of_reach();
         node.visibility = [crate::node::visibility_code(p.visible, p.collapsed); 2];
         node.app_region = p.app_region;
         // Its mix-blend-mode, as an element's (a duotone's tint: ::after { background: ...; mix-blend-mode: multiply }).

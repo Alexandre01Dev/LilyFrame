@@ -267,6 +267,14 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             | UiDisplay::TableColumnGroup
     );
     s.table_layout.0 = (s.table_layout.0 & !UiTableLayout::TrackCollapsed.0) | if c.collapsed && track { UiTableLayout::TrackCollapsed.0 } else { 0 };
+    // Document ABI 50: its `border-style: hidden` sides (LF_UI_BORDER_HIDDEN_*), which win the conflicts of a
+    // collapsing table's borders (CSS 2 §17.6.2.1).
+    let hidden = |style: &crate::atom::Atom, bit: u32| if *style == "hidden" { bit } else { 0 };
+    s.table_layout.0 = (s.table_layout.0 & !border_hidden::ALL)
+        | hidden(&c.border_style_top, border_hidden::TOP)
+        | hidden(&c.border_style_right, border_hidden::RIGHT)
+        | hidden(&c.border_style_bottom, border_hidden::BOTTOM)
+        | hidden(&c.border_style_left, border_hidden::LEFT);
     // transform, translate, rotate, scale and transform-origin, folded into one 2D map (document ABI 37): the core draws the
     // box and everything inside it through it (moves and scales in its rectangles, rotations, skews and flips as a matrix
     // the view draws through).

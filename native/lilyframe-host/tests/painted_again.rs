@@ -92,13 +92,17 @@ const ROW: &str = r##"<div class=row>
 MOVING<img src=dot.svg width=24 height=24><div class=tile></div><div class=dots></div><div class=half></div><div class=mask></div></div>"##;
 
 fn opened(name: &str, tells: bool, moving: bool) -> (std::path::PathBuf, View, Pictures) {
+    let row = ROW.replace("MOVING", if moving { "<svg class=moving width=20 height=20><circle cx=10 cy=10 r=3 /></svg>" } else { "" });
+    opened_page(name, tells, &PAGE.replace("ROWS", &row.repeat(9)))
+}
+
+fn opened_page(name: &str, tells: bool, page: &str) -> (std::path::PathBuf, View, Pictures) {
     let base = std::env::temp_dir().join(format!("lilyframe-painted-{name}-{tells}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let base = base.canonicalize().unwrap();
     std::fs::write(base.join("dot.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle cx="5" cy="5" r="4" fill="#f80"/></svg>"##).unwrap();
-    let row = ROW.replace("MOVING", if moving { "<svg class=moving width=20 height=20><circle cx=10 cy=10 r=3 /></svg>" } else { "" });
-    std::fs::write(base.join("index.html"), PAGE.replace("ROWS", &row.repeat(9))).unwrap();
+    std::fs::write(base.join("index.html"), page).unwrap();
     let opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap();
     let mut images = ImageStore::new(opened.images);
     images.set_site(opened.site.clone());
@@ -193,4 +197,25 @@ fn a_page_at_rest_asks_for_none_of_its_boxes_pictures() {
     assert!(host.uploads > uploads, "its pictures uploaded again");
     assert_eq!(first, drawn(&mut view, &mut host, 2.0));
     let _ = std::fs::remove_dir_all(base);
+}
+
+/// `background-clip: text` on a picture, which has no text: nothing of its background is seen, and it is drawn whole, not
+/// through the mask its text would be (Chromium 152; the icons of dreamnetwork.cloud, an svg's with a gradient behind it).
+#[test]
+fn a_background_cut_to_text_leaves_a_picture_whole() {
+    let picture = r##"width=40 height=40 viewBox="0 0 16 16"><path fill="#00f" d="M1 1h14v9H1z"/></svg>"##;
+    let page = |look: &str| format!("<!doctype html><style>body {{ margin: 0 }} svg {{ display: block; {look} }}</style><body><svg {picture}</body>");
+    let clipped = "background: linear-gradient(red, #00f) #0f0; -webkit-background-clip: text; background-clip: text; border-radius: 4px";
+    let mut seen = Vec::new();
+    for (name, look) in [("bare", "border-radius: 4px"), ("clipped", clipped)] {
+        let (base, mut view, mut host) = opened_page(name, true, &page(look));
+        let mut list = DrawList::new();
+        view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+        // (Its colour and gradient would be one more of each.)
+        let of = |kind| list.items.iter().filter(|i| i.kind == kind).map(|i| (i.rect.x, i.rect.y, i.rect.w, i.rect.h)).collect::<Vec<_>>();
+        seen.push((of(ItemKind::Image), of(ItemKind::Rect), of(ItemKind::LayerMask).len()));
+        let _ = std::fs::remove_dir_all(base);
+    }
+    assert_eq!(seen[0].0.len(), 1, "{seen:?}");
+    assert_eq!(seen[1], seen[0]);
 }

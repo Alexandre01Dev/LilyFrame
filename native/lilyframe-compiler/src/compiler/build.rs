@@ -483,7 +483,7 @@ impl Compilation {
             node.tab_index = if inside || c.inert { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.selectable = c.selectable && !c.inert;
-            node.no_pointer = c.pointer_none || c.inert || !c.visible;
+            node.no_pointer = c.out_of_reach();
             node.visibility = self.visibility_of(element, &c);
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);
@@ -951,7 +951,7 @@ impl Compilation {
             ..UiStyle::initial()
         });
         icon.name = Some(shared_name("#broken-image-icon"));
-        icon.no_pointer = c.pointer_none || c.inert || !c.visible;
+        icon.no_pointer = c.out_of_reach();
         icon.visibility = [crate::node::visibility_code(c.visible, c.collapsed); 2];
         children.push(self.tree.add_node(icon));
         if !alt.is_empty() {
@@ -1063,6 +1063,10 @@ impl Compilation {
         });
         row.name = Some(shared_name("#fieldset-legend"));
         row.style.margin.top = UiLength::Points(-s.border.top);
+        // A rendered legend is never broken between columns (Edge 158, WPT css-break `fieldset-006`: a legend 100 high,
+        // 50 down in columns 100 high, is whole in the second column, not cut as an empty block): kept whole as the
+        // core keeps a box with `break-inside: avoid`.
+        row.multicol = Some(Box::new(UiMulticol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..UiMulticol::default() }));
         let mut body = Node::new(UiStyle {
             display: match s.display {
                 UiDisplay::Flex | UiDisplay::InlineFlex => UiDisplay::Flex,
@@ -1243,7 +1247,7 @@ impl Compilation {
             let mut n = Node::text(part, TextStyle { face: part_face, letter_spacing, ..ts.clone() }, Some(leaf));
             n.name = Some(shared_name("#text"));
             n.selectable = c.selectable && !c.inert;
-            n.no_pointer = c.pointer_none || c.inert || !c.visible;
+            n.no_pointer = c.out_of_reach();
             n.visibility = [crate::node::visibility_code(c.visible, c.collapsed); 2];
             n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
             n.selection_rgba = c.selection_background.unwrap_or(0);
@@ -1268,7 +1272,7 @@ impl Compilation {
             });
             wrapper.name = Some(shared_name("#text-runs"));
             wrapper.selectable = c.selectable && !c.inert;
-            wrapper.no_pointer = c.pointer_none || c.inert || !c.visible;
+            wrapper.no_pointer = c.out_of_reach();
             wrapper.cursor = c.cursor.clone().unwrap_or_default();
             let id = self.tree.add_node(wrapper);
             let children: Vec<NodeId> = runs

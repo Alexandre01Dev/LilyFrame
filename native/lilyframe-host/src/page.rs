@@ -1735,6 +1735,9 @@ pub struct Changed {
     pub before_shadows: Option<Box<Vec<lilyframe_compiler::node::Shadow>>>,
     /// Its outline's colour before the change (as drawn; None: no outline): what a transition of it starts from.
     pub before_outline: Option<u32>,
+    /// Its track lists before the change (`grid-template-columns`, `-rows` as drawn: a transition's of that moment;
+    /// none for a box that was no grid), when its grid changed: what a transition of them starts from.
+    pub before_grid: Option<Box<[String; 2]>>,
     /// Its animations changed (a state gave it some, took them away or changed them): started or stopped.
     pub animations: bool,
     /// Its group opacity changed (a state fading it): what it was (None: none).
@@ -2261,6 +2264,10 @@ impl Page {
             let before_visibility = current.visibility;
             let before_shadows = current.shadows.clone();
             let before_outline = current.outline.as_ref().map(|o| o.rgba);
+            let before_grid = differing.contains(&prop::GRID).then(|| {
+                let lists = current.grid.as_deref();
+                Box::new([0, 1].map(|axis| lists.map_or(String::new(), |g| g[axis].clone())))
+            });
             let animations = !lilyframe_compiler::motion::same_animations(
                 current.motion.as_ref().and_then(|m| m.animations.as_deref()),
                 value.motion.as_ref().and_then(|m| m.animations.as_deref()),
@@ -2343,6 +2350,7 @@ impl Page {
                 before_visibility,
                 before_shadows,
                 before_outline,
+                before_grid,
                 animations,
                 opacity,
                 filter_layer,

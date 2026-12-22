@@ -93,6 +93,8 @@ pub struct Api {
     text: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
     error: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
     result: unsafe extern "C" fn(*mut c_void, *const c_char, usize),
+    /// `lfjs_result_bytes`, in bridges whose fetch takes a body as bytes (optional: an older one never asks for them).
+    result_bytes: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize)>,
     load_bytecode: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32,
     /// `lfjs_load_bytecode_file`, in bridges since the lazy function bodies (optional).
     load_bytecode_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
@@ -122,6 +124,8 @@ pub struct Api {
     /// other (optional: an older bridge's iframes have ports of their own, and a port posted to one is not delivered).
     port_hub: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     new_in_port_hub: Option<NewInHubFn>,
+    /// `lfjs_ask_turn` (optional): a break asked of a script that runs, from any thread.
+    ask_turn: Option<unsafe extern "C" fn(*mut c_void)>,
     /// `lfjs_pending` (optional): whether a world has news of its workers or through its ports.
     pending: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
@@ -291,6 +295,7 @@ fn open(path: &Path) -> Result<Api, String> {
         text: f!("lfjs_text"),
         error: f!("lfjs_error"),
         result: f!("lfjs_result"),
+        result_bytes: sym(b"lfjs_result_bytes\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const u8, usize)>(p) }),
         load_bytecode: f!("lfjs_load_bytecode"),
         // SAFETY: as above (optional exports).
         load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
@@ -308,6 +313,7 @@ fn open(path: &Path) -> Result<Api, String> {
         cache_dom: sym(b"lfjs_cache_dom\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, CacheDomFn>(p) }),
         port_hub: sym(b"lfjs_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
         new_in_port_hub: sym(b"lfjs_new_in_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, NewInHubFn>(p) }),
+        ask_turn: sym(b"lfjs_ask_turn\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
         pending: sym(b"lfjs_pending\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
     };
     if api.calling_realm.is_none() {
@@ -406,6 +412,11 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
         if let Some(answer) = answer {
             // SAFETY: a live world; the bridge copies the result.
             unsafe { (ctx.api.result)(js, answer.as_ptr().cast(), answer.len()) };
+        }
+        // (`fetch.body`'s answer, an ArrayBuffer to the script.)
+        if let (Some(bytes), Some(result_bytes)) = (crate::scripts::take_answer_bytes(), ctx.api.result_bytes) {
+            // SAFETY: a live world; the bridge copies the bytes.
+            unsafe { result_bytes(js, bytes.as_ptr(), bytes.len()) };
         }
     }));
     0
@@ -676,6 +687,10 @@ impl JsWorld for World {
 
     fn loads_bytecode_files(&self) -> bool {
         self.api.load_bytecode_file.is_some()
+    }
+
+    fn asker(&self) -> Option<crate::held::Asker> {
+        self.api.ask_turn.filter(|_| !self.js.is_null()).map(|ask| crate::held::Asker(ask, self.js))
     }
 
     fn pending(&self) -> bool {

@@ -146,6 +146,8 @@ LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind);
 /* The user pointer given to lilyjs_new (the bridge's World: what a world is known by, not its address). */
 /* From any thread: stops the world's scripts at their next interrupt check, and every one after. */
 LILYJS_API void lilyjs_interrupt(lilyjs *js);
+/* From any thread: a break for the host ("held.turn") at the world's next interrupt check. */
+LILYJS_API void lilyjs_ask_turn(lilyjs *js);
 /* The main realm's kind (0 main, 2 a worker's world), set before its scripts run. */
 LILYJS_API void lilyjs_set_main_kind(lilyjs *js, int kind);
 LILYJS_API void *lilyjs_user(lilyjs *js);

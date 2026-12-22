@@ -13,9 +13,10 @@ path = "../froglight/src/main.rs"
 crate-type = ["cdylib"]
 
 [features]
-default = ["hot-core", "inspector"]
+default = ["hot-core", "inspector", "webgl"]
 # As FrogLight's own.
 inspector = ["lilyframe_host/inspector"]
+webgl = ["lilyframe_host/webgl"]
 # Built as the DLL `froglight --hot` loads: exports froglight_hot_main (hot.rs).
 hot-core = []
 

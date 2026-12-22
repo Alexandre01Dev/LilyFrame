@@ -26,6 +26,11 @@
 //! closure a script ever gave stayed alive until the runtime ended, and the table's 65,536 slots ran out (scalpel v3's
 //! moves, eight timers each, after some 8,000).
 
+#[cfg_attr(not(feature = "webgl"), path = "dom/no_webgl.rs")]
+mod webgl;
+#[cfg(feature = "webgl")]
+pub(crate) use webgl::page_file;
+
 use super::{FrogletWorld, IdMap, IdSet, Later, MAX_MARKUP_DEPTH, MIN_INTERVAL_MS, Node, Timer, short};
 use crate::json::{self, Json};
 use std::cell::Cell;
@@ -243,6 +248,8 @@ pub struct DomState {
     ids: HashMap<String, Vec<i32>>,
     /// The session history (std.dom's `history`, ops 200 to 211).
     pub(super) history: History,
+    /// std.webgl (ops 220 to 227): the page's contexts, what it watches, what it loads.
+    web: webgl::Web,
 }
 
 /// A page's session history, as a browser keeps it: one step per pushState (the steps after the current one dropped),
@@ -393,6 +400,8 @@ enum Answer {
     Bool(bool),
     Node(Option<i64>),
     Text(Option<String>),
+    /// std.webgl's answer, as it writes it.
+    Bytes(Vec<u8>),
     Nodes(Vec<i64>),
 }
 
@@ -494,6 +503,12 @@ pub(super) unsafe extern "C" fn dom_host(context: *mut c_void, call: *const DomC
             result.text_length = dom.answer.len();
         }
         Answer::Text(None) => {}
+        Answer::Bytes(bytes) => {
+            dom.web.answer = bytes;
+            result.has_text = 1;
+            result.text = dom.web.answer.as_ptr();
+            result.text_length = dom.web.answer.len();
+        }
         Answer::Nodes(nodes) => {
             dom.answer_nodes = nodes;
             result.nodes = dom.answer_nodes.as_ptr();
@@ -961,6 +976,7 @@ impl FrogletWorld {
         if in_page {
             self.record(crate::record::Record::Attr { i: e, n: name.to_string(), v: value.map(str::to_string) });
         }
+        self.web_sized(e, name);
     }
 
     /// `set_attr` of a value given in the call's own texts (setAttribute): a new attribute of an element out of the page,
@@ -979,6 +995,9 @@ impl FrogletWorld {
             && !node.attrs.iter().any(|(k, _)| *k == name)
         {
             node.attrs.push((name, value));
+            if matches!(self.nodes[&e].attrs.last(), Some((n, _)) if n == "width" || n == "height") {
+                self.web_sized(e, "width");
+            }
             return Ok(());
         }
         self.write_touched_attr(e, in_page, &name, Some(&value));
@@ -1289,6 +1308,10 @@ impl FrogletWorld {
 
     /// One call of the logic on the page.
     fn dom_call(&mut self, c: &DomCall) -> Result<Answer, Fail> {
+        // (std.webgl's texts are bytes, read by it.)
+        if webgl::OPERATIONS.contains(&c.op) {
+            return self.web_call(c);
+        }
         let text = |p: *const u8, n: usize| -> Result<String, Fail> {
             if n > MAX_DOM_TEXT {
                 return bound(format!("A page call's text is {MAX_DOM_TEXT} bytes at most."));
@@ -2418,8 +2441,11 @@ impl FrogletWorld {
         if self.nodes.len() < dom.live_at + DETACHED_KEEP {
             return;
         }
+        let drawn_on = self.web_canvases();
         let mut live: IdSet<i32> = IdSet::default();
         let mut stack: Vec<i32> = self.page_top().into_iter().collect();
+        // (A canvas made to draw on, never put in the page: what the page shows may come from its context.)
+        stack.extend(drawn_on.into_iter().map(|c| self.top_of(c)));
         stack.extend(self.dom.as_ref().expect("a page script's world").templates.iter().filter(|(t, _)| self.nodes.contains_key(t)).map(|(_, &f)| f));
         while let Some(n) = stack.pop() {
             if live.insert(n)
@@ -2463,6 +2489,7 @@ impl FrogletWorld {
                         dom.unname(l);
                     }
                 }
+                self.web_forgets(n);
             }
         }
         self.dom().live_at = live.len();
@@ -3378,6 +3405,9 @@ mod tests {
     fn t(text: &str) -> Option<&[u8]> {
         Some(text.as_bytes())
     }
+
+    #[cfg(feature = "webgl")]
+    mod webgl;
 
     #[test]
     fn resize_styles_keep_the_last_box_and_respect_batch_boundaries() {

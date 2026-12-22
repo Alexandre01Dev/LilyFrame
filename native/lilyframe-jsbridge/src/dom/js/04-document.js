@@ -410,16 +410,16 @@
     // The clipboard's commands (copy, cut, paste: their events and the host's clipboard, 09-host.js) and those of a text
     // being edited (a control's, an editing host's: 0897-editing.js); no others.
     execCommand(command, showUI, value) { void showUI; return execClipboard(asciiLower(String(command)), value); }
-    queryCommandEnabled(command) { return this.queryCommandSupported(command); }
-    queryCommandState() { return false; }
-    queryCommandSupported(command) { return ['copy', 'cut', 'paste', 'selectall', 'inserttext', 'delete', 'forwarddelete', 'insertparagraph', 'insertlinebreak', 'undo', 'redo'].includes(asciiLower(String(command))); }
-    queryCommandValue() { return ''; }
+    queryCommandEnabled(command) { return this.queryCommandSupported(command) && formatState(asciiLower(String(command))) !== null; }
+    queryCommandState(command) { return !!formatState(asciiLower(String(command))); }
+    queryCommandSupported(command) { return ['copy', 'cut', 'paste', 'selectall', 'inserttext', 'delete', 'forwarddelete', 'insertparagraph', 'insertlinebreak', 'undo', 'redo', 'bold', 'italic', 'underline'].includes(asciiLower(String(command))); }
+    queryCommandValue(command) { const state = formatState(asciiLower(String(command))); return state === undefined || state === null ? '' : String(state); }
     get visibilityState() { return pageHidden ? 'hidden' : 'visible'; }
     get hidden() { return pageHidden; }
     get styleSheets() { return styleSheetsOf(this[ID]); }
     get adoptedStyleSheets() { const d = documents.get(this[ID]); return d ? adoptedSheetsOf(this[ID], d) : []; }
     set adoptedStyleSheets(v) { const d = documents.get(this[ID]); if (d) adoptSheets(this[ID], d, v); }
-    get fonts() { return fontFaceSet; }
+    get fonts() { return fontFaceSetOf(this[ID]); }
     get scrollingElement() { return wrap(documents.get(this[ID])?.kind === 'xml' ? 0 : N.quirks(this[ID]) === 1 ? bodyOf(this[ID]) : documentElementOf(this[ID])); }
     get pointerLockElement() { return pointerLockElementOf(this); }
     get pictureInPictureElement() { return null; }
@@ -480,11 +480,6 @@
   }
   // document.write while the page is read: the markup goes in after the running script; later, it replaces nothing.
   let documentWrite = (_doc, _text) => {}; // (09-host.js gives it its body.)
-  const fontFaceSet = {
-    ready: Promise.resolve(), status: 'loaded', size: 0, check: () => true, load: () => Promise.resolve([]), add() {}, delete() {}, clear() {},
-    forEach() {}, has: () => false, addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {},
-  };
-
   class DOMImplementation {
     constructor() { throw new TypeError('Illegal constructor'); }
     createDocumentType(qualifiedName, publicId, systemId) {

@@ -10,10 +10,13 @@ name = "froglight"
 path = "src/main.rs"
 
 [features]
-default = ["inspector"]
+default = ["inspector", "webgl"]
 # F12 (docs/inspector.md, "An optional module"). Without it (`--no-default-features`), an application's FrogLight holds
 # no code of the inspector and no byte of its UI, and F12 is the page's.
 inspector = ["lilyframe_host/inspector"]
+# std.webgl for a page script written in Froglet (lilyframe-host's own): without it webgl2() gives null. A page's
+# JavaScript has its WebGL from the bridge, whatever this says.
+webgl = ["lilyframe_host/webgl"]
 # Set by native/froglight-core only, which builds these sources as the DLL `froglight --hot` reloads (src/hot.rs).
 hot-core = []
 

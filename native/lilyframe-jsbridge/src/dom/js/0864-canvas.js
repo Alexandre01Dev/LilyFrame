@@ -205,7 +205,7 @@
   class CanvasPattern { setTransform() {} }
   class TextMetrics {}
   // A Path2D's subpaths, in its own space (filled through the context's transform). Made from another Path2D: a copy of
-  // its subpaths; from SVG path data: empty for now.
+  // its subpaths; from SVG path data: its commands (0862-svg-geometry.js).
   const path2DSlots = canvasSlots();
   const path2DOf = (p) => {
     const path = path2DSlots.get(p);
@@ -219,7 +219,7 @@
       if (other) {
         path.cmds = other.cmds.slice();
         path.m = other.m;
-      }
+      } else if (from !== undefined) path.cmds = pathDataCommands(from);
       path2DSlots.set(this, path);
     }
     addPath(other, transform) {
@@ -883,7 +883,8 @@
         const urls = [getA(id, 'src'), ...srcsetURLs(getA(id, 'srcset'))].filter((u) => u !== null && u !== '');
         if (urls.length === 0) return null;
         const pixels = imagePixelsOf(rec);
-        const clean = (rec.cors === true && getA(id, 'crossorigin') !== null) || urls.every((u) => urlOriginClean(u, id));
+        // (Its bytes read for the first time just above: `tainted`, they came from another origin after a redirect.)
+        const clean = (rec.cors === true && getA(id, 'crossorigin') !== null) || (!rec.tainted && urls.every((u) => urlOriginClean(u, id)));
         return { px: pixels ? pixels.px : null, w: rec.w, h: rec.h, clean, opaque: false };
       }
       if (isHtml(id, 'video')) {
@@ -979,7 +980,7 @@
       else if ([a, b, c, d, e, f].every((v) => Number.isFinite(+v))) s.state.m = [+a, +b, +c, +d, +e, +f];
     },
     resetTransform() { ctxSlots(this).state.m = [1, 0, 0, 1, 0, 0]; },
-    getTransform() { const [a, b, c, d, e, f] = ctxSlots(this).state.m; return G.DOMMatrix ? new G.DOMMatrix([a, b, c, d, e, f]) : { a, b, c, d, e, f }; },
+    getTransform() { const [a, b, c, d, e, f] = ctxSlots(this).state.m; return new DOMMatrix([a, b, c, d, e, f]); },
     clearRect(x, y, w, h) {
       const s = ctxSlots(this);
       if (![x, y, w, h].every((v) => Number.isFinite(+v))) return;

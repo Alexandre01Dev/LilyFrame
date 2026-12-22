@@ -247,6 +247,8 @@ test('send() speaks HTTP/2 when the server picks it by ALPN, HTTP/1.1 kept alive
       const both = http2.createSecureServer({ key, cert, allowHTTP1: true }, handler);
       let bothConnections = 0;
       both.on('secureConnection', () => bothConnections++);
+      let session = null;
+      both.on('session', (s) => (session = s));
       const h2Port = await listen(both);
       const offered = [];
       const plain = http.createServer(handler);
@@ -259,6 +261,12 @@ test('send() speaks HTTP/2 when the server picks it by ALPN, HTTP/1.1 kept alive
       // Three at once to the h2 server, then two more: one connection.
       const burst = await Promise.all([1, 2, 3].map((i) => network.send(h2Base + '/b' + i, { headers: { 'X-One': '1' } })));
       const later = [await network.send(h2Base + '/l1'), await network.send(h2Base + '/l2', { cache: 'validate' })];
+      // What the server may send before it is read, and each request's place among the others.
+      const room = [session.remoteSettings.initialWindowSize, session.state.remoteWindowSize > 14 * 1024 * 1024];
+      const from = seen.length;
+      for (const dest of ['document', 'style', 'font', 'script', 'image', 'report']) await network.send(h2Base + '/p', { headers: { 'Sec-Fetch-Dest': dest } });
+      await network.send(h2Base + '/p', { headers: { 'Sec-Fetch-Dest': 'image', Priority: 'u=5' } });
+      const priorities = seen.splice(from).map((s) => header(s.raw, 'priority').join());
       const decoded = {};
       for (const enc of Object.keys(ENCODE).filter((e) => e !== 'broken')) {
         const a = await network.send(h2Base + '/e?enc=' + enc);
@@ -289,6 +297,8 @@ test('send() speaks HTTP/2 when the server picks it by ALPN, HTTP/1.1 kept alive
         bothConnections,
         h2Names: names(seen[0].raw).sort(),
         h2Cache: header(seen[4].raw, 'cache-control'),
+        room,
+        priorities,
         decoded,
         broken,
         h1: [h1a.status, h1a.bytes.toString(), h1a.statusText, h1b.bytes.toString(), h1Gzip.bytes.toString()],
@@ -307,6 +317,8 @@ test('send() speaks HTTP/2 when the server picks it by ALPN, HTTP/1.1 kept alive
     assert.equal(out.bothConnections, 1, 'one HTTP/2 connection for the origin, its requests multiplexed on it');
     assert.deepEqual(out.h2Names, [':authority', ':method', ':path', ':scheme', 'x-one'], 'nothing added to what the request was given');
     assert.deepEqual(out.h2Cache, ['max-age=0']);
+    assert.deepEqual(out.room, [6 * 1024 * 1024, true], 'a stream’s window and the connection’s, as Chromium opens them');
+    assert.deepEqual(out.priorities, ['u=0, i', 'u=0', 'u=0', 'u=1', 'i', '', 'u=5']);
     assert.deepEqual(out.decoded, {
       gzip: ['hello gzip', ''],
       deflate: ['hello deflate', ''],

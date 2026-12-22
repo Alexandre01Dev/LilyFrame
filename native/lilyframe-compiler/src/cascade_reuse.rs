@@ -229,7 +229,7 @@ impl Cascade {
         let generated = before.entries[first..was].iter().any(|e| e.selector.pseudo_element().is_some());
         let mut kept = std::mem::take(&mut before.matched_rules);
         // (Each list of rules moved once, for all the elements that share it.)
-        let mut moved: HashMap<*const (u32, u32), (Rc<[(u32, u32)]>, Rc<[(u32, u32)]>)> = HashMap::new();
+        let mut moved: HashMap<*const (u32, u32), (Rc<[(u32, u32)]>, Rc<[(u32, u32)]>)> = HashMap::default();
         kept.retain(|_, (_, found, pseudo)| {
             if generated && !pseudo.is_empty() || found.iter().any(|&(at, _)| (first..was).contains(&(at as usize))) {
                 return false;

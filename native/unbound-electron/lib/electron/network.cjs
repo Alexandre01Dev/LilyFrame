@@ -376,6 +376,21 @@ const H2_IDLE_MS = 120000;
 /** What a TLS connection offers by ALPN, as Chromium offers it (net/socket/ssl_client_socket.cc's next protos). */
 const ALPN = ['h2', 'http/1.1'];
 
+/**
+ * How much an HTTP/2 server may send before it is told it was read, a stream and the whole connection: Chromium's
+ * (http_network_session.cc, spdy_session.h). With the protocol's own 64 KB a connection gave 64 KB a round trip: the
+ * 275 sheets and 311 scripts Discord's sign-in page names took 3.5 s to come, at 20 ms from its server.
+ */
+const H2_STREAM_WINDOW = 6 * 1024 * 1024;
+const H2_SESSION_WINDOW = 15 * 1024 * 1024;
+const H2_SETTINGS = { headerTableSize: 65536, enablePush: false, initialWindowSize: H2_STREAM_WINDOW, maxHeaderListSize: 262144 };
+
+/**
+ * What a request over HTTP/2 says of its place among the others (RFC 9218), by its destination, as Chromium does: what
+ * the first picture waits for comes before the scripts, and those before the pictures.
+ */
+const H2_PRIORITY = { document: 'u=0, i', iframe: 'u=0, i', style: 'u=0', font: 'u=0', script: 'u=1', empty: 'u=1, i', image: 'i', video: 'i', audio: 'i' };
+
 /** The HTTP/2 connections, one per origin, its requests multiplexed on it as Chromium's SpdySessionPool does. */
 const h2Sessions = new Map();
 
@@ -392,7 +407,10 @@ function adoptSession(origin, socket) {
     socket.destroy();
     return;
   }
-  const session = require('node:http2').connect(origin, { createConnection: () => socket });
+  const session = require('node:http2').connect(origin, { createConnection: () => socket, settings: H2_SETTINGS, maxSessionMemory: 64 });
+  session.once('connect', () => {
+    if (!session.destroyed) session.setLocalWindowSize(H2_SESSION_WINDOW);
+  });
   session.unboundActive = 0;
   const drop = () => {
     if (h2Sessions.get(origin) === session) h2Sessions.delete(origin);
@@ -705,6 +723,8 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
   return new Promise((resolve, reject) => {
     const headers = { ':method': upper, ':authority': u.host, ':scheme': 'https', ':path': u.pathname + u.search };
     for (const [k, v] of list) if (!NOT_H2.has(k.toLowerCase())) headers[k.toLowerCase()] = v;
+    const priority = H2_PRIORITY[headers['sec-fetch-dest']];
+    if (priority && headers.priority === undefined) headers.priority = priority;
     session.unboundActive++;
     session.ref();
     let stream;

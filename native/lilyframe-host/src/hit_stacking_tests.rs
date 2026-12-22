@@ -55,6 +55,36 @@ fn all(view: &View, x: f32, y: f32, expected: &str) {
 /// A context of z-index 5 holding the box and a menu of two items (VS Code's), a sibling before it.
 const MENU: &str = "<p id=text style='margin:0;height:40px'>text of the page</p><div id=ctx style='position:absolute;z-index:5;left:50px;top:60px;width:0;height:0'><a href=#x id=block></a><div id=menu style='width:200px;background:white'><a href=#x class=item id=one>One</a><a href=#x class=item id=two>Two</a></div></div>";
 
+/// A clip takes a box from the pointer, unlike an opacity of 0 (Chromium 152's `elementFromPoint`): one cut to nothing, all
+/// it holds too, whatever its own look (google.com's « skip to the content » link over the button of its side panel);
+/// one cut to a shape, outside the shape.
+#[test]
+fn a_box_cut_away_by_a_clip_is_not_found() {
+    let over = |style: &str, inner: &str| {
+        format!("<a href=#ok id=under style='width:200px;height:100px'></a><a href=#x id=over style='display:block;position:absolute;left:0;top:0;width:200px;height:100px;{style}'>{inner}</a>")
+    };
+    let o = open("clip-none", &over("opacity:0", ""));
+    all(&o.view, 60.0, 50.0, "over");
+    for (tag, style) in [("rect", "clip:rect(1px,1px,1px,1px)"), ("zero", "clip:rect(0 0 0 0)"), ("inset", "clip-path:inset(50%)")] {
+        let o = open(tag, &over(style, "<b id=in style='display:block;height:100px;pointer-events:auto;visibility:visible'></b>"));
+        all(&o.view, 60.0, 50.0, "under");
+    }
+    // (A box in the flow: `clip` is for a positioned one.)
+    let o = open("clip-static", "<a href=#x id=over style='width:200px;height:100px;clip:rect(0 0 0 0)'></a>");
+    all(&o.view, 60.0, 50.0, "over");
+    for (tag, shape, inside, outside) in [
+        ("shape-inset", "inset(0 100px 0 0)", (60.0, 50.0), (150.0, 50.0)),
+        ("shape-circle", "circle(40px)", (100.0, 80.0), (60.0, 80.0)),
+        ("shape-ellipse", "ellipse(50% 25%)", (20.0, 50.0), (20.0, 70.0)),
+        ("shape-polygon", "polygon(0 0, 100% 0, 0 100%)", (60.0, 30.0), (150.0, 70.0)),
+    ] {
+        let o = open(tag, &over(&format!("clip-path:{shape}"), "<b id=in style='display:block;height:100px'></b>"));
+        all(&o.view, outside.0, outside.1, "under");
+        assert_ne!(found(&o.view, inside.0, inside.1)[0], "under", "{shape}");
+        assert_ne!(found(&o.view, inside.0, inside.1)[1], "under", "{shape}");
+    }
+}
+
 /// A fixed box is out of the clip of a box of no height, painted and hit over the page (Chromium 152's
 /// `elementFromPoint`; Google's consent dialog); a box in it that is not fixed is clipped away, and takes no click.
 #[test]

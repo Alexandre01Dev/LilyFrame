@@ -317,7 +317,8 @@ impl Compilation {
         if self.dom[svg].children.is_empty() {
             return None;
         }
-        let color = format!("#{:06x}", c.color >> 8);
+        // (Its transparency with it: apple.com's menu is drawn in rgba(0, 0, 0, 0.8).)
+        let color = if c.color & 0xff == 0xff { format!("#{:06x}", c.color >> 8) } else { format!("#{:08x}", c.color) };
         // What the svg's elements point to: a use's href, and each `url(#id)` of their attributes and styles (a mask, a
         // clip-path, a gradient's fill, a filter, a marker), and what those point to in turn. A page often keeps them in
         // another svg: Discord's avatars mask their picture and their status dot with masks of one hidden svg of the
@@ -1380,31 +1381,41 @@ impl Compilation {
         // (A site's face is its family's alone: "Some Light" at 400 is not "Some" at 300.)
         let own = |n: &str| faces.contains(n) && crate::site::site_family(n).is_none_or(|f| f == family);
         let of = |italic: bool| -> Vec<(String, i32)> { WEIGHT_NAMES.iter().map(|&(s, w)| (name(s, italic), w)).filter(|(n, _)| own(n)).collect() };
-        let (mut available, mut slanted) = (of(italic), italic);
-        if available.is_empty() {
-            (available, slanted) = (of(!italic), !italic);
+        // (A face whose font no source gives is matched all the same: a browser then takes the list's next family,
+        // `family_draws`, not another of this one's weights.)
+        for slanted in [italic, !italic] {
+            let mut available = of(slanted);
+            while !available.is_empty() {
+                let best = self.nearest_weight(&available, weight);
+                if crate::site::face_is_there(&available[best].0) {
+                    let (face, weight) = available.swap_remove(best);
+                    return (face, weight, slanted);
+                }
+                available.remove(best);
+            }
         }
-        if available.is_empty() {
-            return (fallback, weight, italic);
-        }
+        (fallback, weight, italic)
+    }
+
+    /// The place among `available` (faces and their weights, one at least) of the one `weight` is drawn in.
+    fn nearest_weight(&self, available: &[(String, i32)], weight: i32) -> usize {
         // On Windows, as DirectWrite matches them (Edge leaves installed fonts to it): the nearest weight, on a tie the
         // lighter below 400 and the heavier from it (the first of equals, as LINQ's stable OrderBy).
         if self.options.weight_matching == super::WeightMatching::DirectWrite {
-            let nearest = available.iter().min_by_key(|w| ((w.1 - weight).abs(), if weight < 400 { w.1 } else { -w.1 }));
-            return nearest.map_or((fallback, weight, italic), |w| (w.0.clone(), w.1, slanted));
+            return (0..available.len()).min_by_key(|&i| ((available[i].1 - weight).abs(), if weight < 400 { available[i].1 } else { -available[i].1 })).unwrap_or(0);
         }
         // Stable orderings, as LINQ's OrderBy and OrderByDescending.
         let up = |filter: &dyn Fn(i32) -> bool| {
-            let mut v: Vec<&(String, i32)> = available.iter().filter(|w| filter(w.1)).collect();
-            v.sort_by_key(|w| w.1);
+            let mut v: Vec<usize> = (0..available.len()).filter(|&i| filter(available[i].1)).collect();
+            v.sort_by_key(|&i| available[i].1);
             v
         };
         let down = |filter: &dyn Fn(i32) -> bool| {
-            let mut v: Vec<&(String, i32)> = available.iter().filter(|w| filter(w.1)).collect();
-            v.sort_by_key(|w| std::cmp::Reverse(w.1));
+            let mut v: Vec<usize> = (0..available.len()).filter(|&i| filter(available[i].1)).collect();
+            v.sort_by_key(|&i| std::cmp::Reverse(available[i].1));
             v
         };
-        let order: Vec<&(String, i32)> = if (400..=500).contains(&weight) {
+        let order: Vec<usize> = if (400..=500).contains(&weight) {
             let mut o = up(&|w| w >= weight && w <= 500);
             o.extend(down(&|w| w < weight));
             o.extend(up(&|w| w > 500));
@@ -1418,7 +1429,14 @@ impl Compilation {
             o.extend(down(&|w| w < weight));
             o
         };
-        (order[0].0.clone(), order[0].1, slanted)
+        order.first().copied().unwrap_or(0)
+    }
+
+    /// Whether a family the host is told of draws `c`'s text: not one of the page's own whose font for it no source gives,
+    /// which a browser passes over for the list's next.
+    fn family_draws(&self, family: &str, c: &Computed) -> bool {
+        !self.cascade.font_faces.iter().any(|r| r.family == family)
+            || crate::site::face_reads(&self.matched_face(family, c.font_weight, c.font_style != "normal").0)
     }
 
     /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`
@@ -1451,7 +1469,7 @@ impl Compilation {
             if let Some(g) = generic {
                 return g.to_string();
             }
-            if installed.contains(&name) {
+            if installed.contains(&name) && self.family_draws(&name, c) {
                 return name;
             }
         }
@@ -1591,9 +1609,9 @@ impl Compilation {
         let name = super::lower_invariant(family);
         let weighted = self.weighted_face(&name, c.font_weight, c.font_style != "normal");
         let Some(faces) = &self.options.font_faces else { return Some(weighted) };
-        if faces.contains(&weighted) {
+        if faces.contains(&weighted) && crate::site::face_reads(&weighted) {
             Some(weighted)
-        } else if faces.contains(&name) {
+        } else if faces.contains(&name) && crate::site::face_reads(&name) {
             Some(name)
         } else {
             None

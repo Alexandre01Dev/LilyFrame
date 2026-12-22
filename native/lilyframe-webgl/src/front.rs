@@ -1049,6 +1049,7 @@ impl Context {
             b.used -= o.bytes;
             self.bytes -= o.bytes;
             self.tombstones -= 1;
+            self.free_shader(&o);
             match &o.data {
                 Data::Framebuffer(f) => next.extend(f.attachments.iter().map(|(_, at)| match at {
                     AttachRef::Texture { id, .. } => *id,
@@ -1101,9 +1102,19 @@ impl Context {
                 b.used -= o.bytes;
                 self.bytes -= o.bytes;
                 self.tombstones -= 1;
+                self.free_shader(&o);
             }
         }
         forgot
+    }
+
+    /// A deleted shader the context forgets, freed by the executor now (see `delete`).
+    fn free_shader(&mut self, o: &Obj) {
+        if matches!(o.kind, Kind::VertexShader | Kind::FragmentShader)
+            && let Some(e) = self.exec.as_deref_mut()
+        {
+            e.delete(o.kind, o.name);
+        }
     }
 
     fn run(&mut self, op: Op, a: &Args, b: &mut Budget) -> Result<Ret, u32> {
@@ -1650,7 +1661,12 @@ impl Context {
             }
             _ => {}
         }
-        self.exec().delete(kind, name);
+        // (A shader is freed by the executor only once the context forgets it: the executor attaches a program's
+        // shaders for its link only, so one deleted while a program still has it must stay for that program's next
+        // link, as WebGL keeps it.)
+        if !matches!(kind, Kind::VertexShader | Kind::FragmentShader) {
+            self.exec().delete(kind, name);
+        }
         if kind == Kind::Framebuffer {
             // The executor's framebuffer 0 is the drawing buffer: bound again where the deleted one was.
             if self.draw_fb == id {

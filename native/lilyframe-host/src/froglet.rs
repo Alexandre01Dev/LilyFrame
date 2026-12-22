@@ -2214,6 +2214,7 @@ impl FrogletWorld {
                 }
             }
         }
+        self.web_pump();
         match first_error {
             Some(e) => Err(e),
             None => Ok(self.next()),
@@ -2222,7 +2223,7 @@ impl FrogletWorld {
 
     /// When the next pump is due: now while something waits for the layout, else the next timer's.
     fn next(&self) -> String {
-        if !self.later.is_empty() {
+        if !self.later.is_empty() || self.web_waits() {
             return format!("{:.3}", self.clock.0);
         }
         // (Rounded up: a pump at the time written must find the timer due, or a host pumping at each `next` would wait
@@ -2284,6 +2285,7 @@ impl JsWorld for FrogletWorld {
             }
             "__lily_run" if self.dom.is_some() => {
                 let started = self.dom_start();
+                self.web_shows(false);
                 self.collect();
                 started.map(|_| String::new())
             }
@@ -2291,6 +2293,7 @@ impl JsWorld for FrogletWorld {
             | "__lily_plugin"
                 if self.dom.is_some() =>
             {
+                self.web_told(name, arg);
                 let out = match name {
                     "__lily_event" => self.dom_event(arg),
                     "__lily_scrolled" => {
@@ -2302,8 +2305,13 @@ impl JsWorld for FrogletWorld {
                     "__lily_message" | "__lily_frame_message" => self.posted(name, arg).map(|_| String::new()),
                     _ => self.plugin(arg).map(|_| String::new()),
                 };
+                self.web_shows(name == "__lily_pump");
                 self.collect();
                 out
+            }
+            "__lily_relaid" | "__lily_frame_step" if self.dom.is_some() => {
+                self.web_told(name, arg);
+                Ok(String::new())
             }
             "__lily_run" => {
                 let (start, rt) = (self.lib.start, self.rt);

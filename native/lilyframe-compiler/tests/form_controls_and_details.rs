@@ -8,7 +8,7 @@
 //!   with a round thumb in `::before`; Bootstrap's `.form-check-input`, a light rounded square).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::{Control, Node};
-use lilyframe_compiler::ui::{UiDisplay, UiLength};
+use lilyframe_compiler::ui::{multicol_flags, UiDisplay, UiLength};
 
 fn page(css: &str, body: &str) -> CompiledPage {
     compile(
@@ -274,6 +274,8 @@ fn fieldset_takes_its_first_in_flow_legend_out_of_the_content_grid() {
     assert_eq!(group.children.len(), 2);
     let row = &p.tree[group.children[0]];
     assert_eq!(row.style.min_height, UiLength::Points(1.0));
+    // (Its legend is never broken between columns: `fieldset-006`.)
+    assert_eq!(row.multicol.as_deref().map(|own| own.flags), Some(multicol_flags::AVOID_BREAK_INSIDE));
     let title = &p.tree[row.children[0]];
     assert_eq!(title.name.as_deref(), Some("title"));
     assert_eq!(title.style.padding.left, UiLength::Points(2.0));

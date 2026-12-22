@@ -1,0 +1,212 @@
+//! A picture held and moved is the page drawn again at that scroll; the scroll that goes on is the one the page is given
+//! after (`held`).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use crate::draw::{DrawList, Rect};
+use crate::held::{HeldPicture, Keeper, Scroll, with_keeper};
+use crate::input::scroll_phase::{BEGAN, CHANGED, NONE};
+use crate::test_host::FakeHost;
+use crate::view::View;
+use crate::view_link::Input;
+
+const WINDOW: Rect = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 };
+
+/// A page's folder, there as long as the page: its fonts are read once a text is set in them.
+struct Folder(std::path::PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn opened(tag: &str, body: &str) -> (crate::Opened, Folder) {
+    let dir = std::env::temp_dir().join(format!("lf-held-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let page = format!("<!doctype html><head><style>body {{ margin: 0; }}</style></head><body>{body}</body>");
+    let page = page.replacen("<head>", &format!("<head>{}", crate::test_host::site_font(&dir)), 1);
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let opened = crate::open_site(&dir.to_string_lossy(), "index.html", WINDOW.w as f64, WINDOW.h as f64, None).unwrap();
+    (opened, Folder(dir))
+}
+
+fn frame(view: &mut View) -> DrawList {
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, WINDOW, 1.0).unwrap();
+    list
+}
+
+fn held(view: &mut View) -> HeldPicture {
+    view.hold_picture(&mut FakeHost, 300.0, 600.0).expect("a page as its last frame drew it")
+}
+
+/// What of a list the window shows, each item with the clip it is seen through.
+fn seen(list: &DrawList) -> Vec<String> {
+    let round = |r: Rect| format!("{:.0},{:.0} {:.0}x{:.0}", r.x, r.y, r.w, r.h);
+    let shown = |r: Rect| r.y < WINDOW.h && r.y + r.h > 0.0;
+    list.items
+        .iter()
+        .filter_map(|i| {
+            let clip = usize::try_from(i.clip).ok().map(|c| (list.clips[c], list.clip_rounds[c]));
+            let matrix = (i.matrix as usize).checked_sub(1).map(|m| list.matrices[m]);
+            // (Where a matrix puts its corner: a held picture moves the matrix, a page drawn again the box under it.)
+            let rect = matrix.map_or(i.rect, |m| {
+                let (x, y) = (i.rect.x, i.rect.y);
+                Rect::new(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], i.rect.w, i.rect.h)
+            });
+            let turned = matrix.map(|m| [m[0], m[1], m[2], m[3]]);
+            let clip_shown = clip.is_none_or(|(c, _)| shown(c) && c.h > 0.0);
+            (shown(rect) && clip_shown).then(|| {
+                let clip = clip.map(|(c, r)| format!("{} rounded {} {:?}", round(c.intersect(&WINDOW)), if r.is_round() { round(r.rect) } else { String::new() }, r.radii));
+                format!("{:?} {:08x} {} {turned:?} in {clip:?}", i.kind, i.rgba, round(rect))
+            })
+        })
+        .collect()
+}
+
+const PAGE: &str = "
+    <div style='position: fixed; top: 0; left: 0; right: 0; height: 30px; background: #112233'>Bar</div>
+    <div style='height: 260px; background: #445566'>Top</div>
+    <section style='height: 700px; background: #778899'>
+      <h2 style='position: sticky; top: 30px; height: 20px; margin: 0; background: #aabbcc'>Kept</h2>
+      <div style='margin: 40px; height: 120px; overflow: hidden; border-radius: 12px; background: #ddeeff'>
+        <p style='margin: 0; height: 400px; background: #00ff00'>Cut</p></div>
+      <div style='width: 80px; height: 40px; transform: rotate(10deg); background: #ff0000'></div>
+    </section>
+    <div style='height: 1500px; background: #0000ff'>End</div>";
+
+#[test]
+fn a_picture_moved_is_the_page_drawn_there() {
+    let (mut o, _folder) = opened("moved", PAGE);
+    let v = &mut o.view;
+    frame(v);
+    v.set_scroll_y(500.0);
+    frame(v);
+    let mut picture = held(v);
+    assert_eq!(seen(&picture.list), seen(&frame(v)), "as it was");
+    for to in [610.0, 700.0, 1040.0, 420.0, 260.0, 210.0, 500.0] {
+        assert!(picture.move_to(to));
+        v.set_scroll_y(to);
+        let drawn = frame(v);
+        assert!(!seen(&drawn).is_empty());
+        assert_eq!(seen(&picture.list), seen(&drawn), "at {to}");
+    }
+    assert!(!picture.move_to(500.0), "where it is");
+}
+
+#[test]
+fn a_picture_shows_no_further_than_it_was_drawn() {
+    let (mut o, _folder) = opened("ends", PAGE);
+    let v = &mut o.view;
+    v.set_scroll_y(500.0);
+    frame(v);
+    let mut picture = held(v);
+    picture.move_to(5000.0);
+    assert_eq!(picture.at(), 1100.0);
+    picture.move_to(0.0);
+    assert_eq!(picture.at(), 200.0);
+    // Nor than the core painted the page: two windows below its top here, the scroll since too short to move that.
+    let mut o = opened("band", PAGE);
+    let v = &mut o.0.view;
+    frame(v);
+    v.set_scroll_y(150.0);
+    frame(v);
+    let mut picture = held(v);
+    picture.move_to(5000.0);
+    assert_eq!(picture.at(), 600.0);
+}
+
+#[test]
+fn a_page_changed_since_its_last_frame_is_not_held() {
+    let (mut o, _folder) = opened("changed", PAGE);
+    let v = &mut o.view;
+    assert!(v.hold_picture(&mut FakeHost, 300.0, 600.0).is_none(), "never drawn");
+    frame(v);
+    held(v);
+    // Its text changed, not laid out yet.
+    let leaf = v.page.nodes.iter().position(|n| n.text.is_some()).unwrap();
+    v.page.nodes[leaf].text = Some("Other".into());
+    v.doc.text_changed(&v.page, leaf);
+    assert!(v.hold_picture(&mut FakeHost, 300.0, 600.0).is_none());
+    frame(v);
+    held(v);
+}
+
+fn wheel(dy: f64) -> Input {
+    Input::Precise { dx: 0.0, dy, phase: CHANGED, momentum: NONE, mods: 0 }
+}
+
+/// The page given the events after its script is where the picture was; a new gesture, a key held or a press waits.
+#[test]
+fn the_scroll_that_goes_on_is_the_one_the_page_is_given() {
+    let (mut o, _folder) = opened("goes-on", PAGE);
+    let v = &mut o.view;
+    frame(v);
+    assert!(v.scroll_going_on().is_none(), "nothing scrolls");
+    let mut given = |v: &mut View, i: &Input| {
+        if let Input::Precise { dx, dy, phase, momentum, .. } = *i {
+            v.precise_scroll(&mut FakeHost, 200.0, 200.0, dx as f32, dy as f32, phase, momentum);
+        }
+    };
+    given(v, &Input::Precise { dx: 0.0, dy: 12.0, phase: BEGAN, momentum: NONE, mods: 0 });
+    let mut scroll = v.scroll_going_on().expect("the window scrolls");
+    let mut waiting = vec![wheel(30.0), Input::Move { x: 1.0, y: 2.0 }, wheel(-5.5)];
+    scroll.take(&waiting);
+    assert_eq!(scroll.now(), 12.0 + 30.0 - 5.5);
+    assert!(!scroll.goes_down());
+    waiting.push(wheel(1000.0));
+    scroll.take(&waiting);
+    let went = scroll.now();
+    // Shown there first, then given the events from where it was.
+    let base = v.lead_scroll(&mut scroll);
+    assert_eq!(v.scroll_y(), went);
+    v.restore_scroll(&base);
+    assert_eq!(v.scroll_y(), 12.0);
+    waiting.iter().for_each(|i| given(v, i));
+    v.carry_scroll(&scroll);
+    assert_eq!(v.scroll_y(), went);
+    for other in [
+        Input::Precise { dx: 0.0, dy: 9.0, phase: BEGAN, momentum: NONE, mods: 0 },
+        Input::Scroll { dx: 0.0, dy: -1.0, mods: 2 },
+        Input::Button { button: 0, action: 1, mods: 0 },
+    ] {
+        let mut scroll: Scroll = v.scroll_going_on().unwrap();
+        scroll.take(&[other.clone(), wheel(50.0)]);
+        assert_eq!(scroll.now(), went, "{other:?}");
+    }
+    v.scroll_was_taken();
+    assert!(v.scroll_going_on().is_none(), "a script took it");
+}
+
+struct Counts(Rc<RefCell<(u32, u32)>>);
+
+impl Keeper for Counts {
+    fn keep(&mut self, _: &mut View) {
+        self.0.borrow_mut().0 += 1;
+    }
+    fn turn(&mut self) {
+        self.0.borrow_mut().1 += 1;
+    }
+}
+
+#[test]
+fn a_long_turn_gives_its_keeper_frames_and_a_short_one_none() {
+    let counts = Rc::new(RefCell::new((0, 0)));
+    let mut keeper = Counts(counts.clone());
+    with_keeper(&mut keeper, None, Duration::from_millis(5), crate::held::host_turn);
+    assert_eq!(*counts.borrow(), (0, 0), "too short");
+    with_keeper(&mut keeper, None, Duration::from_millis(5), || {
+        let until = std::time::Instant::now() + Duration::from_millis(200);
+        while std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_micros(200));
+            crate::held::host_turn();
+        }
+    });
+    let turns = counts.borrow().1;
+    assert!((5..=40).contains(&turns), "{turns} turns in 200 ms");
+    crate::held::host_turn();
+    assert_eq!(counts.borrow().1, turns, "none once the scripts have ended");
+}

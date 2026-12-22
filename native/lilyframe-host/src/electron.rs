@@ -39,6 +39,9 @@ use lilyframe_compiler::site::PictureAnswer;
 pub const TO_PAGE: u8 = 1;
 pub const COMMAND: u8 = 2;
 pub const REPLY: u8 = 3;
+/// An answer whose body follows its text as it is (the id, the text's length in 4 bytes, the text, the body): only for a
+/// request that asked for it (`protocol_fetch_raw_later`).
+pub const REPLY_BYTES: u8 = 5;
 pub const INIT: u8 = 4;
 /// Frame kinds, window to main process.
 pub const HELLO: u8 = 0;
@@ -86,6 +89,11 @@ struct State {
     commands: VecDeque<String>,
     /// Answers to synchronous requests, by id, and to requests answered later (`Later`) until they are taken.
     replies: HashMap<u64, String>,
+    /// The bodies of the answers that came as `REPLY_BYTES`, by id, beside their texts in `replies`.
+    bodies: HashMap<u64, Vec<u8>>,
+    /// The requests sent and not answered yet, by id, and whether each asked for its body beside its text
+    /// (`REPLY_BYTES`): an answer to none of them is dropped as it comes.
+    waiting: HashMap<u64, bool>,
     /// Requests answered later whose asker went before their answer (`Later` dropped): their answers are dropped as
     /// they come, never kept.
     abandoned: HashSet<u64>,
@@ -640,7 +648,7 @@ pub fn scheme_file(url: &str) -> Option<String> {
     let ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).remove(url);
     let answer = match ahead {
         Some(id) => wait_reply(&link, id)?,
-        None => wait_reply(&link, send_request(&link, &protocol_request(url))?)?,
+        None => wait_reply(&link, send_request(&link, &protocol_request(url), false)?)?,
     };
     let file = file_of(&answer);
     remember_file(&link, url, file.clone());
@@ -710,7 +718,7 @@ pub fn scheme_file_ahead(url: &str) {
             return;
         }
     }
-    if let Some(id) = send_request(&link, &protocol_request(url)) {
+    if let Some(id) = send_request(&link, &protocol_request(url), false) {
         ahead.insert(url.to_owned(), id);
     }
 }
@@ -746,7 +754,7 @@ pub fn picture_file(url: &str) -> PictureAnswer {
     let id = match ahead.get(url) {
         Some(&id) => id,
         None => {
-            let Some(id) = send_request(&link, &protocol_request(url)) else { return PictureAnswer::Known(None) };
+            let Some(id) = send_request(&link, &protocol_request(url), false) else { return PictureAnswer::Known(None) };
             ahead.insert(url.to_owned(), id);
             id
         }
@@ -813,6 +821,7 @@ fn wait_reply(link: &Link, id: u64) -> Option<String> {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
             eprintln!("electron: the main process did not answer request {id} in {} s", REQUEST_TIMEOUT.as_secs());
+            state.waiting.remove(&id);
             return None;
         }
         state = link.answered.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
@@ -855,14 +864,26 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
         match kind {
             TO_PAGE => state.to_page.push(String::from_utf8_lossy(&body).into_owned()),
             COMMAND => state.commands.push_back(String::from_utf8_lossy(&body).into_owned()),
-            REPLY if body.len() >= 8 => {
+            REPLY | REPLY_BYTES if body.len() >= 8 => {
                 let id = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
+                let Some(raw) = state.waiting.remove(&id) else {
+                    eprintln!("electron: an answer to request {id}, which waits for none, ignored");
+                    continue;
+                };
                 if state.pictures.remove(&id) {
                     PICTURES_COME.fetch_add(1, Ordering::Relaxed);
                 }
                 // (A request answered later whose asker went: its answer is nobody's.)
                 if !state.abandoned.remove(&id) {
-                    state.replies.insert(id, String::from_utf8_lossy(&body[8..]).into_owned());
+                    if kind == REPLY {
+                        state.replies.insert(id, String::from_utf8_lossy(&body[8..]).into_owned());
+                    } else if !raw {
+                        state.replies.insert(id, "null".into());
+                    } else {
+                        let (text, bytes) = text_and_body(body);
+                        state.replies.insert(id, text);
+                        state.bodies.insert(id, bytes);
+                    }
                 }
                 link.answered.notify_all();
             }
@@ -876,6 +897,16 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
     link.answered.notify_all();
     drop(state);
     crate::plugins::wake();
+}
+
+/// The text and the body of a `REPLY_BYTES` frame; `null` (the request failed) for one cut short.
+fn text_and_body(mut frame: Vec<u8>) -> (String, Vec<u8>) {
+    let end = frame.get(8..12).map(|n| 12 + u32::from_le_bytes(n.try_into().unwrap_or_default()) as usize);
+    let Some((end, text)) = end.and_then(|end| Some((end, String::from_utf8_lossy(frame.get(12..end)?).into_owned()))) else {
+        return ("null".into(), Vec::new());
+    };
+    frame.drain(..end);
+    (text, frame)
 }
 
 fn send(kind: u8, body: &[u8]) -> bool {
@@ -901,17 +932,25 @@ pub fn send_event(json: &str) -> bool {
 /// None when the connection ended or the main process did not answer in time.
 pub fn request(json: &str) -> Option<String> {
     let link = link()?;
-    let id = send_request(&link, json)?;
+    let id = send_request(&link, json, false)?;
     wait_reply(&link, id)
 }
 
 /// Sends the request `json` on `link`: its id, None when it could not be sent.
-fn send_request(link: &Link, json: &str) -> Option<u64> {
+/// `raw`: its answer may come with its body beside it (`REPLY_BYTES`).
+fn send_request(link: &Link, json: &str, raw: bool) -> Option<u64> {
     let id = link.next_request.fetch_add(1, Ordering::Relaxed);
     let mut body = Vec::with_capacity(8 + json.len());
     body.extend_from_slice(&id.to_le_bytes());
     body.extend_from_slice(json.as_bytes());
-    send_on(link, REQUEST, &body).then_some(id)
+    // (Before it is sent: its answer may come before this thread goes on.)
+    let waiting = |f: &dyn Fn(&mut State)| f(&mut link.state.lock().unwrap_or_else(|e| e.into_inner()));
+    waiting(&|state| drop(state.waiting.insert(id, raw)));
+    if !send_on(link, REQUEST, &body) {
+        waiting(&|state| drop(state.waiting.remove(&id)));
+        return None;
+    }
+    Some(id)
 }
 
 /// A request to the main process whose answer is taken later (`take`), the window's thread going on meanwhile (its
@@ -930,12 +969,17 @@ impl Later {
     /// Its answer once it came (taken: once), `Some(None)` when it never will be (the main process went, or it was
     /// taken already), None while it has not come.
     pub fn take(&mut self) -> Option<Option<String>> {
+        self.take_raw().map(|answer| answer.map(|(text, _)| text))
+    }
+
+    /// `take`, with its body when it came beside its text (`protocol_fetch_raw_later`).
+    pub fn take_raw(&mut self) -> Option<Option<(String, Option<Vec<u8>>)>> {
         if self.taken {
             return Some(None);
         }
         let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
         let answer = match state.replies.remove(&self.id) {
-            Some(answer) => Some(Some(answer)),
+            Some(answer) => Some(Some((answer, state.bodies.remove(&self.id)))),
             None if state.closed => Some(None),
             None => None,
         };
@@ -950,6 +994,7 @@ impl Drop for Later {
             return;
         }
         let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.bodies.remove(&self.id);
         if state.replies.remove(&self.id).is_none() && !state.closed {
             state.abandoned.insert(self.id);
         }
@@ -961,8 +1006,20 @@ impl Drop for Later {
 /// answer, the whole window with them: Claude's sign-in challenge (an iframe from the web, its pictures fetched one at a
 /// time) took a click 5 to 10 s later. None when it could not be sent (no link; the connection gone).
 pub fn protocol_fetch_later(request_json: &str) -> Option<Later> {
+    later(request_json, false)
+}
+
+/// `protocol_fetch_later`, the answer's body given as it is (`Later::take_raw`), not in base64 inside its text: a film's
+/// pieces, 12 MB for 20 s of 1080p, cost some 50 instructions a byte in each of the two processes. (An answer without a
+/// body, or one of an older main process, comes as any other's.)
+pub fn protocol_fetch_raw_later(request_json: &str) -> Option<Later> {
+    later(request_json, true)
+}
+
+fn later(request_json: &str, raw: bool) -> Option<Later> {
     let link = link()?;
-    let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",\"request\":{request_json}{}}}", frame_member()))?;
+    let how = if raw { "\"raw\":true," } else { "" };
+    let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",{how}\"request\":{request_json}{}}}", frame_member()), raw)?;
     Some(Later { link, id, taken: false, traced: None })
 }
 
@@ -1508,6 +1565,61 @@ mod tests {
         drop(fourth);
         assert!(link.state.lock().unwrap().abandoned.is_empty(), "nothing kept for a request of a link that closed");
         drop_page(9301);
+    }
+
+    /// An answer whose body comes beside its text (`protocol_fetch_raw_later`): asked for in the request, given as it is,
+    /// whatever its bytes; a frame cut short is a request that failed; one nobody wants any more, or of a number never
+    /// asked, leaves nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_body_comes_as_it_is_when_asked_so() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let all: Vec<u8> = (0..=255).collect();
+        let sent = all.clone();
+        let main = std::thread::spawn(move || {
+            read_frame(&mut main).unwrap().unwrap();
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..5 {
+                let (_, body) = read_frame(&mut main).unwrap().unwrap();
+                assert!(body[8..].starts_with(br#"{"t":"protocol-fetch","raw":true,"request":{"url""#), "{}", String::from_utf8_lossy(&body[8..]));
+                ids.push(body[..8].to_vec());
+            }
+            let text = br#"{"status":206}"#;
+            let whole = [&ids[0][..], &14u32.to_le_bytes(), text, &sent].concat();
+            // (The fourth first: its asker went; a number nobody asked; then one whose text would go past its end, one
+            // without a length, one without a body.)
+            write_frame(&mut main, REPLY_BYTES, &[&ids[3][..], &whole[8..]].concat()).unwrap();
+            write_frame(&mut main, REPLY_BYTES, &[&u64::MAX.to_le_bytes()[..], &whole[8..]].concat()).unwrap();
+            write_frame(&mut main, REPLY, &[&(u64::MAX - 1).to_le_bytes()[..], text].concat()).unwrap();
+            write_frame(&mut main, REPLY_BYTES, &[&ids[1][..], &u32::MAX.to_le_bytes(), text].concat()).unwrap();
+            write_frame(&mut main, REPLY_BYTES, &[&ids[2][..], &[1, 0]].concat()).unwrap();
+            write_frame(&mut main, REPLY_BYTES, &[&ids[4][..], &14u32.to_le_bytes(), text].concat()).unwrap();
+            write_frame(&mut main, REPLY_BYTES, &whole).unwrap();
+            main
+        });
+        connect_page_streams(9304, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let ask = |n: u32| with_page(9304, || protocol_fetch_raw_later(&format!(r#"{{"url":"https://api.test/{n}"}}"#))).expect("sent");
+        let mut asked: Vec<Later> = (0..4).map(ask).collect();
+        let link = with_page(9304, link).unwrap();
+        drop(asked.pop());
+        let mut empty = ask(4);
+        let _main = main.join().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut came = None;
+        while came.is_none() && std::time::Instant::now() < deadline {
+            came = asked[0].take_raw();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(came, Some(Some((r#"{"status":206}"#.to_string(), Some(all)))));
+        assert_eq!(asked[1].take(), Some(Some("null".to_string())));
+        assert_eq!(asked[2].take_raw(), Some(Some(("null".to_string(), Some(Vec::new())))));
+        assert_eq!(empty.take_raw(), Some(Some((r#"{"status":206}"#.to_string(), Some(Vec::new())))));
+        let state = link.state.lock().unwrap();
+        assert!(state.replies.is_empty() && state.bodies.is_empty() && state.abandoned.is_empty(), "nothing kept");
+        drop(state);
+        drop_page(9304);
     }
 
     /// The files a page will ask for soon (a module's imports, its modulepreload links) are asked of the main process

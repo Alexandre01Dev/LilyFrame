@@ -45,6 +45,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphic_angle"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -72,6 +79,7 @@ dependencies = [
  "lilyframe_svg",
  "lilyframe_truetype",
  "lilyframe_ui",
+ "lilyframe_webgl",
 ]
 
 [[package]]
@@ -91,6 +99,13 @@ name = "lilyframe_ui"
 version = "0.1.0"
 dependencies = [
  "lilyframe_svg",
+]
+
+[[package]]
+name = "lilyframe_webgl"
+version = "0.1.0"
+dependencies = [
+ "graphic_angle",
 ]
 
 [[package]]

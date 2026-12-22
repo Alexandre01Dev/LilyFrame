@@ -993,6 +993,7 @@ async function loadPage(url, context = {}, options = {}) {
       mode: 'navigate',
       destination: options.resourceType === 'subFrame' ? 'iframe' : 'document',
       cache: options.cache || null,
+      signal: options.signal || null,
       userActivation: !!options.userActivation,
       // (A window's page, or an iframe's document: `subFrame`, its frame in the context.)
       context: { ...context, resourceType: options.resourceType || 'mainFrame', onRedirect: options.onRedirect },

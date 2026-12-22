@@ -503,7 +503,7 @@ pub struct View {
     scrolled_y: f32,
     scrolled_boxes: u64,
     /// The paint order of the display list read at a revision.
-    plan: Option<Plan>,
+    pub(crate) plan: Option<Plan>,
     /// Consumed once. Interaction never reads or writes a startup artifact.
     initial_plan: Option<crate::prepared::Cache>,
     /// How many times the paint order was planned, and the time it took in all in milliseconds (for measures and tests).
@@ -577,6 +577,11 @@ pub struct View {
     pub(crate) script_box_scrolls: Vec<(usize, Option<f64>, Option<f64>)>,
     /// The scroller the current precise gesture is latched to (see `precise_scroll`).
     pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
+    /// When the window's own scroll last took a scroll event (`held`): None when the page took the last one.
+    pub(crate) window_scrolled: Option<Instant>,
+    pub(crate) scrolled_down: bool,
+    /// The page being drawn to be held, not in a frame.
+    pub(crate) hold: Option<crate::held::Holding>,
     /// Boxes of the page that scroll (overflow auto, scroll; the C# host's 90a02fdd): each one's bars (the window's style,
     /// their own pointer and fade), its scrollport where it was last drawn (as laid out, and where it is seen once the
     /// page's sideways scroll moved it), its bars where they were drawn this frame in painting order (the last over a
@@ -683,7 +688,7 @@ pub struct View {
     pub(crate) screen_bounds: Rect,
     /// The device pixels a CSS pixel covered at the last frame (the host's `pixel_scale`: the screen's scale times the
     /// page's zoom, as a browser's `devicePixelRatio`). 1 until the first frame.
-    pixel_ratio: f32,
+    pub(crate) pixel_ratio: f32,
     pub frames: u64,
     wake: Option<Instant>,
     fonts_for_faces: HashMap<String, String>,
@@ -696,8 +701,8 @@ pub struct View {
     /// position: sticky against the window's scroll: the sticky boxes not inside another scroll container (found again
     /// when boxes may have moved), each node under one of them, and how far each is drawn from where the core put it.
     sticky_for: (u64, u64),
-    sticky_boxes: Vec<StickyBox>,
-    sticky_of: HashMap<usize, usize>,
+    pub(crate) sticky_boxes: Vec<crate::held::StickyBox>,
+    pub(crate) sticky_of: HashMap<usize, usize>,
     sticky_offsets: HashMap<usize, f32>,
     /// Where the page's iframes find their pages (the site's folder, the page's): set by the host; None, they show none.
     pub frame_site: Option<crate::frames::FrameSite>,
@@ -819,9 +824,9 @@ type PaintLevel = (Option<(u8, i32, usize)>, Option<(u8, i32, usize)>);
 
 /// The paint order planned for a display list: the list's revision and the document's order revision it stands at, its
 /// commands' nodes and kinds (a list read again of the same shape keeps it), and the steps.
-struct Plan {
-    valid: bool,
-    revision: u64,
+pub(crate) struct Plan {
+    pub(crate) valid: bool,
+    pub(crate) revision: u64,
     order: u64,
     owners: Vec<Option<usize>>,
     kinds: Vec<u8>,
@@ -868,21 +873,6 @@ struct Adoption {
 /// How a node was drawn before a change: its colours, transformation, lengths and font, its group opacity, its
 /// transformation's functions (what its transitions start from), its visibility (`Node::visibility`).
 type Drawn = (crate::motion::Values, Option<f64>, Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>, [u8; 2]);
-
-/// A sticky box as the core placed it (as at a scroll of 0) and what holds it.
-#[derive(Debug, Clone, Copy)]
-struct StickyBox {
-    node: usize,
-    /// Its top in the page where the flow puts it, and where the core drew it.
-    y: f32,
-    scene_y: f32,
-    height: f32,
-    top: Option<f32>,
-    bottom: Option<f32>,
-    /// Its containing block's content box (its parent's), which it does not leave.
-    container_top: f32,
-    container_bottom: f32,
-}
 
 impl View {
     /// Focuses a node a script focused (`element.focus()`; `visible`: it matches `:focus-visible`): now, or, on a page compiled again that has not
@@ -1103,6 +1093,32 @@ impl View {
         }
     }
 
+    // A grid container's track lists after a change (`before`: as they were drawn; None when its grid did not change),
+    // over their transitions (`Transitions::intercept_tracks`): the lists of this moment laid out while one runs.
+    fn intercept_tracks(&mut self, now: f64, n: usize, before: Option<&[String; 2]>) {
+        let Some(before) = before else { return };
+        let node = &self.page.nodes[n];
+        let specs = node.motion.as_ref().and_then(|m| m.transitions.clone());
+        if node.text.is_some() || (specs.is_none() && !self.transitions.moves(n)) {
+            return;
+        }
+        for (axis, before) in before.iter().enumerate() {
+            let after = self.page.nodes[n].grid.as_deref().map_or(String::new(), |g| g[axis].clone());
+            if let Some(tracks) = self.transitions.intercept_tracks(now, n, specs.as_deref(), axis, before, &after)
+                && let Some(grid) = self.page.nodes[n].grid.as_deref_mut()
+            {
+                grid[axis] = tracks;
+            }
+        }
+    }
+
+    /// A grid container's track list on an axis (0 columns, 1 rows) as a transition lays it out this moment, in its grid
+    /// strings; None while none moves it (getComputedStyle then reads the compiler's).
+    pub(crate) fn tracks_in_transition(&self, n: usize, axis: usize) -> Option<&str> {
+        let grid = self.page.nodes.get(n)?.grid.as_deref()?;
+        self.transitions.moves_tracks(n, axis).then(|| grid[axis].as_str())
+    }
+
     // An element's group opacity going from `current` to what it has now, over its opacity transition; the paint order
     // planned again when it gains or loses one.
     fn intercept_opacity(&mut self, now: f64, n: usize, current: Option<f64>) {
@@ -1239,6 +1255,9 @@ impl View {
             field_scroll_y: HashMap::new(),
             script_box_scrolls: Vec::new(),
             scroll_latch: None,
+            window_scrolled: None,
+            scrolled_down: true,
+            hold: None,
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
             clip_commands: Vec::new(),
@@ -1580,6 +1599,7 @@ impl View {
             self.intercept_visibility(now, n, &mut before, c.before_visibility);
             self.intercept_shadows(now, n, c.before_shadows.as_deref().map(Vec::as_slice));
             self.intercept_outline(now, n, c.before_outline);
+            self.intercept_tracks(now, n, c.before_grid.as_deref());
             let c = &crate::page::Changed { before, ..c.clone() };
             // Its group opacity (a state fading it) over its opacity transition.
             if let Some(was) = c.opacity {
@@ -1651,11 +1671,20 @@ impl View {
         if (self.scroll_y == 0.0 || !fixed)
             && let Some(n) = self.doc.hit_test(lx as f64, (ly + self.scroll_y) as f64)
             && n != self.page.root()
+            && !self.out_of_a_shape(n, lx, ly)
         {
             let n = self.over_by_z_index(n, lx, ly).unwrap_or(n);
             return self.over_fixed_behind(Some(n), lx, ly);
         }
         self.deepest_at(lx, ly)
+    }
+
+    /// Whether the point is outside the clip-path of the node the core found there, or of a box it is in: the core knows
+    /// no clip-path.
+    fn out_of_a_shape(&self, n: usize, x: f32, y: f32) -> bool {
+        let up = |at: &usize| self.page.nodes[*at].parent;
+        std::iter::successors(Some(n), up).any(|n| self.page.nodes[n].clip_path.is_some())
+            && self.clipped_at(n, f64::from(x + self.scroll_x), f64::from(y + self.scroll_y), &self.scrolled_boxes())
     }
 
     /// The node the scene has at a point of the window (not in a box fixed in it) when a z-index paints it over `n`, what
@@ -2105,6 +2134,16 @@ impl View {
         self.set_scroll_y(target as f32);
     }
 
+    /// What is drawn from now on moves as `n` does (a page drawn to be held).
+    fn mark_held(&mut self, list: &DrawList, n: Option<usize>) {
+        if self.hold.is_some() {
+            let part = self.part_of(n);
+            if let Some(h) = self.hold.as_mut() {
+                h.mark(list, part);
+            }
+        }
+    }
+
     /// How far a node's commands move up: the scroll, unless it is the window's own box or placed in the window.
     pub(crate) fn shift(&self, n: Option<usize>) -> f32 {
         match n {
@@ -2160,7 +2199,7 @@ impl View {
                 let pinned_bottom = bottom.is_some_and(|b0| (scene_y + height - (self.bounds.h - b0)).abs() < 0.5);
                 let pinned_top = top.is_some_and(|t0| t0 > 0.0 && (scene_y - t0).abs() < 0.5);
                 let y = if pinned_bottom || pinned_top { self.flow_top(n, container_top).unwrap_or(scene_y) } else { scene_y };
-                self.sticky_boxes.push(StickyBox { node: n, y, scene_y, height, top, bottom, container_top, container_bottom });
+                self.sticky_boxes.push(crate::held::StickyBox { node: n, y, scene_y, height, top, bottom, container_top, container_bottom });
             }
             self.sticky_of.clear();
             for b in &self.sticky_boxes {
@@ -2173,14 +2212,7 @@ impl View {
         }
         self.sticky_offsets.clear();
         for b in &self.sticky_boxes {
-            let (mut offset, view_top) = (0f32, b.y - self.scroll_y);
-            if let Some(top) = b.top.filter(|&top| view_top < top) {
-                offset = (top - view_top).min((b.container_bottom - (b.y + b.height)).max(0.0));
-            } else if let Some(bottom) = b.bottom.filter(|&bottom| view_top + b.height > self.bounds.h - bottom) {
-                offset = -(view_top + b.height - (self.bounds.h - bottom)).min((b.y - b.container_top).max(0.0));
-            }
-            // From where the core drew it to where it belongs at this scroll.
-            self.sticky_offsets.insert(b.node, b.y - b.scene_y + offset);
+            self.sticky_offsets.insert(b.node, b.offset(self.scroll_y, self.bounds.h));
         }
     }
 
@@ -2570,6 +2602,18 @@ impl View {
     /// Whether an ancestor of `n` that clips leaves the point out, up to `stop` (that one included) when given; each
     /// where it is drawn (the boxes scrolling it, `scrolled_by`).
     fn clipped_below(&self, n: usize, stop: Option<usize>, x: f64, y: f64, scrolled: &[Scrolled]) -> bool {
+        // (Outside the clip-path of a box, its own or one it is in: nothing of it is there.)
+        let cut = |n: usize| {
+            self.page.nodes[n].clip_path.as_deref().is_some_and(|shape| {
+                self.doc.box_of(n).is_some_and(|b| {
+                    let (dx, dy) = self.scrolled_by(n, scrolled);
+                    !shape.holds(b.width, b.height, x + dx - b.x, y + dy - b.y)
+                })
+            })
+        };
+        if cut(n) {
+            return true;
+        }
         let mut at = self.page.nodes[n].parent.filter(|_| Some(n) != stop);
         let mut out = self.is_absolute(n);
         while let Some(p) = at {
@@ -2577,6 +2621,9 @@ impl View {
                 break;
             }
             let node = &self.page.nodes[p];
+            if cut(p) {
+                return true;
+            }
             if out && !self.contains_absolute(p) {
                 if Some(p) == stop {
                     break;
@@ -3652,7 +3699,34 @@ impl View {
         }
         self.sync_field_focus();
         self.reveal_caret_now();
+        self.paint_page(host, list, bounds, pixel_scale);
+        // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
+        if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
+            self.load_undrawn_frames(pixel_scale * self.pinch.raster_scale());
+        }
+        if !self.nested && self.take_frame_fonts_changed() {
+            host.fonts_in_use(&self.all_fonts());
+        }
+        // The page laid out and drawn (its iframes' pages too): the cursor where the pointer rests, if what is under it
+        // changed (Chromium's EventHandler::ScheduleCursorUpdate, after LayoutObject::StyleDidChange).
+        self.update_cursor();
+        // An animated image drawn: the window drawn again when its next frame comes (not at every frame between).
+        if let Some(at) = host.images_next_change() {
+            let now = self.motion_now();
+            let ahead = (at - (now - self.svg_motion_epoch.unwrap_or(now))).max(0.0);
+            // (A clock of frames, a capture's, or a parent's: it moves only as frames are drawn.)
+            let ahead = if self.motion_virtual_clock || self.motion_clock.is_some() { 0.0 } else { ahead };
+            let when = Instant::now() + std::time::Duration::from_secs_f64(ahead / 1000.0);
+            self.wake = Some(self.wake.map_or(when, |w| w.min(when)));
+        }
+        self.frames += 1;
+        Ok(())
+    }
 
+    /// The page's picture from its display list as last read, in the window at its scroll: what `frame` draws, and what a
+    /// picture held to be scrolled is made of (`held`: the page then drawn above and below the window too, what moves
+    /// with the scroll noted).
+    pub(crate) fn paint_page(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) {
         let commands = std::mem::take(&mut self.doc.paint);
         // The paint order, made again only when the display list changed (not while the page only scrolls).
         let (revision, order) = (self.doc.paint_read(), self.doc.order_revision());
@@ -3726,10 +3800,12 @@ impl View {
                 }
             }
         }
-        // What is drawn: the commands in the window (and a margin), the clips all kept.
+        // What is drawn: the commands in the window (and a margin), the clips all kept. (A page drawn to be held: further
+        // above and below.)
+        let (above, below) = self.hold.as_ref().map_or((CULL_MARGIN, CULL_MARGIN), |h| (h.above + CULL_MARGIN, h.below + CULL_MARGIN));
         let shown = |r: &Rect| {
-            r.y + r.h >= bounds.y - CULL_MARGIN
-                && r.y <= bounds.y + bounds.h + CULL_MARGIN
+            r.y + r.h >= bounds.y - above
+                && r.y <= bounds.y + bounds.h + below
                 && r.x + r.w >= bounds.x - CULL_MARGIN
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
@@ -3757,6 +3833,7 @@ impl View {
             next += 1;
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
+                self.mark_held(list, Some(faded));
                 if step.layer_end {
                     for _ in 0..layer_pushes.pop().unwrap_or(1) {
                         if layers > 0 {
@@ -3842,6 +3919,7 @@ impl View {
             }
             if step.pop {
                 if clips > 0 {
+                    self.mark_held(list, clip_commands.last().and_then(|&c| owners[c]));
                     // A scrolling box's bars inside its own clip, before it closes (`bars_at_close`).
                     let (items_before, clips_before) = (list.items.len(), list.clips.len());
                     let closing = clip_commands.last().copied();
@@ -3860,6 +3938,7 @@ impl View {
             let c = &commands[step.command];
             let owner = owners[step.command];
             list.mark_owner(owner);
+            self.mark_held(list, owner);
             let dy = self.shift(owner);
             // A rotated, skewed or flipped box (document ABI 37): what follows drawn through its matrix, which maps the page
             // as laid out to where it is drawn; about the view's origin and the page's scroll, as the rectangles are.
@@ -3915,7 +3994,7 @@ impl View {
                 && matrices == 0
                 && sideways == 0.0
                 && clip_steps[k].closed_at != paint_order::ClipStep::NONE
-                && !(shown(&rect) && list.reaches(rect, CULL_MARGIN))
+                && !(shown(&rect) && list.reaches(rect, CULL_MARGIN, (above, below)))
             {
                 if !step.clip && let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
                     self.scrollports.insert(n, (rect, rect));
@@ -3938,7 +4017,7 @@ impl View {
             // or dotted side draws of itself (security audit E1). Inside a transformation, None: drawn whole, capped.
             let view = (matrices == 0).then(|| {
                 let shift = rect.x - seen.x;
-                Rect::new(bounds.x - CULL_MARGIN + shift, bounds.y - CULL_MARGIN, bounds.w + 2.0 * CULL_MARGIN, bounds.h + 2.0 * CULL_MARGIN)
+                Rect::new(bounds.x - CULL_MARGIN + shift, bounds.y - above, bounds.w + 2.0 * CULL_MARGIN, bounds.h + above + below)
             });
             // A box with shadows can show from further away (256 px, as the C# host's InView).
             if c.kind == core::PAINT_FILL && owner.is_some_and(|n| self.page.nodes[n].shadows.is_some()) {
@@ -4034,10 +4113,15 @@ impl View {
         self.doc.paint = commands;
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
         list.mark_owner(None);
+        self.mark_held(list, self.editing);
         self.paint_caret(list, scale);
+        self.mark_held(list, None);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         self.paint_scrollbar(host, list, scale);
         let (bar_items_end, bar_clips_end) = (list.items.len(), list.clips.len());
+        if let Some(h) = self.hold.as_mut() {
+            h.bar = (bar_items, bar_items_end);
+        }
         if sideways != 0.0 {
             still.push((bar_items, bar_items_end, bar_clips, bar_clips_end));
         }
@@ -4046,6 +4130,7 @@ impl View {
         if !(self.options.states && self.page.has_states) {
             let (focused, visible) = self.doc.focused();
             if let Some(f) = focused.filter(|_| visible) {
+                self.mark_held(list, Some(f));
                 let node = &self.page.nodes[f];
                 if node.field.is_none()
                     && node.control == Control::None
@@ -4066,6 +4151,7 @@ impl View {
             }
         }
         // An open date picker over everything.
+        self.mark_held(list, None);
         self.paint_date_picker(host, list, scale);
         if sideways != 0.0 {
             // Everything drawn moves left but what stays (its ranges, in order).
@@ -4163,27 +4249,6 @@ impl View {
             app.draw(list, bounds.w);
             list.pop_matrix();
         }
-        // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
-        if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
-            self.load_undrawn_frames(scale);
-        }
-        if !self.nested && self.take_frame_fonts_changed() {
-            host.fonts_in_use(&self.all_fonts());
-        }
-        // The page laid out and drawn (its iframes' pages too): the cursor where the pointer rests, if what is under it
-        // changed (Chromium's EventHandler::ScheduleCursorUpdate, after LayoutObject::StyleDidChange).
-        self.update_cursor();
-        // An animated image drawn: the window drawn again when its next frame comes (not at every frame between).
-        if let Some(at) = host.images_next_change() {
-            let now = self.motion_now();
-            let ahead = (at - (now - self.svg_motion_epoch.unwrap_or(now))).max(0.0);
-            // (A clock of frames, a capture's, or a parent's: it moves only as frames are drawn.)
-            let ahead = if self.motion_virtual_clock || self.motion_clock.is_some() { 0.0 } else { ahead };
-            let when = Instant::now() + std::time::Duration::from_secs_f64(ahead / 1000.0);
-            self.wake = Some(self.wake.map_or(when, |w| w.min(when)));
-        }
-        self.frames += 1;
-        Ok(())
     }
 
     /// A leaf's line block when it ellipsizes: its nearest ancestor that is not an inline box (the C# host's
@@ -4538,7 +4603,12 @@ impl View {
         let clipped = owner.filter(|&n| matches!(self.page.nodes[n].background_clip, 1 | 2));
         // background-clip: text: its background (colour and images, its border box) seen only through the glyphs of its
         // text and its descendants' (a mask layer: the glyphs, then the background times them; the C# host's 3fd9d1de).
-        let text_clip = owner.filter(|&n| self.page.nodes[n].background_clip == 3 && self.page.nodes[n].control == Control::None);
+        // (A picture, an image's or an svg's, has no text: nothing of its background is seen, and it is drawn whole.
+        // Chromium 152, dreamnetwork.cloud's icons.)
+        let (bare, text_clip) = match owner.filter(|&n| self.page.nodes[n].background_clip == 3 && self.page.nodes[n].control == Control::None) {
+            Some(n) if self.page.nodes[n].image.is_some() => (true, None),
+            other => (false, other),
+        };
         if let Some(n) = text_clip {
             list.push_mask_layer();
             self.paint_text_mask(host, list, n, commands);
@@ -4591,6 +4661,7 @@ impl View {
                 let rgba = self.doc.fill_rgba(c);
                 self.paint_control_face(list, rect, n, rgba)
             }
+            _ if bare => {}
             _ if c.rgba != FILL_MARKER => match fill_oval {
                 Some((rx, ry)) => list.rect_corners_xy(fill, self.doc.fill_rgba(c), rx, ry, scale),
                 None => list.rect_corners(fill, self.doc.fill_rgba(c), fill_radii, scale),
@@ -4608,6 +4679,7 @@ impl View {
             // Layers with boxes of their own (BACKGROUND_BOXES): each from its origin box, cut at its clip box with its
             // corners (a gradient border: a padding-box layer over a border-box one).
             let boxed = !canvas
+                && !bare
                 && self.page.nodes[n].background.as_deref().is_some_and(|b| b.layers().len() == self.page.nodes[n].background_boxes.len());
             if boxed {
                 let (fill, fill_radii, fill_oval) = (rect, radii, oval);
@@ -4628,7 +4700,7 @@ impl View {
             let alike = fill_oval.is_none() && fill_radii.iter().all(|&r| r == fill_radii[0]);
             let rounded = !canvas
                 && fill_radii.iter().any(|&r| r > 0.0)
-                && (self.page.nodes[n].background.is_some() || !alike);
+                && ((self.page.nodes[n].background.is_some() && !bare) || !alike);
             let layered = if boxed { false } else { match (clipped.is_some(), rounded) {
                 (_, true) => {
                     let at = if list.has_matrix() { fill } else { snap(fill, scale) };
@@ -4644,7 +4716,7 @@ impl View {
                 _ => false,
             } };
             if !boxed {
-                self.paint_images(host, list, n, rect, fill_radii[0], scale, true);
+                self.paint_images(host, list, n, rect, fill_radii[0], scale, !bare);
             } else if self.page.nodes[n].image.is_some() {
                 // (Its picture, over them.)
                 self.paint_images(host, list, n, rect, fill_radii[0], scale, false);
@@ -6497,6 +6569,7 @@ impl View {
             let n = self.outlined.as_ref().unwrap()[i];
             let Some(b) = self.doc.box_of(n) else { continue };
             let border_box = Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)), b.width as f32, b.height as f32);
+            self.mark_held(list, Some(n));
             self.paint_outline(list, n, border_box, scale, None);
         }
     }

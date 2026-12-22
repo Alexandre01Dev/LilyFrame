@@ -125,6 +125,12 @@ int lfjs_calling_realm(lfjs *js);
 void lfjs_set_wake(lfjs *js, void (*wake)(void *user), void *user);
 int lfjs_pending(lfjs *js);
 /*
+ * From any thread, `js` a live world: asks the script it runs now for a break. The host callback then gets the operation
+ * "held.turn" on the world's own thread, between two steps of the script (FrogLight draws the page scrolled meanwhile);
+ * it must not call into the world. When no script runs, nothing comes, or it comes in the next one.
+ */
+void lfjs_ask_turn(lfjs *js);
+/*
  * A page and its iframes' pages, each in a world of its own, pass MessagePorts to each other in their messages (the
  * host carries the text of `frame.post` and `frame.up`) when their worlds share one table of ports, as a page and its
  * workers do: lfjs_port_hub gives the id of the page world's table (0 for no world), and lfjs_new_in_port_hub makes an
@@ -140,6 +146,8 @@ int lfjs_run_jobs(lfjs *js);
 const char *lfjs_text(lfjs *js, size_t *length);
 const char *lfjs_error(lfjs *js, size_t *length);
 void lfjs_result(lfjs *js, const char *text, size_t length);
+/* The same, the result an ArrayBuffer of these bytes (copied): a fetch's body. */
+void lfjs_result_bytes(lfjs *js, const uint8_t *bytes, size_t length);
 size_t lfjs_memory_used(lfjs *js);
 
 /* The emulated DOM's source (JavaScript), for a host that wants to read it. */

@@ -472,8 +472,17 @@ impl Compilation {
         if let Some(filled) = with_current_color(&value, if property == "color" { parent.color } else { c.color }) {
             value = filled;
         }
-        let cased = value.clone();
+        let mut cased = value.clone();
         value = lower_invariant(&value);
+        // A gradient CSS refuses: the declaration dropped, or unset when a variable was put in it.
+        if value.contains("gradient(") && crate::gradient_grammar::refused(&value) {
+            if !substituted {
+                self.invalid(&property, &value);
+                return;
+            }
+            value = "unset".into();
+            cased.clone_from(&value);
+        }
         if property == "font-family" && value != cased && !self.family_names.contains_key(value.as_str()) {
             self.family_names.insert(value.as_str().into(), cased.clone());
         }

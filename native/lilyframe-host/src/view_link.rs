@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 #[cfg(unix)]
 use std::sync::{Arc, Mutex};
 
+use crate::composing::Composing;
 use crate::json::{self, Json};
 
 /// The kinds of a view link's frames.
@@ -46,6 +47,8 @@ pub mod kind {
     /// `{surfaces: […]}`: the surfaces the page host let go of with no frame to say it in (a page at rest, or hidden):
     /// their memory is the page's until the window lets go of them too.
     pub const DROP: u8 = 19;
+    /// `TextCaret`: where the caret of what takes text in the page is, in the view's points; `{}` when nothing does.
+    pub const CARET: u8 = 20;
 
     /// Whether a message asks no more than to be taken, which each turn of the loop does, a frame drawn or not: the
     /// loop is woken for it, not told there is news for the page's scripts. (A picture shown and the surface given back
@@ -114,7 +117,7 @@ impl Layout {
 /// What the user did over a view, as the window's GLFW gave it, the pointer in the view's points (its top left 0, 0):
 /// the page host gives it to its page as its own window's input, so a view's page hears the wheel sideways, the
 /// trackpad's phases, the pinch and the zoom keys as a window's page does.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     Move { x: f64, y: f64 },
     Button { button: i32, action: i32, mods: i32 },
@@ -128,6 +131,8 @@ pub enum Input {
     /// the same turn and a key its scripts cancel types nothing).
     Key { key: i32, action: i32, mods: i32, typed: Option<u32> },
     Char { codepoint: u32 },
+    /// What an input method did before a character is final.
+    Compose(Composing),
     Leave,
 }
 
@@ -135,6 +140,7 @@ impl Input {
     /// As sent, with when it was sent (`sent`, microseconds of the system's monotonic clock: `now_us`).
     pub fn to_json(&self, sent: u64) -> String {
         match *self {
+            Input::Compose(ref c) => c.to_json(sent),
             Input::Move { x, y } => format!("{{\"e\":\"move\",\"x\":{x},\"y\":{y},\"t\":{sent}}}"),
             Input::Button { button, action, mods } => format!("{{\"e\":\"button\",\"b\":{button},\"a\":{action},\"m\":{mods},\"t\":{sent}}}"),
             Input::Scroll { dx, dy, mods } => format!("{{\"e\":\"scroll\",\"dx\":{dx},\"dy\":{dy},\"m\":{mods},\"t\":{sent}}}"),
@@ -151,6 +157,11 @@ impl Input {
             Input::Char { codepoint } => format!("{{\"e\":\"char\",\"c\":{codepoint},\"t\":{sent}}}"),
             Input::Leave => format!("{{\"e\":\"leave\",\"t\":{sent}}}"),
         }
+    }
+
+    /// Whether an input as sent is a scroll (`to_json`'s text: nothing of it is parsed).
+    fn scrolls(text: &[u8]) -> bool {
+        text.starts_with(b"{\"e\":\"scroll\"") || text.starts_with(b"{\"e\":\"precise\"")
     }
 
     /// An input and when it was sent (0 when not said).
@@ -173,6 +184,7 @@ impl Input {
             "pinch" => Input::Pinch { magnification: f("g").unwrap_or(0.0), x: f("x")?, y: f("y")?, phase: i("p")?, mods: i("m").unwrap_or(0) },
             "key" => Input::Key { key: i("k")?, action: i("a")?, mods: i("m").unwrap_or(0), typed: f("c").map(|c| c as u32) },
             "char" => Input::Char { codepoint: f("c")? as u32 },
+            "compose" => Input::Compose(Composing::parse(&j)?),
             "leave" => Input::Leave,
             _ => return None,
         };
@@ -367,7 +379,13 @@ impl Channel {
                 let taken = matches!(&frame, Ok(Some((k, _))) if kind::only_taken(*k));
                 let mut inbox = read.lock().unwrap_or_else(|e| e.into_inner());
                 match frame {
-                    Ok(Some(f)) => inbox.frames.push_back(f),
+                    Ok(Some(f)) => {
+                        // (Known at once: a page busy with a script is scrolled without it, `held`.)
+                        if f.0 == kind::INPUT && Input::scrolls(&f.1) {
+                            crate::held::scroll_came();
+                        }
+                        inbox.frames.push_back(f)
+                    }
                     _ => {
                         inbox.closed = true;
                         drop(inbox);
@@ -402,6 +420,21 @@ impl Channel {
     /// What was received since the last call, in order.
     pub fn take(&self) -> Vec<(u8, Vec<u8>)> {
         self.inbox.lock().unwrap_or_else(|e| e.into_inner()).frames.drain(..).collect()
+    }
+
+    /// What was received of one kind since the last `take`, in order; the rest waits for it.
+    pub fn take_kind(&self, kind: u8) -> Vec<Vec<u8>> {
+        let mut inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        let (taken, left): (VecDeque<_>, _) = std::mem::take(&mut inbox.frames).into_iter().partition(|f| f.0 == kind);
+        inbox.frames = left;
+        taken.into_iter().map(|f| f.1).collect()
+    }
+
+    /// The input received and not taken yet, in order, which stays for `take`.
+    pub fn input_waiting(&self) -> Vec<Input> {
+        let inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        let inputs = inbox.frames.iter().filter(|f| f.0 == kind::INPUT);
+        inputs.filter_map(|f| Input::parse(&String::from_utf8_lossy(&f.1)).map(|(input, _)| input)).collect()
     }
 
     /// Whether the connection ended (the other end gone, or a frame it sent was not one).
@@ -602,7 +635,7 @@ mod tests {
             Input::Leave,
         ];
         for input in all {
-            assert_eq!(Input::parse(&input.to_json(42)), Some((input, 42)), "{input:?}");
+            assert_eq!(Input::parse(&input.clone().to_json(42)), Some((input.clone(), 42)), "{input:?}");
         }
         assert_eq!(Input::parse("{\"e\":\"teleport\"}"), None);
         assert_eq!(Input::parse("{\"e\":\"move\",\"x\":1}"), None, "a move without its y");

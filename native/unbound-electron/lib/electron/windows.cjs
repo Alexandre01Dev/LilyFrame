@@ -70,6 +70,9 @@ function viewArgs() {
   throw new Error('UNBOUND_ELECTRON_VIEW_ARGS: not a JSON array of strings');
 }
 
+/** Whether a page host started ahead was given the flags and the arguments a page host is given now. */
+const sameStart = (ahead) => ahead.jsFlags === lazy.app.commandLine.getSwitchValue('js-flags') && ahead.own === viewArgs().join('\0');
+
 /**
  * Chromium's key for a page's zoom (HostZoomMap: the host, or the whole address of a page without one), the zoom keys
  * zooming every page of the session with the same key.
@@ -87,12 +90,16 @@ function zoomKey(url) {
 const FULL_SCREEN_WAIT = Number(process.env.UNBOUND_ELECTRON_FULL_SCREEN_WAIT) || 5000;
 
 let server = null;
+let serving = null; // what it resolved to, once it listens
 /**
  * The link's server, listening. (One promise for all: two windows loading in the same turn both wait for it to listen;
  * the second one was given it before, its address not known yet, and its FrogLight could not connect.)
  */
 function ensureServer() {
-  if (!server) server = new Server(onWindow).listen();
+  if (!server) {
+    server = new Server(onWindow).listen();
+    server.then((s) => (serving = s), () => {});
+  }
   return server;
 }
 
@@ -174,6 +181,7 @@ class WebContents extends EventEmitter {
     this.id = nextContentsId++;
     this._win = win;
     this._prefs = prefs || {};
+    this._throttled = this._prefs.backgroundThrottling;
     this._url = '';
     this._title = '';
     this._loading = false;
@@ -317,7 +325,22 @@ class WebContents extends EventEmitter {
     const entry = this._entry || {};
     this._win._navigate(this._url, true, entry.referrer ? { httpReferrer: entry.referrer } : {}, { initiator: entry.initiator, cache }).catch(() => {});
   }
-  stop() {}
+  /** The page being asked for is given up; the one shown stays. (What a page already shown still loads goes on.) */
+  stop() {
+    this._win._stopAsking();
+  }
+  /**
+   * A navigation may come (a link under the pointer, an address being typed): what any page needs is started now, the
+   * quarter of a second it takes over by then, and ended when none came within `ms` (ten minutes at most) or by
+   * `coolDown`. (Not of Electron's. Chromium keeps a renderer ready all the time; here its app says when.)
+   */
+  warmUp(ms = 5000) {
+    this._win._warmUp(ms);
+  }
+  /** What `warmUp` started and no navigation took: ended now. */
+  coolDown() {
+    this._win._cool();
+  }
   getURL() {
     return this._url;
   }
@@ -461,9 +484,13 @@ class WebContents extends EventEmitter {
   setWindowOpenHandler(fn) {
     this._windowOpenHandler = fn;
   }
-  setBackgroundThrottling() {}
+  /** false: its page goes on, and its window's others, when nothing of the window can be seen (covered, screen locked). */
+  setBackgroundThrottling(allowed) {
+    this._throttled = !!allowed;
+    if (this._win._hostWindow) this._win._hostWindow._layoutViews();
+  }
   getBackgroundThrottling() {
-    return false;
+    return this._throttled !== false;
   }
   setIgnoreMenuShortcuts() {}
   setAudioMuted(m) {
@@ -902,7 +929,7 @@ class BrowserWindow extends EventEmitter {
     if (this._destroyed) throw new Error('unbound-electron: the window was destroyed');
     // (A page from the web: the main process is its network, lib/electron/network.cjs.)
     if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {}, { ...how, cache: reload ? how.cache || 'validate' : how.cache });
-    this._navigation = (this._navigation || 0) + 1;
+    this._leave();
     const wc = this.webContents;
     const resolved = await resolvePage(url, { webContents: wc, resourceType: 'mainFrame' });
     if (!resolved) {
@@ -941,7 +968,8 @@ class BrowserWindow extends EventEmitter {
    */
   async _navigateRemote(url, options, how = {}) {
     const wc = this.webContents;
-    const navigation = (this._navigation = (this._navigation || 0) + 1);
+    const navigation = this._leave();
+    const leaving = (this._leaving = new AbortController());
     const frame = wc.mainFrame;
     const navigationDetails = (to) => ({ url: to, isSameDocument: false, isMainFrame: true, frame, initiator: undefined });
     wc._loading = true;
@@ -949,6 +977,7 @@ class BrowserWindow extends EventEmitter {
     wc._ignoreCache = how.cache === 'bypass';
     emitNative(wc, 'did-start-loading');
     emitNative(wc, 'did-start-navigation', navigationDetails(url), url, false, true, frame.processId, frame.routingId);
+    const ahead = this._startAhead();
     const headers = {};
     for (const line of String(options.extraHeaders || '').split(/\r?\n/)) {
       const i = line.indexOf(':');
@@ -968,6 +997,7 @@ class BrowserWindow extends EventEmitter {
         headers,
         referrer: httpReferrer || '',
         cache,
+        signal: leaving.signal,
         onRedirect: (to) => {
           if (navigation !== this._navigation) return false;
           const e = Object.assign(cancelable(), navigationDetails(to));
@@ -978,6 +1008,7 @@ class BrowserWindow extends EventEmitter {
         },
       },
     );
+    if (this._leaving === leaving) this._leaving = null;
     const aborted = navigation !== this._navigation || this._destroyed;
     if (aborted || loaded.failed) {
       const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
@@ -985,6 +1016,7 @@ class BrowserWindow extends EventEmitter {
       e.code = code;
       e.errno = errno;
       e.url = url;
+      this._endAhead(ahead);
       if (!this._destroyed) {
         if (!aborted) wc._loading = false;
         emitNative(wc, 'did-fail-load', cancelable(), errno, code, url, true, frame.processId, frame.routingId);
@@ -992,7 +1024,10 @@ class BrowserWindow extends EventEmitter {
       }
       throw e;
     }
-    if (how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) return;
+    if (how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) {
+      this._endAhead(ahead);
+      return;
+    }
     const resolved = remoteSite(loaded);
     // (What this page's last compilation left, taken up by this one: compile-cache.cjs.)
     if (!posted && mayKeep(loaded.headers)) resolved.kept = wc.session._compiled.args(loaded.url, how.cache === 'bypass');
@@ -1012,6 +1047,84 @@ class BrowserWindow extends EventEmitter {
     await this._spawn(resolved);
     return done;
   }
+  /** Another navigation starts, or the window is gone: the page being asked for is asked for no more. Its number. */
+  _leave() {
+    this._stopAsking();
+    return (this._navigation = (this._navigation || 0) + 1);
+  }
+  /** The page being asked for is given up (its server slow to answer): its navigation fails, ERR_ABORTED. */
+  _stopAsking() {
+    if (this._leaving) this._leaving.abort();
+    this._leaving = null;
+  }
+  /**
+   * The page host of a navigation, started while the server answers (prepare.cjs, `ahead`): its engine, its window and its
+   * scripts' world take a quarter of a second that any page needs. UNBOUND_ELECTRON_AHEAD=0: once the page is known, as
+   * before. Null where the page may be drawn elsewhere.
+   */
+  _startAhead() {
+    this._endAhead(this._ahead);
+    const warm = this._warm;
+    this._warm = null;
+    if (warm) {
+      clearTimeout(warm.timer);
+      if (warm.ahead.alive() && sameStart(warm.ahead)) return (this._ahead = warm.ahead);
+      warm.ahead.end();
+    }
+    return (this._ahead = this._hostAhead());
+  }
+  /** `warmUp`: one at most, never beside a navigation's own, its time counted again when asked again. */
+  _warmUp(ms) {
+    if (this._destroyed || this._leaving || this._ahead) return;
+    const warm = this._warm;
+    if (warm) clearTimeout(warm.timer);
+    const kept = warm && warm.ahead.alive() && sameStart(warm.ahead);
+    if (warm && !kept) warm.ahead.end();
+    const ahead = kept ? warm.ahead : this._hostAhead();
+    this._warm = ahead && { ahead, timer: setTimeout(() => this._cool(), Math.min(Math.max(Number(ms) || 0, 0), 600000)).unref() };
+  }
+  _cool() {
+    const warm = this._warm;
+    this._warm = null;
+    if (!warm) return;
+    clearTimeout(warm.timer);
+    warm.ahead.end();
+  }
+  _hostAhead() {
+    const into = this.webContents._view && viewWindow(this.webContents._view);
+    if (!this._pageHost || !serving || !remoteViews() || this._noRemoteHost || (into && into._noRemote) || process.env.UNBOUND_ELECTRON_AHEAD === '0') return null;
+    const { width, height } = this._openingSize();
+    const viewOut = this._viewSocket(serving);
+    try {
+      const jsFlags = lazy.app.commandLine.getSwitchValue('js-flags');
+      const own = viewArgs();
+      return {
+        viewOut,
+        jsFlags,
+        own: own.join('\0'),
+        ...require('../prepare.cjs').ahead(spawnWindow, {
+          site: path.join(__dirname, 'blank'),
+          endpoint: serving.endpoint,
+          token: serving.token,
+          id: this.id,
+          width,
+          height,
+          args: ['--view-out', viewOut, ...own],
+          extra: false,
+          jsFlags,
+          web: true,
+        }),
+      };
+    } catch {
+      // (The page's own start says what is wrong.)
+      return null;
+    }
+  }
+  _endAhead(ahead) {
+    if (!ahead) return;
+    ahead.end();
+    if (this._ahead === ahead) this._ahead = null;
+  }
   async _spawn(resolved) {
     const s = await ensureServer();
     // A WebContentsView's page whose view is in a window: drawn in that window, at the view's bounds (_hostView). One
@@ -1019,7 +1132,10 @@ class BrowserWindow extends EventEmitter {
     const into = this._pageHost && !this._destroyed ? viewWindow(this.webContents._view) : null;
     // (A page host of its own for the page, its frames shown by the window: unless that window cannot show them.)
     const remote = this._pageHost && remoteViews() && !this._noRemoteHost && !(into && into._noRemote);
+    const ahead = this._ahead;
+    this._ahead = null;
     if (into && !remote) {
+      if (ahead) ahead.end();
       into._hostView(this, resolved);
       return;
     }
@@ -1029,7 +1145,12 @@ class BrowserWindow extends EventEmitter {
     this._viewsOnly = !!resolved.blank;
     this._remote = remote;
     this._remoteShown = null;
-    this._viewOut = remote ? this._viewSocket(s) : null;
+    const jsFlags = lazy.app.commandLine.getSwitchValue('js-flags');
+    // (One started for a page of the web, with the flags and the arguments of now: what its page may reach is among them.)
+    const usable = remote && resolved.network && ahead && sameStart(ahead);
+    if (ahead && !usable) ahead.end();
+    const started = usable ? ahead.take() : null;
+    this._viewOut = started ? ahead.viewOut : remote ? this._viewSocket(s) : null;
     const { width, height } = this._openingSize();
     const options = {
       site: resolved.site,
@@ -1043,12 +1164,13 @@ class BrowserWindow extends EventEmitter {
       args: [...(remote ? ['--view-out', this._viewOut, ...viewArgs()] : []), ...(resolved.kept || [])],
       extra: !remote,
       // (Electron gives its renderers the main process's --js-flags: the app's, from its command line or appendSwitch.)
-      jsFlags: lazy.app.commandLine.getSwitchValue('js-flags'),
+      jsFlags,
     };
     const local = !this._pageHost && !resolved.network && !resolved.schemeSite && !resolved.blank;
-    const prepared = takePrepared && this.id === 1 ? takePrepared(local ? options : null) : null;
+    const prepared = started || (takePrepared && this.id === 1 ? takePrepared(local ? options : null) : null);
     if (this.id === 1) takePrepared = null;
     this._prepared = !!prepared;
+    this._named = started ? { site: resolved.site, page: resolved.page, keepCompiled: (resolved.kept && resolved.kept[1]) || '' } : { page: resolved.page };
     this._watchRenderer(prepared || spawnWindow(options), prepared && (() => spawnWindow(options)));
     if (remote && into) into._hostView(this, resolved);
   }
@@ -1093,9 +1215,9 @@ class BrowserWindow extends EventEmitter {
       this._gone();
     });
   }
-  /** Where a page host's FrogLight listens for its view's window (beside the main link's socket). */
+  /** Where a page host's FrogLight listens for its view's window (beside the main link's socket): its own, another may wait. */
   _viewSocket(s) {
-    return path.join(s.folder || os.tmpdir(), `view-${this.id}.sock`);
+    return path.join(s.folder || os.tmpdir(), `view-${this.id}-${(this._sockets = (this._sockets || 0) + 1)}.sock`);
   }
   _attach(link, hello) {
     this._respawning = false;
@@ -1157,7 +1279,7 @@ class BrowserWindow extends EventEmitter {
     const prepared = this._prepared;
     this._prepared = false;
     link.sendJson(TO_WINDOW.INIT, {
-      ...(prepared ? { page: this._site.page } : {}),
+      ...(prepared ? this._named : {}),
       preload: text,
       show: this._visible,
       title: this._title,
@@ -1309,6 +1431,7 @@ class BrowserWindow extends EventEmitter {
   _layoutViews() {
     if (this._destroyed) return;
     const views = [];
+    let awake = lazy.app.commandLine.hasSwitch('disable-backgrounding-occluded-windows') || !this.webContents.getBackgroundThrottling();
     const traced = process.env.UNBOUND_ELECTRON_TRACE_VIEWS ? [] : null;
     const root = this._contentView;
     if (root) {
@@ -1330,6 +1453,7 @@ class BrowserWindow extends EventEmitter {
             if (host._hostWindow !== this && host._site) this._hostView(host, host._site);
             if (host._hostWindow === this) {
               views.push({ id: host.id, ...box, clip: inner, visible: shown, background: child._background || null });
+              if (shown && !wc.getBackgroundThrottling()) awake = true;
               if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
             }
           }
@@ -1344,7 +1468,7 @@ class BrowserWindow extends EventEmitter {
       };
       walk(root, 0, 0, { x: 0, y: 0, width, height }, root._visible !== false);
     }
-    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views });
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views, awake });
     if (traced) traceViews(this, views, traced);
   }
   _frame(kind, body) {
@@ -1369,6 +1493,7 @@ class BrowserWindow extends EventEmitter {
       case FROM_WINDOW.REQUEST: {
         const idBytes = Buffer.from(body.subarray(0, 8));
         const answer = (text) => this._link && this._link.reply(idBytes, text);
+        answer.bytes = (text, bytes) => this._link && this._link.replyBytes(idBytes, text, bytes);
         try {
           msg = JSON.parse(body.subarray(8).toString('utf8'));
         } catch {
@@ -1407,7 +1532,7 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'protocol-fetch':
         // (A page's fetch() of the app's scheme: the handler's answer, its method, headers and body passed on.)
-        protocolFetch(msg.request || {}, { webContents: wc, resourceType: 'xhr', initiator, fromPage: true, ...by }).then(answer, (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
+        protocolFetch(msg.request || {}, { webContents: wc, resourceType: 'xhr', initiator, fromPage: true, ...by }, msg.raw ? answer.bytes : null).then((text) => text === null || answer(text), (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
         break;
       case 'cookie-get':
         // (A page from the web reading document.cookie: its session's cookies for its address, HttpOnly ones left out.
@@ -1862,6 +1987,9 @@ class BrowserWindow extends EventEmitter {
   _gone() {
     if (this._destroyed) return;
     this._destroyed = true;
+    this._leave();
+    this._endAhead(this._ahead);
+    this._cool();
     windows.delete(this.id);
     pageHosts.delete(this);
     if (focusedWindow === this) focusedWindow = null;
@@ -2493,9 +2621,15 @@ const FETCH_CACHE = new Set(['no-store', 'reload', 'no-cache', 'force-cache', 'o
  * `null` (the fetch fails: a TypeError) when a webRequest listener cancelled it, the network failed it or CORS refused
  * it. With `destination` `image`, the JS bridge's img of another origin (never a page's fetch, whose destination is
  * `empty`), an opaque answer keeps its bytes for the bridge's decoder, and a refusal is `{ status: 0, failed: true }`.
- * `context` as resolvePage's.
+ * `context` as resolvePage's. `raw`: called with the answer without its body and the body's bytes (a page's fetch and a
+ * media element's request, which take them as they are), `null` returned then.
  */
-async function protocolFetch({ url, method, headers, body, body64, credentials, mode, destination, cache }, context = null) {
+async function protocolFetch({ url, method, headers, body, body64, credentials, mode, destination, cache }, context = null, raw = null) {
+  const said = (answer, bytes) => {
+    if (!raw) return JSON.stringify({ ...answer, body64: bytes.toString('base64') });
+    raw(JSON.stringify(answer), bytes);
+    return null;
+  };
   // (A body that is no ASCII text comes in base64, `body64`: its bytes sent as the page gave them.)
   const sent = typeof body64 === 'string' ? Buffer.from(body64, 'base64') : body == null ? null : String(body);
   // (`destination` image: the JS bridge's img of another origin, asked as Blink's img asks it, its opaque answer's bytes
@@ -2524,11 +2658,11 @@ async function protocolFetch({ url, method, headers, body, body64, credentials, 
     } catch {
       return notFound;
     }
-    return JSON.stringify({ status: 200, statusText: 'OK', headers: { 'content-type': contentType(r.file) }, body64: bytes.toString('base64') });
+    return said({ status: 200, statusText: 'OK', headers: { 'content-type': contentType(r.file) } }, bytes);
   }
   const where = r.url && r.url !== String(url) ? { url: r.url } : {};
   const type = r.opaque ? 'opaque' : context && context.initiator && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
-  return JSON.stringify({ status: r.status, statusText: r.statusText, headers: r.headers, body64: r.bytes.toString('base64'), ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}) });
+  return said({ status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}) }, r.bytes);
 }
 
 const CONTENT_TYPES = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };

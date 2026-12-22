@@ -945,6 +945,7 @@ impl View {
         };
         match e.kind {
             PointerKind::Scroll if self.scrolls() => {
+                (self.window_scrolled, self.scrolled_down) = (Some(Instant::now()), e.notches > 0.0);
                 // A notch as much on the screen magnified or not (Chromium's): the magnified view moves first.
                 let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64) as f32;
                 let (_, rest) = self.pan_magnified(0.0, delta / self.pinch.scale());
@@ -960,6 +961,7 @@ impl View {
                 true
             }
             PointerKind::Pixels if self.scrolls() => {
+                (self.window_scrolled, self.scrolled_down) = (Some(Instant::now()), e.notches > 0.0);
                 if self.scroll_latch.is_none() {
                     self.scroll_latch = Some(ScrollLatch::Window);
                 }

@@ -335,6 +335,38 @@ impl ClipPath {
         s
     }
 
+    /// Whether a point of a `width` × `height` box is in the shape, for the pointer, which finds nothing outside it (CSS
+    /// Masking 1 §3.5). A shape that is not a circle, an ellipse, an inset or a polygon holds its whole box.
+    pub fn holds(&self, width: f64, height: f64, x: f64, y: f64) -> bool {
+        let v = &self.values;
+        match self.kind {
+            POLYGON => {
+                let points: Vec<(f64, f64)> = v.chunks_exact(2).map(|p| (p[0].of(width), p[1].of(height))).collect();
+                let mut turns = 0i32;
+                for (i, &(x0, y0)) in points.iter().enumerate() {
+                    let (x1, y1) = points[(i + 1) % points.len()];
+                    if (y0 <= y) != (y1 <= y) && (x1 - x0) * (y - y0) / (y1 - y0) + x0 > x {
+                        turns += if y1 > y0 { 1 } else { -1 };
+                    }
+                }
+                if self.even_odd { turns % 2 != 0 } else { turns != 0 }
+            }
+            CIRCLE => {
+                let (cx, cy) = (v[1].of(width), v[2].of(height));
+                let r = side(v[0], cx, cy, width, height, (width * width + height * height).sqrt() / 2f64.sqrt(), false, true);
+                (x - cx).powi(2) + (y - cy).powi(2) < r * r
+            }
+            ELLIPSE => {
+                let (cx, cy) = (v[2].of(width), v[3].of(height));
+                let rx = side(v[0], cx, cy, width, height, width, true, false);
+                let ry = side(v[1], cx, cy, width, height, height, false, false);
+                rx > 0.0 && ry > 0.0 && ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) < 1.0
+            }
+            INSET => x >= v[3].of(width) && y >= v[0].of(height) && x < width - v[1].of(width) && y < height - v[2].of(height),
+            _ => true,
+        }
+    }
+
     /// The shape's SVG element in a `width` × `height` box, painted with the attributes `paint`, appended to `s`.
     pub fn push_body(&self, s: &mut String, width: f64, height: f64, paint: &str) {
         let rule = if self.even_odd { " fill-rule=\"evenodd\"" } else { "" };

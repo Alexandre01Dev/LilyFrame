@@ -1205,6 +1205,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.visible == b.visible
         && a.pointer_none == b.pointer_none
         && a.inert == b.inert
+        && a.in_cut_away == b.in_cut_away
         // (`cursor` is inherited: a `:hover { cursor: pointer }` reaches the texts of the elements under the one hovered)
         && a.cursor == b.cursor
         && a.app_region == b.app_region

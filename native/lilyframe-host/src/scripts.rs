@@ -130,6 +130,12 @@ pub trait JsWorld {
         None
     }
 
+    /// How a script of the world's is asked, from another thread, for a break in which the host has its `held.turn`
+    /// (`lfjs_ask_turn`); None for a world that has no breaks.
+    fn asker(&self) -> Option<crate::held::Asker> {
+        None
+    }
+
     /// Element offsets written by the last timer batch, in order (host id, horizontal, value).
     fn take_scroll_axes(&mut self) -> Vec<(i32, bool, f64)> {
         Vec::new()
@@ -198,8 +204,13 @@ struct HostData {
     /// Optional browser-owned navigation channel. No OS opener or network grant.
     browser: Option<std::path::PathBuf>,
     sources: HashMap<String, String>,
+    /// The page's document is still read: it waits for its scripts' files (`page.reads`).
+    reads: bool,
     /// The site's folder (a page compiled in the process): a module the scripts import is read from it.
     site_root: Option<String>,
+    /// The page's own folder in it.
+    #[cfg(feature = "webgl")]
+    page_directory: Option<String>,
     element_node: HashMap<i32, usize>,
     node_element: HashMap<usize, i32>,
     messages: Vec<(String, String)>,
@@ -245,6 +256,11 @@ struct HostData {
     /// answers or `fetch.forget` drops them; and the next ticket.
     later: HashMap<u64, crate::electron::Later>,
     next_later: u64,
+    /// The bodies of the answers `fetch.answers` just gave, by ticket, until `fetch.body` takes them (the bridge does as
+    /// it reads the answers: none outlives the next ones).
+    bodies: HashMap<u64, Vec<u8>>,
+    /// The bytes an operation answers with, for the host to give the bridge (`take_answer_bytes`).
+    answer_bytes: Option<Vec<u8>>,
 }
 
 /// A system dialog a page asked for (`lilyframe.dialog`).
@@ -600,6 +616,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             .collect();
         return Some(format!("[{}]", entries.join(",")));
     }
+    if op == "held.turn" {
+        // A break in a script that runs for long: the page scrolled meanwhile (`held`). Nothing of the script's is read.
+        crate::held::script_turn(view);
+        return None;
+    }
     if op == "reflow" {
         // A script asks where something is after changing the page (a forced reflow, as a browser does it): what it
         // changed applied now (the records it gives) and the page laid out, before the question it asks next.
@@ -833,7 +854,20 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 return Some(json::quote(&view.page.live_mut()?.resolved_custom(element, pseudo, name).unwrap_or_default()));
             }
             let used = if only.is_none_or(asks_a_box) { used_box(view, data.element_node.get(&id).copied(), pseudo) } else { None };
-            let values = view.page.live_mut()?.resolved_style(element, pseudo, used.as_ref(), only)?;
+            let mut values = view.page.live_mut()?.resolved_style(element, pseudo, used.as_ref(), only)?;
+            // A track list a transition moves: as it is laid out this moment (the compiler's is its end).
+            if let (Some(&node), None) = (data.element_node.get(&id), pseudo) {
+                for (name, value) in values.iter_mut() {
+                    let axis = match *name {
+                        "grid-template-columns" => 0,
+                        "grid-template-rows" => 1,
+                        _ => continue,
+                    };
+                    if let Some(tracks) = view.tracks_in_transition(node, axis) {
+                        *value = lilyframe_compiler::motion::css_tracks(tracks);
+                    }
+                }
+            }
             if only.is_some() {
                 return Some(json::quote(values.first().map_or("", |(_, v)| v)));
             }
@@ -889,6 +923,10 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 }
             }
             Some(sent.to_string())
+        }
+        "page.reads" => {
+            data.reads = arg == "1";
+            None
         }
         "script.coming" => {
             // Scripts a page from the web inserts (named as `script.load` is asked), sent for as `script.ahead` does:
@@ -1121,6 +1159,15 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             };
             Some(file.and_then(|f| crate::images::file_image_size(&f)).unwrap_or_else(|| "0".into()))
         }
+        // A file of the page's site, for a page script's std.webgl (a model, a picture): its path, or "".
+        #[cfg(feature = "webgl")]
+        "site.file" => {
+            if !page {
+                return None;
+            }
+            let found = crate::froglet::dom::page_file(data.site_root.as_deref()?, data.page_directory.as_deref()?, arg);
+            Some(found.map_or_else(String::new, |p| p.to_string_lossy().into_owned()))
+        }
         "resource.exists" => {
             // (An address of an Electron app's own scheme: whether its handler answers it, with a file or with bytes; for a
             // page from the web, an address of the web, or a path from its origin, the main process's network.)
@@ -1234,6 +1281,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // A page from the web's request of the web too: the main process is its network, its session's cookies,
             // listeners and CORS.)
             if !url.starts_with("file:") && crate::electron::answers(url) {
+                // An image the page has already (`picture`: the bridge decoding an img's bytes for a canvas or a WebGL
+                // texture): read from the file the main process keeps for its address, rather than the request sent to
+                // the network again and its bytes carried back in base64 (a second a texture on webglsamples' aquarium).
+                if request.get("picture").and_then(Json::boolean) == Some(true)
+                    && let Some(file) = lilyframe_compiler::site::scheme_file(url)
+                    && kept_at_its_origin(url, &file)
+                {
+                    let path = lilyframe_compiler::site::os_path(&file);
+                    if std::path::Path::new(&*path).is_file() {
+                        return Some(crate::files::fetch_path(&path));
+                    }
+                }
                 return Some(crate::electron::protocol_fetch(arg).unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()));
             }
             // (An Electron app's own scheme, `vscode-file://…`: the file its main process says, wherever it is.)
@@ -1274,7 +1333,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if url.starts_with("file:") || !crate::electron::answers(url) {
                 return None;
             }
-            let mut later = crate::electron::protocol_fetch_later(arg)?;
+            // (`raw`, a bridge that takes a body as bytes: its fetch and its XMLHttpRequest.)
+            let raw = request.get("raw").and_then(Json::boolean) == Some(true);
+            let mut later = if raw { crate::electron::protocol_fetch_raw_later(arg)? } else { crate::electron::protocol_fetch_later(arg)? };
             if crate::images::trace_images() && request.get("destination").and_then(Json::str) == Some("image") {
                 crate::images::trace_image!("asked", url, "{url}: an image of another origin asked of the network");
                 later.traced = Some(url.to_owned());
@@ -1287,22 +1348,38 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         "fetch.answers" => {
             // The answers come of the tickets asked (`[1,2]`): `[[1,{answer}]]`, each given once and forgotten; a
             // request the main process went before answering is answered as `fetch`'s, not found. Those not come yet
-            // are not in it.
+            // are not in it. One whose body came as bytes says its length after it, `[1,{answer},length]`, and
+            // `fetch.body` gives them.
             let asked = json::parse(arg)?;
+            data.bodies.clear();
             let mut answers = Vec::new();
             for ticket in asked.array().iter().filter_map(Json::num) {
                 let ticket = ticket as u64;
                 let Some(later) = data.later.get_mut(&ticket) else { continue };
-                let Some(answer) = later.take() else { continue };
+                let Some(answer) = later.take_raw() else { continue };
                 let traced = later.traced.take();
                 data.later.remove(&ticket);
-                let answer = answer.unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+                let (answer, body) = answer.unwrap_or_else(|| ("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into(), None));
                 if let Some(url) = traced {
                     trace_network_image(&url, &answer);
                 }
-                answers.push(format!("[{ticket},{answer}]"));
+                answers.push(match body {
+                    Some(body) => {
+                        let length = body.len();
+                        data.bodies.insert(ticket, body);
+                        format!("[{ticket},{answer},{length}]")
+                    }
+                    None => format!("[{ticket},{answer}]"),
+                });
             }
             Some(format!("[{}]", answers.join(",")))
+        }
+        "fetch.body" => {
+            // The body of the answer just given of that ticket, as bytes (`take_answer_bytes`): an ArrayBuffer to the
+            // script. Nothing when there is none, or it was taken.
+            let body = data.bodies.remove(&arg.trim().parse::<u64>().ok()?)?;
+            data.answer_bytes = Some(body);
+            None
         }
         "fetch.forget" => {
             // A request whose asker no longer wants its answer (aborted, its document gone): its answer is dropped as it
@@ -1777,7 +1854,10 @@ impl Scripts {
             data: Rc::new(RefCell::new(HostData {
                 browser: None,
                 sources: dom.sources.clone(),
+                reads: false,
                 site_root: live.as_ref().map(|l| l.root().to_owned()),
+                #[cfg(feature = "webgl")]
+                page_directory: live.as_ref().map(|l| l.directory().to_owned()),
                 element_node,
                 node_element,
                 messages: Vec::new(),
@@ -1799,6 +1879,8 @@ impl Scripts {
                 node_owner: crate::node::new_owner(),
                 later: HashMap::new(),
                 next_later: 1,
+                bodies: HashMap::new(),
+                answer_bytes: None,
             })),
             text_parent,
             styles,
@@ -2164,6 +2246,11 @@ impl Scripts {
         self.call(world, view, "__lily_frame_step", &format!("{:.4}", step.as_secs_f64() * 1000.0));
     }
 
+    /// Whether the page's document is still read, its scripts' files on their way (a page from the web): it has not loaded.
+    pub fn reads_page(&self) -> bool {
+        self.data.borrow().reads
+    }
+
     /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
     pub fn io_pending(&self) -> bool {
         crate::pty::pending()
@@ -2411,6 +2498,13 @@ impl Scripts {
         self.call(world, view, "__lily_event", &event) == "handled"
     }
 
+    /// What an input method did: "mark", "commit" or "replace", with its text (`composing.rs`); true when the page took
+    /// it (what has its focus takes text).
+    pub fn compose_input(&mut self, world: &mut dyn JsWorld, view: &mut View, kind: &str, text: &str, from: u32, count: u32) -> bool {
+        let event = format!("{{\"class\":\"compose\",\"type\":\"{kind}\",\"init\":{{\"data\":{},\"from\":{from},\"count\":{count}}}}}", json::quote(text));
+        self.call(world, view, "__lily_event", &event) == "handled"
+    }
+
     /// The pointer as a browser's input: what it does ("move", "down", "up", "wheel", "leave") where it is (the node under
     /// it); the DOM makes the events (over, out, enter, leave, pointer and mouse events, clicks, double clicks, the context
     /// menu, the wheel). `button` is the DOM's (0 left, 1 middle, 2 right); `delta` the wheel's, in CSS pixels. True when
@@ -2510,6 +2604,13 @@ impl Scripts {
         if let Some(window) = window_state(view, view.bounds.w) {
             self.call(world, view, "__lily_window", &window);
         }
+    }
+
+    /// The page can be seen by nobody from now on (another tab chosen, its window covered or minimized), or can be again:
+    /// `document.visibilityState`, `visibilitychange`.
+    pub fn visibility_changed(&mut self, world: &mut dyn JsWorld, view: &mut View, hidden: bool) {
+        self.call(world, view, "__lily_visibility", if hidden { "hidden" } else { "visible" });
+        self.next_due = None;
     }
 
     /// The system's theme changed: the page compiled for it from now on, and its scripts told (`matchMedia`'s change
@@ -2831,6 +2932,9 @@ impl Scripts {
     }
 
     fn apply(&mut self, view: &mut View, records: &[Record]) {
+        if !records.is_empty() {
+            crate::held::before_change(view);
+        }
         let mut fields: Vec<(i32, Option<String>, Option<(usize, usize)>)> = Vec::new();
         let mut animations: Vec<&Json> = Vec::new();
         let mut selected = false;
@@ -2956,6 +3060,7 @@ impl Scripts {
         let tracing = std::env::var_os("LF_TRACE_LIVE").is_some();
         let applying = std::time::Instant::now();
         for m in records {
+            crate::held::host_turn();
             if let Some(live) = self.live.as_mut() {
                 compile |= live.apply(m);
                 // A field's value, a checkbox's checkedness: what the page shows of them changes.
@@ -3119,8 +3224,41 @@ fn cookies_refused(page: bool, frame: bool, web_frame: bool, origin: &str) -> bo
     !page || (frame && !web_frame) || opaque_cookies(frame, origin)
 }
 
+/// Whether the file the main process keeps for `url` (`scheme_file`) stands for an address of `url`'s own origin (its
+/// spool's mirror of the page's site, `scheme_site_address`): an address of the web redirected to another origin is kept
+/// at that origin's place, and the bridge then asks the network for its bytes, whose answer says where it ended (a
+/// canvas it is drawn into is tainted, as Blink's image of a redirect to another origin). An app's own scheme's file
+/// is its handler's answer: kept.
+fn kept_at_its_origin(url: &str, file: &str) -> bool {
+    let web = |a: &str| a.split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
+    if !web(url) {
+        return true;
+    }
+    let Some(address) = lilyframe_compiler::site::scheme_site_address(&lilyframe_compiler::site::full_path(file)) else { return false };
+    let origin = crate::frames::origin_of(url);
+    origin != "null" && crate::frames::origin_of(&address) == origin
+}
+
 #[cfg(test)]
 mod tests {
+    /// An image's bytes are read from the file the main process keeps only when that file stands for its own origin's
+    /// address (a redirect to another origin is kept at that origin's place, outside the page's site).
+    #[test]
+    fn a_kept_picture_is_read_only_at_its_origins_place() {
+        let dir = std::env::temp_dir().join(format!("lily-kept-{}", std::process::id()));
+        let site = dir.join("https").join("page.test");
+        std::fs::create_dir_all(site.join("img")).unwrap();
+        let root = lilyframe_compiler::site::full_path(&site.to_string_lossy());
+        lilyframe_compiler::site::set_scheme_site(&root, "https://page.test");
+        let mine = site.join("img").join("a.png").to_string_lossy().into_owned();
+        let elsewhere = dir.join("https").join("other.test").join("a.png").to_string_lossy().into_owned();
+        assert!(super::kept_at_its_origin("https://page.test/img/a.png", &mine));
+        assert!(!super::kept_at_its_origin("https://page.test/img/a.png", &elsewhere), "redirected to another origin");
+        assert!(!super::kept_at_its_origin("https://other.test/img/a.png", &mine), "another origin's address");
+        assert!(super::kept_at_its_origin("app-x://app/a.png", &elsewhere), "an app's own scheme");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn script_buffers_keep_the_site_decoders_bom_and_replacement_rules() {
         for bytes in [b"".as_slice(), "const a = '🐸'".as_bytes(), b"\xef\xbb\xbftext", b"\xff\xfet\x00", b"\xfe\xff\x00t",
@@ -3254,6 +3392,12 @@ fn bytecode_of_file(root: &str, file: &str) -> Option<(String, String)> {
     }
     let envelope = folder.join(format!("{hash:016x}.lfjsbc"));
     envelope.is_file().then(|| (format!("\0lfjsbc:{hash:016x}"), envelope.to_string_lossy().into_owned()))
+}
+
+/// The bytes the operation just answered is answered with (`fetch.body`), for the host to give the bridge as they are
+/// (`lfjs_result_bytes`).
+pub fn take_answer_bytes() -> Option<Vec<u8>> {
+    HOST.with(|h| h.borrow().as_ref().and_then(|(data, _, _)| data.borrow_mut().answer_bytes.take()))
 }
 
 /// The envelopes script.load named in its answer, for the host to give the world by file (`lfjs_load_bytecode_file`)

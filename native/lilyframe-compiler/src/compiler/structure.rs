@@ -219,6 +219,7 @@ impl Compilation {
                 cascade
             }
         };
+        crate::sheets_ahead::end();
         let hosts = trees.restyled_since(&self.cascade.trees);
         cascade.trees = std::rc::Rc::new(trees);
         // (What its elements matched, but in the trees of sheets that changed; and its query containers.)
@@ -230,7 +231,7 @@ impl Compilation {
         // (A cascade taken again: its @font-face fonts are the site's faces already. One whose @font-face rules are those
         // the page had: so are they, each face's file looked for on the disk at each of VS Code's pane toggles, 24 ms.)
         if !reused && cascade.font_faces != self.cascade.font_faces {
-            super::add_site_faces(&mut self.options, &cascade);
+            super::add_site_faces(&mut self.options, &cascade, true);
         }
         self.unsupported.extend(unsupported);
         let t3 = std::time::Instant::now();
@@ -1888,7 +1889,7 @@ fn add_reached(region: &mut HashSet<ElementId>, reached: &mut HashSet<ElementId>
 
 /// LF_TRACE_REGION: what a changed style sheet's rules reach (`Compilation::sheet_subjects`).
 fn trace_sheet_reach(reach: &Invalidation, matched: usize, rules: usize, followed: usize) {
-    let sample = |set: &HashSet<crate::selector::Name>| {
+    let sample = |set: &crate::fast::HashSet<crate::selector::Name>| {
         let mut v: Vec<&str> = set.iter().map(|n| &**n).collect();
         v.sort();
         format!("{} {:?}", v.len(), v.iter().take(12).collect::<Vec<_>>())

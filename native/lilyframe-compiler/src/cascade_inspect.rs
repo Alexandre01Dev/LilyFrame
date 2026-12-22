@@ -6,7 +6,7 @@ use super::{compare_layers, precedence, unlayered, Cascade, Found, Origin};
 use crate::css_parser::{self, Declaration};
 use crate::html::{Dom, ElementId};
 use crate::selector::{self, Match, MatchState};
-use std::collections::HashMap;
+use crate::fast::HashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -84,7 +84,7 @@ thread_local! {
 /// Sets the edits every cascade of this thread applies from now on (empty: none). The pages they are for must be
 /// compiled again for them to show: a cascade caches nothing while edits are set.
 pub fn set_edits(edits: &HashMap<EditKey, DeclarationEdit>) {
-    let mut table: EditTable = HashMap::new();
+    let mut table: EditTable = HashMap::default();
     for (k, e) in edits {
         table.entry(k.order).or_default().push((k.selectors.clone(), k.sheet.clone(), k.index, e.clone()));
     }
@@ -272,7 +272,7 @@ fn mark_overridden(rules: &mut [(MatchedRule, Found)]) {
         }
     }
     applied.sort_by(|a, b| precedence(&a.0, &b.0));
-    let mut groups: HashMap<Option<String>, Vec<(&str, usize)>> = HashMap::new();
+    let mut groups: HashMap<Option<String>, Vec<(&str, usize)>> = HashMap::default();
     for (k, (_, r, d)) in applied.iter().enumerate() {
         groups.entry(rules[*r].0.pseudo.clone()).or_default().push((rules[*r].0.declarations[*d].property.as_str(), k));
     }
@@ -402,14 +402,14 @@ mod tests {
         let e = element(&dom, "a");
         let x = c.matched_rules(&dom, e, None).into_iter().find(|r| r.selectors == ".x").unwrap();
         let key = |index| EditKey { order: x.order, selectors: x.selectors.clone(), sheet: x.sheet.clone(), index };
-        let mut edits = HashMap::new();
+        let mut edits = HashMap::default();
         edits.insert(key(0), DeclarationEdit::Disabled);
         edits.insert(key(1), DeclarationEdit::Value(Declaration { property: "margin".into(), value: "4px".into(), important: false }));
         edits.insert(key(2), DeclarationEdit::Value(Declaration { property: "padding".into(), value: "5px".into(), important: false }));
         set_edits(&edits);
         let applied: Vec<String> = c.cascade(&dom, e, None, &mut Vec::new()).iter().map(|c| format!("{}:{}", c.declaration.property, c.declaration.value)).collect();
         let rules = c.matched_rules(&dom, e, None);
-        set_edits(&HashMap::new());
+        set_edits(&HashMap::default());
         assert_eq!(applied, ["color:blue", "margin:4px", "padding:5px"], "red switched off: p's blue applies");
         let x = rules.iter().find(|r| r.selectors == ".x").unwrap();
         assert!(x.declarations[0].disabled && !x.declarations[0].overridden);
@@ -426,19 +426,19 @@ mod tests {
     fn an_edit_is_not_applied_to_another_rule_that_took_the_number() {
         let dom = parse_doc("<p id=a class=x>t</p>");
         let mut c = cascade(".x { color: red }");
-        let mut edits = HashMap::new();
+        let mut edits = HashMap::default();
         edits.insert(EditKey { order: 0, selectors: ".y".into(), sheet: "<style>".into(), index: 0 }, DeclarationEdit::Disabled);
         set_edits(&edits);
         let applied = c.cascade(&dom, element(&dom, "a"), None, &mut Vec::new()).len();
-        set_edits(&HashMap::new());
+        set_edits(&HashMap::default());
         assert_eq!(applied, 1);
         // Nor to the same rule of another sheet (another page's, compiled on the same thread).
-        let mut edits = HashMap::new();
+        let mut edits = HashMap::default();
         edits.insert(EditKey { order: 0, selectors: ".x".into(), sheet: "inspector.css".into(), index: 0 }, DeclarationEdit::Disabled);
         set_edits(&edits);
         let mut c = cascade(".x { color: red }");
         let applied = c.cascade(&dom, element(&dom, "a"), None, &mut Vec::new()).len();
-        set_edits(&HashMap::new());
+        set_edits(&HashMap::default());
         assert_eq!(applied, 1);
     }
 

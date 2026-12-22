@@ -2247,11 +2247,14 @@ impl LiveSite {
             }
         }
         map.sort_unstable();
+        // (A page from the web is shown before its scripts' files are there, as a browser shows one: they were sent for as it
+        // was compiled, and each is asked for as it runs, `script.load`.)
         let mut sources = HashMap::new();
         let directory = &self.directory;
+        let read = self.frame.is_some() || !crate::electron::network_page();
         for n in nodes_and_self(dom, DOCUMENT) {
             let e = &dom[n];
-            if e.tag == "script" {
+            if e.tag == "script" && read {
                 // The site's own files only, found as its style sheets and images are (`site::resolve`: from its root or
                 // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
                 if let Some(src) = e.attr("src")
@@ -2316,7 +2319,9 @@ impl LiveSite {
             json::quote_into(out, v);
         }
         out.push('}');
-        if e.tag == "script" || e.tag == "style" {
+        // (A noscript read as raw text, as a page that runs its scripts has it: a lazy picture's real one is there, its
+        // script reads it by `textContent`. Without it apple.com's pictures were the wrong ones, or none.)
+        if e.tag == "script" || e.tag == "style" || e.tag == "noscript" && e.text.is_some() {
             out.push_str(&format!(",\"r\":{}}}", json::quote(e.text.as_deref().unwrap_or(""))));
             return;
         }
@@ -3350,6 +3355,14 @@ mod tests {
         let mut options = desktop_options(800.0, 600.0);
         options.color_scheme_dark = Some(false);
         LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), source, None, 800.0, 600.0)
+    }
+
+    #[test]
+    fn a_noscripts_text_reaches_the_scripts() {
+        // As in a browser running scripts: a lazy picture's real one is read there (`noscript.textContent`).
+        let live = static_site("<!doctype html><title>t</title><div><noscript><img src=\"a.png\"></noscript></div>");
+        let document = live.tree_json(&live.dom, DOCUMENT);
+        assert!(document.contains(r#""t":"noscript","a":{},"r":"<img src=\"a.png\">"}"#), "{document}");
     }
 
     #[test]

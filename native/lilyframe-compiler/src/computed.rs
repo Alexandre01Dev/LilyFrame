@@ -385,6 +385,8 @@ pub struct Computed {
     pub pointer_none: bool,
     /// Under the `inert` attribute (inherited, but by a modal dialog): out of the pointer's, the selection's and Tab's reach.
     pub inert: bool,
+    /// In a box cut to nothing (`cut_away`; inherited): the pointer finds nothing of it either.
+    pub in_cut_away: bool,
     pub list_markers: bool,
     /// list-style-type (a counter style's name, or a quoted string) and list-style-position: inside (inherited).
     pub list_style_type: Atom,
@@ -633,7 +635,19 @@ impl Computed {
 
     /// The element's opacity with its ancestors'.
     pub fn group_opacity(&self) -> f64 {
-        if self.clipped_away() || self.clip_path_empty { 0.0 } else { self.opacity * self.inherited_opacity }
+        if self.cut_away() { 0.0 } else { self.opacity * self.inherited_opacity }
+    }
+
+    /// Whether a clip leaves nothing of the element, its own or that of a box it is in. Unlike an opacity of 0, a clip
+    /// takes it from the pointer as well (CSS Masking 1 §4: google.com's « skip to the content » link, 110 pixels wide
+    /// and cut to nothing, lay over the button that opens its side panel).
+    pub fn cut_away(&self) -> bool {
+        self.in_cut_away || self.clipped_away() || self.clip_path_empty
+    }
+
+    /// Whether the pointer finds nothing of the element itself.
+    pub fn out_of_reach(&self) -> bool {
+        self.pointer_none || self.inert || !self.visible || self.cut_away()
     }
 
     /// clip: rect() of no area on an absolutely positioned box (CSS 2 §11.1.2; Bootstrap's visually hidden text).
@@ -716,6 +730,7 @@ impl Computed {
             visible: true,
             pointer_none: false,
             inert: false,
+            in_cut_away: false,
             list_markers: true,
             list_style_type: "disc".into(),
             list_inside: false,
@@ -803,6 +818,7 @@ impl Computed {
         c.collapsed = parent.collapsed;
         c.pointer_none = parent.pointer_none;
         c.inert = parent.inert;
+        c.in_cut_away = parent.cut_away();
         c.list_markers = parent.list_markers;
         c.list_style_type = parent.list_style_type.clone();
         c.list_inside = parent.list_inside;

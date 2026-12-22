@@ -73,6 +73,8 @@ macro_rules! dom_source {
             include_str!("dom/js/08-range.js"),
             include_str!("dom/js/085-insertion.js"),
             include_str!("dom/js/086-frames.js"),
+            include_str!("dom/js/0861-geometry.js"),
+            include_str!("dom/js/0862-svg-geometry.js"),
             include_str!("dom/js/0864-canvas.js"),
             include_str!("dom/js/0865-workers.js"),
             include_str!("dom/js/0866-indexeddb.js"),
@@ -84,7 +86,10 @@ macro_rules! dom_source {
             include_str!("dom/js/0895-select.js"),
             include_str!("dom/js/0896-top-layer.js"),
             include_str!("dom/js/0897-editing.js"),
+            include_str!("dom/js/0898-composition.js"),
             include_str!("dom/js/0898-fullscreen.js"),
+            include_str!("dom/js/0899-fonts.js"),
+            include_str!("dom/js/0899-formatting.js"),
             include_str!("dom/js/09-host.js"),
             include_str!("dom/js/99-end.js"),
             "\0"
@@ -147,6 +152,7 @@ unsafe extern "C" {
     fn lilyjs_dom(js: *mut Lfjs) -> *mut c_void;
     fn lilyjs_calling_realm(js: *mut Lfjs, kind: *mut c_int) -> c_int;
     fn lilyjs_interrupt(js: *mut Lfjs);
+    fn lilyjs_ask_turn(js: *mut Lfjs);
     fn lilyjs_set_main_kind(js: *mut Lfjs, kind: c_int);
     fn lilyjs_trim(js: *mut Lfjs);
 }
@@ -860,6 +866,20 @@ pub unsafe extern "C" fn lfjs_pending(js: *mut Lfjs) -> c_int {
     (messages + requests).min(c_int::MAX as usize) as c_int
 }
 
+/// Asks the script the world runs now for a break, from any thread: the host then has a `held.turn` operation on the
+/// world's own thread, between two steps of the script, in which it must not call into the world. None comes if no script
+/// runs (or it comes in the next one); two asked close together may come as one.
+///
+/// # Safety
+/// `js` is a live world, which outlives the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_ask_turn(js: *mut Lfjs) {
+    if !js.is_null() {
+        // SAFETY: as the caller promises.
+        unsafe { lilyjs_ask_turn(js) };
+    }
+}
+
 /// # Safety
 /// `js` is a live world; `length` is null or writable.
 #[unsafe(no_mangle)]
@@ -896,6 +916,20 @@ pub unsafe extern "C" fn lfjs_result(js: *mut Lfjs, text: *const c_char, length:
         return;
     }
     unsafe { lilyjs_result(js, text, length) }
+}
+
+/// `lfjs_result`, its result an ArrayBuffer of these bytes (copied): a fetch's body.
+///
+/// # Safety
+/// `js` is a live world inside a host call; `bytes` has `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_result_bytes(js: *mut Lfjs, bytes: *const u8, length: usize) {
+    // (A worker's request served has a text for answer: no operation of its answers bytes.)
+    if world::World::of(js).is_some_and(|w| w.serving.get().is_some()) {
+        return;
+    }
+    let bytes = if bytes.is_null() || length == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec() };
+    unsafe { lilyjs_result_bytes(js, bytes) }
 }
 
 /// # Safety

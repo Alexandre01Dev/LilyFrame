@@ -73,6 +73,10 @@ pub fn declaration(property: &str, value: &str) -> bool {
     if validity::judges(judged) && property != "contain" && !validity::is_valid(judged, value) {
         return false;
     }
+    // (A gradient's own arguments: the row knows its name only.)
+    if value.contains("gradient(") && crate::gradient_grammar::refused(value) {
+        return false;
+    }
     row.takes(value)
 }
 
@@ -130,14 +134,14 @@ impl Row {
     }
 }
 
-const COLOUR_FUNCTIONS: &[&str] = &["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark"];
-const MATH_FUNCTIONS: &[&str] = &[
+pub(crate) const COLOUR_FUNCTIONS: &[&str] = &["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark"];
+pub(crate) const MATH_FUNCTIONS: &[&str] = &[
     "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
     "hypot", "log", "exp", "abs", "sign", "env",
 ];
 
 /// Whether a colour is one the paint path draws, `currentcolor` and light-dark()'s two in it.
-fn colour(value: &str) -> bool {
+pub(crate) fn colour(value: &str) -> bool {
     if let Some(inside) = value.strip_prefix("light-dark(").and_then(|v| v.strip_suffix(')')) {
         return parts(inside).is_some_and(|p| p.len() == 3 && p[1] == "," && colour(p[0]) && colour(p[2]));
     }
@@ -147,7 +151,7 @@ fn colour(value: &str) -> bool {
 
 /// A value's parts at its top level: its words, numbers, strings and functions, and each `,` and `/` between them. None
 /// for a bracket or a string left open.
-fn parts(value: &str) -> Option<Vec<&str>> {
+pub(crate) fn parts(value: &str) -> Option<Vec<&str>> {
     let b = value.as_bytes();
     let mut found = Vec::new();
     let (mut i, mut start, mut open) = (0, 0, Vec::new());
@@ -294,6 +298,8 @@ mod tests {
             ("color", "light-dark(red)"),
             ("backdrop-filter", "blur(1px"),
             ("background", "red,"),
+            ("background-image", "linear-gradient(nonsense 1px, red)"),
+            ("background", "red linear-gradient(left, red, blue)"),
             ("font", "99%"),
             ("animation-timeline", "scroll()"),
             ("text-box", "trim-both cap alphabetic"),

@@ -2136,6 +2136,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         reads
     }
 
+    /// Whether an item of `node`, a row, asks for a share of its width: a percentage basis, width, limit, margin or
+    /// padding.
+    fn items_share_width(&self, node: u32) -> bool {
+        let source = self.source;
+        let mut child = source.first_child(self.source_of(node));
+        while let Some(index) = child {
+            let style = self.style(index);
+            let sides = [style.margin.left, style.margin.right, style.padding.left, style.padding.right];
+            if self.in_flow(index)
+                && [style.basis, style.width, style.min_width, style.max_width].into_iter().chain(sides).any(Length::has_percent)
+            {
+                return true;
+            }
+            child = source.next_sibling(index);
+        }
+        false
+    }
+
     /// Whether the block formatting context that `node`, a block container, would be the root of holds floats: its
     /// height is then its layout's, not a sum of its children's (a float goes beside them, and can end below them).
     fn holds_floats(&mut self, node: u32, depth: usize) -> bool {
@@ -4048,6 +4066,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb_width: Option<f64>,
         cb_height: Option<f64>,
     ) -> Result<u32, PassError> {
+        crate::breaks::step();
         let placed = self.ws.records[record as usize];
         let style = self.style(placed.node);
         if style.position == Position::Relative {
@@ -5436,9 +5455,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let row = is_row(&style);
         // A column container sized by its content takes the width of its items' intrinsic contributions (fit-content
         // within the room), before they are flexed: an item whose ratio widens it once flexed overflows it, as in
-        // Chromium.
+        // Chromium. So does a row whose items ask for a share of its width: their percentages, which count for nothing in
+        // that width, are of it once it is known (CSS Sizing 3 §5.2.1; Chromium 158: a floated row around `width: 50%`
+        // text of 92 is 92 wide, and the text 46).
         let width = match width {
-            None if !row => {
+            None if !row || self.items_share_width(node) => {
                 // The children's percentage heights resolve against this box's height when it is definite.
                 let known_height = match height {
                     Some(height) if !indefinite_height && self.reads_percent_height(node) => {
@@ -7302,8 +7323,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 self.ws.float_children.truncate(scratch);
                 // A run that is all this box holds, inside columns: its line boxes, where the columns may break
-                // (multicol step 2b; none kept when there is no room for them, and the box stays whole).
-                if self.columns_depth > 0 && index == 0 && end == child_count && lines.count > 1 {
+                // (multicol step 2b; none kept when there is no room for them, and the box stays whole). One line
+                // too: a block taller than it is broken through its own height (`Pass::lines_of`).
+                if self.columns_depth > 0 && index == 0 && end == child_count && lines.count > 0 {
                     self.keep_lines(run_top);
                 }
                 if own_run {
