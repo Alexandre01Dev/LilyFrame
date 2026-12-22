@@ -5,20 +5,25 @@ What says that the engine and the browser are right. How fast they are is in
 
 ## The suites of the engine
 
-Run on LilyFrame `fef0355d`, 2026-12-22. "Skipped" are tests of another system or of a library that is not in the kit.
+Run on LilyFrame `59085d5a` (host, FrogLight), `6d112ab1` (compiler, both bridges) and `fef0355d` (the others),
+2026-12-22. "Skipped" are tests of another system or of a library that is not in the kit.
 
 | Suite | What it checks | Run | Passed | Failed | Skipped |
 |---|---|---|---|---|---|
-| Compiler | HTML and CSS to a page: the cascade, selectors, values, changes in place equal to a whole compile | `cargo test` in `native/lilyframe-compiler` | 756 | 0 | |
+| Compiler | HTML and CSS to a page: the cascade, selectors, values, changes in place equal to a whole compile | `cargo test` in `native/lilyframe-compiler` | 757 | 0 | |
 | Core | layout, hit tests, painting order, accessibility | `cargo test` in `native/lilyframe-ui` | 866 | 0 | |
-| Host | a page's life: events, scrolling, pictures, films, text fields, its limits | `cargo test` in `native/lilyframe-host` | 1127 | 0 | |
+| Host | a page's life: events, scrolling, pictures, films, text fields, its limits | `cargo test` in `native/lilyframe-host` | 1128 | 0 | |
 | FrogLight | the program: windows, textures, options | `cargo test` in `native/froglight` | 222 | 0 | |
+| V8 bridge | the DOM and the web's interfaces as scripts see them | `cargo test --release --features v8 --lib` in `native/lilyframe-jsbridge` | 672 | 0 | |
+| QuickJS bridge | the same, with the small engine | `cargo test --release --lib` in `native/lilyframe-jsbridge` | 661 | 0 | |
 | Electron side | the browser's processes, sessions, cookies, network, permissions, in real windows | `node --test` in `native/unbound-electron` | 553 | 0 | 14 |
-| Browser, live | Unbound Browser itself, driven as a user would | `node --test tests/live` in unbound-web | 33 | 0 | 10 |
+| Browser, live | Unbound Browser itself (the new window, `b8a0ce2`), driven as a user would | `node --test tests/live` in unbound-web | 90 | 0 | 10 |
 
-The JavaScript bridge has two suites (V8 and QuickJS). They were not run again for this version, whose bridge did not
-change. Known there: one V8 test fails about every other time
+Known: one V8 test fails now and then
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests fail when the machine is busy.
+
+Two copies of the repository must not share a `CARGO_TARGET_DIR` for the QuickJS suite: its C library is made by
+`build.rs` in a folder both use, and one copy was linked with the other's. (It failed to link; no result was wrong.)
 
 Four host tests fail when the host is run with a kit's JavaScript library (`abi_node`, `abi_security`, `console_text`,
 `frame_storage`). They are not explained yet.

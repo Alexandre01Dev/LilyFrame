@@ -85,6 +85,35 @@ What was changed since, each measured alone before and after:
 "Before" in the first row is the whole page's first frame in the same three runs. Quote: **no** for the second row (one
 run before).
 
+A page is shown before its iframes' documents have come. Until `dc8d76f0` its first frame waited for each of them, one
+after the other: an advertisement's slow server held the whole page. From the page opened to its first picture, median of
+3 first visits each, builds of `6d112ab1` and `4e79c071` in turn (2026-12-22):
+
+| Page (ms) | Waited for its iframes | Does not |
+|---|---|---|
+| lemonde.fr | 414 | **135** |
+| 20minutes.fr | 181 | **90** |
+| developer.mozilla.org, CSS | 91 | **62** |
+| en.wikipedia.org/wiki/Frog | 241 | 219 |
+| apple.com | **66** | 81 |
+
+From the press to the first picture the network's own time adds to it and varies much: lemonde.fr 826 [703 to 967] then
+722 [427 to 988], 20minutes.fr 652 then 555, apple.com 584 then 445, MDN 339 then 310, Wikipedia 793 then 776.
+
+Tried and not kept: giving a long page to its process at the first 2,400 tags, before the rest of its HTML has come.
+The page is known 10 to 90 ms sooner, and its first frame is not. From the press to the first frame, median of 3 first
+visits each, the two ways in turn (2026-12-22, build of `509e2754`):
+
+| Page (ms) | Whole HTML first | Begun at its top |
+|---|---|---|
+| en.wikipedia.org/wiki/Frog | **773** (its top shown at 422) | 794 (its top not shown) |
+| fr.wikipedia.org/wiki/France | **1430** | 1493 |
+| lemonde.fr | 714 | 704 |
+| developer.mozilla.org, CSS | **298** | 336 |
+
+A page's HTML came whole 5 to 95 ms after its 3,000th tag on this connection, which leaves too little to gain. A slow
+connection was not measured.
+
 Without the network (saved pages served from the machine), two builds of 2026-12-22, the time to the first frame:
 
 | Page (ms) | Morning's build | Evening's build |
