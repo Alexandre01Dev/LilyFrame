@@ -1342,26 +1342,32 @@ impl Compilation {
                 return found.3.clone();
             }
         }
-        let family = self.family_of(c);
-        let (mut face, mut weight, slanted) = self.matched_face(&family, c.font_weight, italic);
-        // (A variable font declared for a range of weights has them all, not only the hundreds matched above: the weight
-        // asked, within the range.)
-        if c.font_weight != weight
-            && let Some((low, high)) = self.weight_range(&family, slanted, c.font_weight, weight)
-            && let Some(exact) = crate::var_instance::face_at_weight(&family, &face, c.font_weight.clamp(low, high))
-        {
-            (face, weight) = (exact, c.font_weight.clamp(low, high));
+        let (face, late, _) = crate::site::with_lateness(|| {
+            let family = self.family_of(c);
+            let (mut face, mut weight, slanted) = self.matched_face(&family, c.font_weight, italic);
+            // (A variable font declared for a range of weights has them all, not only the hundreds matched above: the weight
+            // asked, within the range.)
+            if c.font_weight != weight
+                && let Some((low, high)) = self.weight_range(&family, slanted, c.font_weight, weight)
+                && let Some(exact) = crate::var_instance::face_at_weight(&family, &face, c.font_weight.clamp(low, high))
+            {
+                (face, weight) = (exact, c.font_weight.clamp(low, high));
+            }
+            // One variable file holds every weight of macOS's system font: the face named is its regular one. (A family with
+            // faces of its own for its weights has them matched above.)
+            let alone = !self.options.font_faces.as_ref().is_some_and(|faces| {
+                WEIGHT_NAMES.iter().any(|&(suffix, _)| !suffix.is_empty() && faces.contains(&format!("{family} {suffix}")))
+            });
+            let platform = if alone { crate::var_instance::platform_weight(&face, c.font_weight) } else { None };
+            platform.unwrap_or_else(|| {
+                let (bold, lean) = (style.1 && c.font_weight >= 600 && weight < 600, style.2 && italic && !slanted);
+                crate::var_instance::synthetic_face(&family, &face, bold, lean).unwrap_or(face)
+            })
+        });
+        // (While a font is to come, each element that asks for it is noted: `site::font_there`.)
+        if late {
+            return face;
         }
-        // One variable file holds every weight of macOS's system font: the face named is its regular one. (A family with
-        // faces of its own for its weights has them matched above.)
-        let alone = !self.options.font_faces.as_ref().is_some_and(|faces| {
-            WEIGHT_NAMES.iter().any(|&(suffix, _)| !suffix.is_empty() && faces.contains(&format!("{family} {suffix}")))
-        });
-        let platform = if alone { crate::var_instance::platform_weight(&face, c.font_weight) } else { None };
-        let face = platform.unwrap_or_else(|| {
-            let (bold, lean) = (style.1 && c.font_weight >= 600 && weight < 600, style.2 && italic && !slanted);
-            crate::var_instance::synthetic_face(&family, &face, bold, lean).unwrap_or(face)
-        });
         let mut memo = self.face_memo.borrow_mut();
         if memo.0 != known {
             *memo = (known, HashMap::new());

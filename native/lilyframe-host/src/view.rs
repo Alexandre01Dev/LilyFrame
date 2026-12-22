@@ -475,6 +475,10 @@ pub struct View {
     media_wanted: std::collections::HashSet<String>,
     media_coming: bool,
     pictures_next: std::time::Instant,
+    /// Since when the first of the page's late fonts to have come waits for the others (`brings_fonts`), and whether the
+    /// texts whose font is late are seen without it.
+    fonts_since: Option<std::time::Instant>,
+    late_texts_shown: bool,
     /// Element-to-node places produced by the latest `View::rebase` (including `:hover` and `@media` restyles) not yet
     /// consumed by `Scripts`, so JS element<->node maps stay synchronized when boxes are added or removed outside `Scripts`.
     pub(crate) pending_element_places: Option<ElementPlaces>,
@@ -1195,6 +1199,8 @@ impl View {
             media_wanted: Default::default(),
             media_coming: false,
             pictures_next: std::time::Instant::now(),
+            fonts_since: None,
+            late_texts_shown: false,
             pending_element_places: None,
             content_height: 0.0,
             scroll_x: 0.0,

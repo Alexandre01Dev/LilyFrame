@@ -1220,11 +1220,12 @@ impl Compilation {
         let text: &str = &shaped;
         let size = c.font_size;
         let line_height = line_height_ratio(c);
-        let face = self.leaf_face(c);
+        let (face, _, unseen) = crate::site::with_lateness(|| self.leaf_face(c));
         let tracking = crate::var_instance::tracking(&self.face_of(c), size);
         let text = text_transformed(text, c);
-        // Its glyphs' fill: -webkit-text-fill-color over its colour.
-        let mut color = fade(c.text_fill_color.unwrap_or(c.color), if c.visible { c.group_opacity() } else { 0.0 });
+        // Its glyphs' fill: -webkit-text-fill-color over its colour. (None while its font is to come, unless the page says so:
+        // `font-display`.)
+        let mut color = fade(c.text_fill_color.unwrap_or(c.color), if c.visible && !unseen { c.group_opacity() } else { 0.0 });
         // Transparent text over a background clipped to it: the core paints no transparent text, and its glyphs are the
         // background's mask. An alpha of 1 (of 255) has the core place them; the view paints them only as the mask.
         if color & 0xFF == 0 && c.visible && (c.in_text_clip || c.background_clip.as_deref() == Some("text")) {

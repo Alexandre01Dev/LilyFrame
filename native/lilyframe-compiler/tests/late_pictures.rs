@@ -248,3 +248,65 @@ fn a_picture_a_script_puts_in_a_foreign_object_shows_once_it_has_come() {
     assert!(bring_in(&mut page) >= 1);
     assert!(shown(&page, "plain.gif"));
 }
+
+const LETTERS: &str = "<!doctype html><html><head><style>
+    @font-face { font-family: Late; src: url(late.ttf) }
+    @font-face { font-family: Swapped; src: url(swapped.ttf); font-display: swap }
+    @font-face { font-family: Gone; src: url(missing.ttf) }
+    p:hover { color: red }
+    #late { font-family: Late, monospace } #swapped { font-family: Swapped, monospace } #gone { font-family: Gone, monospace }
+    </style></head><body>
+    <p id=late>In a font <b>of the page</b></p><p id=swapped>In another</p><p id=gone>In none</p><p id=plain>In the reader's</p>
+    </body></html>";
+
+/// A page's fonts to come are not waited for either: its texts are laid out in the next of their list, those of a font
+/// that does not say `swap` not seen, and set in theirs once it is there.
+#[test]
+fn a_page_is_built_before_its_fonts_and_then_with_them() {
+    use lilyframe_compiler::site::{fonts_came, late_fonts, show_late_texts};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let font = |mac: &str, windows: &str| [mac, windows].into_iter().find(|p| std::path::Path::new(p).exists()).map(std::path::PathBuf::from);
+    let (Some(arial), Some(georgia)) = (
+        font("/System/Library/Fonts/Supplemental/Arial.ttf", r"C:\Windows\Fonts\arial.ttf"),
+        font("/System/Library/Fonts/Supplemental/Georgia.ttf", r"C:\Windows\Fonts\georgia.ttf"),
+    ) else {
+        return;
+    };
+    let (folder, options) = site("letters");
+    std::fs::copy(georgia, folder.0.join("answers").join("late.ttf")).unwrap();
+    std::fs::copy(arial, folder.0.join("answers").join("swapped.ttf")).unwrap();
+    let compiled = || compile_dom(html::parse_with(LETTERS, false, true), options.clone());
+    let texts = |page: &CompiledPage, name: &str| {
+        let node = page.element_nodes().unwrap().of(id(&page.dom, name));
+        let all = page.tree.descendants_and_self(node).into_iter().filter(|&n| page.tree[n].text.is_some());
+        all.map(|n| (page.tree[n].text_style.face.clone().unwrap_or_default(), page.tree[n].text_style.rgba & 0xFF)).collect::<Vec<_>>()
+    };
+    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let mut page = compiled();
+    assert_eq!(late_fonts().unwrap().0.len(), 3);
+    assert!(page.awaits_pictures());
+    let first = texts(&page, "late");
+    assert!(first.len() >= 2 && first.iter().all(|(face, seen)| !face.contains("late") && *seen == 0), "not seen: {first:?}");
+    assert!(texts(&page, "swapped").iter().all(|(face, seen)| !face.contains("swapped") && *seen == 255), "seen in another");
+    assert!(texts(&page, "plain").iter().all(|(_, seen)| *seen == 255));
+    for (n, name) in ["late", "swapped", "missing"].into_iter().enumerate() {
+        answer(&format!("https://app.test/{name}.ttf"));
+        fonts_came(&come);
+        assert!(bring_in(&mut page) >= 1, "{name} is in no element");
+        assert_eq!(bring_in(&mut page), 0, "{name} brought in twice");
+        assert_eq!(late_fonts().map_or(0, |l| l.0.len()), 2 - n);
+        let fresh = compiled();
+        assert!(records(&page) == records(&fresh), "{name}: in place differs from compiled whole");
+        fonts_came(&come);
+    }
+    assert!(!page.awaits_pictures(), "none is waited for any more");
+    assert!(texts(&page, "late").iter().all(|(face, seen)| face.contains("late") && *seen == 255));
+    assert!(texts(&page, "swapped").iter().all(|(face, _)| face.contains("swapped")));
+    assert!(texts(&page, "gone").iter().all(|(face, seen)| !face.contains("gone") && *seen == 255), "the next of its list");
+    // One that takes too long: its texts are seen in the next of their list.
+    COME.lock().unwrap().as_mut().unwrap().0.clear();
+    assert!(show_late_texts());
+    let page = compiled();
+    assert!(texts(&page, "late").iter().all(|(face, seen)| !face.contains("late") && *seen == 255));
+    fonts_came(&|_| true);
+}

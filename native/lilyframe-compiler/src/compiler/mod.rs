@@ -865,6 +865,7 @@ impl Compilation {
         let held = self.start_matched();
         // (Not waiting for its pictures when they can be brought in later: its compilation is kept.)
         let late = crate::site::LatePictures::during(self.options.states && self.options.keep_compilation);
+        crate::site::wait_for_fonts_a_little();
         let node = self.build(root, &parent, true, false, &mut elements);
         drop(late);
         self.end_matched(held, "build");
@@ -1090,6 +1091,8 @@ struct RuleFont {
     /// Where its rule says it is, given up once looked for (a data: address is the whole font).
     sources: std::sync::Mutex<Vec<String>>,
     metrics: crate::cascade::FaceMetrics,
+    /// Whether its texts are not seen while it is to come (`FontFaceRule::hides`).
+    hides: bool,
     /// The first sources of the rules a page that draws this one likely draws too (`beside`), asked with it.
     ahead: Vec<String>,
     /// Its file, and whether its weight varies.
@@ -1098,6 +1101,9 @@ struct RuleFont {
 
 impl RuleFont {
     fn get(&self) -> Option<&(String, bool)> {
+        if self.found.get().is_none() && !self.there() {
+            return None;
+        }
         let find = || {
             let sources = std::mem::take(&mut *self.sources.lock().unwrap_or_else(|e| e.into_inner()));
             for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
@@ -1113,6 +1119,18 @@ impl RuleFont {
             Some((file, variable))
         };
         self.found.get_or_init(find).as_ref()
+    }
+
+    /// Whether it can be looked for now: not while the first source that may be there is to come (`site::font_there`).
+    fn there(&self) -> bool {
+        let sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        // (All of them asked before the first is waited for.)
+        for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
+            if !address.starts_with("local(") {
+                crate::site::resolve_ahead(&self.root, &self.directory, address);
+            }
+        }
+        sources.iter().find_map(|address| crate::site::font_there(&self.root, &self.directory, address, self.hides)).unwrap_or(true)
     }
 }
 
@@ -1216,6 +1234,7 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade, ag
                     directory: directory.clone(),
                     sources: std::sync::Mutex::new(rule.sources.clone()),
                     metrics: rule.metrics,
+                    hides: rule.hides,
                     ahead: if crate::site::asks_ahead() { beside(rule, &cascade.font_faces) } else { Vec::new() },
                     found: std::sync::OnceLock::new(),
                 })
@@ -1312,7 +1331,10 @@ fn register_segmented_face(face: &str, rules: &[FaceRule]) {
         .unwrap_or(0);
     let register = |name: &str, sources: &[FaceSource]| {
         let sources = sources.to_vec();
-        crate::site::register_site_face_later(name, sources.iter().all(|s| s.varies), move || sources.iter().find_map(FaceSource::file));
+        let sources_vary = sources.iter().all(|s| s.varies);
+        // (One to come is not passed over for the next.)
+        let find = move || sources.iter().find_map(|s| s.file().map(Some).or_else(|| crate::site::font_is_late().then_some(None))).flatten();
+        crate::site::register_site_face_later(name, sources_vary, find);
     };
     register(face, &rules[primary].0);
     if rules.len() == 1 && rules[0].1.is_empty() {

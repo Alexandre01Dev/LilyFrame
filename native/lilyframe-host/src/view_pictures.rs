@@ -8,13 +8,20 @@ use std::time::{Duration, Instant};
 const PICTURES_EVERY: Duration = Duration::from_millis(50);
 /// The most time between two.
 const PICTURES_LATEST: Duration = Duration::from_secs(1);
+/// How long the first of a page's fonts to come waits for the others: each brought in lays out its texts again.
+const FONTS_TOGETHER: Duration = Duration::from_millis(150);
+/// How long a text whose font is to come is not seen (CSS Fonts 4, the block period).
+const TEXTS_UNSEEN: Duration = Duration::from_secs(3);
 
 impl View {
     /// When pictures that have come since the page was built without them are brought in (`bring_in_pictures`); None when
     /// none has. An answer that comes wakes the host's loop (`plugins::wake`), which looks here.
     pub(crate) fn pictures_at(&self) -> Option<Instant> {
         let come = self.pictures_seen != crate::electron::pictures_come();
-        (come && (self.media_coming || self.page.live().is_some_and(crate::live::LiveStates::awaits_pictures))).then_some(self.pictures_next)
+        let pictures = (come && (self.media_coming || self.page.live().is_some_and(crate::live::LiveStates::awaits_pictures))).then_some(self.pictures_next);
+        // (Or when the texts whose font is late are to be seen without it.)
+        let texts = lilyframe_compiler::site::late_fonts().filter(|_| !self.late_texts_shown).map(|(_, since)| since + TEXTS_UNSEEN);
+        [pictures, texts].into_iter().flatten().min()
     }
 
     /// Brings in the pictures that have come, before the frame's layout. The next part waits four times what this one
@@ -28,8 +35,22 @@ impl View {
         self.pictures_seen = crate::electron::pictures_come();
         // (An audio's or a video's: looked at again by this frame, `update_videos`.)
         self.media_coming = false;
+        let late = lilyframe_compiler::site::late_fonts();
+        let bring = late.as_ref().is_some_and(|(fonts, _)| self.brings_fonts(fonts, started));
+        if bring {
+            lilyframe_compiler::site::fonts_came(&crate::electron::picture_come);
+        }
+        let show = !self.late_texts_shown && late.as_ref().is_some_and(|(_, since)| started >= *since + TEXTS_UNSEEN);
+        if show {
+            self.late_texts_shown = true;
+            lilyframe_compiler::site::show_late_texts();
+        }
+        let come = |address: &str| match &late {
+            Some((fonts, _)) if fonts.iter().any(|a| a == address) => show || bring && crate::electron::picture_come(address),
+            _ => crate::electron::picture_come(address),
+        };
         let Some(live) = self.page.live_mut() else { return };
-        match live.bring_in_pictures(&crate::electron::picture_come) {
+        match live.bring_in_pictures(&come) {
             Ok(None) => return,
             Ok(Some(crate::live::DomRestructured::InPlace(records))) => {
                 let changed = self.page.patch_records(records);
@@ -49,5 +70,22 @@ impl View {
             }
         }
         self.pictures_next = Instant::now() + (started.elapsed() * 4).clamp(PICTURES_EVERY, PICTURES_LATEST);
+    }
+
+    /// Whether those of the page's late fonts that have come are brought in now: once all have, or the first has waited long
+    /// enough for the others.
+    fn brings_fonts(&mut self, late: &[String], now: Instant) -> bool {
+        let here = late.iter().filter(|a| crate::electron::picture_come(a)).count();
+        if here == 0 {
+            return false;
+        }
+        let bring = here == late.len() || now.duration_since(*self.fonts_since.get_or_insert(now)) >= FONTS_TOGETHER;
+        if bring {
+            self.fonts_since = None;
+        } else {
+            // (Looked at again, whether another comes or not.)
+            self.pictures_seen = self.pictures_seen.wrapping_sub(1);
+        }
+        bring
     }
 }

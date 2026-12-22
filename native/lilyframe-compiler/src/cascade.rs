@@ -47,6 +47,8 @@ pub struct FontFaceRule {
     pub ranges: Vec<(u32, u32)>,
     /// What it changes of its file's measures.
     pub metrics: FaceMetrics,
+    /// Whether its texts are not seen while its file is to come (`font-display`: `auto` and `block`).
+    pub hides: bool,
     /// Of an @font-feature-values rule, which has no source: the alternates it names (their kind, the name in lower case,
     /// its values), for `font-variant-alternates`.
     pub alternates: Vec<(String, String, Vec<u16>)>,
@@ -1996,7 +1998,9 @@ impl Cascade {
         // (`add_site_faces`), as a browser takes the last of a family's faces that match.
         let last = self.font_faces.iter().rev().find(|r| r.face == face && r.ranges == ranges && r.weight == range);
         if last.is_none_or(|r| r.sources != files || r.metrics != metrics) {
-            self.font_faces.push(FontFaceRule { face, family, italic, weight: range, sources: files, ranges, metrics, alternates: Vec::new() });
+            // (`fallback` and `optional` hide them a tenth of a second: shown at once.)
+            let hides = !value("font-display").is_some_and(|d| ["swap", "fallback", "optional"].iter().any(|shown| d.eq_ignore_ascii_case(shown)));
+            self.font_faces.push(FontFaceRule { face, family, italic, weight: range, sources: files, ranges, metrics, hides, alternates: Vec::new() });
         }
     }
 
@@ -2026,6 +2030,7 @@ impl Cascade {
                     sources: Vec::new(),
                     ranges: Vec::new(),
                     metrics: FaceMetrics::NORMAL,
+                    hides: false,
                     alternates: alternates.clone(),
                 });
             }

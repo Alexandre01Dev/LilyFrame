@@ -1139,6 +1139,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let coming = crate::electron::picture_file(&address) == lilyframe_compiler::site::PictureAnswer::Coming;
             Some(if coming { "1".into() } else { "0".into() })
         }
+        // Whether the page is shown before a font of its rules ("1"), which is to come (`site::late_fonts`): its
+        // `document.fonts` is not ready until then.
+        "fonts.coming" => {
+            if !page {
+                return None;
+            }
+            Some(if lilyframe_compiler::site::late_fonts().is_some() { "1".into() } else { "0".into() })
+        }
         // An image file's size as it shows (`images::file_image_size`: "[w,h]", turned by its EXIF orientation;
         // "[w,h,1]" for an SVG; "0" for no file or no image): its img's naturalWidth and naturalHeight, the file found
         // as `resource.exists` finds it. Nothing for an address the main process answers with bytes (the bridge then

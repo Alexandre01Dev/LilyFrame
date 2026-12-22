@@ -618,16 +618,115 @@ fn scheme_picture(address: &str) -> Option<String> {
         PictureAnswer::Known(file) => file.map(|f| answered(&f)),
         PictureAnswer::Coming => {
             LAST_COMING.with(|l| l.set(true));
-            COMING.with(|c| {
-                if let Some(list) = c.borrow_mut().as_mut()
-                    && list.last().is_none_or(|last| last != address)
-                {
-                    list.push(address.to_string());
-                }
-            });
+            note_coming(address);
             None
         }
     }
+}
+
+/// The fonts a page was built without that are to come (`font_there`), and since when the first was awaited.
+static LATE_FONTS: Mutex<(Vec<String>, Option<std::time::Instant>)> = Mutex::new((Vec::new(), None));
+/// Whether texts are shown in another font while theirs is to come (`show_late_texts`).
+static LATE_TEXTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long a page being opened still waits for its fonts, all together, in microseconds: those kept from a visit before
+/// are there in less, and its first picture has its texts.
+static FONT_PATIENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const PATIENCE: u32 = 40_000;
+
+thread_local! {
+    /// Of the fonts asked on this thread since `with_lateness` began: whether one is to come, and whether the texts set in
+    /// it are not to be seen meanwhile.
+    static LATENESS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
+/// Runs `ask`, and says whether a font it asked for is to come, and hides its texts meanwhile.
+pub(crate) fn with_lateness<T>(ask: impl FnOnce() -> T) -> (T, bool, bool) {
+    let before = LATENESS.replace((false, false));
+    let out = ask();
+    let (late, hides) = LATENESS.get();
+    LATENESS.set((before.0 | late, before.1 | hides));
+    (out, late, hides)
+}
+
+/// Whether a font asked since `with_lateness` began is to come: what comes after it in a list is not to be taken for it.
+pub(crate) fn font_is_late() -> bool {
+    LATENESS.get().0
+}
+
+/// A page is opened: its fonts are waited for a little (`FONT_PATIENCE`).
+pub(crate) fn wait_for_fonts_a_little() {
+    FONT_PATIENCE.store(PATIENCE, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a font's source is there (or is not waited for by this thread's build); None for one that is not, the next of
+/// its rule to be looked at. One to come is false: noted for the elements that ask for it to be built again
+/// (`take_coming`), as a browser lays out a page before its fonts. Before, the first picture waited for the last of them:
+/// apple.com's eight, two thirds of the time its page took to open.
+pub(crate) fn font_there(root: &str, directory: &str, address: &str, hides: bool) -> Option<bool> {
+    if COMING.with(|c| c.borrow().is_none()) || is_data(address) {
+        return Some(true);
+    }
+    if let Some(name) = address.strip_prefix("local(").and_then(|n| n.strip_suffix(')')) {
+        return local_face(name).map(|_| true);
+    }
+    let (Some(pictures), Some(Resolved::Address(address))) = (SCHEME_PICTURES.get(), resolve_to(root, directory, address)) else { return Some(true) };
+    let address = address.trim();
+    loop {
+        match pictures(address) {
+            PictureAnswer::Known(file) => return file.map(|_| true),
+            PictureAnswer::Coming => {}
+        }
+        const LOOK: u32 = 1000;
+        let left = FONT_PATIENCE.load(std::sync::atomic::Ordering::Relaxed);
+        if left < LOOK {
+            break;
+        }
+        let looked = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_micros(LOOK.into()));
+        let took = (looked.elapsed().as_micros() as u32).min(left);
+        let _ = FONT_PATIENCE.fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |l| Some(l.saturating_sub(took)));
+    }
+    note_coming(address);
+    {
+        let mut late = LATE_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+        if !late.0.iter().any(|a| a == address) {
+            late.0.push(address.to_string());
+        }
+        late.1.get_or_insert_with(std::time::Instant::now);
+    }
+    LATENESS.set((true, LATENESS.get().1 | (hides && !LATE_TEXTS.load(std::sync::atomic::Ordering::Relaxed))));
+    Some(false)
+}
+
+/// Notes an address the element being built is to be built again for (`take_coming`).
+fn note_coming(address: &str) {
+    COMING.with(|c| {
+        if let Some(list) = c.borrow_mut().as_mut()
+            && list.last().is_none_or(|last| last != address)
+        {
+            list.push(address.to_string());
+        }
+    });
+}
+
+/// The fonts the page is shown without, and since when; None when it has them all.
+pub fn late_fonts() -> Option<(Vec<String>, std::time::Instant)> {
+    let late = LATE_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    late.1.filter(|_| !late.0.is_empty()).map(|since| (late.0.clone(), since))
+}
+
+/// The late fonts `come` holds of are no longer (the elements set in them are about to be built again).
+pub fn fonts_came(come: &dyn Fn(&str) -> bool) {
+    let mut late = LATE_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    late.0.retain(|a| !come(a));
+    if late.0.is_empty() {
+        late.1 = None;
+    }
+}
+
+/// Shows from now on the texts whose font is late, in the next of their list. False when they were already.
+pub fn show_late_texts() -> bool {
+    !LATE_TEXTS.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The file an address of an application's own scheme names, as `full_path` (its authority's answer: it may be outside
@@ -1392,9 +1491,17 @@ pub struct FaceFile {
 }
 
 impl FaceFile {
-    /// The file: None for a font no source gives. (Not under the table's lock: the web's may be waited for.)
+    /// The file: None for a font no source gives, or whose is to come (asked again then: `font_there`). (Not under the
+    /// table's lock: the web's may be waited for.)
     fn get(&self) -> Option<&String> {
-        self.found.get_or_init(|| (self.find)()).as_ref()
+        if let Some(found) = self.found.get() {
+            return found.as_ref();
+        }
+        let (file, late, _) = with_lateness(|| (self.find)());
+        if file.is_none() && late {
+            return None;
+        }
+        self.found.get_or_init(|| file).as_ref()
     }
 }
 
@@ -1485,7 +1592,15 @@ pub struct FaceSegment {
 impl FaceSegment {
     /// The segment's font, read once.
     pub fn font(&self) -> Option<&std::sync::Arc<TrueType>> {
-        self.font.get_or_init(|| site_face_font(&self.face)).as_ref()
+        if let Some(font) = self.font.get() {
+            return font.as_ref();
+        }
+        // (One to come is looked for again.)
+        let (font, late, _) = with_lateness(|| site_face_font(&self.face));
+        if font.is_none() && late {
+            return None;
+        }
+        self.font.get_or_init(|| font).as_ref()
     }
 }
 
