@@ -1822,6 +1822,15 @@ impl ImageStore {
         textures
     }
 
+    /// Lets go of what a worker made of a raster nothing shows any more (a band scrolled past before it was made): kept,
+    /// it held one of the `BANDS_AT_ONCE` places, and the bands on screen stayed small. One still being made keeps its
+    /// place until it is.
+    pub fn unwanted(&mut self, key: &str) {
+        if self.rendering.get(key).is_some_and(|(worker, _)| worker.is_finished()) {
+            self.rendering.remove(key);
+        }
+    }
+
     /// Every texture uploaded, let go of (a host done with the page: FrogLight's `--batch` between pages).
     pub fn take_textures(&mut self) -> Vec<u32> {
         self.showing.clear();
@@ -2330,6 +2339,14 @@ mod tests {
         assert_eq!(store.forget(&first[1]).len(), 1);
         assert!(store.image(&first[1], None, (600.0, 256.0), &mut upload).is_none());
         assert_eq!(store.rendering.len(), 1);
+        // Scrolled past before it was taken: its place is given back once it is made; the textures stay.
+        while store.pending(&first[1]) {
+            assert!(started.elapsed() < Duration::from_secs(20), "the band's place is given back");
+            store.unwanted(&first[1]);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        store.unwanted(&first[0]);
+        assert!(store.image(&first[0], None, (600.0, 256.0), &mut upload).is_some());
         assert!(store.image(&band(600, 700, 256), None, (600.0, 256.0), &mut upload).is_none(), "past its last row: nothing");
         heights.sort_unstable();
         assert_eq!(heights, [188, 256, 256]);

@@ -191,6 +191,8 @@ pub trait Host: Textures {
     }
     /// Lets go of a raster drawn at a size (a sized SVG's or gradient's key), here and on the GPU.
     fn forget_image(&mut self, _key: &str) {}
+    /// A raster asked for and no longer shown: what its worker made is let go when nothing took it (a texture stays).
+    fn raster_unwanted(&mut self, _key: &str) {}
     /// The moment the inline svgs' CSS animations are drawn at (`svg_motion`), in milliseconds after the page's
     /// animations started: given at each frame, before it is drawn. A host that does not take it draws them at rest.
     fn svg_motion_time(&mut self, _time: f64) {}
@@ -5899,10 +5901,12 @@ impl View {
             }
         }
         // (The next one ahead of a scroll, for it not to be seen small.)
+        let mut ahead = None;
         if late.is_empty() && !shown.is_empty() && self.hold.is_none() && self.window_scrolled.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
             let next = if self.scrolled_down { Some(shown.end) } else { shown.start.checked_sub(1) };
             if let Some(next) = next.filter(|b| b * ROWS < ph) {
                 host.image(&name(next), None, (at.w * density, ROWS as f32));
+                ahead = Some(next);
             }
         }
         // (After the bands are asked for: a picture of another size drawn already would have them wait.)
@@ -5940,6 +5944,8 @@ impl View {
                 let kept = near.contains(b);
                 if !kept {
                     gone.push(name(*b));
+                } else if !shown.contains(b) && ahead != Some(*b) {
+                    host.raster_unwanted(&name(*b));
                 }
                 kept
             });

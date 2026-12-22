@@ -49,6 +49,9 @@ impl Host for Recorder {
         let gone = self.images.forget(key);
         self.forgotten.extend(gone);
     }
+    fn raster_unwanted(&mut self, key: &str) {
+        self.images.unwanted(key);
+    }
     fn has_image(&self, key: &str) -> bool {
         self.images.has(key)
     }
