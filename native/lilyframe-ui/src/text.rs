@@ -121,10 +121,11 @@ pub struct Font {
     ascii: [f64; 128],
     /// Other codepoints, strictly increasing.
     others: Vec<(u32, f64)>,
-    /// Kerning adjustments at the pixel size by (left << 32 | right), strictly increasing; and the ASCII characters
-    /// that start a pair (bit per codepoint), so most lookups end there.
+    /// Kerning adjustments at the pixel size by (left << 32 | right), strictly increasing; and where those of each ASCII
+    /// character start among them (the next one's start, their end): most lookups end there, the others look among the
+    /// character's own pairs, tens of them where a font has thousands.
     kerning: Vec<(u64, f64)>,
-    kerned_ascii: u128,
+    ascii_pairs: [u32; 129],
 }
 
 impl Font {
@@ -157,10 +158,12 @@ impl Font {
                 return Err(FontError::UnsortedKerning(index));
             }
             previous = Some(key);
-            if left < 128 {
-                font.kerned_ascii |= 1u128 << left;
-            }
             font.kerning.push((key, adjustment));
+        }
+        for left in 0..=128u32 {
+            let start = font.kerning.partition_point(|&(key, _)| key < u64::from(left) << 32);
+            // (More pairs than that are looked for among them all.)
+            font.ascii_pairs[left as usize] = u32::try_from(start).unwrap_or(u32::MAX);
         }
         Ok(font)
     }
@@ -202,7 +205,7 @@ impl Font {
             ascii,
             others,
             kerning: Vec::new(),
-            kerned_ascii: 0,
+            ascii_pairs: [0; 129],
         })
     }
 
@@ -214,20 +217,26 @@ impl Font {
     /// Whether a kerning pair may start with `left`: false when none does (no pair, or an ASCII character that starts
     /// none), so that what may follow it need not be looked at.
     pub fn kerns_after(&self, left: char) -> bool {
-        let left = left as u32;
-        !self.kerning.is_empty() && (left >= 128 || self.kerned_ascii & (1u128 << left) != 0)
+        !self.kerning.is_empty() && self.pairs_after(left).is_none_or(|pairs| !pairs.is_empty())
     }
 
     /// The kerning adjustment after `left` when `right` follows it, at the font's pixel size (0 without a pair).
     pub fn kern(&self, left: char, right: char) -> f64 {
-        let left = left as u32;
-        if self.kerning.is_empty() || (left < 128 && self.kerned_ascii & (1u128 << left) == 0) {
+        let pairs = self.pairs_after(left).unwrap_or(&self.kerning);
+        if pairs.is_empty() {
             return 0.0;
         }
-        let key = (u64::from(left) << 32) | u64::from(right as u32);
-        self.kerning
-            .binary_search_by_key(&key, |&(key, _)| key)
-            .map_or(0.0, |index| self.kerning[index].1)
+        let key = (u64::from(left as u32) << 32) | u64::from(right as u32);
+        pairs.binary_search_by_key(&key, |&(key, _)| key).map_or(0.0, |index| pairs[index].1)
+    }
+
+    /// The kerning pairs that start with `left`; `None` for a character that is not ASCII (they are among them all).
+    fn pairs_after(&self, left: char) -> Option<&[(u64, f64)]> {
+        let left = left as usize;
+        if left >= 128 {
+            return None;
+        }
+        self.kerning.get(self.ascii_pairs[left] as usize..self.ascii_pairs[left + 1] as usize)
     }
 
     /// The kerning pairs, as [`Font::kerned`] takes them.
@@ -629,7 +638,7 @@ pub fn measure(
     if !valid(request.width.size) || !valid(request.height.size) {
         return Err(TextError::InvalidRequest);
     }
-    let setter = Setter { font, style };
+    let setter = Setter::new(font, style);
     let (one_line, widest_word, paragraphs) = setter.scan(text);
     if paragraphs == 0 {
         // Only collapsible white space: no line box at all.
@@ -690,7 +699,7 @@ pub struct LineMetrics {
 
 /// The line box of `style` in `font`. The style must be valid ([`TextStyle::is_valid`]).
 pub fn line_metrics(font: &Font, style: &TextStyle) -> LineMetrics {
-    let setter = Setter { font, style };
+    let setter = Setter::new(font, style);
     let height = setter.line_height();
     let metrics = font.metrics;
     let scale = setter.scale();
@@ -712,7 +721,7 @@ fn half_leading(leading: f64, screen: f64) -> f64 {
 /// The first baseline of `text` set in `font` with `style`, from the top of its content box: its first line's, or
 /// `None` when it has no word (no line box). The style must be valid.
 pub fn first_baseline(font: &Font, text: &str, style: &TextStyle) -> Option<f64> {
-    let setter = Setter { font, style };
+    let setter = Setter::new(font, style);
     let lines = if style.white_space.keeps_newlines() {
         setter.paragraphs(text).next().is_some()
     } else {
@@ -751,7 +760,7 @@ pub fn set(
     limit: f64,
     sink: &mut impl LineSink,
 ) -> usize {
-    let setter = Setter { font, style };
+    let setter = Setter::new(font, style);
     let mut lines = 0;
     for paragraph in setter.paragraphs(text) {
         lines += setter.set_paragraph(paragraph, limit, sink);
@@ -826,6 +835,8 @@ pub(crate) fn segments(text: &str) -> Segments<'_> {
 pub(crate) struct Setter<'a> {
     font: &'a Font,
     style: &'a TextStyle,
+    /// The style's size over the font's pixel size: worked out once, asked for each character.
+    scale: f64,
 }
 
 /// A word: the text between break opportunities.
@@ -1050,7 +1061,7 @@ impl Words<'_, '_> {
 
 /// The words of a text run in an inline formatting context; `spaced` on the first one is white space before it.
 pub(crate) fn run_words<'a>(font: &'a Font, style: &'a TextStyle, text: &'a str) -> Words<'a, 'a> {
-    Setter { font, style }.words(text)
+    Setter::new(font, style).words(text)
 }
 
 /// The content area of `font` set with `style`: its ascent above the baseline and its descent below, scaled.
@@ -1068,22 +1079,22 @@ pub(crate) fn x_height(font: &Font, style: &TextStyle) -> f64 {
 
 /// The kerning after `left` when `right` follows it in `font` with `style`, scaled.
 pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f64 {
-    Setter { font, style }.kern(left, right)
+    Setter::new(font, style).kern(left, right)
 }
 
 /// A collapsed space's advance in `font` with `style`.
 pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
-    Setter { font, style }.character(' ')
+    Setter::new(font, style).character(' ')
 }
 
 /// The width of kept white space `gap` that holds a tab (`Word::tabs`), `x` from its line's start.
 pub(crate) fn gap_width(font: &Font, style: &TextStyle, gap: &str, x: f64) -> f64 {
-    Setter { font, style }.gap_width(gap, x)
+    Setter::new(font, style).gap_width(gap, x)
 }
 
 /// The width of `text` set as one word in `font` with `style`.
 pub(crate) fn word_width(font: &Font, style: &TextStyle, text: &str) -> f64 {
-    Setter { font, style }.word_width(text)
+    Setter::new(font, style).word_width(text)
 }
 
 /// Where a word of `text`, `width` wide, breaks to fit `room` (`overflow-wrap`): the length in bytes of its start
@@ -1097,7 +1108,7 @@ pub(crate) fn split_point(font: &Font, style: &TextStyle, text: &str, width: f64
         kept: 0.0,
         tabs: "",
     };
-    Setter { font, style }.split_word(&word, room).map(|(head, _)| head.text.len())
+    Setter::new(font, style).split_word(&word, room).map(|(head, _)| head.text.len())
 }
 
 /// Whether `text` holds collapsible white space.
@@ -1119,7 +1130,7 @@ pub(crate) fn place_word(
     sink: &mut impl LineSink,
 ) {
     let mut x = x;
-    Setter { font, style }.place(word, &mut x, sink);
+    Setter::new(font, style).place(word, &mut x, sink);
 }
 
 /// U+200B ZERO WIDTH SPACE: a line break opportunity (UAX #14 class ZW) that takes no room and draws nothing.
@@ -1240,7 +1251,7 @@ pub(crate) fn breaks_across(character: char, next: char, wrap: TextWrap) -> bool
 
 /// The room of the hyphen drawn where a line breaks at a soft hyphen.
 pub(crate) fn hyphen_width(font: &Font, style: &TextStyle) -> f64 {
-    Setter { font, style }.character('-')
+    Setter::new(font, style).character('-')
 }
 
 /// The first character `ideographic` may answer for: below it, `breaks_ideographic` is false on both sides.
@@ -1354,8 +1365,12 @@ fn no_break_after(c: char) -> bool {
 }
 
 impl<'a> Setter<'a> {
+    fn new(font: &'a Font, style: &'a TextStyle) -> Self {
+        Setter { font, style, scale: style.font_size / font.metrics.pixel_size }
+    }
+
     fn scale(&self) -> f64 {
-        self.style.font_size / self.font.metrics.pixel_size
+        self.scale
     }
 
     fn character(&self, character: char) -> f64 {

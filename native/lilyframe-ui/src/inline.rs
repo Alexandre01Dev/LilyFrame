@@ -1290,8 +1290,8 @@ struct Cursor<'s, S: Source> {
     /// The next node to read, or `None` at the run's end.
     node: Option<u32>,
     reading: Option<Reading<'s>>,
-    /// Pieces read ahead, the first one next.
-    queued: [Option<Piece<'s>>; 4],
+    /// Pieces read ahead, the first one next: four at most, and the one before them put back (`unread`).
+    queued: [Option<Piece<'s>>; 5],
     /// A word to break where it overflows its line (`overflow-wrap`): it gives its start, then an opportunity and
     /// its rest.
     cut: Option<Cut>,
@@ -1313,6 +1313,15 @@ struct Cursor<'s, S: Source> {
     /// asks it at the end of each item, in that item's style).
     last: Option<(char, Option<text::TextWrap>)>,
     /// How many pieces `next` gave: where the cursor is in the run.
+    given: usize,
+}
+
+/// What `Cursor::next` changes when it gives a piece, but for what it has read (`Cursor::unread`).
+#[derive(Clone, Copy)]
+struct Mark {
+    spaced: bool,
+    tied: bool,
+    last: Option<(char, Option<text::TextWrap>)>,
     given: usize,
 }
 
@@ -1349,7 +1358,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             run,
             node: Some(run.first),
             reading: None,
-            queued: [None, None, None, None],
+            queued: [None; 5],
             cut: None,
             spaced: false,
             tied: false,
@@ -1559,6 +1568,21 @@ impl<'s, S: Source> Cursor<'s, S> {
             self.given += 1;
             return Some(piece);
         }
+    }
+
+    /// Where the cursor is, to put back the piece `next` is about to give (`unread`).
+    fn mark(&self) -> Mark {
+        Mark { spaced: self.spaced, tied: self.tied, last: self.last, given: self.given }
+    }
+
+    /// The piece `next` just gave, put back to be given next, `mark` taken before it was: what reading it took is kept
+    /// (a copy of the cursor from before it, 800 bytes, would measure its word again).
+    fn unread(&mut self, piece: Piece<'s>, mark: Mark) {
+        debug_assert!(self.queued[4].is_none(), "a piece leaves four at most read ahead");
+        self.queued.rotate_right(1);
+        self.queued[0] = Some(piece);
+        let Mark { spaced, tied, last, given } = mark;
+        (self.spaced, self.tied, self.last, self.given) = (spaced, tied, last, given);
     }
 
     fn unqueue(&mut self) -> Option<Piece<'s>> {
@@ -1960,7 +1984,7 @@ fn continues<S: Source>(cursor: &Cursor<'_, S>) -> bool {
 }
 
 /// Read `piece` ahead.
-fn queue<'s>(queued: &mut [Option<Piece<'s>>; 4], piece: Piece<'s>) {
+fn queue<'s>(queued: &mut [Option<Piece<'s>>; 5], piece: Piece<'s>) {
     if let Some(slot) = queued.iter_mut().find(|slot| slot.is_none()) {
         *slot = Some(piece);
     }
@@ -1975,7 +1999,7 @@ struct Cut {
 
 /// Give `pieces` in order: the first now, the others read ahead.
 fn give<'s>(
-    queued: &mut [Option<Piece<'s>>; 4],
+    queued: &mut [Option<Piece<'s>>; 5],
     pieces: [Option<Piece<'s>>; 4],
 ) -> Option<Piece<'s>> {
     let mut given = None;
@@ -2233,9 +2257,10 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The text its last word is of, when that ends with a soft hyphen.
         let mut soft: Option<u32> = None;
         loop {
-            let before = cursor.clone();
+            let mark = cursor.mark();
+            let piece = cursor.next();
             // Its width, extent, whether it is a start edge, and the text it is of.
-            let (width, extent, opening, owner) = match cursor.next() {
+            let (width, extent, opening, owner) = match piece {
                 Some(Piece::Open {
                     width,
                     ascent,
@@ -2299,13 +2324,19 @@ impl<'s, S: Source> Breaker<'s, S> {
                     (width, Extent::NONE, false, Some(node))
                 }
                 _ => {
-                    cursor = before;
+                    if let Some(piece) = piece {
+                        cursor.unread(piece, mark);
+                    }
                     break;
                 }
             };
             if !opening {
                 opened = None;
-            } else if opened.is_none() {
+            } else if opened.is_none()
+                && let Some(piece) = piece
+            {
+                let mut before = cursor.clone();
+                before.unread(piece, mark);
                 opened = Some((at, before));
             }
             at.width += at.snap.before(owner, width) + width;
@@ -2344,18 +2375,12 @@ impl<'s, S: Source> Breaker<'s, S> {
         // White space and opportunities at a line's start take no room, but kept spaces after a forced break (or at
         // the run's start) indent it.
         loop {
-            let before = cursor.clone();
-            match cursor.next() {
-                Some(Piece::Space { kept: true, .. }) if forced_start => {
-                    cursor = before;
-                    break;
-                }
-                Some(Piece::Space { .. } | Piece::Opportunity) => {}
-                Some(_) => {
-                    cursor = before;
-                    break;
-                }
-                None => return None,
+            let mark = cursor.mark();
+            let piece = cursor.next()?;
+            let kept = forced_start && matches!(piece, Piece::Space { kept: true, .. });
+            if kept || !matches!(piece, Piece::Space { .. } | Piece::Opportunity) {
+                cursor.unread(piece, mark);
+                break;
             }
         }
         let start = cursor.clone();
@@ -2387,7 +2412,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         // 158, WPT css-overflow `text-overflow-014`: a `pre` block's leading space and a span after it on one line).
         let mut glued = false;
         loop {
-            let before = cursor.clone();
+            let mark = cursor.mark();
             let piece = cursor.next();
             // Kept spaces that end the run or come before a forced break are on the line, where they hang past its
             // end if need be (CSS Text 3 §4.1.3: conditionally).
@@ -2430,15 +2455,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                 let x = *offset + width + space + *share * spaces as f64;
                 self.emit(&from, pieces, x, *line, &mut **sink, at);
             }
+            let Some(piece) = piece else { break };
             match piece {
-                None => break,
-                Some(Piece::Space {
+                Piece::Space {
                     node,
                     width: space,
                     kept,
                     breaks,
                     tabs,
-                }) => {
+                } => {
                     glued = !breaks;
                     let space = if tabs.is_empty() {
                         space
@@ -2469,18 +2494,18 @@ impl<'s, S: Source> Breaker<'s, S> {
                         None => Pending { width: space, node, kept: if kept { space } else { 0.0 } },
                     });
                 }
-                Some(Piece::Opportunity) => glued = false,
-                Some(Piece::Block {
+                Piece::Opportunity => glued = false,
+                Piece::Block {
                     node,
                     width: block,
                     height,
                     margins,
                     baselines,
-                }) => {
+                } => {
                     // A block in an inline box ends the line before it and takes one of its own, as tall as its
                     // margin box (CSS 2.1 §9.2.1.1, as Chromium's block-in-inline).
                     if placed {
-                        cursor = before;
+                        cursor.unread(piece, mark);
                         forced = true;
                         break;
                     }
@@ -2494,12 +2519,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                     forced = true;
                     break;
                 }
-                Some(Piece::Break {
+                Piece::Break {
                     node,
                     ascent,
                     descent,
                     place: at,
-                }) => {
+                } => {
                     // A `<br>`'s font is on its line; its box ends what the line holds, after the text before it.
                     extent = extent.with(ascent, descent, at);
                     width += snap.before(None, 0.0);
@@ -2528,18 +2553,16 @@ impl<'s, S: Source> Breaker<'s, S> {
                     forced = true;
                     break;
                 }
-                Some(
-                    Piece::Word { .. }
-                    | Piece::Atomic { .. }
-                    | Piece::Open { .. }
-                    | Piece::Close { .. },
-                ) => {
+                Piece::Word { .. } | Piece::Atomic { .. } | Piece::Open { .. } | Piece::Close { .. } => {
+                    // (The cursor before it: each way out of here sets `cursor` anew.)
+                    cursor.unread(piece, mark);
+                    let before = cursor;
                     // The pending space (in its text's item) and the edges waiting after it come before the segment, but
                     // for end edges that close the run: the space is at the end of its last line, and goes (Chromium:
                     // a box's end padding after it does not keep it, Edge 158, WPT CSS2 `inline-formatting-context-007`).
                     let trailing = inked
                         && pending.is_some_and(|pending| pending.kept == 0.0)
-                        && matches!(piece, Some(Piece::Close { .. }))
+                        && matches!(piece, Piece::Close { .. })
                         && self.closes_the_run(&before);
                     let mut ahead = snap;
                     let (space, space_gap) = match pending {
@@ -2828,8 +2851,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut cursor = from.clone();
         let (mut count, mut width, mut extent) = (0, 0.0, Extent::NONE);
         loop {
-            let before = cursor.clone();
-            match cursor.next() {
+            let mark = cursor.mark();
+            let piece = cursor.next();
+            match piece {
                 Some(Piece::Close {
                     width: edge,
                     ascent,
@@ -2841,7 +2865,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                     width += edge;
                     extent = extent.join(Extent::NONE.with(ascent, descent, place));
                 }
-                _ => return (count, width, extent, before),
+                _ => {
+                    if let Some(piece) = piece {
+                        cursor.unread(piece, mark);
+                    }
+                    return (count, width, extent, cursor);
+                }
             }
         }
     }
@@ -3300,16 +3329,12 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The first piece starts the first line, `text-indent` in.
         let mut indent = self.indent;
         loop {
-            let before = cursor.clone();
-            match cursor.next() {
-                None => return widest,
-                Some(
-                    Piece::Word { .. }
-                    | Piece::Atomic { .. }
-                    | Piece::Open { .. }
-                    | Piece::Close { .. },
-                ) => {
-                    let mut from = before;
+            let mark = cursor.mark();
+            let Some(piece) = cursor.next() else { return widest };
+            match piece {
+                Piece::Word { .. } | Piece::Atomic { .. } | Piece::Open { .. } | Piece::Close { .. } => {
+                    cursor.unread(piece, mark);
+                    let mut from = cursor;
                     let mut ended = None;
                     if let (true, Some(last)) = (spaced, last) {
                         let (closes, edges, _, after) = self.closes(&from);
@@ -3340,19 +3365,19 @@ impl<'s, S: Source> Breaker<'s, S> {
                     };
                     cursor = segment.after;
                 }
-                Some(Piece::Space { node, width, breaks: false, kept: true, tabs }) => {
+                Piece::Space { node, width, breaks: false, kept: true, tabs } => {
                     lead += if tabs.is_empty() { width } else { self.tabs_width(node, tabs, lead) };
                     widest = widest.max(lead);
                 }
-                Some(Piece::Space { .. }) => spaced = true,
-                Some(Piece::Opportunity) => {}
+                Piece::Space { .. } => spaced = true,
+                Piece::Opportunity => {}
                 // A block in an inline box is a line by itself, no narrower than its own min-content width (Hacker News'
                 // icon, `<a><img style="display: block">` in a cell 18 wide, lost its border).
-                Some(Piece::Block { width, .. }) => {
+                Piece::Block { width, .. } => {
                     widest = widest.max(width);
                     (last, lead) = (None, 0.0);
                 }
-                Some(_) => (last, lead) = (None, 0.0),
+                _ => (last, lead) = (None, 0.0),
             }
         }
     }
