@@ -290,6 +290,22 @@ pub fn trim() {
     }
 }
 
+/// Whether something comes on the standard input within `wait` (its end is something).
+#[cfg(unix)]
+pub fn stdin_within(wait: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now()).as_millis() as i32;
+        let mut input = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one descriptor, which lives through the call.
+        let ready = unsafe { libc::poll(&mut input, 1, left) };
+        // (Interrupted by a signal: waited for again, what is left of the time.)
+        if ready >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return ready != 0;
+        }
+    }
+}
+
 /// Sleeps until a window message arrives for this thread or `ms` pass (or, resident, another FrogLight signals it).
 pub fn wait_for_input(ms: u32) {
     #[cfg(windows)]

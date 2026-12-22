@@ -131,9 +131,11 @@ fn a_content_url_is_an_inline_block_of_the_images_natural_size_among_the_text() 
     // A table with an image is not an empty clearfix.
     let after = pseudo("clear", "::after");
     assert_eq!(page.tree[page.tree[after].children[0]].name.as_deref(), Some("::after image"));
-    // An image not known: reported, no box.
+    // An image not known: reported, a box of no size (Chromium's of a file that does not load).
     let missing = pseudo("missing", "::before");
-    assert!(page.tree[missing].children.is_empty());
+    let kids = &page.tree[missing].children;
+    assert_eq!(kids.len(), 1);
+    assert_eq!((page.tree[kids[0]].style.width.value, page.tree[kids[0]].style.height.value), (0.0, 0.0));
     assert!(page.elements.iter().any(|e| e.unsupported.iter().any(|r| r.starts_with("generated content: url("))));
 }
 

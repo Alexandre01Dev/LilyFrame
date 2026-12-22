@@ -66,8 +66,8 @@ impl FirstLine {
     pub(super) fn goes_in(self, n: &Node) -> bool {
         match self {
             FirstLine::No => false,
-            FirstLine::Marker => super::pseudo::plain_block(n),
-            FirstLine::Letter => super::pseudo::plain_block(n) || super::pseudo::plain_inline(n),
+            FirstLine::Marker => super::pseudo::plain_block(n) || super::pseudo::no_box(n),
+            FirstLine::Letter => super::pseudo::plain_block(n) || super::pseudo::plain_inline(n) || super::pseudo::no_box(n),
         }
     }
 }

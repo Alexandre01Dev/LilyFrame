@@ -318,6 +318,13 @@ pub fn platform() -> Option<FontFallbackFn> {
     Some(Rc::new(move |request: &FallbackRequest| ask(runs, request)))
 }
 
+/// The language the platform's fallback is asked in: the element's; none on macOS, where Blink asks for a font in no
+/// language (`FontCache::PlatformFallbackFontForCharacter`, `inLanguage:nil`): Japanese that no font of the page has is
+/// drawn there as it is in an English page (Chromium 152, WPT css-text `line-break-*`).
+fn asked_language(locale: &str) -> &str {
+    if cfg!(target_os = "macos") { "" } else { locale }
+}
+
 fn ask(runs: RunsFn, request: &FallbackRequest) -> Vec<FallbackRun> {
     let units: Vec<u16> = request.text.encode_utf16().collect();
     let whole = || vec![FallbackRun { length: units.len(), family: None }];
@@ -326,7 +333,7 @@ fn ask(runs: RunsFn, request: &FallbackRequest) -> Vec<FallbackRun> {
         return whole();
     }
     let c = |s: &str| std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default();
-    let (file, families, first, locale) = (c(&file), c(&request.families.join("\n")), c(&request.first_family), c(&request.locale));
+    let (file, families, first, locale) = (c(&file), c(&request.families.join("\n")), c(&request.first_family), c(asked_language(&request.locale)));
     let max = units.len().min(4096);
     let mut lengths = vec![0i32; max];
     let mut names = vec![0u8; (max * 24).max(256)];
@@ -348,4 +355,12 @@ fn ask(runs: RunsFn, request: &FallbackRequest) -> Vec<FallbackRun> {
             family: families.get(i).filter(|f| !f.is_empty()).map(|f| answered(f, request)),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn macos_is_asked_for_a_font_in_no_language() {
+        assert_eq!(super::asked_language("ja"), if cfg!(target_os = "macos") { "" } else { "ja" });
+    }
 }

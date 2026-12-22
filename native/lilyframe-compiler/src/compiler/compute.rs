@@ -249,6 +249,19 @@ impl Compilation {
             }
             return drawn;
         }
+        if let Some(shown) = super::build::shown_by_content(&self.dom, &self.options, element, c) {
+            let (width, height) = self.content_image_size(shown, c);
+            // (Its natural size out of the zoom, as any: `build_open` scales it.)
+            self.natural(s, width / c.zoom as f64, height / c.zoom as f64);
+            let mut image = Image::new(&self.options.resolve_image.as_ref().and_then(|r| r(shown))?);
+            if s.rgba & 0xFF == 0 {
+                s.rgba = FILL_MARKER;
+            }
+            (image.size, image.position) = object_fit(c);
+            image.repeat = "no-repeat".into();
+            image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            return Some(image);
+        }
         if tag == "object" {
             let (w, h) = self.object_size(element)?;
             self.natural(s, w, h);
@@ -1652,6 +1665,7 @@ impl Compilation {
         let lang = self.dom[element].attr("lang").or_else(|| self.dom[element].attr("xml:lang"))
             .map(|lang| lang.trim().into()).or_else(|| parent.lang.clone());
         self.uses_viewport = false;
+        self.reads_attributes = false;
         self.current_element = Some(element);
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
@@ -1720,6 +1734,9 @@ impl Compilation {
         }
         let list = expand(ordered, sink, &mut self.warnings);
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
+        if let Some(declared) = self.content_declared.take() {
+            c.content_image = self.element_image(&declared, &list, &c);
+        }
         if layered {
             layered_position(&mut c);
         }
@@ -1785,7 +1802,7 @@ impl Compilation {
             self.viewport_elements.insert(element);
         }
         let keep = key.filter(|_| {
-            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_viewport
+            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_viewport && !self.reads_attributes
         });
         outer_sink.extend(own_sink);
         outer_not_drawn.extend(own_not_drawn);
@@ -2122,6 +2139,35 @@ fn logical_border(d: &Declaration) -> Option<Vec<Declaration>> {
 }
 
 impl Compilation {
+    /// The address of the one image an element's `content` is, the last of its declarations `list` a browser keeps
+    /// (Blink's `ShouldUseContentDataForElement`); None for any other content, which an element does not show.
+    fn element_image(&mut self, declared: &Rc<Declaration>, list: &[Rc<Declaration>], c: &Computed) -> Option<String> {
+        use super::pseudo::{content_token_end, content_valid, has_image_set};
+        let kept = |d: &&Rc<Declaration>| d.property == "content" && content_valid(&d.value);
+        let declared = if content_valid(&declared.value) { declared } else { list.iter().rev().find(kept)? };
+        let mut value = declared.value.trim().to_string();
+        if super::apply::has_substitution(&value) {
+            value = self.substitute(&value, &c.custom, 0).filter(|v| content_valid(v))?;
+        }
+        if has_image_set(&value) {
+            value = self.pick_image_sets(&value);
+        }
+        if value.starts_with(['"', '\'']) {
+            return None;
+        }
+        let end = content_token_end(&value, 0);
+        let alone = value[end..].trim_start();
+        (alone.is_empty() || alone.starts_with('/')).then(|| super::paint::url(&value[..end], &mut HashSet::new()))?
+    }
+
+    /// The size `content` shows the picture at `source` at: its file's at its density, in the zoom of `c`; none where it
+    /// does not load.
+    pub(super) fn content_image_size(&self, source: &str, c: &Computed) -> (f64, f64) {
+        let size = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0);
+        let scale = c.zoom as f64 / self.densities.get(source).copied().unwrap_or(1.0);
+        size.map_or((0.0, 0.0), |(w, h)| (w * scale, h * scale))
+    }
+
     /// A replaced box of natural size `width` by `height` (the C# `Natural`): the core measures it by that size where
     /// the page leaves a side auto, and its natural ratio is its ratio unless the page gives one (below zero: of its
     /// content box, whatever its box-sizing); with a zero side, no ratio.

@@ -990,7 +990,7 @@ class BrowserWindow extends EventEmitter {
     // (A navigation that posts validates the cache too (navigation_request.cc, CalculateCacheLoadFlags).)
     const cache = how.cache || (posted ? 'validate' : null);
     // (What the page names is asked for as it comes, its window to take each answer: early.cjs.)
-    this._early = new Early((address, _kind, page) => resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page }));
+    this._early = new Early((address, _kind, page) => resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page }));
     const loaded = await lazy.protocol.loadPage(
       url,
       { webContents: wc, ...(how.initiator ? { initiator: how.initiator } : {}) },

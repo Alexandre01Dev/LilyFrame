@@ -1889,6 +1889,11 @@ uint32_t lf_ui_document_set_paint_window(lf_ui_document *document, uint32_t enab
  * then the new nodes have no box, and the boxes and the paint are not to be read. */
 uint32_t lf_ui_document_hold_layout(lf_ui_document *document, uint32_t held);
 
+/* Whether the batches that follow write their scene commands (wanted 1, as a new document does) or none (0): for a
+ * host that reads the boxes and the paint. With none, lf_ui_document_apply takes no command buffer (NULL, 0) and
+ * counts no command; the scene's revision, the boxes and the paint are what they are with them. */
+uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
+
 /*
  * Accessibility tree (document ABI 7): what a host hands to the platform. It holds the root, every
  * node with a role, every node that takes focus and every text leaf (role TEXT when it has none);

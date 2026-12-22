@@ -1729,6 +1729,25 @@ pub unsafe extern "C" fn lf_ui_document_hold_layout(document: *mut UiDocumentHan
     OK
 }
 
+/// Whether the batches that follow write their scene commands (`wanted` 1, as a new document does) or none (0):
+/// `UiDocument::want_scene`. With none, `lf_ui_document_apply` takes no command buffer and counts no command; the scene's
+/// revision, the boxes and the paint are what they are with them.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_want_scene(document: *mut UiDocumentHandle, wanted: u32) -> u32 {
+    if checked_range(document, 1).is_none() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    handle.document.want_scene(wanted != 0);
+    OK
+}
+
 /// Write the committed document's display list into caller buffers, in one call, allocating nothing.
 ///
 /// On `LF_UI_BUFFER_TOO_SMALL` the info holds the counts the buffers need and their contents are unspecified.

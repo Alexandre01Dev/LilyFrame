@@ -16,8 +16,8 @@
 //!
 //! Not yet: lines of a run with an atomic inline (an inline-block, an image: painted from its own box, which would
 //! move line by line) or a float, a box with an outline or a transformation (it stays whole), `orphans` and `widows` other than 2 (`column-span: all` splits the columns into rows, `share_columns`, from a
-//! container's own children or deeper in the blocks they split), floats inside the columns (they stay where the single column puts
-//! them), absolute boxes in rows of columns between spanners or with `column-height` (they move with the box that laid them out;
+//! container's own children or deeper in the blocks they split), floats with content beside them (they stay where the single
+//! column puts them; one alone in its band moves as a block), absolute boxes in rows of columns between spanners or with `column-height` (they move with the box that laid them out;
 //! in one row, `Pass::share_absolutes` breaks them on their own), columns in a vertical writing mode, a container whose content is inline-level (laid out as one column);
 //! `column-height` and `column-wrap` (CSS Multi-column 2, `share_wrapped`) with spanners or inline-level content (their
 //! columns as without them).
@@ -32,6 +32,9 @@ thread_local! {
     /// so that a few boxes reach the path past it; an inline box's content area covers too few lines for real ones to.
     pub(crate) static RUN_BOX_WALK_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
+
+/// How many siblings `Pass::float_stands_alone` may read for the floats of one parent, besides four per child.
+const FLOAT_BAND_BUDGET: usize = 4096;
 
 /// A container's used columns: how many, how wide, and the gap between two.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1536,6 +1539,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut parallels = Parallels::default();
         let parallel = broken;
         loop {
+            let mut budget = FLOAT_BAND_BUDGET.saturating_add(child_count.saturating_mul(4));
             // Its own runs between its blocks, still pending (`Pass::keep_run`), in the order of their children.
             let mut run = runs_at.min(self.ws.pending_runs.len());
             let mut index = 0usize;
@@ -1554,7 +1558,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     index = own.end as usize;
                     continue;
                 }
-                if let Some(placed) = moved(self, index) {
+                // A float alone in its band moves as a block does (`float_stands_alone`).
+                let float = || {
+                    let placed = self.ws.results[result_base + index];
+                    let siblings = (0..child_count).map(|at| self.ws.results[result_base + at]);
+                    (placed != NONE
+                        && self.floating(self.ws.children[child_base + index])
+                        && self.float_stands_alone(placed, siblings, &mut budget))
+                    .then_some(placed)
+                };
+                if let Some(placed) = moved(self, index).or_else(float) {
                     let lists = (&mut boxes, &mut items, &mut breaks, &mut runs);
                     let found = (broken.then_some(&mut absolutes), parallel.then_some(&mut parallels));
                     self.collect_pieces(placed, (content_top, (0.0, 0.0), true), lists.0, lists.1, lists.2, lists.3, found)
@@ -2001,6 +2014,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && self.splits_by_style(node, style, false)
     }
 
+    /// A box's multi-column flags as its breaks read them: an absolute (or fixed) box has none of `break-before`,
+    /// `break-after` and `break-inside` (CSS Fragmentation 3 §3: they apply to boxes in flow, `break-inside` to all but
+    /// absolutely positioned ones; Blink 158 breaks such a box wherever its fragmentainer ends: WPT css-break
+    /// `out-of-flow-in-multicolumn-004`).
+    fn break_flags(&self, node: u32) -> u32 {
+        let flags = self.source.multicol(self.source_of(node)).map_or(0, |own| own.flags);
+        if self.own_style(node).position.out_of_flow() {
+            flags & !(BEFORE | AFTER | multicol_flags::AVOID_BREAK_INSIDE)
+        } else {
+            flags
+        }
+    }
+
     /// Whether the columns may split a box, by its style: a block in the block direction of the columns, with no
     /// formatting context of its own (`overflow: clip` makes none and is split: Blink 158's `LayoutBox::IsMonolithic`,
     /// core/layout/layout_box.cc, keeps whole only `HasUnsplittableScrollingOverflow`, a scroll container), not to be
@@ -2012,7 +2038,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// though no spanner leaves either; so are a table's parts (`Pass::fragmentation`).
     fn splits_by_style(&self, node: u32, style: &Style, flow_root: bool) -> bool {
         let source = self.source_of(node);
-        let flags = self.source.multicol(source).map_or(0, |own| own.flags);
+        let flags = self.break_flags(node);
         let own_context = if flow_root && style.display == Display::FlowRoot {
             style.align_content != AlignContent::Stretch
         } else if flow_root && style.display == Display::Flex {
@@ -2084,14 +2110,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (A flex container's items in their order, as they stack: one moved by `order` keeps it whole. In rows, the
         // order of the records is checked: `plan_parallel`.)
         let flex = style.display == Display::Flex && parallel.is_none();
-        for &child in &self.ws.record_children[children.clone()] {
-            let child = &self.ws.records[child as usize];
+        let mut budget = FLOAT_BAND_BUDGET.saturating_add(children.len().saturating_mul(4));
+        for &index in &self.ws.record_children[children.clone()] {
+            let child = &self.ws.records[index as usize];
             if holds_absolutes && self.laid_absolute(child) {
                 continue;
             }
+            // A float in a block, alone in its band: a piece as a block child (`float_stands_alone`).
+            let float = self.floating(child.node);
             if child.flags & PENDING != 0
                 || !self.in_flow(child.node)
-                || self.floating(child.node)
+                || float
+                    && (parallel.is_some()
+                        || !self.float_stands_alone(index, self.ws.record_children[children.clone()].iter().copied(), &mut budget))
                 || flex && self.own_style(child.node).order != 0
             {
                 return Fragmentation::Whole;
@@ -2159,6 +2190,39 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             marks.push(own);
         }
         Ok(true)
+    }
+
+    /// Whether a float's margin box is alone in its band of the block direction among `siblings` (records of its
+    /// parent; itself, `NONE` and absolute boxes skipped): no line box and no block beside it was laid out against it,
+    /// so the columns may move it as they move a block (CSS Fragmentation 3 §2: a float is broken and pushed as any
+    /// box; Blink's `BlockLayoutAlgorithm::HandleFloat` lays it out in the fragmentainer it starts in). One with content
+    /// beside it stays where the single column put it, as before. `budget` bounds the siblings read, over all the
+    /// floats of one parent: past it, floats stay put.
+    fn float_stands_alone(&self, float: u32, siblings: impl Iterator<Item = u32>, budget: &mut usize) -> bool {
+        let own = &self.ws.records[float as usize];
+        let (top, bottom) = (own.y - own.margins.top, own.y + own.height + own.margins.bottom);
+        for sibling in siblings {
+            if sibling == float || sibling == NONE {
+                continue;
+            }
+            let Some(left) = budget.checked_sub(1) else {
+                return false;
+            };
+            *budget = left;
+            let other = &self.ws.records[sibling as usize];
+            if other.flags & PENDING != 0 {
+                return false;
+            }
+            if self.laid_absolute(other) {
+                continue;
+            }
+            let (start, end) = (other.y, other.y + other.height);
+            // (An empty box inside the band is beside it too: its piece would come before the float's end.)
+            if start < bottom && end > top || start == end && start > top && start < bottom {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether a box below a box the columns split is an absolute (or fixed) box that box laid out, its containing
@@ -2239,7 +2303,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     break;
                 };
                 at = self.ws.records[child as usize];
-                carried |= self.source.multicol(self.source_of(at.node)).map_or(0, |own| own.flags) & bit;
+                carried |= self.break_flags(at.node) & bit;
             }
         }
         carried
@@ -2558,7 +2622,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 before.set(0);
                 return Ok(());
             }
-            let flags = pass.source.multicol(pass.source_of(laid.node)).map_or(0, |own| own.flags);
+            let flags = pass.break_flags(laid.node);
             before.set(before.get() | (flags & BEFORE));
             let index = boxes.len();
             let (x, y) = (x + laid.x, y + laid.y);
@@ -2729,7 +2793,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // breaks its own.
                 if items.len() as u32 == boxes[index].first {
                     items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-                    let flags = self.source.multicol(self.source_of(laid.node)).map_or(0, |own| own.flags);
+                    let flags = self.break_flags(laid.node);
                     items.push(ColumnItem {
                         top: boxes[index].y - content_top,
                         height: laid.height,

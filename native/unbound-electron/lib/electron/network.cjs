@@ -735,8 +735,8 @@ function onAbort(signal, abort) {
 }
 
 /** One request over HTTP/1.1 (http, or https whose server picked it), on a connection kept alive. */
-/** An answer told to who listens to it as it comes (`heard`, early.cjs), beside who waits for it whole. */
-function hear(heard, u, status, pairs, source) {
+/** An answer told to who listens to it as it comes (`heard`, protocol.cjs), beside who waits for it whole. */
+function hear(heard, u, status, statusText, pairs, source) {
   const headers = {};
   const setCookies = [];
   for (const [k, v] of pairs) {
@@ -744,7 +744,7 @@ function hear(heard, u, status, pairs, source) {
     if (name === 'set-cookie') setCookies.push(...[].concat(v).map(String));
     else if (name[0] !== ':') headers[name] = headers[name] === undefined ? String(v) : `${headers[name]}, ${v}`;
   }
-  heard.head(u.href, status, headers, setCookies);
+  heard.head(u.href, status, statusText || '', headers, setCookies);
   source.on('data', (c) => heard.body(c));
 }
 
@@ -788,7 +788,7 @@ function sendHttp1(u, upper, list, payload, opts = {}) {
         return;
       }
       const chunks = [];
-      if (opts.heard) hear(opts.heard, u, res.statusCode, pairs, res);
+      if (opts.heard) hear(opts.heard, u, res.statusCode, res.statusMessage, pairs, res);
       res.on('data', (c) => chunks.push(c));
       res.on('error', (e) => {
         clearTimeout(timer);
@@ -848,7 +848,7 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
       status = Number(h[':status']);
       pairs = Object.entries(h);
       if (opts.stream) finish(null, streamAnswerOf(status, '', pairs, stream, upper));
-      else if (opts.heard) hear(opts.heard, u, status, pairs, stream);
+      else if (opts.heard) hear(opts.heard, u, status, '', pairs, stream);
     });
     if (!opts.stream) stream.on('data', (c) => chunks.push(c));
     stream.on('end', () => {

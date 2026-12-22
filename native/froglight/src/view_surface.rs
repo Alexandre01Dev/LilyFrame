@@ -425,6 +425,7 @@ unsafe extern "C" {
     fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, tex: u32, level: i32);
     fn glCheckFramebufferStatus(target: u32) -> u32;
     fn glGetIntegerv(name: u32, out: *mut i32);
+    fn glBlitFramebuffer(x0: i32, y0: i32, x1: i32, y1: i32, to_x0: i32, to_y0: i32, to_x1: i32, to_y1: i32, mask: u32, filter: u32);
     fn glFinish();
     fn glFlush();
     fn glFenceSync(condition: u32, flags: u32) -> *mut c_void;
@@ -443,6 +444,11 @@ const GL_BGRA: u32 = 0x80E1;
 const GL_UNSIGNED_INT_8_8_8_8_REV: u32 = 0x8367;
 const GL_FRAMEBUFFER: u32 = 0x8D40;
 const GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
+const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
+const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
+const GL_READ_FRAMEBUFFER_BINDING: u32 = 0x8CAA;
+const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+const GL_NEAREST: u32 = 0x2600;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
 const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 
@@ -528,6 +534,22 @@ impl GpuWaiter {
             unsafe { glDeleteSync(back.0.0.0) };
             (back.0.1)();
         }
+    }
+}
+
+/// A box of a framebuffer's colour copied into another, texel for texel: each framebuffer with the box's left and bottom
+/// edges in it, then its size. The framebuffers bound stay bound.
+pub fn copy_colour((from, x, y): (u32, i32, i32), (into, to_x, to_y): (u32, i32, i32), (w, h): (i32, i32)) {
+    let (mut read, mut draw) = (0i32, 0i32);
+    // SAFETY: the current context's framebuffers; the bindings put back as they were.
+    unsafe {
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &mut read);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mut draw);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, into);
+        glBlitFramebuffer(x, y, x + w, y + h, to_x, to_y, to_x + w, to_y + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, read as u32);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw as u32);
     }
 }
 

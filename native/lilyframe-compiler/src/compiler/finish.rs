@@ -256,8 +256,26 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         _ => UiOverflow::Visible,
     };
     s.overflow = lot48::overflow_word(axis(&x), axis(&y));
+    // A table's row groups, rows, column groups and columns are laid out in their table's direction and writing mode,
+    // whatever their own: Blink's StyleAdjuster gives them their parent's writing mode (CSS Writing Modes 4 §2.1: it does
+    // not apply to them), and its table layout places the cells in the table's direction (CSS 2.1 §17.5, WPT CSS2
+    // `direction-applies-to-001`). Their own direction stays theirs, for their cells to inherit.
+    let track = matches!(
+        s.display,
+        UiDisplay::TableRowGroup
+            | UiDisplay::TableHeaderGroup
+            | UiDisplay::TableFooterGroup
+            | UiDisplay::TableRow
+            | UiDisplay::TableColumn
+            | UiDisplay::TableColumnGroup
+    );
+    if track && !is_root {
+        c.writing_mode = parent.writing_mode.clone();
+    } else {
+        c.table_direction = c.direction.clone();
+    }
     // The direction (document ABI 27): inherited, sent on every node; rtl reverses the inline axis in the core.
-    s.text_direction = if c.direction == "rtl" { UiTextDirection::Rtl } else { UiTextDirection::Ltr };
+    s.text_direction = if c.table_direction == "rtl" { UiTextDirection::Rtl } else { UiTextDirection::Ltr };
     // The writing mode (document ABI 25): the core lays the box's content out in it.
     s.writing_mode = writing_mode_of(&c.writing_mode);
     // An inline box of another writing mode than its parent's is an inline-block (CSS Writing Modes 3 §3.1).

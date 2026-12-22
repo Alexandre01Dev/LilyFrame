@@ -112,3 +112,53 @@ test("a window's request names its frame as Electron's does: the main frame, fou
   assert.equal(out.served, true, 'the page the handler serves once the listener authorized it');
   assert.equal(out.script, 'script');
 });
+
+test("a page's headers are asked about as they come: let through, its head is read before its end; refused, its body is not waited for", () => {
+  const out = probe(`
+    const { session } = require('electron');
+    const { loadPage } = require(${PROTOCOL});
+    const { Early } = require(${JSON.stringify(path.join(ROOT, 'lib', 'electron', 'early.cjs'))});
+    const http = require('node:http');
+    const events = [];
+    let cut = 0;
+    const server = http.createServer((q, s) => {
+      s.writeHead(q.url === '/gone' ? 404 : 200, { 'content-type': 'text/html', 'x-page': q.url, 'set-cookie': 'a=1' });
+      s.write('<head><link rel=stylesheet href=a.css>');
+      s.on('close', () => s.writableFinished || cut++);
+      if (q.url === '/download') return;
+      setTimeout(() => (events.push('end ' + q.url), s.end('</head>')), 300);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const at = 'http://127.0.0.1:' + server.address().port;
+    const load = async (page) => {
+      const early = new Early((address) => (events.push('asked ' + address.slice(at.length)), Promise.resolve(address)));
+      const r = await loadPage(at + page, {}, { heard: early });
+      return r.failed ? r.failed.code : [r.status, r.headers['x-page'], r.headers['x-added'] || ''];
+    };
+    const web = session.defaultSession.webRequest;
+    const alone = await load('/alone');
+    web.onHeadersReceived((details, callback) => {
+      const page = details.url.slice(at.length);
+      events.push('headers ' + page + ' ' + details.statusLine + ' ' + details.responseHeaders['x-page'] + ' ' + details.responseHeaders['set-cookie']);
+      if (page === '/download') return callback({ cancel: true });
+      if (page === '/changed') return callback({ responseHeaders: { ...details.responseHeaders, 'x-added': ['yes'] } });
+      setTimeout(callback, 50, {});
+    });
+    const passed = await load('/passed');
+    const gone = await load('/gone');
+    const changed = await load('/changed');
+    const refused = await load('/download');
+    await new Promise((r) => setTimeout(r, 50));
+    return { alone, passed, gone, changed, refused, cut, events };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual([out.alone, out.passed, out.gone, out.changed, out.refused], [[200, '/alone', ''], [200, '/passed', ''], [404, '/gone', ''], [200, '/changed', 'yes'], 'ERR_BLOCKED_BY_CLIENT']);
+  assert.equal(out.cut, 1, 'the refused body is cut');
+  assert.deepEqual(out.events, [
+    'asked /a.css', 'end /alone',
+    'headers /passed HTTP/1.1 200 OK /passed a=1', 'asked /a.css', 'end /passed',
+    'headers /gone HTTP/1.1 404 Not Found /gone a=1', 'asked /a.css', 'end /gone',
+    // (Its headers changed, a policy of its own perhaps: nothing is asked ahead of it.)
+    'headers /changed HTTP/1.1 200 OK /changed a=1', 'end /changed',
+    'headers /download HTTP/1.1 200 OK /download a=1',
+  ]);
+});

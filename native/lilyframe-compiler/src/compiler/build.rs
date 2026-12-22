@@ -87,6 +87,10 @@ impl Compilation {
     /// nested to the parser's 512 (`html::MAX_DEPTH`) is compiled on a thread of 1 MiB (it took 14 KiB a level: 70
     /// nested `<div>`s overflowed FrogLight's main thread).
     pub(super) fn build(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool, elements: &mut Vec<CompiledElement>) -> NodeId {
+        let outermost = self.lines.get_mut().is_none();
+        if outermost {
+            *self.lines.get_mut() = Some(Default::default());
+        }
         let node = match self.build_entered(element, parent, is_root, hidden, elements) {
             Ok((mut open, mut around)) => {
                 for k in 0..open.children_ids.len() {
@@ -102,6 +106,9 @@ impl Compilation {
         };
         self.note_coming(element);
         self.note_counters_end(element);
+        if outermost {
+            *self.lines.get_mut() = None;
+        }
         node
     }
 
@@ -182,7 +189,7 @@ impl Compilation {
 
     /// Whether the last child built begins the first line, which those after it are then not on.
     fn line_begun(&self, open: &Open, around: &mut Around) {
-        if around.line != FirstLine::No && open.children.last().is_some_and(|&n| super::pseudo::in_line_flow(&self.tree[n])) {
+        if around.line != FirstLine::No && open.children.last().is_some_and(|&n| self.has_line(n)) {
             around.line = FirstLine::No;
         }
     }
@@ -334,13 +341,22 @@ impl Compilation {
         style.text_align = text_align_of(&c);
         table_spans(&self.dom[element], &tag, &mut style);
         // A broken image Blink does not show as a replaced box: its alternative text in its place (fallback_image).
-        let fallback = if tag == "img" && !none { self.fallback_image(element, &mut style) } else { None };
+        let shown = !none && shown_by_content(&self.dom, &self.options, element, &c).is_some();
+        let fallback = if tag == "img" && !none && !shown { self.fallback_image(element, &mut style) } else { None };
         // A replaced element on a line is one atomic box. So are a fieldset and a button, whose box is always a block
         // container: Blink's HTMLFieldSetElement::CreateLayoutObject always makes a LayoutFieldset, and
         // HTMLButtonElement::CreateLayoutObject a LayoutBlockFlow unless the button is a flex or grid container, so
         // display: inline gives an atomic inline-level box. A button that is a flex or grid item was blockified by
         // `finish` and is not inline here.
         let block_container = tag == "fieldset" || tag == "button";
+        // The picture its `content` is, in place of what it holds: a replaced box, block-level or on a line.
+        if shown {
+            style.display = match style.display {
+                UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid | UiDisplay::InlineTable => UiDisplay::InlineBlock,
+                _ => UiDisplay::Block,
+            };
+            super::finish::inline_box_only(&mut style);
+        }
         if fallback.is_none() && (is_replaced(&self.dom, element) || block_container) && style.display == UiDisplay::Inline {
             style.display = UiDisplay::InlineBlock;
             super::finish::inline_box_only(&mut style);
@@ -397,7 +413,7 @@ impl Compilation {
             && !is_button(&self.dom, element)
             && !is_file_input(&self.dom, element)
             && date_input_type(&self.dom, element).is_none()
-            && replaced_tags.contains(&tag.as_str())
+            && (shown || replaced_tags.contains(&tag.as_str()))
             && (tag != "object" || self.dom[element].has_attr("data"))
         {
             let reasons = if hidden { &mut throwaway_own } else { &mut own };
@@ -407,7 +423,8 @@ impl Compilation {
         // natural width rather than its line, keeps an absolute one at its natural size, does not stretch it in a grid, and
         // takes a ratio box's height from its used width with its limits, as Chromium does.
         // A list item's marker is drawn (marker, place_marker): reported where it cannot be.
-        let list_item = !inside && c.display == "list-item" && c.list_markers;
+        // (An element that makes a box of its own kind is no list item: Blink's `Element::CreateLayoutObject`.)
+        let list_item = !inside && !shown && c.is_list_item() && c.list_markers && !block_container && (fallback.is_some() || !is_replaced(&self.dom, element));
         // Its outer shadows (drawn under its background: a transparent box still gets a fill command for them).
         let shadows = if inside { None } else { shadows_of(&c) };
         if shadows.is_some() && style.rgba & 0xFF == 0 {
@@ -439,7 +456,7 @@ impl Compilation {
         {
             let e = &self.dom[element];
             node.line_break = !inside && tag == "br";
-            node.strut = if inside || fallback.is_none() && is_replaced(&self.dom, element) {
+            node.strut = if inside || shown || fallback.is_none() && is_replaced(&self.dom, element) {
                 None
             } else if matches!(style.display, UiDisplay::Block | UiDisplay::Flex | UiDisplay::Grid)
                 && field.is_none() && fallback.is_none() && !list_item
@@ -583,12 +600,20 @@ impl Compilation {
         let mut ordinal = None;
         if !inside {
             let scope = self.dom[element].parent.unwrap_or(element);
-            self.apply_counters(scope, Some(element), &c);
+            // (An element of no box counts nothing, CSS Lists 3 §4.)
+            if c.display != "contents" {
+                self.apply_counters(scope, Some(element), &c);
+            }
             ordinal = self.list_item_counters(element, &c);
+            // (With no counter around, nothing to keep from what it holds.)
+            if !self.counters.is_empty() && contains_style(&c) {
+                self.contain_counters(element);
+            }
         }
         // The boxes ::before and ::after generate, whose reasons are the element's.
-        let before = if inside { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
-        let after = if inside { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
+        let bare = inside || shown;
+        let before = if bare { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
+        let after = if bare { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
         let after_counters = self.pending_after.take();
         self.unsupported.extend(own.iter().cloned());
         self.not_drawn.extend(paint.iter().cloned());
@@ -597,15 +622,15 @@ impl Compilation {
         let mut paint_sorted: Vec<String> = paint.iter().cloned().collect();
         paint_sorted.sort_by(|a, b| super::ordinal(a, b));
         let element_at = elements.len();
-        elements.push(CompiledElement { tag: tag.clone(), node, unsupported: own_sorted, not_drawn: paint_sorted });
+        elements.push(CompiledElement { element, tag: tag.clone(), node, unsupported: own_sorted, not_drawn: paint_sorted });
         if has_field {
             let leaf = self.field_text(node, &c);
             self.tree.add(node, &[leaf]);
             return Err(Opened::Done(node));
         }
         // What an iframe holds in the HTML is never rendered (its page replaces it), nor an object's fallback when it shows
-        // its data.
-        if tag == "iframe" || (tag == "object" && self.dom[element].has_attr("data")) {
+        // its data, nor what an element shown by its `content` holds.
+        if shown || tag == "iframe" || (tag == "object" && self.dom[element].has_attr("data")) {
             return Err(Opened::Done(node));
         }
         // Nor a canvas's, a video's or an audio's fallback content, nor a meter's or a progress bar's text: the element shows
@@ -735,7 +760,7 @@ impl Compilation {
             let id = self.tree.add_node(n);
             // Under the list in the tree too, as in the DOM.
             self.tree.add(node, &[id]);
-            elements.push(CompiledElement { tag: self.dom[option].tag.clone(), node: id, unsupported: Vec::new(), not_drawn: Vec::new() });
+            elements.push(CompiledElement { element: option, tag: self.dom[option].tag.clone(), node: id, unsupported: Vec::new(), not_drawn: Vec::new() });
         }
     }
 
@@ -969,7 +994,7 @@ impl Compilation {
     #[inline(never)]
     fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
         let Open { element, c, children_ids: _, mut children, inside, hidden: _, runs: _, flows: _, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, mut own, throwaway_own: _ } = *open;
-        if list_item && !c.list_inside || self.has_first_letter(element) {
+        if list_item && !c.marker_inside() || self.has_first_letter(element) {
             self.line_starts.insert(element);
         } else {
             self.line_starts.remove(&element);
@@ -1004,14 +1029,14 @@ impl Compilation {
         }
         // Its first letter's box (::first-letter), then a list item's marker before it in its first line.
         if !inside
-            && let Some(reasons) = self.first_letter(element, &c, &mut children)
+            && let Some(reasons) = self.first_letter(element, node, &c, &mut children, &elements[element_at..])
             && !reasons.is_empty()
         {
             add_sorted(&mut elements[element_at].unsupported, &reasons);
             self.unsupported.extend(reasons);
         }
         if list_item {
-            self.list_item_marker(element, &c, ordinal, &mut children, &mut elements[element_at]);
+            self.list_item_marker(element, node, &c, ordinal, &mut children, &mut elements[element_at]);
         }
         self.tree.add(node, &children);
         node
@@ -1025,11 +1050,12 @@ impl Compilation {
         self.apply_counters(element, None, &late_style);
         if let Some(counted) = late_content {
             self.reading_late = true;
-            let text = self.content(element, &late_style, &counted, own, None).unwrap_or_default();
+            let mut images = Vec::new();
+            let text = self.content(element, &late_style, &counted, own, Some(&mut images)).unwrap_or_default();
             self.reading_late = false;
-            self.add_generated_text(late_node, &text, &late_style, own);
-            self.generated_table_content(late_node);
+            self.add_generated_content(late_node, &text, &images, "after", &late_style, own);
         }
+        self.generated_marker(late_node, element, "after", &late_style, own);
         self.unsupported.extend(own.iter().cloned());
     }
 
@@ -1144,16 +1170,18 @@ impl Compilation {
     }
 
     /// A list item's marker placed in its first line, or reported (on the element too) where it cannot be.
-    fn list_item_marker(&mut self, element: ElementId, c: &Computed, ordinal: Option<i32>, children: &mut Vec<NodeId>, compiled: &mut CompiledElement) {
+    fn list_item_marker(&mut self, element: ElementId, item: NodeId, c: &Computed, ordinal: Option<i32>, children: &mut Vec<NodeId>, compiled: &mut CompiledElement) {
         let mut marker_sink = HashSet::new();
-        let marker = self.marker(element, c, ordinal.unwrap_or(0), &mut marker_sink);
+        let marker = self.marker(element, "marker", c, ordinal.unwrap_or(0), &mut marker_sink);
         let missing = if !marker_sink.is_empty() {
             None
         } else {
             match marker {
                 None => (c.list_style_type != "none" && c.visible).then(|| "list-item markers".to_string()),
-                Some(m) if self.place_marker(m, children, c.list_inside) => None,
-                Some(_) => Some("list-item markers (the item's first line is not in its lines)".to_string()),
+                Some(marker) => {
+                    self.place_marker(&marker, item, children, c.marker_inside());
+                    None
+                }
             }
         };
         if missing.is_none() && marker_sink.is_empty() {
@@ -1352,6 +1380,7 @@ impl Compilation {
     /// Whether a replaced element's size is known here (otherwise it is reported, and drawn only in best effort).
     fn replaced_sized(&mut self, element: ElementId, tag: &str, c: &Computed) -> bool {
         match tag {
+            _ if shown_by_content(&self.dom, &self.options, element, c).is_some() => true,
             "img" => self.natural_size(element).is_some(),
             "embed" if is_image_embed(&self.dom, element) => self.natural_size(element).is_some(),
             "input" if input_type(&self.dom, element).as_deref() == Some("image") => self.natural_size(element).is_some(),
@@ -1812,6 +1841,30 @@ pub fn is_replaced(dom: &crate::html::Dom, element: ElementId) -> bool {
     matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "progress" | "meter" | "select")
 }
 
+/// The address of the picture an element shows by its `content` (`RareComputed::content_image`) in place of what it holds:
+/// on an element that makes no box of its own kind (Blink's `Element::CreateLayoutObject`), and on an img when the
+/// picture loads.
+pub(super) fn shown_by_content<'a>(dom: &crate::html::Dom, options: &super::CompileOptions, element: ElementId, c: &'a Computed) -> Option<&'a str> {
+    let source = c.content_image.as_deref()?;
+    let e = &dom[element];
+    let plain = !e.is_foreign()
+        && !matches!(
+            e.tag.as_str(),
+            "input" | "select" | "textarea" | "video" | "audio" | "canvas" | "iframe" | "svg" | "object" | "embed" | "progress" | "meter" | "button"
+                | "fieldset" | "br" | "wbr" | "html"
+        );
+    let loads = || options.image_size.as_ref().and_then(|f| f(source)).is_some_and(|(w, h)| w > 0.0 && h > 0.0);
+    (plain && c.display != "contents" && (e.tag != "img" || loads())).then_some(source)
+}
+
+/// Whether what an element holds counts and quotes for itself (CSS Containment 2 §3.4): `contain: style`, a
+/// `content-visibility` other than visible, a query container.
+pub(super) fn contains_style(c: &Computed) -> bool {
+    use crate::computed::context::{CONTAIN_STYLE, CONTENT_VISIBILITY};
+    // (An element without a box contains nothing.)
+    c.display != "contents" && (c.context_reasons & (CONTAIN_STYLE | CONTENT_VISIBILITY) != 0 || c.container_type != 0)
+}
+
 /// Only image embeds share the image loader. Documents and plug-ins are separate content.
 pub(super) fn is_image_embed(dom: &crate::html::Dom, element: ElementId) -> bool {
     let e = &dom[element];
@@ -1966,7 +2019,7 @@ impl Compilation {
             let mut not_drawn = Vec::from_iter(paint);
             unsupported.sort();
             not_drawn.sort();
-            elements.push(CompiledElement { tag, node: b, unsupported, not_drawn });
+            elements.push(CompiledElement { element: item, tag, node: b, unsupported, not_drawn });
             if group {
                 self.group_label_row(item, b, normal + 1.0, &row);
                 let (width, height) = self.list_rows(item, b, &row, elements);
@@ -2931,7 +2984,7 @@ impl Compilation {
         // Registered custom properties (CSS Properties and Values API 1 §6.2): their values in the keyframe, and the
         // element's declarations that read them applied again, so that what they move is interpolated.
         let mut moved: Vec<String> = Vec::new();
-        let mut own: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
+        let mut own = crate::computed::CustomValues::new();
         for d in declarations.iter().filter(|d| d.property.starts_with("--")) {
             let Some(r) = self.cascade.registered.get(&d.property).cloned() else { continue };
             if !r.syntax.interpolates() {
@@ -2939,7 +2992,8 @@ impl Compilation {
             }
             let resolved = crate::values::resolve_math(&self.resolve_units(d.value.trim(), k.font_size, self.root_font_size, &k));
             if let Some(v) = r.syntax.compute(&resolved) {
-                own.insert(d.property.clone(), Some(v));
+                let taint = k.custom.value(&d.property).map(|v| v.taint).unwrap_or_default();
+                own.insert(d.property.clone(), Some(crate::computed::CustomValue { text: v.into(), taint }));
                 moved.push(d.property.clone());
             }
         }
@@ -3247,7 +3301,7 @@ fn finish_frames(frames: &mut [crate::motion::Keyframe], fields: u32) {
 /// A line height's unit as the core takes it: normal, a number (zero included: line-height: 0 is not normal), or a length
 /// (document ABI 11's LF_UI_LINE_HEIGHT_LENGTH: the host sends it as a length, which the core rounds to 1/64 px as
 /// Chromium; the C# host's 529e75d5).
-fn line_height_unit(kind: LineHeightKind) -> UiLineHeightUnit {
+pub(super) fn line_height_unit(kind: LineHeightKind) -> UiLineHeightUnit {
     match kind {
         LineHeightKind::Normal => UiLineHeightUnit::Normal,
         LineHeightKind::Length => UiLineHeightUnit::Length,

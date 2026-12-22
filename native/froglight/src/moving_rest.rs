@@ -32,6 +32,15 @@ const APART: Duration = Duration::from_millis(120);
 /// Between two passes.
 const EVERY: Duration = Duration::from_secs(45);
 
+/// How long after a frame what it built again since the trim is given back.
+const REST_AGAIN: Duration = Duration::from_millis(1500);
+
+/// When that is: once no frame came for that long, or none was drawn. (A page whose timer wakes it every 60 ms and
+/// changes nothing drew once after its trim, and kept that frame's targets and its second surface, 35 MB, for good.)
+pub fn rest_again_at(last_frame: Instant, last_drawn: Option<Instant>) -> Instant {
+    last_drawn.unwrap_or(last_frame).min(last_frame) + REST_AGAIN
+}
+
 pub struct MovingRest {
     /// The last input, and the last frame that worked.
     touched: Instant,
@@ -85,6 +94,17 @@ impl MovingRest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_frame_drew_after_the_trim_is_given_back_whatever_timers_wake_the_page() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(rest_again_at(at(100), None), at(1600), "a frame that drew nothing: once no other comes");
+        assert_eq!(rest_again_at(at(100), Some(at(100))), at(1600));
+        // Woken every 60 ms from then on, nothing drawn: 1.5 s after the frame that was.
+        let given_back = (100..5000).step_by(60).find(|&ms| at(ms) >= rest_again_at(at(ms), Some(at(100))));
+        assert_eq!(given_back, Some(1600));
+    }
 
     /// A page animated for two minutes, a frame every 8 ms: what it gave back, and when.
     fn run(mut each: impl FnMut(u64, &mut MovingRest, Instant)) -> Vec<(u64, Part)> {

@@ -428,7 +428,6 @@ pub struct Document {
     /// The core was given batches it did not lay out (`hold_layout`): the next `layout` sends one, empty if need be.
     layout_owed: bool,
     text: Vec<u8>,
-    commands: Vec<core::SceneCommand>,
     revision: u64,
     built: bool,
     /// The screen's pixels a CSS pixel its fonts' line metrics are rounded to (`set_screen_scale` when it was built).
@@ -572,6 +571,8 @@ impl Document {
                 core::lf_ui_document_abi_version()
             })));
         }
+        // SAFETY: the document made above. (Told so, it writes no scene commands: `apply_batch_moving` gives no buffer.)
+        unsafe { core::lf_ui_document_want_scene(doc, 0) };
         Ok(Document {
             doc,
             fonts,
@@ -583,7 +584,6 @@ impl Document {
             pending_index: HashMap::new(),
             layout_owed: false,
             text: Vec::new(),
-            commands: vec![core::SceneCommand::default(); 256],
             revision: 0,
             built: false,
             screen_scale: 1.0,
@@ -1140,10 +1140,9 @@ impl Document {
         self.width = width;
         self.height = height;
         self.built = true;
-        // The build's buffers given back: the batch text and the scene commands it sized for the whole page (a later
-        // batch grows them again only as far as it needs).
+        // The build's buffer given back: the batch text it sized for the whole page (a later batch grows it again only as
+        // far as it needs).
         self.text = Vec::new();
-        self.commands = vec![core::SceneCommand::default(); 256];
         self.high_water = self.ids.len();
         // A document made afresh (`start_afresh`): its scroll containers where they were, its band as it was.
         if let Some((offsets, window)) = self.restore.take() {
@@ -1210,30 +1209,25 @@ impl Document {
             self.geometry_revision += 1;
         }
         let mut result = core::BatchResult::default();
-        let mut call = |doc: &mut Document, result: &mut core::BatchResult| unsafe {
-            // SAFETY: every buffer is live and sized as passed.
+        // (No scene commands: this document reads its boxes and its paint, `lf_ui_document_want_scene`.)
+        // SAFETY: every buffer is live and sized as passed.
+        let status = unsafe {
             core::lf_ui_document_apply(
-                doc.doc,
-                doc.revision,
+                self.doc,
+                self.revision,
                 ops.as_ptr(),
                 ops.len() as u32,
-                if doc.text.is_empty() { ptr::null() } else { doc.text.as_ptr() },
-                doc.text.len() as u32,
+                if self.text.is_empty() { ptr::null() } else { self.text.as_ptr() },
+                self.text.len() as u32,
                 if ids.is_empty() { ptr::null_mut() } else { ids.as_mut_ptr() },
                 ids.len() as u32,
-                doc.commands.as_mut_ptr(),
-                doc.commands.len() as u32,
+                ptr::null_mut(),
+                0,
                 Some(measure_naturals),
-                &*doc.naturals as *const Vec<(f64, f64, f64)> as *mut std::ffi::c_void,
-                result,
+                &*self.naturals as *const Vec<(f64, f64, f64)> as *mut std::ffi::c_void,
+                &mut result,
             )
         };
-        let mut status = call(self, &mut result);
-        if status == core::BUFFER_TOO_SMALL {
-            let need = (result.command_count as usize).max(self.commands.len() * 2);
-            self.commands.resize(need, core::SceneCommand::default());
-            status = call(self, &mut result);
-        }
         if status != core::OK {
             let at = (result.error_operation != core::NO_OPERATION).then_some(result.error_operation);
             return Err((
@@ -1246,13 +1240,6 @@ impl Document {
         }
         self.revision = result.document_revision;
         self.batches += 1;
-        // The commands' room a far larger batch made (one inserting or taking out a whole page) given back: every call
-        // passes all of it.
-        let used = result.command_count as usize;
-        if self.commands.len() > 4 * used + 4096 {
-            self.commands.truncate((2 * used).max(256));
-            self.commands.shrink_to_fit();
-        }
         // (A batch clamps the offsets again to what now overflows, and drops a removed node's.)
         if !self.offsets.is_empty() {
             self.read_offsets();

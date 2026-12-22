@@ -674,11 +674,16 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         }
         flush_text(&mut dom, &mut open, &mut text);
         if b[i..].starts_with(b"<!--") {
-            // (`<!-->` and `<!--->` are empty comments.)
+            // (`<!-->` and `<!--->` are empty comments; `--!>` ends one too, HTML's comment end bang state: WPT css-shadow
+            // `interaction-with-placeholder`.)
             let start = i + 4;
-            let (end, next) = match find(b, b"-->", i + 2) {
-                Some(end) => (end.max(start), end + 3),
-                None => (n, n),
+            // (A `--!>` looked for only before the `-->`: no page is read twice.)
+            let closed = find(b, b"-->", i + 2);
+            let banged = find(&b[..closed.map_or(n, |end| end + 3)], b"--!>", start);
+            let (end, next) = match (closed, banged) {
+                (_, Some(end)) => (end, end + 4),
+                (Some(end), None) => (end.max(start), end + 3),
+                (None, None) => (n, n),
             };
             let top = *open.last().unwrap();
             comments.push((top, dom[top].children.len(), html[start.min(end)..end].to_string()));
@@ -700,7 +705,16 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             continue;
         }
         if let Some(rest) = tag.strip_prefix('/') {
-            end_tag(&dom, &mut open, &rest.trim().lower_invariant());
+            let name = rest.trim().lower_invariant();
+            // A `</p>` with no paragraph open in button scope makes an empty one (HTML's "in body" end tag "p": a list
+            // or a block closed the paragraph before it, WPT css-text `anonymous-flex-item-001`).
+            if name == "p" && !in_button_scope(&dom, &open, "p") {
+                let empty = dom.create(Element::new("p"));
+                let top = *open.last().unwrap();
+                dom.add(parent_for(&dom, top), empty);
+                continue;
+            }
+            end_tag(&dom, &mut open, &name);
             continue;
         }
         let self_closing = tag.ends_with('/');
@@ -742,6 +756,18 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         let id = dom.create(element);
         let top = *open.last().unwrap();
         dom.add(parent_for(&dom, top), id);
+        // Raw text up to its end tag, its one child: no markup in it (HTML's "in body" <xmp>, <noembed> and
+        // <noframes>, read by the generic raw text algorithm, a self-closing flag ignored; WPT css-tables
+        // `table-minmax`).
+        if matches!(name.as_str(), "xmp" | "noembed" | "noframes") {
+            let (raw, next) = raw_text(html, i, &name);
+            i = next;
+            if !raw.is_empty() {
+                let raw = dom.text_node(raw);
+                dom.add(id, raw);
+            }
+            continue;
+        }
         if !self_closing && !VOID.contains(&name.as_str()) {
             open.push(id);
         }
@@ -887,6 +913,21 @@ fn holds_items(tag: &str) -> bool {
     )
 }
 
+/// HTML's "has an element in button scope": an open `name` above the scope's markers (a table, a cell, a caption, an
+/// applet, a marquee, an object, a template, a button, the html element, an svg or a math root).
+fn in_button_scope(dom: &Dom, open: &[ElementId], name: &str) -> bool {
+    for &e in open.iter().rev() {
+        let tag = dom[e].tag.as_str();
+        if tag == name {
+            return true;
+        }
+        if matches!(tag, "applet" | "caption" | "html" | "table" | "td" | "th" | "marquee" | "object" | "template" | "button" | "svg" | "math") {
+            return false;
+        }
+    }
+    false
+}
+
 /// A block's start tag: it ends an open paragraph, as HTML's parser closes it.
 fn closes_paragraph(name: &str) -> bool {
     matches!(
@@ -977,6 +1018,7 @@ fn imply_html_head_and_body(dom: &mut Dom) {
         move_stray_head_content(dom, html, head);
     }
     if dom.elements(html).any(|e| dom[e].tag == "body") {
+        move_content_before_body(dom, html);
         // A body of its own: the metadata before it still goes into a head, which the parser always makes.
         if head.is_none() {
             imply_head_before_body(dom, html);
@@ -1051,6 +1093,28 @@ fn move_stray_head_content(dom: &mut Dom, html: ElementId, head: ElementId) {
     };
     for child in moved {
         dom.insert_before(parent, child, before);
+    }
+}
+
+/// Content before an explicit `<body>` tag that is not metadata (text that is not white space, an element that does
+/// not go into a head) began the body there: HTML's "after head" implies the body at it, and the `<body>` tag then only
+/// adds its attributes ("in body"). It and all that follows it up to the tag, metadata included, go to the start of the
+/// body (WPT css-sizing `flex-aspect-ratio-027`: its `<p>` and `<style>` before `</head><body>`).
+fn move_content_before_body(dom: &mut Dom, html: ElementId) {
+    let children = dom[html].children.clone();
+    let Some(at_body) = children.iter().position(|&c| dom[c].tag == "body") else { return };
+    let stray = children[..at_body].iter().position(|&c| {
+        if dom[c].is_text() {
+            !is_blank_text(dom, c)
+        } else {
+            dom[c].tag != "head" && !HEAD_ELEMENTS.contains(&dom[c].tag.as_str())
+        }
+    });
+    let Some(stray) = stray else { return };
+    let body = children[at_body];
+    let first = dom[body].children.first().copied();
+    for &child in &children[stray..at_body] {
+        dom.insert_before(body, child, first);
     }
 }
 
@@ -1397,6 +1461,50 @@ mod tests {
         let tags: Vec<&str> = dom.elements(body).map(|e| dom[e].tag.as_str()).collect();
         assert_eq!(tags, ["p", "div"]);
         assert!(!is_quirks_mode(&dom));
+    }
+
+    #[test]
+    fn content_before_a_body_tag_begins_the_body() {
+        // HTML's "after head": a <p> implies the body, and the <body> tag after it only adds its attributes; the
+        // metadata after the <p> is the body's too (WPT css-sizing `flex-aspect-ratio-027`).
+        let tags = |dom: &Dom, of: ElementId| -> Vec<String> {
+            dom.elements(of).filter(|&e| !dom[e].is_text()).map(|e| dom[e].tag.clone()).collect()
+        };
+        for page in [
+            "<!doctype html><title>t</title><p>a</p>\n<style>p {}</style>\n</head>\n<body class=\"b\"><div>b</div>",
+            "<!doctype html><head><title>t</title></head><p>a</p>\n<style>p {}</style>\n<body class=\"b\"><div>b</div>",
+        ] {
+            let dom = parse(page, false);
+            let html = dom.elements(DOCUMENT).next().unwrap();
+            assert_eq!(tags(&dom, html), ["head", "body"], "{page}");
+            let head = dom.find(DOCUMENT, "head").unwrap();
+            assert_eq!(tags(&dom, head), ["title"], "{page}");
+            let body = dom.find(DOCUMENT, "body").unwrap();
+            assert_eq!(tags(&dom, body), ["p", "style", "div"], "{page}");
+            assert_eq!(dom[body].attr("class"), Some("b"));
+        }
+    }
+
+    #[test]
+    fn an_end_tag_p_with_no_paragraph_open_makes_an_empty_one() {
+        // HTML's "in body" end tag "p": the <ul> closed the paragraph, the </p> after it makes another.
+        let dom = parse("<body><p>a<ul><li>b</ul></p><button></p></button>", false);
+        let body = dom.find(DOCUMENT, "body").unwrap();
+        assert_eq!(shape(&dom, body), "body(p('a') ul(li('b')) p button(p))");
+    }
+
+    #[test]
+    fn a_comment_ends_at_a_bang_too() {
+        let dom = parse("<body><!-- a --!><p>b</p><!-- c --></body>", false);
+        let body = dom.find(DOCUMENT, "body").unwrap();
+        assert_eq!(shape(&dom, body), "body(p('b'))");
+    }
+
+    #[test]
+    fn xmp_holds_raw_text() {
+        let dom = parse("<body><p>a<xmp><table><td>&amp;</td></xmp><div>b</div>", false);
+        let body = dom.find(DOCUMENT, "body").unwrap();
+        assert_eq!(shape(&dom, body), "body(p('a') xmp('<table><td>&amp;</td>') div('b'))");
     }
 
     /// An element as compared: its tag and its children, a text quoted.

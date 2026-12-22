@@ -54,3 +54,23 @@ fn self_start_is_the_boxs_own_side() {
     let justified = |name: &str| named(&p, name).1.style.justify_self;
     assert_eq!(["own", "same", "start", "left"].map(justified), [UiJustify::End, UiJustify::Start, UiJustify::Start, UiJustify::End]);
 }
+
+/// A table's row groups, rows and columns are laid out in the table's direction and writing mode, whatever theirs;
+/// their cells keep the direction they inherit (Chromium; WPT CSS2 `direction-applies-to-001`).
+#[test]
+fn table_parts_are_laid_out_in_their_tables_direction() {
+    let p = page(
+        "<table id=\"table\"><colgroup id=\"columns\" dir=\"rtl\"></colgroup>\
+         <tbody id=\"group\" dir=\"rtl\" style=\"writing-mode: vertical-rl\"><tr id=\"row\"><td id=\"cell\">A</td></tr></tbody></table>\
+         <div dir=\"rtl\"><div id=\"lone\" style=\"display: table-row\" dir=\"ltr\"><div id=\"inner\" style=\"display: table-cell\">B</div></div></div>",
+    );
+    let direction = |name: &str| named(&p, name).1.style.text_direction;
+    assert_eq!(["table", "columns", "group", "row"].map(direction), [UiTextDirection::Ltr; 4]);
+    assert_eq!(direction("cell"), UiTextDirection::Rtl);
+    // Its writing mode is its parent's (Blink's StyleAdjuster), and its cells inherit that.
+    assert_eq!(named(&p, "group").1.style.writing_mode, named(&p, "table").1.style.writing_mode);
+    assert_eq!(named(&p, "cell").1.style.writing_mode, named(&p, "table").1.style.writing_mode);
+    // A row out of a table: its anonymous table's direction, its parent's.
+    assert_eq!(direction("lone"), UiTextDirection::Rtl);
+    assert_eq!(direction("inner"), UiTextDirection::Ltr);
+}

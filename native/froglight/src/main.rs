@@ -61,6 +61,8 @@ mod memory_budget;
 mod moving_rest;
 mod order;
 #[cfg(target_os = "macos")]
+mod no_window;
+#[cfg(target_os = "macos")]
 mod page_wait;
 mod webview;
 mod renderer;
@@ -2535,6 +2537,24 @@ impl Ready {
             scale,
         })
     }
+
+    /// How long a page host waits for its page before it rests: a navigation's own has it sooner.
+    #[cfg(unix)]
+    const RESTS_AFTER: Duration = Duration::from_millis(1500);
+
+    /// What making it took and nothing needs any more, given back: its scripts' garbage, the free memory.
+    #[cfg(unix)]
+    fn rest(&mut self, e: &Engine) {
+        if let Some(world) = self.world.as_mut() {
+            world.trim();
+        }
+        trim_gpu(e, self.window);
+        if let Some(trim_ws) = e.optional.engine_trim_working_set {
+            // SAFETY: the engine's export, on the loop's thread.
+            unsafe { trim_ws() };
+        }
+        sys::trim();
+    }
 }
 
 /// The engine's text, once it is started: as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel
@@ -2602,7 +2622,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     trace("start");
     let path = early_engine.unwrap_or_else(engine::find)
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
-    let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut e = Engine::load(&path)?;
+    // (A page host's: no window at all, `no_window`. FROGLIGHT_PAGE_WINDOW=1: the hidden one it had.)
+    #[cfg(target_os = "macos")]
+    if args.view_out.is_some()
+        && args.electron.is_some()
+        && args.capture.is_none()
+        && args.renderer.is_none_or(|r| r == 0)
+        && std::env::var_os("FROG_RENDERER").is_none_or(|r| r == "opengl" || r == "gl")
+        && std::env::var_os("FROGLIGHT_PAGE_WINDOW").is_none_or(|v| v != "1")
+    {
+        let without = no_window::take_over(&mut e, args.memory_profile);
+        trace(if without { "engine started without a window" } else { "no engine without a window" });
+    }
+    let e: &'static Engine = Box::leak(Box::new(e));
     // The black box (the engine's): a panic writes a report; the report names this build and the page.
     {
         use lilyframe_host::blackbox as bb;
@@ -2691,6 +2725,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         trace("engine initialized early");
         ready = Some(Ready::make(e, &args)?);
+        // (No page for a while: one made ahead of any navigation, which waits for minutes.)
+        #[cfg(unix)]
+        if let Some(ready) = ready.as_mut()
+            && !sys::stdin_within(Ready::RESTS_AFTER)
+        {
+            ready.rest(e);
+            trace("at rest until its page is known");
+        }
         let mut adopt = [0];
         if std::io::stdin().read_exact(&mut adopt).is_err() || adopt != *b"1" {
             return Ok(());
@@ -3720,6 +3762,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut trimmed = false;
     // A frame since the trim (a page's timer, the heartbeat): what it built again is given back once it rests too.
     let mut built_since_trim = false;
+    // When the last frame drawn since then was (its targets and its surface made again).
+    let mut drawn_since_trim: Option<Instant> = None;
     // What a page that never rests gives back all the same.
     let mut moving_rest = moving_rest::MovingRest::new(Instant::now());
     // Whether its view was in no window at the last turn, and when a page out of sight last collected its scripts' heap.
@@ -4897,6 +4941,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 startup_spares = false;
                 trimmed = true;
                 built_since_trim = false;
+                drawn_since_trim = None;
                 // What the next frame rebuilds anyway: shadows, script startup sources, V8/QuickJS garbage, VBO/layer targets,
                 // Metal spare drawables/retired resources, and malloc free pages.
                 view.trim_idle(&mut host);
@@ -4929,10 +4974,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             // (A page whose timers wake it now and then never comes back to the trim above: the frame's list, vertices
             // and targets, some 20 MB on a long page, stayed for good after the first one.)
-            const REST_AGAIN: Duration = Duration::from_millis(1500);
-            let rest_again = (trimmed && built_since_trim).then(|| last_frame + REST_AGAIN);
+            let rest_again = (trimmed && built_since_trim).then(|| moving_rest::rest_again_at(last_frame, drawn_since_trim));
             if rest_again.is_some_and(|t| now >= t) {
                 built_since_trim = false;
+                drawn_since_trim = None;
                 #[cfg(target_os = "macos")]
                 if let (Some(r), Some(c)) = (window_rest.as_mut(), compositor.as_ref()) {
                     rest_window(e, window, r, c.uncovered_top(), &mut renderer, &list, (fb_w, win_w), list_scale);
@@ -5446,7 +5491,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         let step = vo.step();
                         let mut page = held_page::HeldPage::new(e, window, &mut host, &mut renderer, vo, scroll, (fb_w, fb_h), scale);
                         let asker = lilyframe_host::scripts::JsWorld::asker(&*w);
-                        lilyframe_host::held::with_keeper(&mut page, asker, step, || s.frame(w, &mut view));
+                        lilyframe_host::held::with_keeper(&mut page, asker, step, || {
+                            s.frame(w, &mut view);
+                            // (What they changed laid out here too: on a long page as long as a script, the picture
+                            // scrolled meanwhile; the frame below finds it done.)
+                            view.reflow();
+                        });
                         page.trace();
                         if page.drawn > 0 {
                             // (The frame that ends this turn is drawn where the last of those was.)
@@ -5833,7 +5883,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         let draw_started = Instant::now();
+        renderer.output = out_fbo;
         renderer.draw(e, &list, fb_w, fb_h, draw_scale, clear);
+        renderer.output = None;
         #[cfg(target_os = "macos")]
         {
             list_scale = draw_scale;
@@ -5893,6 +5945,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             trace(&format!("frame {} drawn ({} quads)", view.frames, list.items.len()));
         }
         last_frame = Instant::now();
+        drawn_since_trim = trimmed.then_some(last_frame);
         drawn += 1;
         if args.stats && stats_at.elapsed() >= Duration::from_secs(1) {
             let (ws, private) = sys::memory();
@@ -6436,6 +6489,12 @@ const FRAME_STEP: Duration = Duration::from_micros(16_667);
 fn screen_step(_e: &Engine, _window: i32) -> Duration {
     #[cfg(target_os = "macos")]
     if let Some(hz) = window_motion::mac::ns_window(unsafe { (_e.window_get_glfw_handle)(_window) }.cast()).and_then(window_motion::mac::refresh_rate) {
+        return Duration::from_secs_f32(1.0 / hz);
+    }
+    #[cfg(target_os = "macos")]
+    if no_window::here()
+        && let Some(hz) = no_window::refresh_rate()
+    {
         return Duration::from_secs_f32(1.0 / hz);
     }
     FRAME_STEP

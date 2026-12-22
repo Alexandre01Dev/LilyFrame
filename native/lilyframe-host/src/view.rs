@@ -191,6 +191,8 @@ pub trait Host: Textures {
     }
     /// Lets go of a raster drawn at a size (a sized SVG's or gradient's key), here and on the GPU.
     fn forget_image(&mut self, _key: &str) {}
+    /// A raster asked for and no longer shown: what its worker made is let go when nothing took it (a texture stays).
+    fn raster_unwanted(&mut self, _key: &str) {}
     /// The moment the inline svgs' CSS animations are drawn at (`svg_motion`), in milliseconds after the page's
     /// animations started: given at each frame, before it is drawn. A host that does not take it draws them at rest.
     fn svg_motion_time(&mut self, _time: f64) {}
@@ -760,6 +762,8 @@ pub struct View {
     /// most (a scroll that moves its snapped edges: both kept); whether one was being made this frame.
     shown_rasters: NodeRasters,
     twin_rasters: NodeRasters,
+    /// The bands made of each node's large gradients: their picture's key, and which (`paint_gradient_bands`).
+    gradient_bands: HashMap<usize, Vec<(String, Vec<u32>)>>,
     rasters_pending: bool,
     /// The pictures drawn, kept for the next frame (`view_painted`).
     painted: painted::PaintedPictures,
@@ -1346,6 +1350,7 @@ impl View {
             text_corrected: None,
             shown_rasters: NodeRasters::default(),
             twin_rasters: NodeRasters::default(),
+            gradient_bands: HashMap::new(),
             rasters_pending: false,
             painted: painted::PaintedPictures::default(),
             late_svgs: HashMap::new(),
@@ -2932,6 +2937,7 @@ impl View {
         });
         remap_in_place(&mut self.shown_rasters.0, &place);
         remap_in_place(&mut self.twin_rasters.0, &place);
+        remap_in_place(&mut self.gradient_bands, &place);
         remap_in_place(&mut self.late_svgs, &place);
         self.painted.remap(&place);
         self.sticky_of.clear();
@@ -5651,6 +5657,18 @@ impl View {
                     }
                 }
                 key = format!("{}|{pw}x{ph}|{w}x{h}{phase}", image.address);
+                if u64::from(pw) * u64::from(ph) > MOST_GRADIENT_PIXELS
+                    && (strip.is_none() && copies.is_none())
+                    // (Repeated, its box holding one tile of it, as a background is unless told otherwise.)
+                    && ((end_x - start_x) / w - 0.001).ceil() * ((end_y - start_y) / h - 0.001).ceil() <= 1.0
+                    && !(mask || list.has_matrix())
+                {
+                    stays = false;
+                    list.push_clip(clip);
+                    self.paint_gradient_bands(host, list, n, &image.address, &key, (pw, ph), Rect::new(start_x, start_y, w, h), clip, alpha, density);
+                    list.pop_clip();
+                    continue;
+                }
             } else if host.is_svg(&image.address) {
                 let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
                 // Its pixels and the CSS size of the box it fills: an svg with no view box nor size is drawn in that box, a
@@ -5838,6 +5856,104 @@ impl View {
             }
         }
         stays.then_some(drawn_as)
+    }
+
+    /// A gradient too large to be drawn whole and that a small picture would not give (an edge, a turn: `coarse_size`), of
+    /// `pw`×`ph` pixels at `at`: by bands of its rows, those the window shows. (One of 2560 by 2071 pixels, its first 300
+    /// rows on screen, took 20 MB.) A band not made yet shows the gradient small, stretched, for the frame or two it takes.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_gradient_bands(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        n: usize,
+        address: &str,
+        key: &str,
+        (pw, ph): (u32, u32),
+        at: Rect,
+        clip: Rect,
+        alpha: u32,
+        density: f32,
+    ) {
+        const ROWS: u32 = 256;
+        /// Those this far from the window's are kept, for the way back; at rest, the host lets go of what is not drawn.
+        const NEAR: u32 = 4;
+        // On whole pixels, a row to a row: resampled, each band's edge would mix with its other end's.
+        let from = round(at.y * density) / density;
+        let row = |y: f32| ((y - from) * density).clamp(0.0, ph as f32);
+        let (above, below) = self.hold.as_ref().map_or((0.0, 0.0), |h| (h.above, h.below));
+        let top = row((self.bounds.y - above).max(clip.y)).floor() as u32;
+        let bottom = row((self.bounds.y + self.bounds.h + below).min(clip.y + clip.h)).ceil() as u32;
+        let shown = if bottom > top { top / ROWS..(bottom - 1) / ROWS + 1 } else { 0..0 };
+        let name = |band: u32| format!("{key}|r{}+{ROWS}", band * ROWS);
+        let mut late = Vec::new();
+        for band in shown.clone() {
+            let (first, rows) = (band * ROWS, ROWS.min(ph - band * ROWS));
+            let y = from + first as f32 / density;
+            let end = if first + rows == ph { at.y + at.h } else { y + rows as f32 / density };
+            let place = Rect::new(at.x, y, at.w, end - y);
+            match host.image(&name(band), None, (at.w * density, rows as f32)).filter(|t| t.texture != 0) {
+                Some(t) => list.image(t.texture, place, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FF00 | alpha),
+                None => {
+                    self.rasters_pending |= host.image_pending(&name(band));
+                    late.push((place, first, rows));
+                }
+            }
+        }
+        // (The next one ahead of a scroll, for it not to be seen small.)
+        let mut ahead = None;
+        if late.is_empty() && !shown.is_empty() && self.hold.is_none() && self.window_scrolled.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+            let next = if self.scrolled_down { Some(shown.end) } else { shown.start.checked_sub(1) };
+            if let Some(next) = next.filter(|b| b * ROWS < ph) {
+                host.image(&name(next), None, (at.w * density, ROWS as f32));
+                ahead = Some(next);
+            }
+        }
+        // (After the bands are asked for: a picture of another size drawn already would have them wait.)
+        if !late.is_empty() {
+            let less = (f64::from(pw) * f64::from(ph) / 16_000.0).sqrt();
+            let small = |pixels: u32| ((f64::from(pixels) / less) as u32).max(1);
+            let small = format!("{address}|{}x{}|{}x{}", small(pw), small(ph), at.w, at.h);
+            if let Some(t) = host.image(&small, None, (at.w * density, at.h * density)).filter(|t| t.texture != 0) {
+                for (place, first, rows) in late {
+                    let part = Rect::new(0.0, first as f32 / ph as f32, 1.0, rows as f32 / ph as f32);
+                    list.image(t.texture, place, part, 0xFFFF_FF00 | alpha);
+                }
+                self.show_raster(host, n, address, &small);
+            }
+        }
+        let of = self.gradient_bands.entry(n).or_default();
+        let mut gone = Vec::new();
+        // (The bands of its other sizes go with the first of this one.)
+        of.retain(|(k, bands)| {
+            let other = k != key && k.starts_with(address) && k.as_bytes().get(address.len()) == Some(&b'|');
+            if other {
+                gone.extend(bands.iter().map(|b| format!("{k}|r{}+{ROWS}", b * ROWS)));
+            }
+            !other
+        });
+        if !of.iter().any(|(k, _)| k == key) {
+            of.push((key.to_owned(), Vec::new()));
+        }
+        if let Some((_, bands)) = of.iter_mut().find(|(k, _)| k == key) {
+            bands.extend(shown.start.saturating_sub(1)..(shown.end + 1).min(ph.div_ceil(ROWS)));
+            bands.sort_unstable();
+            bands.dedup();
+            let near = shown.start.saturating_sub(NEAR)..shown.end + NEAR;
+            bands.retain(|b| {
+                let kept = near.contains(b);
+                if !kept {
+                    gone.push(name(*b));
+                } else if !shown.contains(b) && ahead != Some(*b) {
+                    host.raster_unwanted(&name(*b));
+                }
+                kept
+            });
+        }
+        // (Another node may show the same picture: it has its bands made again.)
+        for raster in gone {
+            host.forget_image(&raster);
+        }
     }
 
     /// The picture an inline svg's node showed last, when `address` is that svg changed by a script (the same root

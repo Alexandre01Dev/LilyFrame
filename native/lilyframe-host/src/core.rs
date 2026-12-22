@@ -606,6 +606,7 @@ unsafe extern "C" {
     ) -> u32;
     pub fn lf_ui_document_set_paint_window(document: *mut Document, enabled: u32, top: f64, bottom: f64) -> u32;
     pub fn lf_ui_document_hold_layout(document: *mut Document, held: u32) -> u32;
+    pub fn lf_ui_document_want_scene(document: *mut Document, wanted: u32) -> u32;
     pub fn lf_ui_document_add_font(document: *mut Document, font: *const TextFont, out: *mut u32) -> u32;
     pub fn lf_ui_document_key_events(
         document: *mut Document,

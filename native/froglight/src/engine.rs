@@ -138,6 +138,9 @@ pub struct Optional {
     /// Whether a glyph's texture is a colour page (an emoji face's COLR glyph composed in its palette's colours, straight
     /// RGBA drawn as an image): 1 yes, 0 no (FrogEngine-CPP lf-color-emoji on).
     pub font_texture_is_color: Option<unsafe extern "C" fn(u32) -> i32>,
+    /// A texture made outside the engine (its name, width, height, slot, whether the engine deletes it): drawn from then
+    /// on as one of its own.
+    pub texture_register_external: Option<unsafe extern "C" fn(u32, i32, i32, i32, i32)>,
     /// A face given back (its FreeType face, its glyphs).
     pub font_unload: Option<unsafe extern "C" fn(i32, i32)>,
     /// The text options of every font made from now on, as FROG_TEXT_RENDERING spells them ("edge": DirectWrite ClearType
@@ -286,6 +289,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoVariantFn>(p)),
                         font_texture_is_color: find(b"font_texture_is_color\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> i32>(p)),
+                        texture_register_external: find(b"texture_register_external\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, i32, i32)>(p)),
                         font_unload: find(b"font_unload\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
                         font_set_render_preset: find(b"font_set_render_preset\0")

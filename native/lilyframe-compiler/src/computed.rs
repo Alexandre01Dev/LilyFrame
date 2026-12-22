@@ -61,15 +61,45 @@ pub struct CompiledScrollbar {
     pub hidden: bool,
 }
 
+/// What a value holds of the page's attributes (CSS Values 5, `attr()` security): an address made of one would let a
+/// style sheet send a field's value to its server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Taint {
+    /// Nothing.
+    #[default]
+    Clean,
+    /// An attribute's value, in no function that takes an address.
+    Attribute,
+    /// An attribute's value in a function that takes an address, or one that has such a function: only a custom property
+    /// keeps it, invalid at computed-value time in any other.
+    Address,
+}
+
+/// A custom property's value.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CustomValue {
+    pub text: Box<str>,
+    pub taint: Taint,
+}
+
+impl CustomValue {
+    pub fn new(text: &str) -> CustomValue {
+        CustomValue { text: text.into(), taint: Taint::Clean }
+    }
+}
+
+/// What an element declares of them: a value, or None where it made the property invalid (`initial`, or `inherit` of a
+/// property its parent does not have).
+pub type CustomValues = BTreeMap<String, Option<CustomValue>>;
+
 /// An element's custom properties (`--name: value`): what it declares itself over what it inherits, the inherited ones
 /// shared rather than copied. VS Code's workbench declares some 700 `--vscode-*` colours on one element; copied into
 /// every element under it that declares one more, and compared value by value at each restyle, they took a third of a
 /// click's time.
 #[derive(Clone, Debug, Default)]
 pub struct CustomProperties {
-    /// The element's own declarations: a value, or None where it made the property invalid (`initial`, or `inherit`
-    /// of a property its parent does not have).
-    own: BTreeMap<String, Option<String>>,
+    /// The element's own declarations.
+    own: CustomValues,
     inherited: Option<Rc<CustomProperties>>,
     /// How many layers there are under this one.
     depth: u16,
@@ -80,24 +110,29 @@ pub struct CustomProperties {
 impl CustomProperties {
     /// A property's value as it was declared: the nearest layer that declares it.
     pub fn get(&self, name: &str) -> Option<&str> {
+        self.find(name).map(|(v, _)| &*v.text)
+    }
+
+    /// `get`, with what the value holds of the attributes.
+    pub fn value(&self, name: &str) -> Option<&CustomValue> {
         self.find(name).map(|(v, _)| v)
     }
 
     /// `get`, with the layer that declares it: the `var()` of the value are that element's (CSS Variables 1 §3: a custom
     /// property inherits as computed, so `:root { --a: var(--b) }` keeps the root's `--b` under an element that
     /// declares its own).
-    pub fn find(&self, name: &str) -> Option<(&str, &CustomProperties)> {
+    pub fn find(&self, name: &str) -> Option<(&CustomValue, &CustomProperties)> {
         let mut layer = self;
         loop {
             if let Some(v) = layer.own.get(name) {
-                return v.as_deref().map(|v| (v, layer));
+                return v.as_ref().map(|v| (v, layer));
             }
             layer = layer.inherited.as_deref()?;
         }
     }
 
     /// The properties `own` declares over `inherited` (a chain deeper than 16 is flattened into one layer: `base`).
-    pub fn over(inherited: &Rc<CustomProperties>, own: BTreeMap<String, Option<String>>) -> CustomProperties {
+    pub fn over(inherited: &Rc<CustomProperties>, own: CustomValues) -> CustomProperties {
         if inherited.is_empty() {
             return CustomProperties { own, ..CustomProperties::default() };
         }
@@ -120,14 +155,14 @@ impl CustomProperties {
     }
 
     /// Every layer's declarations in one, the nearest winning; each value computed where it is declared (`find`).
-    fn flattened(&self) -> BTreeMap<String, Option<String>> {
+    fn flattened(&self) -> CustomValues {
         let mut out = self.inherited.as_ref().map(|i| i.flattened()).unwrap_or_default();
         out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.as_ref().and_then(|v| crate::compiler::computed_where_declared(v, self)))));
         out
     }
 
     /// The layer's own declarations and the layer it is over (for interning: `Compilation::custom_layer`).
-    pub fn own(&self) -> &BTreeMap<String, Option<String>> {
+    pub fn own(&self) -> &CustomValues {
         &self.own
     }
 
@@ -194,6 +229,8 @@ pub mod context {
     pub const CONTAIN_LAYOUT: u16 = 1 << 7;
     /// content-visibility other than visible (layout and paint containment): on a box eligible for it.
     pub const CONTENT_VISIBILITY: u16 = 1 << 8;
+    /// contain: style (content, strict): no stacking context, a scope of counters and quotations (`contains_style`).
+    pub const CONTAIN_STYLE: u16 = 1 << 9;
 }
 
 /// The computed values few elements have, apart (`Computed::rare`): 1.1 KB that each of a page's thousands of styles held
@@ -203,6 +240,11 @@ pub struct RareComputed {
     pub counter_reset: Option<String>,
     pub counter_increment: Option<String>,
     pub counter_set: Option<String>,
+    /// `display` with `list-item` beside an outer or an inner type of its own (`inline list-item`, `flow-root
+    /// list-item`): the box is `display`'s, a list item too (`Computed::is_list_item`).
+    pub list_item: bool,
+    /// The address of the one image its `content` is: an element shows it in place of what it holds.
+    pub content_image: Option<String>,
     pub radii: UiCorners,
     pub radii_percent: UiCorners,
     /// The corners' vertical radii (document ABI 45), px and percentages of the border box's height, as written: equal to
@@ -364,6 +406,9 @@ pub struct Computed {
     pub letter_spacing: f64,
     pub text_align: Atom,
     pub direction: Atom,
+    /// The direction of the table this box would be a row, row group, column or column group of: the nearest box's
+    /// above that is none of them (the table's, or an anonymous table's parent's). Not a CSS property.
+    pub table_direction: Atom,
     pub writing_mode: Atom,
     pub white_space: Atom,
     pub text_other: Rc<BTreeMap<String, String>>,
@@ -480,6 +525,8 @@ impl RareComputed {
             counter_reset: None,
             counter_increment: None,
             counter_set: None,
+            list_item: false,
+            content_image: None,
             radii: NO_CORNERS,
             radii_percent: NO_CORNERS,
             radii_y: NO_CORNERS,
@@ -600,6 +647,16 @@ impl Computed {
                 }
             }
         }
+    }
+
+    /// Whether its box is a list item's (`list-item` alone, or beside an outer or inner display type).
+    pub fn is_list_item(&self) -> bool {
+        self.display == "list-item" || self.list_item
+    }
+
+    /// Whether its marker is inside its lines: an inline box has no outside (CSS Lists 3 §3.1).
+    pub fn marker_inside(&self) -> bool {
+        self.list_inside || self.list_item && self.display == "inline"
     }
 
     /// The initial values of an element of that zoom: its lengths in it (medium font and border widths).
@@ -723,6 +780,7 @@ impl Computed {
             letter_spacing: 0.0,
             text_align: "start".into(),
             direction: "ltr".into(),
+            table_direction: "ltr".into(),
             writing_mode: "horizontal-tb".into(),
             white_space: "normal".into(),
             text_other: Rc::new(BTreeMap::new()),
@@ -824,6 +882,7 @@ impl Computed {
         c.letter_spacing = parent.letter_spacing;
         c.text_align = parent.text_align.clone();
         c.direction = parent.direction.clone();
+        c.table_direction = parent.table_direction.clone();
         c.writing_mode = parent.writing_mode.clone();
         c.color_scheme = parent.color_scheme;
         c.white_space = parent.white_space.clone();
@@ -900,8 +959,9 @@ mod split_tests {
 mod custom_tests {
     use super::*;
 
-    fn own(n: usize) -> BTreeMap<String, Option<String>> {
-        BTreeMap::from([(format!("--n{n}"), Some(n.to_string())), ("--last".to_owned(), Some(n.to_string()))])
+    fn own(n: usize) -> CustomValues {
+        let value = CustomValue::new(&n.to_string());
+        BTreeMap::from([(format!("--n{n}"), Some(value.clone())), ("--last".to_owned(), Some(value))])
     }
 
     /// Past 16 layers, those over one layer share its declarations in one, and every property is still found.

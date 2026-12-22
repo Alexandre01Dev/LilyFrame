@@ -355,7 +355,29 @@ pub fn connect(endpoint: &str, token: &str, window: u64) -> Result<Init, String>
     }
     let opened = open(endpoint)?;
     let _ = ENDPOINT.set((endpoint.to_owned(), token.to_owned()));
-    connect_streams(opened.reader, opened.writer, token, window)
+    let init = connect_streams(opened.reader, opened.writer, token, window)?;
+    LEAVES.store(true, Ordering::Relaxed);
+    Ok(init)
+}
+
+/// This process is its main process's (`connect`): it leaves with it.
+static LEAVES: AtomicBool = AtomicBool::new(false);
+
+/// How long the window's loop has to close it once the main process went. Past it the process ends as it is: a page whose
+/// script never gives its thread back would go on for good, a whole core of the machine for nobody (Chromium's renderers
+/// leave at once when their channel closes).
+const LEAVES_WITHIN: Duration = Duration::from_secs(3);
+
+fn leave() -> ! {
+    std::thread::sleep(LEAVES_WITHIN);
+    // (Nothing run on the way out: the page's thread may be anywhere, the scripts' heap in its hands.)
+    #[cfg(unix)]
+    // SAFETY: ends the process.
+    unsafe {
+        libc::_exit(0)
+    }
+    #[cfg(not(unix))]
+    std::process::exit(0)
 }
 
 /// `connect` over streams already open (tests use a pair of sockets).
@@ -953,6 +975,9 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
     link.answered.notify_all();
     drop(state);
     crate::plugins::wake();
+    if LEAVES.load(Ordering::Relaxed) && LINK.get().is_some_and(|l| Arc::ptr_eq(l, &link)) {
+        leave();
+    }
 }
 
 /// The answer to request `id`, for its asker, which it wakes; one to no request under way is dropped.
@@ -1939,9 +1964,9 @@ mod tests {
             }
             asked
         });
-        connect_page_streams(9303, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        connect_page_streams(9305, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
         let read = || {
-            with_page(9303, || {
+            with_page(9305, || {
                 scheme_file_ahead("https://page.test/a.css");
                 (scheme_file("https://page.test/a.css"), scheme_file("https://page.test/none.css"))
             })
@@ -1954,6 +1979,6 @@ mod tests {
             assert_eq!((sheet.as_deref(), none), (Some("/spool/a.css"), None));
         }
         assert_eq!(main.join().unwrap(), 2, "each file asked once");
-        drop_page(9303);
+        drop_page(9305);
     }
 }

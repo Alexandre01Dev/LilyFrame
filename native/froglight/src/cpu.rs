@@ -211,6 +211,10 @@ impl Host for CpuHost {
         }
     }
 
+    fn raster_unwanted(&mut self, key: &str) {
+        self.images.unwanted(key);
+    }
+
     fn svg_motion_time(&mut self, time: f64) {
         self.images.set_motion_time(time);
     }

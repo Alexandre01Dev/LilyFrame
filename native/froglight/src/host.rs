@@ -111,7 +111,7 @@ impl Uploads<'_> {
         }
         // (New pixels, perhaps under a name the last list drew: another picture, as `EngineHost::upload` says.)
         *self.rewrites += 1;
-        let texture = EngineHost::upload_pixels(self.e, self.window, self.bytes, w, h, rgba);
+        let texture = EngineHost::upload_pixels(self.e, self.window, self.bytes, self.reuses, w, h, rgba);
         // (One reduced to what the GPU takes is not of its picture's size: no other is written over it.)
         if self.reuses && texture != 0 && w.max(h) <= MOST_TEXELS {
             self.sizes.insert(texture, (w, h));
@@ -514,10 +514,11 @@ impl<'a> EngineHost<'a> {
         // its frames, came back under its name, the list was the same, and the frame was not drawn again (main.rs
         // `picture_key`): the page animated at 60 frames a second behind the first picture shown, a black one.
         self.rewrites += 1;
-        Self::upload_pixels(self.e, self.window, &mut self.texture_bytes, width, height, rgba)
+        Self::upload_pixels(self.e, self.window, &mut self.texture_bytes, self.reuses_textures, width, height, rgba)
     }
 
-    fn upload_pixels(e: &Engine, window: i32, texture_bytes: &mut usize, width: u32, height: u32, rgba: &[u8]) -> u32 {
+    /// (`own`: a page host's, whose one OpenGL context is current.)
+    fn upload_pixels(e: &Engine, window: i32, texture_bytes: &mut usize, own: bool, width: u32, height: u32, rgba: &[u8]) -> u32 {
         // (Its size in 64 bits: a product of two u32 overflows silently in release, F4.)
         let Some(bytes) = (width as usize).checked_mul(height as usize).and_then(|p| p.checked_mul(4)) else { return 0 };
         if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 || rgba.len() < bytes {
@@ -531,11 +532,85 @@ impl<'a> EngineHost<'a> {
             (width, height, rgba)
         };
         *texture_bytes += rgba.len();
+        if own
+            && rgba.len() > WHOLE_BYTES
+            && let Some(register) = e.optional.texture_register_external
+            && let Some(texture) = upload_in_bands((width, height), rgba)
+        {
+            // SAFETY: a texture just made in the engine's context, given to it: `texture_delete` deletes it as its own.
+            unsafe { register(texture, width as i32, height as i32, 0, 1) };
+            return texture;
+        }
         // SAFETY: the pixels live through the call.
         unsafe {
             (e.texture_create_from_pixels)(rgba.as_ptr(), width as i32, height as i32, 0, GL_RGBA, LINEAR, window)
         }
     }
+}
+
+/// A picture of more bytes than this goes to OpenGL in bands of `BAND_BYTES`. Past 16 MB in one call, macOS's driver
+/// copies the pixels into a buffer of twice their size it keeps for good, the texture deleted or not: 34 MB for a
+/// page's gradient of 2560 by 2071 pixels. In bands none is made, and the upload takes 7 ms where it took 18.
+const WHOLE_BYTES: usize = 8 << 20;
+const BAND_BYTES: usize = 1 << 20;
+
+/// The rows of each band of a picture `size`: where it starts, and how many.
+fn bands((width, height): (u32, u32)) -> impl Iterator<Item = (u32, u32)> {
+    let rows = (BAND_BYTES / (width as usize * 4).max(1)).max(1) as u32;
+    (0..height).step_by(rows as usize).map(move |y| (y, rows.min(height - y)))
+}
+
+/// `rgba` in a new texture, band by band, as the engine's own upload makes it (linear, repeated); None where OpenGL is
+/// not what draws, or has no room for it.
+#[cfg(target_os = "macos")]
+fn upload_in_bands((width, height): (u32, u32), rgba: &[u8]) -> Option<u32> {
+    #[link(name = "OpenGL", kind = "framework")]
+    unsafe extern "C" {
+        fn glActiveTexture(unit: u32);
+        fn glBindTexture(target: u32, id: u32);
+        fn glDeleteTextures(n: i32, ids: *const u32);
+        fn glGenTextures(n: i32, ids: *mut u32);
+        fn glGetError() -> u32;
+        fn glTexImage2D(target: u32, level: i32, inner: i32, w: i32, h: i32, border: i32, format: u32, kind: u32, pixels: *const u8);
+        fn glTexParameteri(target: u32, name: u32, value: i32);
+        fn glTexSubImage2D(target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, pixels: *const u8);
+    }
+    const GL_TEXTURE0: u32 = 0x84C0;
+    const GL_TEXTURE_2D: u32 = 0x0DE1;
+    const GL_UNSIGNED_BYTE: u32 = 0x1401;
+    /// GL_TEXTURE_MAG_FILTER and _MIN_FILTER, GL_LINEAR; GL_TEXTURE_WRAP_S and _T, GL_REPEAT.
+    const PARAMETERS: [(u32, i32); 4] = [(0x2800, 0x2601), (0x2801, 0x2601), (0x2802, 0x2901), (0x2803, 0x2901)];
+    let row = width as usize * 4;
+    if !crate::view_surface::gl_current() || rgba.len() < row * height as usize {
+        return None;
+    }
+    let mut texture = 0u32;
+    // SAFETY: a context is current; each band's pixels are within `rgba`, which lives through the calls. (The binding is
+    // left as the engine's own upload leaves it: unit 0, nothing bound.)
+    unsafe {
+        while glGetError() != 0 {}
+        glGenTextures(1, &mut texture);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        for (name, value) in PARAMETERS {
+            glTexParameteri(GL_TEXTURE_2D, name, value);
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width as i32, height as i32, 0, GL_RGBA as u32, GL_UNSIGNED_BYTE, std::ptr::null());
+        for (y, rows) in bands((width, height)) {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y as i32, width as i32, rows as i32, GL_RGBA as u32, GL_UNSIGNED_BYTE, rgba[y as usize * row..].as_ptr());
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if glGetError() != 0 {
+            glDeleteTextures(1, &texture);
+            return None;
+        }
+    }
+    (texture != 0).then_some(texture)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn upload_in_bands(_: (u32, u32), _: &[u8]) -> Option<u32> {
+    None
 }
 
 /// What FROG_UI_ROUND_SHAPES, FROG_UI_ROUND_CLIPS and FROG_UI_FILTER_COMPOSITE leave on (`0` turns one off). Asked of the
@@ -930,6 +1005,10 @@ impl Host for EngineHost<'_> {
         }
     }
 
+    fn raster_unwanted(&mut self, key: &str) {
+        self.images.unwanted(key);
+    }
+
     fn svg_motion_time(&mut self, time: f64) {
         self.images.set_motion_time(time);
     }
@@ -1272,7 +1351,7 @@ mod collection_face_tests {
 
 #[cfg(test)]
 mod spare_tests {
-    use super::{Spare, spare_for, within_texture_limit};
+    use super::{BAND_BYTES, Spare, bands, spare_for, within_texture_limit};
 
     /// A picture takes the texture of one of its size, let go of before this frame: the one the last frame shows is not
     /// written over in the frame that lets it go.
@@ -1286,6 +1365,19 @@ mod spare_tests {
         // A side not a multiple of the limit: every texel stands for one at least.
         let (w, h, out) = within_texture_limit(1, 5, &[9, 9, 9, 9].repeat(5), 4);
         assert_eq!((w, h, out), (1, 4, vec![9; 16]));
+    }
+
+    #[test]
+    fn a_picture_goes_up_in_bands_that_hold_each_of_its_rows_once() {
+        for (width, height) in [(2560, 2071), (16384, 1), (16384, 16384), (1, 3_000_000), (300, 70_000)] {
+            let mut next = 0;
+            for (y, rows) in bands((width, height)) {
+                assert_eq!(y, next, "{width}x{height}");
+                assert!(rows > 0 && rows as usize * width as usize * 4 <= BAND_BYTES, "{width}x{height}: {rows} rows");
+                next += rows;
+            }
+            assert_eq!(next, height, "{width}x{height}");
+        }
     }
 
     #[test]

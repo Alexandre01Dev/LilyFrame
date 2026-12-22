@@ -1055,6 +1055,40 @@ fn too_small_outputs_report_both_requirements_and_never_commit() {
     doc.assert_mirror();
 }
 
+/// A document asked for no scene commands takes no buffer for them and is what it is with them: its boxes, its
+/// revisions, what it placed (once, where a buffer too small had the batch made and laid out again).
+#[test]
+fn without_its_scene_commands_a_batch_is_the_same_and_asks_for_no_buffer() {
+    let run = |wanted: bool| {
+        let mut doc = Doc::new(0);
+        if !wanted {
+            // SAFETY: the test owns the handle.
+            assert_eq!(unsafe { lf_ui_document_want_scene(doc.handle, 0) }, OK);
+            doc.commands = Vec::new();
+        }
+        let (_, panels, _) = build_panels(&mut doc, 2, 2);
+        let mut result = doc.apply_ok(&[
+            insert_op(existing(panels[0]), 10.0, 1.0, ROW, 5),
+            insert_op(existing(panels[1]), 10.0, 1.0, ROW, 6),
+            width_op(existing(panels[0]), 90.0),
+        ]);
+        // (Every document numbers its nodes with its own number.)
+        let boxes: Vec<_> = doc.scene().iter().map(|i| (i.id.slot, i.id.generation, i.x, i.y, i.width, i.height, i.rgba)).collect();
+        assert_eq!(std::mem::take(&mut result.command_count), if wanted { 8 } else { 0 });
+        (result, boxes, doc.info())
+    };
+    assert_eq!(run(false), run(true));
+
+    // Wanted again, a batch says what it changes.
+    let mut doc = Doc::new(0);
+    for wanted in [0, 1] {
+        // SAFETY: as above.
+        assert_eq!(unsafe { lf_ui_document_want_scene(doc.handle, wanted) }, OK);
+    }
+    build_panels(&mut doc, 2, 2);
+    doc.assert_mirror();
+}
+
 #[test]
 fn invalid_arguments_are_rejected_before_any_write() {
     let mut doc = Doc::new(0);

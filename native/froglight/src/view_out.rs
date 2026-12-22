@@ -217,6 +217,10 @@ impl ViewOut {
                             out.inputs.push(Input::Leave);
                         }
                         lilyframe_host::session::set_screen_origin(layout.origin.0, layout.origin.1);
+                        let on = |l: &Layout| (l.visible, l.focused, l.scale, l.hz);
+                        if self.layout.as_ref().map(on) != Some(on(&layout)) {
+                            crate::no_window::screen_may_differ();
+                        }
                         // (The window moved with it: nothing of the page changes.)
                         out.changed |= self.layout.map(|was| Layout { origin: layout.origin, ..was }) != Some(layout);
                         self.layout = Some(layout);

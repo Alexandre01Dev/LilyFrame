@@ -1,0 +1,11 @@
+<!doctype html>
+<title>busy</title>
+<p>A script that never gives its thread back.</p>
+<script>
+  setTimeout(() => {
+    console.log('busy from now on');
+    setTimeout(() => {
+      for (;;) {}
+    }, 200);
+  }, 1500);
+</script>
