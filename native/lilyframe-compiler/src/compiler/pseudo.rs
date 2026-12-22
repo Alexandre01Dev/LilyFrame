@@ -118,7 +118,7 @@ impl Compilation {
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
         let mut p = Computed::inherit(c);
-        let expanded = expand(declarations.iter().cloned(), &mut sink, &mut self.warnings);
+        let expanded = self.expand_shared(declarations.to_vec(), &mut sink);
         // Its lengths in viewport units are its element's (a resize restyles it: h5up-forty's `width: calc(100vw + 3em)`
         // kept the width it had at the last width a media condition flipped at). The C# Generated.
         let before = std::mem::replace(&mut self.uses_viewport, false);
@@ -201,7 +201,7 @@ impl Compilation {
             self.pseudo_of.get(&element)?.iter().filter(|p| p.0 == "backdrop").map(|p| p.1.declaration.clone()).collect();
         let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
         let mut p = Computed::inherit(c);
-        let expanded = expand(declarations, &mut sink, &mut self.warnings);
+        let expanded = self.expand_shared(declarations, &mut sink);
         // (Its lengths in viewport units are its element's, as `generated`'s.)
         let before = std::mem::replace(&mut self.uses_viewport, false);
         self.apply_declarations(&mut p, c, &expanded, &mut sink, &mut not_drawn, false);

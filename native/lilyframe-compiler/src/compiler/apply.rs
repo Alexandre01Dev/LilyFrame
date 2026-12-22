@@ -1,7 +1,8 @@
 //! A declaration applied to the computed values (the C# `Apply`, `ApplyOne`, `Copy`, `Substitute`,
 //! `ResolveUnits`, `FontSizeKind`, `GenericFamilyChange`, and `ApplyDeclarations` from the pseudo-elements file).
 
-use super::{lower_invariant, Compilation, IGNORED, INHERITED, INVALID_PREFIX};
+use super::facts::{kept_as_written, Facts, Says, Traits, Turn};
+use super::{lower_invariant, Compilation, INHERITED, INVALID_PREFIX};
 use crate::computed::{Computed, CustomProperties, CustomValue, CustomValues, Taint, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
 use crate::css_parser::Declaration;
 use crate::node::GridLine;
@@ -123,15 +124,20 @@ impl Compilation {
         // declarations are a layer over what it inherits (shared, not copied).
         let mut own: Option<CustomValues> = None;
         let initial = |r: &crate::registered::Registered| r.initial.as_deref().map(CustomValue::new);
-        for d in list.iter().filter(|d| d.property.starts_with("--")) {
-            let value = d.value.trim();
+        let mut facts: Vec<Rc<Facts>> = list.iter().map(|d| self.facts_of(d)).collect();
+        for (d, facts) in list.iter().zip(&facts).filter(|(_, f)| f.turn == Turn::Custom) {
             let own = own.get_or_insert_default();
+            if let Some((name, value)) = &facts.custom {
+                own.insert(name.clone(), Some(value.clone()));
+                continue;
+            }
+            let value = d.value.trim();
             let registered = self.cascade.registered.get(&d.property).cloned();
             let now = match (lower_invariant(value).as_str(), &registered) {
                 ("initial", None) => None,
                 // (What it inherits, read through the layer: its value keeps the place it was declared at.)
                 ("inherit" | "unset", None) => {
-                    own.remove(&d.property);
+                    own.remove(d.property.as_str());
                     continue;
                 }
                 // A registered property (CSS Properties and Values API 1 §2): its initial value, or its parent's when it
@@ -143,7 +149,7 @@ impl Compilation {
                 _ if reads_attribute(value) => self.substitute_attributes(value),
                 _ => Some(CustomValue::new(value)),
             };
-            own.insert(d.property.clone(), now);
+            own.insert(d.property.as_str().into(), now);
         }
         // The registered properties the element does not declare: their initial value where they do not inherit, and at
         // the root (what every element then inherits). One that does not inherit is written only where the parent's
@@ -151,15 +157,11 @@ impl Compilation {
         // parent's layer, as without registrations (VS Code's 4 such properties written on every element made each
         // element's values cost half again as much).
         if !self.cascade.registered.is_empty() {
-            let registered: Vec<(String, Rc<crate::registered::Registered>)> =
-                self.cascade.registered.iter().map(|(n, r)| (n.clone(), Rc::clone(r))).collect();
-            for (name, r) in registered {
-                let needed = is_root_element
-                    || if r.inherits { parent.custom.get(&name).is_none() } else {
-                        parent.custom.value(&name).map(|v| (&*v.text, v.taint)) != r.initial.as_deref().map(|i| (i, Taint::Clean))
-                    };
-                if needed && !list.iter().any(|d| d.property == name) {
-                    own.get_or_insert_default().insert(name, initial(&r));
+            let all = self.cascade.registered_names();
+            let away = if is_root_element { (0..all.len() as u32).collect() } else { parent.custom.away(all) };
+            for (name, r) in away.iter().map(|&i| &all[i as usize]) {
+                if !list.iter().any(|d| *d.property == **name) {
+                    own.get_or_insert_default().insert(name.clone(), initial(r));
                 }
             }
         }
@@ -172,7 +174,8 @@ impl Compilation {
         // zoom before any length (CSS Viewport 1 §5): they are computed in the multiples of the element's, and what it
         // inherits, or copies with `inherit`, is its parent's computed in it.
         let rezoomed;
-        let parent = match self.apply_zoom(c, parent, list, sink) {
+        let zooms = facts.iter().any(|f| f.turn == Turn::Zoom);
+        let parent = match self.apply_zoom(c, parent, if zooms { list } else { &[] }, sink) {
             Some(scaled) => {
                 rezoomed = scaled;
                 &rezoomed
@@ -183,16 +186,20 @@ impl Compilation {
         // place, so that a longhand after it still wins (font: var(--body); font-size: 10px). Invalid at computed-value
         // time: unset (CSS Variables 1 §3).
         let split: Vec<Rc<Declaration>>;
-        let list: &[Rc<Declaration>] = if list.iter().any(|d| d.property == "font") {
-            let mut out = Vec::with_capacity(list.len() + 8);
-            for d in list {
-                if d.property != "font" {
+        let list: &[Rc<Declaration>] = if facts.iter().any(|f| f.turn == Turn::Font) {
+            let (mut out, mut read) = (Vec::with_capacity(list.len() + 8), Vec::with_capacity(list.len() + 8));
+            for (d, f) in list.iter().zip(&facts) {
+                if f.turn != Turn::Font {
                     out.push(d.clone());
+                    read.push(f.clone());
                     continue;
                 }
-                out.extend(self.font_longhands_now(c, d, sink).into_iter().map(Rc::new));
+                for longhand in self.font_longhands_now(c, d, sink) {
+                    read.push(Rc::new(Facts::of(&longhand)));
+                    out.push(Rc::new(longhand));
+                }
             }
-            split = out;
+            (split, facts) = (out, read);
             &split
         } else {
             list
@@ -200,11 +207,19 @@ impl Compilation {
         // The writing mode before anything (the logical properties map in it), MathML's math-style, math-shift and
         // math-depth (font-size: math reads the depth), the family before the size, the size's change with the generic
         // family, then the line height.
-        for d in list.iter().filter(|d| d.property == "writing-mode" || d.property == "direction") {
-            self.apply(c, parent, d, sink, not_drawn, is_root_element);
+        let present = facts.iter().fold(0, |all, f| all | f.turn.bit());
+        macro_rules! apply_turn {
+            ($turn:expr) => {
+                if present & $turn.bit() != 0 {
+                    for (d, f) in list.iter().zip(&facts).filter(|(_, f)| f.turn == $turn) {
+                        self.apply_known(c, parent, d, f, sink, not_drawn, is_root_element);
+                    }
+                }
+            };
         }
+        apply_turn!(Turn::Mode);
         // color-scheme before any colour: light-dark() reads it (CSS Color 5 §6.1).
-        for d in list.iter().filter(|d| d.property == "color-scheme") {
+        for (d, _) in list.iter().zip(&facts).filter(|(_, f)| f.turn == Turn::ColorScheme) {
             let value = if has_substitution(&d.value) { self.substitute(&d.value, &c.custom, 0) } else { Some(d.value.clone()) };
             if let Some(scheme) = value.and_then(|v| color_scheme_of(&lower_invariant(v.trim()), parent, self.page_scheme)) {
                 c.color_scheme = scheme;
@@ -219,29 +234,21 @@ impl Compilation {
             self.root_dark = self.used_dark(c);
         }
         // (`color` with them: what the others say of currentcolor is the element's own, wherever its rule stands.)
-        for first in ["color", "math-style", "math-shift", "math-depth", "font-family", "font-size"] {
-            for d in list.iter().filter(|d| d.property == first) {
-                self.apply(c, parent, d, sink, not_drawn, is_root_element);
-            }
+        for first in Turn::FIRST {
+            apply_turn!(first);
         }
         generic_family_change(c, parent);
-        for d in list.iter().filter(|d| d.property == "line-height") {
-            self.apply(c, parent, d, sink, not_drawn, is_root_element);
-        }
+        apply_turn!(Turn::LineHeight);
         self.registered_values(c, parent, list, is_root_element);
         self.content_declared = None;
-        for d in list.iter().filter(|d| {
-            !d.property.starts_with("--")
-                && !matches!(
-                    d.property.as_str(),
-                    "color" | "font-family" | "font-size" | "line-height" | "writing-mode" | "math-style" | "math-shift" | "math-depth" | "zoom"
-                )
-        }) {
-            if d.property == "content" {
-                self.content_declared = Some(Rc::clone(d));
-                continue;
+        for (d, f) in list.iter().zip(&facts) {
+            match f.turn {
+                Turn::Content => self.content_declared = Some(Rc::clone(d)),
+                // (The direction, whose turn is with the writing mode's.)
+                Turn::Rest | Turn::ColorScheme | Turn::Font => self.apply_known(c, parent, d, f, sink, not_drawn, is_root_element),
+                Turn::Mode if d.property == "direction" => self.apply_known(c, parent, d, f, sink, not_drawn, is_root_element),
+                _ => {}
             }
-            self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
     }
 
@@ -290,166 +297,45 @@ impl Compilation {
     }
 
     pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
-        let mut property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
+        self.apply_known(c, parent, d, &Facts::of(d), sink, not_drawn, is_root_element);
+    }
+
+    /// `apply`, what the declaration says already read.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_known(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, facts: &Facts, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
+        match &facts.says {
+            Says::Nothing => {}
+            Says::Paint(value, cased) => self.apply_paint(c, parent, &d.property, value, cased.as_deref().unwrap_or(value), not_drawn),
+            Says::Value(value, cased, resolved) => {
+                if let Some(cased) = cased
+                    && facts.turn == Turn::FontFamily
+                    && !self.family_names.contains_key(&**value)
+                {
+                    self.family_names.insert(value.clone(), cased.to_string());
+                }
+                drop_anchor(c, &d.property);
+                self.apply_valid(c, parent, &d.property, value, *resolved, sink, not_drawn, is_root_element);
+            }
+            Says::Unsure => self.apply_unsure(c, parent, d, facts.traits, sink, not_drawn, is_root_element),
+        }
+    }
+
+    /// `apply` of a declaration that depends on the element, or that is dropped.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_unsure(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, traits: Option<Traits>, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
+        let mut property = match traits {
+            Some(_) => d.property.clone(),
+            None => crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction),
+        };
         // word-wrap is overflow-wrap's legacy name (CSS Text 3 §5.5): one property, the later declaration wins.
         if property == "word-wrap" {
             property = "overflow-wrap".to_string();
         }
-        // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
-        // SVG keywords other than none are auto for a box.
-        // app-region (-webkit-app-region; not inherited): the boxes a press drags the window by, and those inside them it
-        // does not (Chromium's draggable regions, for an app drawing its own title bar).
-        if property == "app-region" || property == "-webkit-app-region" {
-            c.app_region = match lower_invariant(d.value.trim()).as_str() {
-                "drag" => crate::node::APP_REGION_DRAG,
-                "no-drag" => crate::node::APP_REGION_NO_DRAG,
-                "inherit" => parent.app_region,
-                _ => 0,
-            };
+        let traits = traits.unwrap_or_else(|| Traits::of(&property));
+        if traits.apart && self.apply_apart(c, parent, d, &property, sink, not_drawn, is_root_element) {
             return;
         }
-        // (The user agent sheet's own.)
-        if property == "-lilyframe-inert" {
-            c.inert = d.value.trim() == "inert";
-            return;
-        }
-        if property == "pointer-events" {
-            c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
-                "none" => true,
-                "inherit" | "unset" | "revert" | "revert-layer" => parent.pointer_none,
-                _ => false,
-            };
-            return;
-        }
-        // A font shorthand with a var() (expand kept it whole): its values substituted, then its longhands applied in its
-        // place (CSS Variables 1 §3: a shorthand's pending substitution). Invalid at computed-value time: unset.
-        if property == "font" {
-            for longhand in self.font_longhands_now(c, d, sink) {
-                self.apply(c, parent, &longhand, sink, not_drawn, is_root_element);
-            }
-            return;
-        }
-
-        // Inherited: the marks of open-quote and close-quote as written (`pseudo::quote_mark`), auto not recorded.
-        if property == "quotes" {
-            let mut quotes = d.value.trim().to_string();
-            if has_substitution(&quotes) {
-                quotes = self.substitute(&quotes, &c.custom, 0).unwrap_or_else(|| "unset".into());
-            }
-            let kept = match lower_invariant(quotes.trim()).as_str() {
-                "auto" | "initial" => None,
-                "none" => Some("none".to_string()),
-                "inherit" | "unset" | "revert" | "revert-layer" | "match-parent" => parent.text_other.get("quotes").cloned(),
-                _ if quotes.trim_start().starts_with(['"', '\'']) => Some(quotes),
-                _ => return,
-            };
-            if c.text_other.get("quotes") != kept.as_ref() {
-                let map = Rc::make_mut(&mut c.text_other);
-                match kept {
-                    Some(kept) => map.insert("quotes".into(), kept),
-                    None => map.remove("quotes"),
-                };
-            }
-            return;
-        }
-        if property == super::compute::FONT_RESET {
-            let inherits = d.value != "initial";
-            for name in super::compute::FONT_RESET_PROPERTIES {
-                let kept = if inherits { parent.text_other.get(name) } else { None };
-                if c.text_other.get(name) != kept {
-                    let kept = kept.cloned();
-                    let map = Rc::make_mut(&mut c.text_other);
-                    match kept {
-                        Some(kept) => map.insert(name.to_string(), kept),
-                        None => map.remove(name),
-                    };
-                }
-            }
-            return;
-        }
-        // Inherited, kept as written: what an inline svg's pictures take from the boxes around them (`inline_svg`: an
-        // icon's `fill: currentColor` is often on the span that holds it), and which of the font's glyphs are drawn
-        // (`compute::face_of`).
-        if super::compute::SVG_INHERITED.contains(&property.as_str()) || matches!(property.as_str(), "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" | "font-variant") {
-            let mut value = d.value.trim().to_string();
-            if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into()).trim().to_string();
-            }
-            // (Of font-variant's other words, those of its ligatures are read too: `build::unligated`.)
-            let name = if property == "font-variant" { "font-variant-numeric" } else { property.as_str() };
-            let kept = match lower_invariant(&value).as_str() {
-                "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get(name).cloned(),
-                "" | "initial" | "normal" => None,
-                _ => Some(value),
-            };
-            if c.text_other.get(name) != kept.as_ref() {
-                let map = Rc::make_mut(&mut c.text_other);
-                match kept {
-                    Some(kept) => map.insert(name.to_string(), kept),
-                    None => map.remove(name),
-                };
-            }
-            return;
-        }
-        if matches!(property.as_str(), "counter-reset" | "counter-increment" | "counter-set") {
-            let mut counter = d.value.trim().to_string();
-            if has_substitution(&counter) {
-                counter = self.substitute(&counter, &c.custom, 0).unwrap_or_else(|| "none".into());
-            }
-            let kept = match lower_invariant(&counter).as_str() {
-                "none" | "initial" | "unset" | "revert" | "revert-layer" => None,
-                "inherit" => match property.as_str() {
-                    "counter-reset" => parent.counter_reset.clone(),
-                    "counter-increment" => parent.counter_increment.clone(),
-                    _ => parent.counter_set.clone(),
-                },
-                _ => Some(counter),
-            };
-            match property.as_str() {
-                "counter-reset" => c.counter_reset = kept,
-                "counter-increment" => c.counter_increment = kept,
-                _ => c.counter_set = kept,
-            }
-            return;
-        }
-        // The root's overscroll-behavior on the y axis is the viewport's (its elastic band past an end); it moves no box.
-        if is_root_element && matches!(property.as_str(), "overscroll-behavior" | "overscroll-behavior-y" | "overscroll-behavior-block") {
-            let mut value = d.value.trim().to_string();
-            if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
-            }
-            if let Some(y) = super::Overscroll::parse_y(&value, property == "overscroll-behavior") {
-                self.root_overscroll_y = y;
-            }
-            return;
-        }
-        if is_root_element && matches!(property.as_str(), "window-border" | "window-border-inactive" | "window-radius") {
-            let mut value = d.value.trim().to_string();
-            if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
-            }
-            let lower = lower_invariant(&value);
-            match property.as_str() {
-                "window-border" => {
-                    if let Some(rgba) = super::paint::parse_color(&lower) {
-                        self.root_window_border.active = Some(rgba);
-                    }
-                }
-                "window-border-inactive" => {
-                    if let Some(rgba) = super::paint::parse_color(&lower) {
-                        self.root_window_border.inactive = Some(rgba);
-                    }
-                }
-                _ => {
-                    if let Some(r) = parse_window_radius(&lower) {
-                        self.root_window_border.radius = Some(r);
-                    }
-                }
-            }
-            return;
-        }
-        let paint = super::paint::PAINT.contains(&property.as_str());
-        if IGNORED.contains(&property.as_str()) && !paint {
+        if traits.ignored && !traits.paint {
             return;
         }
         let mut value = d.value.trim().to_string();
@@ -469,18 +355,19 @@ impl Compilation {
             }
         }
         // light-dark(<light>, <dark>): the one the element's used colour scheme picks.
-        if value.to_ascii_lowercase().contains("light-dark(") {
+        let functions = value.contains('(').then(|| value.to_ascii_lowercase());
+        if functions.as_ref().is_some_and(|v| v.contains("light-dark(")) {
             let dark = self.used_dark(c);
             if let Some(picked) = pick_light_dark(&value, dark) {
                 value = picked;
             }
         }
         // image-set(): the picture of the screen's density, in its place.
-        if value.to_ascii_lowercase().contains("image-set(") {
+        if functions.is_some_and(|v| v.contains("image-set(")) {
             value = self.pick_image_sets(&value);
         }
         // The system colours of a dark element (`color: canvastext` is `color_canvas_text`'s).
-        if takes_colors(&property)
+        if traits.colors
             && self.used_dark(c)
             && !(property == "color" && value.eq_ignore_ascii_case("canvastext"))
             && let Some(dark) = dark_system_colors(&value)
@@ -491,8 +378,8 @@ impl Compilation {
         if let Some(filled) = with_current_color(&value, if property == "color" { parent.color } else { c.color }) {
             value = filled;
         }
-        let mut cased = value.clone();
-        value = lower_invariant(&value);
+        let mut cased = value;
+        value = lower_invariant(&cased);
         // A gradient CSS refuses: the declaration dropped, or unset when a variable was put in it.
         if value.contains("gradient(") && crate::gradient_grammar::refused(&value) {
             if !substituted {
@@ -505,7 +392,7 @@ impl Compilation {
         if property == "font-family" && value != cased && !self.family_names.contains_key(value.as_str()) {
             self.family_names.insert(value.as_str().into(), cased.clone());
         }
-        if paint {
+        if traits.paint {
             self.apply_paint(c, parent, &property, &value, &cased, not_drawn);
             return;
         }
@@ -513,7 +400,7 @@ impl Compilation {
             value = value[8..].to_string();
         }
         // Anchor positioning: kept as the element's spec; an inset or size read from an anchor compiles its fallback.
-        let anchored = if matches!(property.as_str(), "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try")
+        let anchored = if crate::anchor::names_one(&property)
             || (value.contains("anchor") && crate::anchor::anchored_property(&property).is_some())
         {
             crate::anchor::declaration(&property, &value)
@@ -543,14 +430,7 @@ impl Compilation {
                 spec.rules.push(rule);
                 value = fallback;
             }
-            None => {
-                // A later value of the property: the rule of an earlier one gone.
-                if let (Some(p), Some(spec)) = (crate::anchor::anchored_property(&property), c.anchor.as_mut())
-                    && spec.rules.iter().any(|r| r.property == p)
-                {
-                    Rc::make_mut(spec).rules.retain(|r| r.property != p);
-                }
-            }
+            None => drop_anchor(c, &property),
         }
         if !is_valid(&property, &value) {
             if substituted {
@@ -560,35 +440,52 @@ impl Compilation {
                 return;
             }
         }
-        if matches!(property.as_str(), "border" | "border-left" | "border-top" | "border-right" | "border-bottom") {
-            self.border_shorthand_paint(c, parent, &property, &value, not_drawn);
-            self.border_styles(c, parent, &property, &value);
-        } else if matches!(property.as_str(), "border-style" | "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style") {
-            self.border_styles(c, parent, &property, &value);
+        self.apply_valid(c, parent, &property, &value, false, sink, not_drawn, is_root_element);
+    }
+
+    /// A valid value applied; `resolved`: it has no length but in px and %, and no function.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_valid(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str, resolved: bool, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
+        if matches!(property, "border" | "border-left" | "border-top" | "border-right" | "border-bottom") {
+            self.border_shorthand_paint(c, parent, property, value, not_drawn);
+            self.border_styles(c, parent, property, value);
+        } else if matches!(property, "border-style" | "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style") {
+            self.border_styles(c, parent, property, value);
         }
-        if WIDE_KEYWORDS.contains(&value.as_str()) {
+        let as_it_is = resolved && (c.zoom == 1.0 || self.units_resolved);
+        if !as_it_is && WIDE_KEYWORDS.contains(&value) {
             if value == "revert" || value == "revert-layer" {
                 sink.insert(format!("{property}: {value}"));
                 return;
             }
-            let inherit = value == "inherit" || (value == "unset" && INHERITED.contains(&property.as_str()));
-            let source = if inherit { parent.clone() } else { Computed::initial_in(c.zoom) };
-            if !copy(c, &source, &property) {
+            let inherit = value == "inherit" || (value == "unset" && INHERITED.contains(&property));
+            let initial;
+            let source = if inherit { parent } else {
+                initial = Computed::initial_in(c.zoom);
+                &initial
+            };
+            if !copy(c, source, property) {
                 sink.insert(format!("{property}: {value}"));
             }
             return;
         }
-        let reference = if property == "font-size" { parent.font_size } else { c.font_size };
-        let rem = if is_root_element { 16.0 } else { self.root_font_size };
-        let lined = if matches!(property.as_str(), "font-size" | "line-height") { parent } else { &*c };
-        let resolved = self.resolve_units_lh(&value, reference, rem, c, lined);
-        let math = resolve_math(&resolved);
-        // (Only what a math function gave: a negative length written as such is no valid declaration.)
-        let resolved = if math != resolved { crate::validity::clamp_resolved_math(&property, &math).unwrap_or(math) } else { math };
+        let units;
+        let resolved: &str = if as_it_is {
+            value
+        } else {
+            let reference = if property == "font-size" { parent.font_size } else { c.font_size };
+            let rem = if is_root_element { 16.0 } else { self.root_font_size };
+            let lined = if matches!(property, "font-size" | "line-height") { parent } else { &*c };
+            let lengths = self.resolve_units_lh(value, reference, rem, c, lined);
+            let math = resolve_math(&lengths);
+            // (Only what a math function gave: a negative length written as such is no valid declaration.)
+            units = if math != lengths { crate::validity::clamp_resolved_math(property, &math).unwrap_or(math) } else { math };
+            &units
+        };
         if self.apply_in_place {
-            if self.apply_one_resolved(c, parent, &property, &resolved) {
+            if self.apply_one_resolved(c, parent, property, resolved) {
                 if property == "font-size" {
-                    font_size_kind(c, &value);
+                    font_size_kind(c, value);
                 }
             } else {
                 self.apply_refused = true;
@@ -596,17 +493,173 @@ impl Compilation {
             return;
         }
         let mut attempt = c.clone();
-        if self.apply_one_resolved(&mut attempt, parent, &property, &resolved) {
+        if self.apply_one_resolved(&mut attempt, parent, property, resolved) {
             if property == "font-size" {
-                font_size_kind(&mut attempt, &value);
+                font_size_kind(&mut attempt, value);
             }
             *c = attempt;
         } else {
             sink.insert(format!("{property}: {value}"));
             if self.options.best_effort {
-                approximate(c, &property, &resolved);
+                approximate(c, property, resolved);
             }
         }
+    }
+
+    /// The properties that take none of the path of the others; false when this one does all the same.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_apart(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, property: &str, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) -> bool {
+        // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
+        // SVG keywords other than none are auto for a box.
+        // app-region (-webkit-app-region; not inherited): the boxes a press drags the window by, and those inside them it
+        // does not (Chromium's draggable regions, for an app drawing its own title bar).
+        if property == "app-region" || property == "-webkit-app-region" {
+            c.app_region = match lower_invariant(d.value.trim()).as_str() {
+                "drag" => crate::node::APP_REGION_DRAG,
+                "no-drag" => crate::node::APP_REGION_NO_DRAG,
+                "inherit" => parent.app_region,
+                _ => 0,
+            };
+            return true;
+        }
+        // (The user agent sheet's own.)
+        if property == "-lilyframe-inert" {
+            c.inert = d.value.trim() == "inert";
+            return true;
+        }
+        if property == "pointer-events" {
+            c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
+                "none" => true,
+                "inherit" | "unset" | "revert" | "revert-layer" => parent.pointer_none,
+                _ => false,
+            };
+            return true;
+        }
+        // A font shorthand with a var() (expand kept it whole): its values substituted, then its longhands applied in its
+        // place (CSS Variables 1 §3: a shorthand's pending substitution). Invalid at computed-value time: unset.
+        if property == "font" {
+            for longhand in self.font_longhands_now(c, d, sink) {
+                self.apply(c, parent, &longhand, sink, not_drawn, is_root_element);
+            }
+            return true;
+        }
+
+        // Inherited: the marks of open-quote and close-quote as written (`pseudo::quote_mark`), auto not recorded.
+        if property == "quotes" {
+            let mut quotes = d.value.trim().to_string();
+            if has_substitution(&quotes) {
+                quotes = self.substitute(&quotes, &c.custom, 0).unwrap_or_else(|| "unset".into());
+            }
+            let kept = match lower_invariant(quotes.trim()).as_str() {
+                "auto" | "initial" => None,
+                "none" => Some("none".to_string()),
+                "inherit" | "unset" | "revert" | "revert-layer" | "match-parent" => parent.text_other.get("quotes").cloned(),
+                _ if quotes.trim_start().starts_with(['"', '\'']) => Some(quotes),
+                _ => return true,
+            };
+            if c.text_other.get("quotes") != kept.as_ref() {
+                let map = Rc::make_mut(&mut c.text_other);
+                match kept {
+                    Some(kept) => map.insert("quotes".into(), kept),
+                    None => map.remove("quotes"),
+                };
+            }
+            return true;
+        }
+        if property == super::compute::FONT_RESET {
+            let inherits = d.value != "initial";
+            for name in super::compute::FONT_RESET_PROPERTIES {
+                let kept = if inherits { parent.text_other.get(name) } else { None };
+                if c.text_other.get(name) != kept {
+                    let kept = kept.cloned();
+                    let map = Rc::make_mut(&mut c.text_other);
+                    match kept {
+                        Some(kept) => map.insert(name.to_string(), kept),
+                        None => map.remove(name),
+                    };
+                }
+            }
+            return true;
+        }
+        if kept_as_written(property) {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into()).trim().to_string();
+            }
+            // (Of font-variant's other words, those of its ligatures are read too: `build::unligated`.)
+            let name = if property == "font-variant" { "font-variant-numeric" } else { property };
+            let kept = match lower_invariant(&value).as_str() {
+                "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get(name).cloned(),
+                "" | "initial" | "normal" => None,
+                _ => Some(value),
+            };
+            if c.text_other.get(name) != kept.as_ref() {
+                let map = Rc::make_mut(&mut c.text_other);
+                match kept {
+                    Some(kept) => map.insert(name.to_string(), kept),
+                    None => map.remove(name),
+                };
+            }
+            return true;
+        }
+        if matches!(property, "counter-reset" | "counter-increment" | "counter-set") {
+            let mut counter = d.value.trim().to_string();
+            if has_substitution(&counter) {
+                counter = self.substitute(&counter, &c.custom, 0).unwrap_or_else(|| "none".into());
+            }
+            let kept = match lower_invariant(&counter).as_str() {
+                "none" | "initial" | "unset" | "revert" | "revert-layer" => None,
+                "inherit" => match property {
+                    "counter-reset" => parent.counter_reset.clone(),
+                    "counter-increment" => parent.counter_increment.clone(),
+                    _ => parent.counter_set.clone(),
+                },
+                _ => Some(counter),
+            };
+            match property {
+                "counter-reset" => c.counter_reset = kept,
+                "counter-increment" => c.counter_increment = kept,
+                _ => c.counter_set = kept,
+            }
+            return true;
+        }
+        // The root's overscroll-behavior on the y axis is the viewport's (its elastic band past an end); it moves no box.
+        if is_root_element && matches!(property, "overscroll-behavior" | "overscroll-behavior-y" | "overscroll-behavior-block") {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+            }
+            if let Some(y) = super::Overscroll::parse_y(&value, property == "overscroll-behavior") {
+                self.root_overscroll_y = y;
+            }
+            return true;
+        }
+        if is_root_element && matches!(property, "window-border" | "window-border-inactive" | "window-radius") {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+            }
+            let lower = lower_invariant(&value);
+            match property {
+                "window-border" => {
+                    if let Some(rgba) = super::paint::parse_color(&lower) {
+                        self.root_window_border.active = Some(rgba);
+                    }
+                }
+                "window-border-inactive" => {
+                    if let Some(rgba) = super::paint::parse_color(&lower) {
+                        self.root_window_border.inactive = Some(rgba);
+                    }
+                }
+                _ => {
+                    if let Some(r) = parse_window_radius(&lower) {
+                        self.root_window_border.radius = Some(r);
+                    }
+                }
+            }
+            return true;
+        }
+        false
     }
 
     /// Replaces every `var(--name, fallback)`, `env(name, fallback)` and `attr(name, fallback)`; None when one cannot be
@@ -666,7 +719,7 @@ impl Compilation {
     /// are the same over the same layer (an element restyled keeps it: what inherits from it compares equal at once).
     pub(crate) fn custom_layer(&mut self, inherited: &Rc<CustomProperties>, own: CustomValues) -> Rc<CustomProperties> {
         use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = std::hash::BuildHasher::build_hasher(&crate::fast::Seeded::default());
         (Rc::as_ptr(inherited) as usize).hash(&mut h);
         own.hash(&mut h);
         let key = h.finish();
@@ -711,6 +764,9 @@ impl Compilation {
             &scaled
         };
         if value.strip_suffix("px").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.'))) {
+            return value.to_owned();
+        }
+        if !value.bytes().any(|b| b.is_ascii_digit()) {
             return value.to_owned();
         }
         let ahem = first_family(&c.font_family) == "ahem";
@@ -1725,6 +1781,16 @@ fn text(c: &mut Computed, property: &str, value: &str, initial: &[&str]) -> bool
 }
 
 /// A font size's kind, from the value as written; a keyword's size in its family.
+/// A later value of a property: the anchor an earlier one of it read is gone.
+fn drop_anchor(c: &mut Computed, property: &str) {
+    if let Some(spec) = c.anchor.as_mut()
+        && let Some(p) = crate::anchor::anchored_property(property)
+        && spec.rules.iter().any(|r| r.property == p)
+    {
+        Rc::make_mut(spec).rules.retain(|r| r.property != p);
+    }
+}
+
 fn font_size_kind(c: &mut Computed, value: &str) {
     if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
         let keyword = k as i32 + 1;
@@ -1778,7 +1844,7 @@ pub fn has_substitution(value: &str) -> bool {
 }
 
 /// Whether a value has an `attr()` outside its strings.
-fn reads_attribute(value: &str) -> bool {
+pub(super) fn reads_attribute(value: &str) -> bool {
     value.contains('(') && function_at(&value.to_ascii_lowercase(), "attr(", 0).is_some()
 }
 
@@ -2527,7 +2593,7 @@ pub(crate) fn color_scheme_of(value: &str, parent: &Computed, page: u8) -> Optio
 
 /// Whether a property's value may hold a colour: elsewhere a system colour's word is a name (a transition's property, a
 /// font's or a counter's).
-fn takes_colors(property: &str) -> bool {
+pub(super) fn takes_colors(property: &str) -> bool {
     property.contains("color")
         || property.starts_with("border")
         || matches!(
@@ -2559,7 +2625,7 @@ fn dark_system_color(word: &str) -> Option<&'static str> {
 
 /// `value` with its system colours as a dark element has them, those in a url() or a string left alone; None when it
 /// has none.
-fn dark_system_colors(value: &str) -> Option<String> {
+pub(super) fn dark_system_colors(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'#' | b'\\') || b >= 0x80;
     let (mut out, mut kept, mut i) = (String::new(), 0, 0);
@@ -2656,7 +2722,7 @@ impl Compilation {
                     None => (None, Taint::Clean),
                 }
             } else {
-                (Some(value.text.into_string()), value.taint)
+                (Some(value.text.to_string()), value.taint)
             };
             let value = value.and_then(|value| for_property((value, taint)));
             let rem = if is_root_element { 16.0 } else { self.root_font_size };
@@ -2673,7 +2739,7 @@ impl Compilation {
                 Some(v) => Some(CustomValue { text: v.into(), taint }),
                 None => parent.custom.value(&d.property).filter(|_| r.inherits).cloned().or_else(|| r.initial.as_deref().map(CustomValue::new)),
             };
-            computed.insert(d.property.clone(), now);
+            computed.insert(d.property.as_str().into(), now);
         }
         if !computed.is_empty() {
             c.custom = self.custom_layer_with(&c.custom, computed);
@@ -2716,8 +2782,11 @@ pub fn computed_where_declared(value: &CustomValue, layer: &CustomProperties) ->
 /// One outside them (a border's, a gradient's stop) stays the keyword, which follows the element's colour by itself.
 fn with_current_color(value: &str, color: u32) -> Option<String> {
     const WORD: &str = "currentcolor";
+    if !value.contains('(') {
+        return None;
+    }
     let lower = value.to_ascii_lowercase();
-    if !lower.contains(WORD) || !lower.contains('(') {
+    if !lower.contains(WORD) {
         return None;
     }
     let name = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');

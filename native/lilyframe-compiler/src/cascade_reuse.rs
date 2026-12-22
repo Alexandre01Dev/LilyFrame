@@ -124,6 +124,7 @@ impl Cascade {
         match &other {
             Other::Registered(name, registered) => {
                 self.registered.insert(name.clone(), registered.clone());
+                self.registered_names.take();
             }
             Other::Starting(selector, declarations, at) => self.starting.push((selector.clone(), declarations.clone(), *at)),
             Other::CounterStyle(name, descriptors) => match self.counter_styles.iter_mut().find(|(key, _)| key == name) {
@@ -229,17 +230,17 @@ impl Cascade {
         let generated = before.entries[first..was].iter().any(|e| e.selector.pseudo_element().is_some());
         let mut kept = std::mem::take(&mut before.matched_rules);
         // (Each list of rules moved once, for all the elements that share it.)
-        let mut moved: HashMap<*const (u32, u32), (Rc<[(u32, u32)]>, Rc<[(u32, u32)]>)> = HashMap::default();
+        let mut moved: HashMap<*const Declared, (Rc<Declared>, Rc<Declared>)> = HashMap::default();
         kept.retain(|_, (_, found, pseudo)| {
-            if generated && !pseudo.is_empty() || found.iter().any(|&(at, _)| (first..was).contains(&(at as usize))) {
+            if generated && !pseudo.is_empty() || found.places().iter().any(|&(at, _)| (first..was).contains(&(at as usize))) {
                 return false;
             }
-            if was != now && found.iter().any(|&(at, _)| at as usize >= was) {
+            if was != now && found.places().iter().any(|&(at, _)| at as usize >= was) {
                 *found = moved
-                    .entry(found.as_ptr())
+                    .entry(Rc::as_ptr(found))
                     .or_insert_with(|| {
-                        let now = found.iter().map(|&(at, i)| (if (at as usize) < was { at } else { (at as usize - was + now) as u32 }, i)).collect();
-                        (found.clone(), now)
+                        let now = found.moved(|(at, i)| (if (at as usize) < was { at } else { (at as usize - was + now) as u32 }, i));
+                        (found.clone(), Rc::new(now))
                     })
                     .1
                     .clone();
@@ -401,7 +402,7 @@ mod tests {
         assert_eq!((shared, again.entries.len()), (4, 5));
         assert_eq!(again.orders, [0, 1, 2, 3, 4]);
         again.take_indexes_from(&before);
-        assert!(again.index.is_some());
+        assert!(again.alike.is_some() && again.index.is_none(), "the indexes taken, and no other made");
         again.take_matches_from(&mut before);
         let left = |c: &mut Cascade, e| c.cascade(&dom, e, None, &mut Vec::new()).iter().map(|f| format!("{}:{}", f.declaration.property, f.declaration.value)).collect::<Vec<_>>();
         assert!(again.matched_rules.contains_key(&y));

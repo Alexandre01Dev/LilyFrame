@@ -1301,7 +1301,8 @@ fn replace_numbers_in(value: &str, units: &[&'static str], f: &mut dyn FnMut(&st
     let mut copied = 0;
     let mut i = 0;
     while i < b.len() {
-        if !value.is_char_boundary(i) {
+        // (Where a number may start: never inside a character.)
+        if !matches!(b[i], b'0'..=b'9' | b'+' | b'-' | b'.') {
             i += 1;
             continue;
         }

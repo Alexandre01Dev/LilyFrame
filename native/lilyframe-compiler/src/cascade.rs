@@ -22,6 +22,8 @@ mod alike;
 mod inspect;
 #[path = "cascade_kept.rs"]
 pub mod kept;
+#[path = "cascade_lists.rs"]
+mod lists;
 #[path = "cascade_reuse.rs"]
 mod reuse;
 #[path = "cascade_wide.rs"]
@@ -125,9 +127,8 @@ pub struct Cascaded {
     pub source: Rc<str>,
 }
 
-/// The declarations the rules give an element's pseudo-elements, each by its pseudo-element's name, lowest precedence
-/// first: one list, shared by all that keep it (a page styled with Tailwind has a hundred for each of its elements).
-pub type OfPseudo = Rc<[(String, Cascaded)]>;
+pub use lists::{Generated, OfPseudo, Own, Sheets};
+use lists::Declared;
 
 /// The style sheets a rule is of, by the trees they style: the document's, every tree's (the browser's own), and past
 /// those a shadow tree's, by its style sheets (`Trees`): the same for each of a component's instances.
@@ -242,6 +243,10 @@ struct BlockShared {
     layer: Rc<[i32]>,
     unknown: Option<Box<str>>,
     conditions: Rc<[String]>,
+    /// Whether one of them asks the size of a container (`CONTAINER_MARK`).
+    contained: bool,
+    /// Whether the others hold, as last answered, and when (`Cascade::holding`).
+    holds: std::cell::Cell<(u64, bool)>,
 }
 
 impl std::ops::Deref for Entry {
@@ -307,18 +312,13 @@ impl Entry {
         RuleSource(self)
     }
 
-    /// The rule's declarations (`edited`, the inspector's edits of them when set) as the cascade weighs them: in `found`,
-    /// or in `generated` with its pseudo-element's name.
-    fn push_found(&self, at: usize, order: i32, edited: Option<&[(i32, Rc<Declaration>)]>, found: &mut Vec<Found>, generated: &mut Vec<(String, Found)>) {
-        let count = edited.map_or(self.declarations.len(), <[_]>::len);
-        for k in 0..count {
-            let (i, declaration) = match edited {
-                Some(list) => (list[k].0 as usize, &list[k].1),
-                None => (k, &self.declarations[k]),
-            };
-            let item = self.found(at, order, i, declaration);
+    /// The rule's declarations as the inspector's edits have them, for the cascade to weigh: in `found`, or in
+    /// `generated` with its pseudo-element's name.
+    fn push_edited(&self, order: i32, edited: &[(i32, Rc<Declaration>)], found: &mut Vec<Found>, generated: &mut Vec<(crate::atom::Atom, Found)>) {
+        for (i, declaration) in edited {
+            let item = self.found(order, *i as usize, declaration);
             if let Some(name) = self.selector.pseudo_element() {
-                generated.push((name.to_string(), item));
+                generated.push((name.into(), item));
                 continue;
             }
             found.push(item);
@@ -326,8 +326,8 @@ impl Entry {
     }
 
     /// The rule's declaration `index` (`declaration`, the inspector's edit of it when there is one) as the cascade
-    /// sorts it; `at` is the rule's place in `entries`, `order` its number (`Cascade::orders`).
-    fn found(&self, at: usize, order: i32, index: usize, declaration: &Rc<Declaration>) -> Found {
+    /// sorts it; `order` is the rule's number (`Cascade::orders`).
+    fn found(&self, order: i32, index: usize, declaration: &Rc<Declaration>) -> Found {
         let rank = if self.origin == Origin::UserAgent {
             if declaration.important { 5 } else { 0 }
         } else if declaration.important {
@@ -343,7 +343,6 @@ impl Entry {
             specificity: self.selector.specificity,
             order,
             index: index as i32,
-            entry: at as u32,
             value: Cascaded { declaration: declaration.clone(), source: self.sheet.clone() },
         }
     }
@@ -396,15 +395,20 @@ impl SheetDeclarations {
             layer: layer.clone(),
             unknown: unknown.map(Box::from),
             conditions: conditions.clone(),
+            contained: conditions.iter().any(|c| c.starts_with(CONTAINER_MARK)),
+            holds: std::cell::Cell::new((0, false)),
         });
         self.block.insert(block).clone()
     }
 
-    fn intern(&mut self, declaration: &Declaration) -> Rc<Declaration> {
-        if let Some(value) = self.values.get(declaration) {
+    fn intern(&mut self, mut declaration: Declaration) -> Rc<Declaration> {
+        if let Some(value) = self.values.get(&declaration) {
             return value.clone();
         }
-        let value = Rc::new(declaration.clone());
+        // (Kept as long as the page: without the room its parsing left.)
+        declaration.property.shrink_to_fit();
+        declaration.value.shrink_to_fit();
+        let value = Rc::new(declaration);
         // Bound the temporary table on sheets with many distinct declarations.
         if self.values.len() < 16_384 {
             self.values.insert(value.clone());
@@ -511,6 +515,7 @@ pub struct CascadeSeed {
     index: Option<Rc<RuleIndex>>,
     stateful: Option<Rc<RuleIndex>>,
     conditional: Option<Rc<RuleIndex>>,
+    alike: Option<Box<alike::Alike>>,
     /// How many compilations started from it.
     pub reused: u32,
     /// Why it keeps nothing, when it was given more than it keeps (`SEED_HELD_AT_MOST`).
@@ -552,7 +557,16 @@ impl CascadeSeed {
         self.entries = snapshot.entries.clone();
         self.orders = snapshot.orders.clone();
         self.font_faces = snapshot.font_faces.clone();
+        self.take_indexes(cascade);
+    }
+
+    fn take_indexes(&mut self, cascade: &Cascade) {
         (self.index, self.stateful, self.conditional) = (cascade.index.clone(), cascade.stateful.clone(), cascade.conditional.clone());
+        self.alike = cascade.alike.as_ref().map(|alike| Box::new(alike.again()));
+    }
+
+    fn drop_indexes(&mut self) {
+        (self.index, self.stateful, self.conditional, self.alike) = (None, None, None, None);
     }
 }
 
@@ -587,6 +601,8 @@ pub struct Cascade {
     conditions: Rc<[String]>,
     index: Option<Rc<RuleIndex>>,
     holds: HashMap<String, bool>,
+    /// Since when these answers are (`moment`): what a block of rules keeps of them is of then or not at all.
+    holding: u64,
     viewport: Media,
     ratio: f64,
     ratio_asked: std::cell::Cell<bool>,
@@ -623,9 +639,9 @@ pub struct Cascade {
     state_reach: HashMap<ElementId, (bool, bool)>,
     /// Per-element sorted stylesheet declarations and pseudo-element declarations for a given `MatchState`, reused when
     /// only an element's inline `style` attribute changes (e.g. `row.style.top = "264px"` during virtualized scrolling).
-    /// Each declaration kept as its rule (its place in `entries`) and its index there, 8 bytes, the rule giving the rest
-    /// when it is served (`Entry::found`): a `Found` kept whole was 72, 2 to 3 MB of them on a workbench page.
-    matched_rules: HashMap<ElementId, (selector::MatchState, Rc<[(u32, u32)]>, OfPseudo)>,
+    matched_rules: HashMap<ElementId, (selector::MatchState, Rc<Declared>, OfPseudo)>,
+    /// The lists the elements' rules give, one for those that match the same (`lists`).
+    weighed: lists::Weighed,
     /// What the elements alike match, found once for them (`alike`).
     alike: Option<Box<alike::Alike>>,
     /// What a load before this one kept of the page, while it is compiled (`kept`).
@@ -654,6 +670,10 @@ pub struct Cascade {
     /// The custom properties the page's @property rules register (CSS Properties and Values API 1 §3), by name: the
     /// last valid rule of a name wins.
     pub registered: HashMap<String, Rc<crate::registered::Registered>>,
+    /// Whether what was made of the rules is forgotten already for the sheet being added.
+    rules_added: bool,
+    /// The same, listed once asked for.
+    registered_names: std::cell::OnceCell<crate::computed::RegisteredNames>,
     /// The style rules inside @starting-style (CSS Transitions 2 §3.2): each selector, its rule's declarations and its
     /// place, matched only for an element's starting style (`starting_declarations`).
     starting: Vec<(Complex, Rc<Vec<Declaration>>, i32)>,
@@ -1111,7 +1131,7 @@ const INLINE_DECLARATIONS: usize = 8;
 #[derive(Default)]
 struct InlineSlot {
     last_miss: Option<u64>,
-    kept: Option<(Box<str>, Box<[Found]>)>,
+    kept: Option<(Box<str>, Rc<[Rc<Declaration>]>)>,
 }
 
 /// A scrolling list can have a new `top` at each frame. Keep only a fingerprint on the first miss in a slot,
@@ -1120,12 +1140,12 @@ struct InlineSlot {
 #[derive(Default)]
 struct InlineStyles {
     slots: Vec<InlineSlot>,
-    shared: Option<(Rc<str>, Rc<[i32]>)>,
+    source: Option<Rc<str>>,
 }
 
 impl InlineStyles {
-    /// Append any remaining stylesheet matches and the inline declarations, reserving room for both in one go.
-    fn append(&mut self, found: &mut Vec<Found>, sheet: impl ExactSizeIterator<Item = Found>, text: &str) {
+    /// The declarations of a style attribute.
+    fn read(&mut self, text: &str) -> Rc<[Rc<Declaration>]> {
         use std::hash::{Hash, Hasher};
         let mut admit = None;
         if text.len() <= INLINE_BYTES {
@@ -1139,43 +1159,25 @@ impl InlineStyles {
             if let Some((key, declarations)) = &slot.kept
                 && key.as_ref() == text
             {
-                found.reserve(sheet.len() + declarations.len());
-                found.extend(sheet);
-                found.extend_from_slice(declarations);
-                return;
+                return declarations.clone();
             }
             if slot.last_miss.replace(hash) == Some(hash) {
                 admit = Some(slot);
             }
         }
-        let declarations = css_parser::parse_declarations(text);
-        found.reserve(sheet.len() + declarations.len());
-        found.extend(sheet);
-        if declarations.is_empty() {
-            return;
-        }
-        let start = found.len();
-        let (source, layer) = self.shared.get_or_insert_with(|| (Rc::from("style attribute"), unlayered()));
-        for (i, declaration) in declarations.into_iter().enumerate() {
-            let important = declaration.important;
-            found.push(Found {
-                rank: if important { 4 } else { 2 },
-                context: 0,
-                layer: layer.clone(),
-                reverse: important,
-                specificity: Specificity::default(),
-                order: i32::MAX,
-                index: i as i32,
-                entry: u32::MAX,
-                value: Cascaded { declaration: Rc::new(declaration), source: source.clone() },
-            });
-        }
+        let declarations: Rc<[Rc<Declaration>]> = css_parser::parse_declarations(text).into_iter().map(Rc::new).collect();
         if let Some(slot) = admit
-            && found.len() - start <= INLINE_DECLARATIONS
+            && !declarations.is_empty()
+            && declarations.len() <= INLINE_DECLARATIONS
         {
-            // Only the inline suffix, before sorting. Found shares its strings and declaration through Rc.
-            slot.kept = Some((text.into(), Box::from(&found[start..])));
+            slot.kept = Some((text.into(), declarations.clone()));
         }
+        declarations
+    }
+
+    /// The name of a style attribute as a declaration's source.
+    fn source(&mut self) -> Rc<str> {
+        self.source.get_or_insert_with(|| Rc::from("style attribute")).clone()
     }
 }
 
@@ -1392,8 +1394,20 @@ fn invalidation_index(entries: &[Rc<Entry>], of: std::ops::Range<usize>) -> [Lis
     index.map(Lists::new)
 }
 
+/// The style attribute's place among the layers: none, as an unlayered rule's.
 fn unlayered() -> Rc<[i32]> {
     Rc::from([i32::MAX].as_slice())
+}
+
+/// A number no other call on this thread gives.
+fn moment() -> u64 {
+    thread_local! {
+        static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    LAST.with(|last| {
+        last.set(last.get() + 1);
+        last.get()
+    })
 }
 
 #[derive(Clone)]
@@ -1406,9 +1420,24 @@ struct Found {
     specificity: Specificity,
     order: i32,
     index: i32,
-    /// The rule's place in `entries` (`u32::MAX`: the style attribute's): what `matched_rules` keeps.
-    entry: u32,
     value: Cascaded,
+}
+
+impl Found {
+    /// The style attribute's declaration `index`.
+    fn inline(index: usize, value: Cascaded) -> Found {
+        let important = value.declaration.important;
+        Found {
+            rank: if important { 4 } else { 2 },
+            context: 0,
+            layer: unlayered(),
+            reverse: important,
+            specificity: Specificity::default(),
+            order: i32::MAX,
+            index: index as i32,
+            value,
+        }
+    }
 }
 
 fn precedence(a: &Found, b: &Found) -> Ordering {
@@ -1434,13 +1463,13 @@ fn precedence(a: &Found, b: &Found) -> Ordering {
 /// declarations, which come first (Kassina's `all: revert-layer` under `[data-kx]` in its `lf-page` layer: a div a
 /// block again, the browser's, not the layer's flex).
 fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
-    if !found.iter().any(resets) {
+    if !found.iter().any(|f| resets(&f.value.declaration)) {
         return found.into_iter().map(|f| f.value).collect();
     }
     let n = found.len();
     let mut keep = vec![true; n];
     for i in (0..n).rev() {
-        let kind = wide(&found[i]);
+        let kind = wide(&found[i].value.declaration);
         if !keep[i] || !matches!(kind, Some("revert" | "revert-layer")) {
             continue;
         }
@@ -1464,7 +1493,7 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
             continue;
         }
         let d = &f.value.declaration;
-        let Some(kind @ ("initial" | "inherit" | "unset")) = (d.property.eq_ignore_ascii_case("all")).then(|| wide(f)).flatten() else {
+        let Some(kind @ ("initial" | "inherit" | "unset")) = (d.property.eq_ignore_ascii_case("all")).then(|| wide(d)).flatten() else {
             out.push(f.value.clone());
             continue;
         };
@@ -1488,8 +1517,8 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
 /// `resolved` for an element's pseudo-elements, each by its name: one's `all: revert` leaves the others' declarations
 /// (getbootstrap.com's advertisement resets its own, `#carbon-responsive :after { all: revert }`, the page's
 /// `.carbon-img:after` frame with them).
-fn resolved_by_name(mut found: Vec<(String, Found)>) -> Vec<(String, Cascaded)> {
-    if !found.iter().any(|(_, f)| resets(f)) {
+fn resolved_by_name(mut found: Vec<(crate::atom::Atom, Found)>) -> Vec<(crate::atom::Atom, Cascaded)> {
+    if !found.iter().any(|(_, f)| resets(&f.value.declaration)) {
         return found.into_iter().map(|(name, f)| (name, f.value)).collect();
     }
     let mut out = Vec::with_capacity(found.len());
@@ -1503,14 +1532,14 @@ fn resolved_by_name(mut found: Vec<(String, Found)>) -> Vec<(String, Cascaded)> 
 }
 
 /// The CSS-wide keyword a declaration is.
-fn wide(f: &Found) -> Option<&'static str> {
-    let v = f.value.declaration.value.trim();
+fn wide(d: &Declaration) -> Option<&'static str> {
+    let v = d.value.trim();
     WIDE.iter().find(|w| v.eq_ignore_ascii_case(w)).copied()
 }
 
 /// Whether a declaration takes others' place (`resolved`): `revert`, `revert-layer`, the `all` shorthand.
-fn resets(f: &Found) -> bool {
-    matches!(wide(f), Some("revert" | "revert-layer")) || f.value.declaration.property.eq_ignore_ascii_case("all")
+fn resets(d: &Declaration) -> bool {
+    matches!(wide(d), Some("revert" | "revert-layer")) || d.property.eq_ignore_ascii_case("all")
 }
 
 /// The CSS-wide keywords as `resolved` reads them.
@@ -1551,6 +1580,7 @@ impl Cascade {
             conditions: Rc::from(Vec::new()),
             index: None,
             holds: HashMap::default(),
+            holding: moment(),
             viewport: media,
             ratio: crate::device::get().pixel_ratio,
             ratio_asked: std::cell::Cell::new(false),
@@ -1572,6 +1602,7 @@ impl Cascade {
             state_reach_unbounded: false,
             state_reach: HashMap::default(),
             matched_rules: HashMap::default(),
+            weighed: Default::default(),
             alike: None,
             kept: None,
             inline_styles: InlineStyles::default(),
@@ -1584,6 +1615,8 @@ impl Cascade {
             warnings: Vec::new(),
             keyframes: HashMap::default(),
             registered: HashMap::default(),
+            registered_names: Default::default(),
+            rules_added: false,
             starting: Vec::new(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
@@ -1644,6 +1677,7 @@ impl Cascade {
             self.font_faces = seed.font_faces[..at.font_faces].to_vec();
             if common == inputs.len() && common == seed.inputs.len() {
                 (self.index, self.stateful, self.conditional) = (seed.index.clone(), seed.stateful.clone(), seed.conditional.clone());
+                self.alike = seed.alike.as_ref().map(|alike| Box::new(alike.again()));
             }
             seed.reused += 1;
         }
@@ -1682,7 +1716,7 @@ impl Cascade {
         }
         let held = states.last().map_or(0, |s| s.held);
         if common < inputs.len() || common < seed.inputs.len() {
-            (seed.index, seed.stateful, seed.conditional) = (None, None, None);
+            seed.drop_indexes();
         }
         // Past the budget the seed keeps nothing (the next compilation parses the page's stylesheets again).
         if held > SEED_HELD_AT_MOST {
@@ -1690,7 +1724,7 @@ impl Cascade {
                 eprintln!("trace: sheets: the cascade's seed keeps nothing: {held} layers, warnings and unsupported features (at most {SEED_HELD_AT_MOST})");
             }
             (seed.inputs, seed.states, seed.entries, seed.orders, seed.font_faces) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            (seed.index, seed.stateful, seed.conditional) = (None, None, None);
+            seed.drop_indexes();
             seed.dropped = Some("the page's stylesheets declare more layers, warnings and unsupported features than a seed keeps");
             return;
         }
@@ -1706,7 +1740,7 @@ impl Cascade {
     pub fn keep_indexes(&self, seed: &RefCell<CascadeSeed>) {
         let mut seed = seed.borrow_mut();
         if seed.entries.len() == self.entries.len() && seed.entries.iter().zip(&self.entries).all(|(a, b)| Rc::ptr_eq(a, b)) {
-            (seed.index, seed.stateful, seed.conditional) = (self.index.clone(), self.stateful.clone(), self.conditional.clone());
+            seed.take_indexes(self);
         }
     }
 
@@ -1734,6 +1768,7 @@ impl Cascade {
         }
         self.ratio = ratio;
         self.holds.clear();
+        self.holding = moment();
         self.forget_matches();
         true
     }
@@ -1749,6 +1784,7 @@ impl Cascade {
         }
         self.viewport = value;
         self.holds.clear();
+        self.holding = moment();
         self.forget_matches();
     }
 
@@ -1780,6 +1816,17 @@ impl Cascade {
             }
         }
         true
+    }
+
+    /// `holds` for a rule's conditions: answered once for all the rules of its block.
+    fn block_holds(&mut self, block: &BlockShared) -> bool {
+        let (when, held) = block.holds.get();
+        if when == self.holding {
+            return held;
+        }
+        let holds = self.holds(&block.conditions);
+        block.holds.set((self.holding, holds));
+        holds
     }
 
     fn with_condition(&mut self, list: Option<&str>, flatten: impl FnOnce(&mut Cascade)) {
@@ -1818,29 +1865,31 @@ impl Cascade {
         }
         let mut values = SheetDeclarations { source: Rc::from(source), values: HashSet::default(), block: None };
         let outer = std::mem::replace(&mut self.selectors_read, selectors);
-        self.with_condition(media_list, |c| c.flatten(&sheet.rules, origin, &mut values, &key, prefix.as_deref(), None));
+        self.with_condition(media_list, |c| c.flatten(sheet.rules, origin, &mut values, &key, prefix.as_deref(), None));
         self.selectors_read = outer;
+        // (The next sheet's first rule forgets again what is made of these from now on.)
+        self.rules_added = false;
     }
 
-    fn flatten(&mut self, rules: &[Rule], origin: Origin, sheet: &mut SheetDeclarations, layer: &Rc<[i32]>, layer_name: Option<&str>, unknown: Option<&str>) {
+    fn flatten(&mut self, rules: Vec<Rule>, origin: Origin, sheet: &mut SheetDeclarations, layer: &Rc<[i32]>, layer_name: Option<&str>, unknown: Option<&str>) {
         for rule in rules {
             match rule {
                 Rule::Style { selectors, declarations } => self.add_style_rule(selectors, declarations, origin, sheet, layer, unknown),
                 Rule::Block { name, prelude, rules } if name == "media" => {
-                    if self.evaluate(prelude).is_none() {
+                    if self.evaluate(&prelude).is_none() {
                         let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@media {prelude}"));
                         self.flatten(rules, origin, sheet, layer, layer_name, Some(&why));
                     } else {
-                        self.with_condition(Some(prelude), |c| c.flatten(rules, origin, sheet, layer, layer_name, unknown));
+                        self.with_condition(Some(&prelude), |c| c.flatten(rules, origin, sheet, layer, layer_name, unknown));
                     }
                 }
                 Rule::Block { name, prelude, rules } if name == "supports" => {
-                    if supports(prelude) {
+                    if supports(&prelude) {
                         self.flatten(rules, origin, sheet, layer, layer_name, unknown);
                     }
                 }
                 Rule::Block { name, prelude, rules } if name == "layer" => {
-                    let full = self.block_layer_name(prelude, layer_name);
+                    let full = self.block_layer_name(&prelude, layer_name);
                     // A layer named too deep: the block is dropped, its rules with it.
                     let Some(path) = self.register(&full) else { continue };
                     self.flatten(rules, origin, sheet, &direct_rules(&path), Some(&full), unknown);
@@ -1861,14 +1910,14 @@ impl Cascade {
                 // (A shadow tree's are not kept: they would be matched in every tree.)
                 Rule::Block { name, rules, .. } if name == "starting-style" => {
                     if self.adding == DOCUMENT_SHEETS {
-                        self.add_starting(rules);
+                        self.add_starting(&rules);
                     }
                 }
                 Rule::Block { name, rules, .. } if name == "scope" => {
                     let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@{name}"));
                     self.flatten(rules, origin, sheet, layer, layer_name, Some(&why));
                 }
-                Rule::Block { name, prelude, rules } if name == "keyframes" || name == "-webkit-keyframes" => self.add_keyframes(prelude, rules),
+                Rule::Block { name, prelude, rules } if name == "keyframes" || name == "-webkit-keyframes" => self.add_keyframes(&prelude, &rules),
                 Rule::Block { .. } => {}
                 Rule::At { name, prelude } if name == "layer" => {
                     for n in prelude.split(',').map(str::trim).filter(|n| !n.is_empty()) {
@@ -1879,16 +1928,16 @@ impl Cascade {
                         self.register(&full);
                     }
                 }
-                Rule::At { name, prelude } if name == "import" => self.import(prelude, origin, layer_name),
+                Rule::At { name, prelude } if name == "import" => self.import(&prelude, origin, layer_name),
                 Rule::Property { name, descriptors } => {
                     let pairs: Vec<(String, String)> = descriptors.iter().map(|d| (d.property.to_ascii_lowercase(), d.value.clone())).collect();
-                    if let Some((name, registered)) = crate::registered::register(name, &pairs) {
+                    if let Some((name, registered)) = crate::registered::register(&name, &pairs) {
                         self.add_other(reuse::Other::Registered(name, Rc::new(registered)));
                     }
                 }
                 Rule::At { .. } => {}
-                Rule::FontFace { declarations } => self.font_face(declarations),
-                Rule::CounterStyle { name, descriptors } => self.add_counter_style(name, descriptors),
+                Rule::FontFace { declarations } => self.font_face(&declarations),
+                Rule::CounterStyle { name, descriptors } => self.add_counter_style(&name, &descriptors),
             }
         }
     }
@@ -2069,9 +2118,9 @@ impl Cascade {
         }
     }
 
-    fn add_style_rule(&mut self, selectors: &str, declarations: &[Declaration], origin: Origin, sheet: &mut SheetDeclarations, layer: &Rc<[i32]>, unknown: Option<&str>) {
+    fn add_style_rule(&mut self, selectors: String, declarations: Vec<Declaration>, origin: Origin, sheet: &mut SheetDeclarations, layer: &Rc<[i32]>, unknown: Option<&str>) {
         let read = if self.selectors_read.is_empty() { None } else { self.selectors_read.remove(&(selectors.as_ptr() as usize)) };
-        let list = match read.unwrap_or_else(|| selector::parse(selectors, false)) {
+        let list = match read.unwrap_or_else(|| selector::parse(&selectors, false)) {
             Ok(list) => list,
             Err(selector::ParseError::Unsupported(u)) => {
                 self.note_unsupported(format!("{u} ({selectors})"));
@@ -2087,8 +2136,8 @@ impl Cascade {
         let sheets = if origin == Origin::UserAgent { EVERY_TREE } else { self.adding };
         let rule = Rc::new(RuleShared {
             block: sheet.block(sheets, origin, layer, unknown, &self.conditions),
-            declarations: declarations.iter().map(|d| sheet.intern(d)).collect(),
-            selectors: Box::from(selectors),
+            declarations: declarations.into_iter().map(|d| sheet.intern(d)).collect(),
+            selectors: selectors.into(),
         });
         for selector in list.selectors {
             self.orders.push(at);
@@ -2102,6 +2151,13 @@ impl Cascade {
                 kind: std::cell::OnceCell::new(),
             }));
         }
+        if !std::mem::replace(&mut self.rules_added, true) {
+            self.forget_rules();
+        }
+    }
+
+    /// What was made of the rules, before some are added.
+    fn forget_rules(&mut self) {
         self.index = None;
         self.stateful = None;
         self.conditional = None;
@@ -2113,6 +2169,7 @@ impl Cascade {
         self.positional = None;
         self.alike = None;
         self.matched_rules.clear();
+        self.weighed.clear();
     }
 
     fn import(&mut self, prelude: &str, origin: Origin, layer_name: Option<&str>) {
@@ -2148,14 +2205,14 @@ impl Cascade {
 
     /// The declarations that apply to `element`, lowest precedence first; rules targeting a pseudo-element of the
     /// element go to `pseudo`, lowest precedence first too.
-    pub fn cascade(&mut self, dom: &Dom, element: ElementId, inline_style: Option<&str>, pseudo: &mut Vec<(String, Cascaded)>) -> Vec<Cascaded> {
+    pub fn cascade(&mut self, dom: &Dom, element: ElementId, inline_style: Option<&str>, pseudo: &mut Vec<(crate::atom::Atom, Cascaded)>) -> Vec<Cascaded> {
         let (own, of_pseudo) = self.cascade_shared(dom, element, inline_style);
         pseudo.extend_from_slice(&of_pseudo);
-        own
+        own.to_vec()
     }
 
-    /// `cascade`, its pseudo-elements' declarations as the list kept of them.
-    pub fn cascade_shared(&mut self, dom: &Dom, element: ElementId, inline_style: Option<&str>) -> (Vec<Cascaded>, OfPseudo) {
+    /// `cascade`, as the lists kept of them.
+    pub fn cascade_shared(&mut self, dom: &Dom, element: ElementId, inline_style: Option<&str>) -> (Own, OfPseudo) {
         crate::breaks::step();
         let cur_state = selector::state();
         // An inspector's edits (`set_edits`): applied, and nothing cached while they are set.
@@ -2165,30 +2222,26 @@ impl Cascade {
         }
         if !cur_state.any_state
             && edits.is_none()
-            && let Some((st, cached_found, cached_pseudo)) = self.matched_rules.get(&element)
+            && let Some((st, declared, pseudo)) = self.matched_rules.get(&element)
             && *st == cur_state
-            // (Every rule it names still there: the rules only grow, and clear the cache when they do.)
-            && cached_found.iter().all(|&(at, i)| self.entries.get(at as usize).is_some_and(|e| (i as usize) < e.declarations.len()))
+            && declared.fits(&self.entries)
         {
-            return Self::cached_cascade(&self.entries, &self.orders, &mut self.inline_styles, cached_found, cached_pseudo, inline_style);
+            let (declared, pseudo) = (declared.clone(), pseudo.clone());
+            return self.served(&declared, pseudo, inline_style);
         }
         if !cur_state.any_state
             && edits.is_none()
             && let Some(matched) = self.match_alike(dom, element)
         {
-            let own = Self::cached_cascade(&self.entries, &self.orders, &mut self.inline_styles, &matched.1, &matched.2, inline_style);
+            let (declared, pseudo) = (matched.1.clone(), matched.2.clone());
             self.matched_rules.insert(element, matched);
-            return own;
+            return self.served(&declared, pseudo, inline_style);
         }
+        let mut rules: Vec<u32> = Vec::new();
         let mut found: Vec<Found> = Vec::new();
-        let mut generated: Vec<(String, Found)> = Vec::new();
+        let mut generated: Vec<(crate::atom::Atom, Found)> = Vec::new();
         let mut exhausted = false;
-        if self.index.is_none() {
-            let started = std::time::Instant::now();
-            self.index = Some(Rc::new(RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
-            add_index_ms(started);
-        }
-        let candidates = self.index.as_ref().unwrap().candidates(dom, element);
+        let candidates = self.index().candidates(dom, element);
         let within = self.trees.around(dom, element);
         // The ancestor filter: the element's ancestors' keys once, each rule needing one they lack passed over.
         let mut ancestors = None;
@@ -2220,22 +2273,30 @@ impl Cascade {
                 self.note_unsupported(text);
                 continue;
             }
+            let Some(edits) = edits.as_deref() else {
+                rules.push(candidate as u32);
+                continue;
+            };
             let order = self.orders[candidate];
-            let edited = edits.as_deref().map(|t| inspect::applied(&entry.declarations, Some(t), order, &entry.selectors, &entry.sheet));
-            entry.push_found(candidate, order, edited.as_deref(), &mut found, &mut generated);
+            entry.push_edited(order, &inspect::applied(&entry.declarations, Some(edits), order, &entry.selectors, &entry.sheet), &mut found, &mut generated);
         }
-        generated.sort_by(|a, b| precedence(&a.1, &b.1));
-        let pseudo: OfPseudo = resolved_by_name(generated).into();
-        if !exhausted && !cur_state.any_state && edits.is_none() {
-            found.sort_by(precedence);
-            let sheet_found: Rc<[(u32, u32)]> = found.iter().map(|f| (f.entry, f.index as u32)).collect();
-            self.matched_rules.insert(element, (cur_state, sheet_found, pseudo.clone()));
+        if edits.is_some() {
+            return (self.own_edited(found, inline_style), Cascade::generated_edited(generated));
         }
-        if let Some(inline) = inline_style.filter(|s| !s.is_empty()) {
-            self.inline_styles.append(&mut found, std::iter::empty(), inline);
+        let (declared, pseudo) = self.weighed(&rules);
+        if !exhausted && !cur_state.any_state {
+            self.matched_rules.insert(element, (cur_state, declared.clone(), pseudo.clone()));
         }
-        found.sort_by(precedence);
-        (resolved(found), pseudo)
+        (self.own(&declared, inline_style), pseudo)
+    }
+
+    /// What the rules the element matched give it, its style attribute's declarations added; nothing past the matching's
+    /// budget.
+    fn served(&mut self, declared: &Rc<Declared>, pseudo: OfPseudo, inline_style: Option<&str>) -> (Own, OfPseudo) {
+        if !selector::spend(1, &mut None) {
+            return (Own::none(), OfPseudo::default());
+        }
+        (self.own(declared, inline_style), pseudo)
     }
 
     /// Whether a rule the element matched declares a property `of` wants (its own style apart): true when what it
@@ -2249,39 +2310,10 @@ impl Cascade {
         if state.any_state {
             return true;
         }
-        found.iter().any(|&(at, i)| {
+        found.places().iter().any(|&(at, i)| {
             let declaration = self.entries.get(at as usize).and_then(|e| e.declarations.get(i as usize));
             declaration.is_none_or(|d| of(d.property.as_str()))
         })
-    }
-
-    /// The cascade from the rules the element matched before in the same state (`matched_rules`), its inline style's
-    /// declarations added; nothing past the matching's budget.
-    fn cached_cascade(
-        entries: &[Rc<Entry>],
-        orders: &[i32],
-        inline_styles: &mut InlineStyles,
-        cached_found: &[(u32, u32)],
-        cached_pseudo: &OfPseudo,
-        inline_style: Option<&str>,
-    ) -> (Vec<Cascaded>, OfPseudo) {
-        if !selector::spend(1, &mut None) {
-            return (Vec::new(), OfPseudo::default());
-        }
-        let pseudo = cached_pseudo.clone();
-        let cached = cached_found.iter().map(|&(at, index)| {
-            let entry = &entries[at as usize];
-            entry.found(at as usize, orders[at as usize], index as usize, &entry.declarations[index as usize])
-        });
-        let Some(inline) = inline_style.filter(|s| !s.is_empty()) else {
-            return (resolved(cached.collect()), pseudo);
-        };
-        let mut found = Vec::new();
-        inline_styles.append(&mut found, cached, inline);
-        if found.len() > cached_found.len() {
-            found.sort_by(precedence);
-        }
-        (resolved(found), pseudo)
     }
 
     /// Whether rule `candidate` may apply to the element before its selector is matched: the ancestor filter (the
@@ -2296,9 +2328,11 @@ impl Cascade {
                 return false;
             }
         }
-        let conditions = self.entries[candidate].conditions.clone();
-        if !conditions.is_empty() && (!self.holds(&conditions) || !self.container_holds(dom, element, &conditions)) {
-            return false;
+        if !self.entries[candidate].conditions.is_empty() {
+            let entry = self.entries[candidate].clone();
+            if !self.block_holds(&entry) || entry.contained && !self.container_holds(dom, element, &entry.conditions) {
+                return false;
+            }
         }
         !(self.entries[candidate].origin == Origin::UserAgent && dom[element].is_foreign())
     }
@@ -2715,6 +2749,21 @@ impl Cascade {
 
     // What can change an element's style after the page is compiled (CssCascade.States.cs).
 
+    /// The index of all the rules: those of the elements that are not matched as those alike (`alike`).
+    fn index(&mut self) -> Rc<RuleIndex> {
+        if self.index.is_none() {
+            let started = std::time::Instant::now();
+            self.index = Some(Rc::new(RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
+            add_index_ms(started);
+        }
+        self.index.clone().unwrap()
+    }
+
+    /// The registered custom properties, one list while none is added.
+    pub(crate) fn registered_names(&self) -> &crate::computed::RegisteredNames {
+        self.registered_names.get_or_init(|| self.registered.iter().map(|(name, r)| (name.as_str().into(), r.clone())).collect())
+    }
+
     fn stateful(&mut self) -> &RuleIndex {
         if self.stateful.is_none() {
             let started = std::time::Instant::now();
@@ -2762,7 +2811,7 @@ impl Cascade {
             self.conditional = self.conditional.take().or_else(|| before.conditional.clone());
             self.invalidation_index = self.invalidation_index.take().or_else(|| before.invalidation_index.clone());
             self.positional = self.positional.take().or_else(|| before.positional.clone());
-            self.alike = self.alike.take().or_else(|| before.alike.as_ref().map(|a| Box::new(a.spliced(&self.entries, n, n, n))));
+            self.alike = self.alike.take().or_else(|| before.alike.as_ref().map(|a| Box::new(a.again())));
         } else {
             let (was, now) = (before.entries.len() - last, n - last);
             let spliced = |old: &Option<Rc<RuleIndex>>, keep: fn(&Entry) -> bool| {
@@ -2948,6 +2997,7 @@ impl Cascade {
     pub(crate) fn set_aside(&mut self) {
         self.state_reach = HashMap::default();
         self.matched_rules = HashMap::default();
+        self.weighed.let_go();
         if let Some(alike) = &mut self.alike {
             alike.forget();
         }
@@ -3986,9 +4036,10 @@ fn add_index_ms(since: std::time::Instant) {
 
 impl RuleIndex {
     fn new(entries: &[Rc<Entry>], rules: Vec<usize>) -> RuleIndex {
+        // (Each rule under the one name its last compound gives, or under each of those one of which it wants.)
         let (mut by_id, mut by_class, mut by_tag, mut anywhere) =
             (HashMap::<selector::Name, Vec<u32>>::default(), HashMap::<selector::Name, Vec<u32>>::default(), HashMap::<selector::Name, Vec<u32>>::default(), Vec::new());
-        let mut buckets: Vec<(u8, selector::Name)> = Vec::with_capacity(rules.len());
+        let mut buckets: Vec<(u32, (u8, selector::Name))> = Vec::with_capacity(rules.len());
         // How many rules' last compounds name each class: a rule goes under the rarest class of its last compound (an
         // element must have them all), `.codicon.codicon-gear` under codicon-gear, not under codicon, which VS Code's
         // hundreds of icon rules name: its buttons were each tried against 400 rules.
@@ -4000,59 +4051,45 @@ impl RuleIndex {
                 }
             }
         }
-        for &r in &rules {
-            let last = entries[r].selector.compounds.last().unwrap();
-            let id = last.parts.iter().find_map(|p| if let Simple::Id(n) = p { Some(n) } else { None });
-            let class = last
-                .parts
-                .iter()
-                .filter_map(|p| if let Simple::Class(n) = p { Some(n) } else { None })
-                .min_by_key(|n| named.get(n).copied().unwrap_or(0));
-            let ty = last.parts.iter().find_map(|p| if let Simple::Type(n) = p { (&**n != "*").then_some(n) } else { None });
-            let bucket = if let Some(id) = id {
-                (0, id.clone())
-            } else if let Some(class) = class {
-                (1, class.clone())
-            } else if let Some(ty) = ty {
-                (2, ty.clone())
-            } else {
-                (3, selector::Name::from(""))
-            };
-            buckets.push(bucket);
+        for (i, &r) in rules.iter().enumerate() {
+            let at = buckets.len();
+            if !subject_names(entries[r].selector.compounds.last().unwrap(), &named, &mut |name| buckets.push((i as u32, name))) {
+                buckets.truncate(at);
+                buckets.push((i as u32, (3, selector::Name::from(""))));
+            }
         }
         drop(named);
         // Each crowded bucket's rules naming ancestors, each under the ancestor key the fewest of them need (an element
         // must have them all above it): `.row .u7:hover > span` under u7, not under row.
         let mut crowd: HashMap<&(u8, selector::Name), Vec<u32>> = HashMap::default();
-        for (i, bucket) in buckets.iter().enumerate() {
-            if !entries[rules[i]].ancestor_keys.is_empty() {
-                crowd.entry(bucket).or_default().push(i as u32);
+        for (at, (i, bucket)) in buckets.iter().enumerate() {
+            if !entries[rules[*i as usize]].ancestor_keys.is_empty() {
+                crowd.entry(bucket).or_default().push(at as u32);
             }
         }
         crowd.retain(|_, list| list.len() > CROWDED);
         let mut under: HashMap<(u8, selector::Name), HashMap<u64, Vec<u32>>> = HashMap::default();
-        let mut moved = vec![false; rules.len()];
+        let mut moved = vec![false; buckets.len()];
         for (bucket, list) in &crowd {
             let mut needed: HashMap<u64, usize> = HashMap::default();
-            for &i in list {
-                for &key in entries[rules[i as usize]].ancestor_keys.iter() {
+            let keys = |at: u32| &entries[rules[buckets[at as usize].0 as usize]].ancestor_keys;
+            for &at in list {
+                for &key in keys(at).iter() {
                     *needed.entry(key).or_default() += 1;
                 }
             }
             let keyed = under.entry((*bucket).clone()).or_default();
-            for &i in list {
-                let keys = &entries[rules[i as usize]].ancestor_keys;
-                let key = *keys.iter().min_by_key(|k| (needed[k], **k)).unwrap();
-                keyed.entry(key).or_default().push(i);
-                moved[i as usize] = true;
+            for &at in list {
+                let key = *keys(at).iter().min_by_key(|k| (needed[k], **k)).unwrap();
+                keyed.entry(key).or_default().push(buckets[at as usize].0);
+                moved[at as usize] = true;
             }
         }
         drop(crowd);
-        for (i, (kind, name)) in buckets.into_iter().enumerate() {
-            if moved[i] {
+        for (at, (i, (kind, name))) in buckets.into_iter().enumerate() {
+            if moved[at] {
                 continue;
             }
-            let i = i as u32;
             match kind {
                 0 => by_id.entry(name).or_default().push(i),
                 1 => by_class.entry(name).or_default().push(i),
@@ -4177,6 +4214,7 @@ impl RuleIndex {
         found.extend_from_slice(&self.anywhere);
         self.under(dom, element, 3, "", &mut ancestors, |l| found.extend_from_slice(l));
         found.sort_unstable();
+        found.dedup();
         found.into_iter().map(|i| self.rules[i as usize]).collect()
     }
 
@@ -4222,9 +4260,34 @@ impl RuleIndex {
             }
         });
         found.sort_unstable();
+        found.dedup();
         found
     }
 }
+
+/// The names one of which an element must have to match a compound, each given to `add` with its kind (0 id, 1 class, 2
+/// type): its id, else its rarest class (`named`: how many rules have each), else its type, else those of the selectors
+/// of its `:is()`, when each of these has one. False when it has none, whatever was added.
+fn subject_names(compound: &selector::Compound, named: &HashMap<&selector::Name, usize>, add: &mut dyn FnMut((u8, selector::Name))) -> bool {
+    let id = compound.parts.iter().find_map(|p| if let Simple::Id(n) = p { Some(n) } else { None });
+    let class = || {
+        let classes = compound.parts.iter().filter_map(|p| if let Simple::Class(n) = p { Some(n) } else { None });
+        classes.min_by_key(|n| named.get(n).copied().unwrap_or(0))
+    };
+    let ty = || compound.parts.iter().find_map(|p| if let Simple::Type(n) = p { (&**n != "*").then_some(n) } else { None });
+    let name = id.map(|n| (0, n)).or_else(|| class().map(|n| (1, n))).or_else(|| ty().map(|n| (2, n)));
+    if let Some((kind, name)) = name {
+        add((kind, name.clone()));
+        return true;
+    }
+    let one_of = |p: &Simple| if let Simple::Pseudo(p) = p { p.any_of().is_some_and(|list| (1..=MOST_NAMES).contains(&list.selectors.len())) } else { false };
+    let Some(Simple::Pseudo(list)) = compound.parts.iter().find(|p| one_of(p)) else { return false };
+    let mut each = list.any_of().into_iter().flat_map(|list| &list.selectors);
+    each.all(|s| s.combinators.iter().all(|c| matches!(c, b' ' | b'>' | b'+' | b'~')) && s.compounds.last().is_some_and(|last| subject_names(last, named, add)))
+}
+
+/// A rule whose `:is()` has more selectors than this is tried on every element, not found by each of their names.
+const MOST_NAMES: usize = 16;
 
 #[cfg(test)]
 mod tests {
@@ -4591,7 +4654,7 @@ mod tests {
         assert_eq!(found("y"), ["color:red", "border:0", "padding:0"]);
         assert_eq!(found("z"), ["margin:0"]);
         // `.icon.gear` and `p.gear.icon` under gear (3 subjects name it), not icon (5); `.icon.other` under other.
-        let index = c.index.as_ref().unwrap();
+        let index = c.index();
         let rules_of = |class: &str| index.by_class.get(class).map_or(0, |r| r.len());
         assert_eq!((rules_of("icon"), rules_of("gear"), rules_of("other")), (2, 3, 1));
     }
@@ -4755,7 +4818,7 @@ mod tests {
             for &e in &elements {
                 let mut pseudo = Vec::new();
                 let declarations = c.cascade(&dom, e, None, &mut pseudo);
-                let index = c.index.clone().unwrap();
+                let index = c.index();
                 out.push(format!("{declarations:?} {pseudo:?} {:?}", index.may_match(&c.entries, &dom, e, &c.trees)));
                 out.push(format!("{:?} {:?}", c.state_rules_for(&dom, e), c.conditions_for(&dom, e)));
             }
@@ -4782,7 +4845,7 @@ mod tests {
         let _ = found(&mut few);
         let mut many = made(&[last, first.as_str()]);
         many.take_indexes_from(&few);
-        assert!(many.index.is_none());
+        assert!(many.index.is_none() && many.alike.is_none());
     }
 
     /// An index's ancestor keys are read again in each pass: a parent whose class a script changed between two is found
@@ -4855,7 +4918,7 @@ mod tests {
         // Each index just past its rule's last declaration.
         let lengths: Vec<usize> = c.entries.iter().map(|e| e.declarations.len()).collect();
         let cached = c.matched_rules.get_mut(&p).expect("the element's rules cached");
-        cached.1 = cached.1.iter().map(|&(at, _)| (at, lengths[at as usize] as u32)).collect();
+        cached.1 = Rc::new(cached.1.moved(|(at, _)| (at, lengths[at as usize] as u32)));
         assert_eq!(said(&c.cascade(&dom, p, None, &mut Vec::new())), first);
     }
 
@@ -4920,7 +4983,7 @@ mod tests {
         assert_eq!(c.cascade(&dom, x, None, &mut Vec::new())[0].declaration.value, "red");
         assert!(c.state_reach(&dom, x).0);
         assert!(c.state_reach.contains_key(&x) && c.matched_rules.contains_key(&x));
-        let index = c.index.clone().unwrap();
+        let index = c.index();
         c.set_aside();
         assert_eq!((c.state_reach.capacity(), c.matched_rules.capacity()), (0, 0));
         c.taken_again();
@@ -4960,12 +5023,7 @@ mod tests {
     #[test]
     fn one_off_or_large_styles_do_not_displace_or_accumulate_with_repeated_styles() {
         let mut cache = InlineStyles::default();
-        let mut found = Vec::new();
-        let mut read = |text: &str| {
-            found.clear();
-            cache.append(&mut found, std::iter::empty(), text);
-            Rc::downgrade(&found[0].value.declaration)
-        };
+        let mut read = |text: &str| Rc::downgrade(&cache.read(text)[0]);
         let _ = read("color: red");
         let hot = read("color: red");
         for i in 0..INLINE_SLOTS * 8 {
@@ -4979,7 +5037,6 @@ mod tests {
         }
         assert!(hot.ptr_eq(&read("color: red")));
         assert_eq!(cache.slots.iter().filter(|s| s.kept.is_some()).count(), 1);
-        found.clear();
         assert!(hot.upgrade().is_some());
         drop(cache);
         assert!(hot.upgrade().is_none());

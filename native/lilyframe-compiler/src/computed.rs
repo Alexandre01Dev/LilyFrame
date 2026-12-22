@@ -78,7 +78,7 @@ pub enum Taint {
 /// A custom property's value.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CustomValue {
-    pub text: Box<str>,
+    pub text: Rc<str>,
     pub taint: Taint,
 }
 
@@ -90,7 +90,10 @@ impl CustomValue {
 
 /// What an element declares of them: a value, or None where it made the property invalid (`initial`, or `inherit` of a
 /// property its parent does not have).
-pub type CustomValues = BTreeMap<String, Option<CustomValue>>;
+pub type CustomValues = BTreeMap<Rc<str>, Option<CustomValue>>;
+
+/// The registered custom properties, by name (CSS Properties and Values API 1).
+pub type RegisteredNames = Rc<[(Rc<str>, Rc<crate::registered::Registered>)]>;
 
 /// An element's custom properties (`--name: value`): what it declares itself over what it inherits, the inherited ones
 /// shared rather than copied. VS Code's workbench declares some 700 `--vscode-*` colours on one element; copied into
@@ -103,8 +106,11 @@ pub struct CustomProperties {
     inherited: Option<Rc<CustomProperties>>,
     /// How many layers there are under this one.
     depth: u16,
-    /// Every layer's declarations in one, once a layer was asked for over this one, the deepest a chain goes (`base`).
+    /// The same declarations in fewer layers, once a layer was asked for over this one, the deepest a chain goes
+    /// (`base`).
     flat: std::cell::OnceCell<Rc<CustomProperties>>,
+    /// Of the registered properties, those an element over this layer writes when it does not declare them (`away`).
+    away: std::cell::RefCell<Option<(RegisteredNames, Rc<[u32]>)>>,
 }
 
 impl CustomProperties {
@@ -131,7 +137,7 @@ impl CustomProperties {
         }
     }
 
-    /// The properties `own` declares over `inherited` (a chain deeper than 16 is flattened into one layer: `base`).
+    /// The properties `own` declares over `inherited` (a chain deeper than 16 is folded: `base`).
     pub fn over(inherited: &Rc<CustomProperties>, own: CustomValues) -> CustomProperties {
         if inherited.is_empty() {
             return CustomProperties { own, ..CustomProperties::default() };
@@ -140,25 +146,53 @@ impl CustomProperties {
         CustomProperties { own, inherited: Some(base.clone()), depth: base.depth + 1, ..CustomProperties::default() }
     }
 
-    /// The layer one over `inherited` is put on: itself, or past 16 layers its declarations in one, made once and shared
+    /// The layer one over `inherited` is put on: itself, or past 16 layers its declarations in fewer, made once and shared
     /// by all that are over it. (Before, each took a copy of its own, which no later restyle knew again: at every frame
     /// that changed speedtest.net's number, a new copy of its hundreds of properties, kept in the table.)
     pub fn base(inherited: &Rc<CustomProperties>) -> &Rc<CustomProperties> {
         if inherited.depth < 16 {
             return inherited;
         }
-        inherited.flat.get_or_init(|| Rc::new(CustomProperties { own: inherited.flattened(), ..CustomProperties::default() }))
+        inherited.flat.get_or_init(|| Rc::new(inherited.folded()))
     }
 
     pub fn is_empty(&self) -> bool {
         self.own.is_empty() && self.inherited.is_none()
     }
 
-    /// Every layer's declarations in one, the nearest winning; each value computed where it is declared (`find`).
-    fn flattened(&self) -> CustomValues {
-        let mut out = self.inherited.as_ref().map(|i| i.flattened()).unwrap_or_default();
-        out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.as_ref().and_then(|v| crate::compiler::computed_where_declared(v, self)))));
-        out
+    /// The layers above its largest one made one, the nearest winning, each value computed where it is declared
+    /// (`find`), over that one as it is: a theme's hundreds of properties, on the root, were copied at each chain's fold
+    /// for the few that are declared above them.
+    fn folded(&self) -> CustomProperties {
+        let under: Vec<&Rc<CustomProperties>> = std::iter::successors(self.inherited.as_ref(), |l| l.inherited.as_ref()).collect();
+        // (One of the eight lowest: a chain is folded at most every eighth layer.)
+        let kept = under.iter().enumerate().rev().take(8).max_by_key(|(_, l)| l.own.len()).map(|(i, l)| (i, Rc::clone(l)));
+        let mut own = CustomValues::new();
+        let above = kept.as_ref().map_or(under.len(), |(i, _)| *i);
+        for layer in under[..above].iter().rev().map(|l| &***l).chain([self]) {
+            own.extend(layer.own.iter().map(|(k, v)| (k.clone(), v.as_ref().and_then(|v| crate::compiler::computed_where_declared(v, layer)))));
+        }
+        let depth = kept.as_ref().map_or(0, |(_, l)| l.depth + 1);
+        CustomProperties { own, inherited: kept.map(|(_, l)| l), depth, ..CustomProperties::default() }
+    }
+
+    /// Of the registered properties, by their place in `all`, those an element that inherits this layer writes when it
+    /// does not declare them: one that does not inherit where this layer does not have its initial value, one that does
+    /// where nothing says it. Kept with the layer: a page of Tailwind's registers a hundred, and each element looked for
+    /// each of them in every layer above it.
+    pub fn away(&self, all: &RegisteredNames) -> Rc<[u32]> {
+        if let Some((of, away)) = &*self.away.borrow()
+            && Rc::ptr_eq(of, all)
+        {
+            return away.clone();
+        }
+        let needed = |(name, r): &(Rc<str>, Rc<crate::registered::Registered>)| {
+            let value = self.value(name);
+            if r.inherits { value.is_none() } else { value.map(|v| (&*v.text, v.taint)) != r.initial.as_deref().map(|i| (i, Taint::Clean)) }
+        };
+        let away: Rc<[u32]> = all.iter().enumerate().filter(|(_, r)| needed(r)).map(|(i, _)| i as u32).collect();
+        *self.away.borrow_mut() = Some((all.clone(), away.clone()));
+        away
     }
 
     /// The layer's own declarations and the layer it is over (for interning: `Compilation::custom_layer`).
@@ -961,12 +995,12 @@ mod custom_tests {
 
     fn own(n: usize) -> CustomValues {
         let value = CustomValue::new(&n.to_string());
-        BTreeMap::from([(format!("--n{n}"), Some(value.clone())), ("--last".to_owned(), Some(value))])
+        BTreeMap::from([(format!("--n{n}").into(), Some(value.clone())), ("--last".into(), Some(value))])
     }
 
-    /// Past 16 layers, those over one layer share its declarations in one, and every property is still found.
+    /// Past 16 layers, those over one layer share its declarations in fewer, and every property is still found.
     #[test]
-    fn a_deep_chain_is_flattened_once() {
+    fn a_deep_chain_is_folded_once() {
         let mut top = Rc::new(CustomProperties::default());
         for n in 0..40 {
             top = Rc::new(CustomProperties::over(&top, own(n)));
@@ -979,7 +1013,47 @@ mod custom_tests {
         }
         let (a, b) = (CustomProperties::over(&top, own(51)), CustomProperties::over(&top, own(52)));
         assert!(Rc::ptr_eq(a.inherited().unwrap(), b.inherited().unwrap()));
-        assert!(a.inherited().unwrap().inherited().is_none() && a.get("--n0") == Some("0") && a.get("--last") == Some("51"));
+        assert!(a.depth <= 9 && a.get("--n0") == Some("0") && a.get("--last") == Some("51"));
         assert!(CustomProperties::over(&top, own(51)) == a && a != b);
+    }
+
+    /// The largest layer, a theme's, is not copied: the chain is folded over it, each value read where it is declared.
+    #[test]
+    fn a_deep_chain_is_folded_over_its_largest_layer() {
+        let theme: CustomValues = (0..300).map(|n| (format!("--t{n}").into(), Some(CustomValue::new("theme")))).collect();
+        let root = Rc::new(CustomProperties::over(&Rc::new(CustomProperties::over(&Rc::default(), own(0))), theme));
+        let reads = CustomValues::from([("--t1".into(), Some(CustomValue::new("mine"))), ("--reads".into(), Some(CustomValue::new("var(--t1) var(--t2)")))]);
+        let mut top = Rc::new(CustomProperties::over(&root, reads));
+        for n in 1..40 {
+            let mut layer = own(n);
+            layer.insert("--t1".into(), Some(CustomValue::new("later")));
+            layer.insert("--gone".into(), None);
+            top = Rc::new(CustomProperties::over(&top, layer));
+        }
+        assert!(std::iter::successors(Some(&top), |l| l.inherited()).any(|l| Rc::ptr_eq(l, &root)));
+        let read = |name| top.find(name).map(|(v, layer)| crate::compiler::computed_where_declared(v, layer).unwrap().text.to_string());
+        assert_eq!(read("--reads").as_deref(), Some("mine theme"));
+        assert_eq!((top.get("--t1"), top.get("--t299"), top.get("--n0"), top.get("--n39"), top.get("--gone")), (Some("later"), Some("theme"), Some("0"), Some("39"), None));
+    }
+
+    /// The registered properties an element writes over a layer: those of another value than their first that do not
+    /// inherit, those that do and have none.
+    #[test]
+    fn a_layer_knows_the_registered_properties_it_is_away_from() {
+        let registered = |name: &str, inherits: bool, initial: &str| {
+            let pairs = [("syntax", "\"*\""), ("inherits", if inherits { "true" } else { "false" }), ("initial-value", initial)];
+            let pairs: Vec<(String, String)> = pairs.iter().map(|(p, v)| (p.to_string(), v.to_string())).collect();
+            let (name, r) = crate::registered::register(name, &pairs).unwrap();
+            (Rc::<str>::from(name), Rc::new(r))
+        };
+        let all: RegisteredNames = [registered("--a", false, "0"), registered("--b", false, "0"), registered("--c", true, "0")].into();
+        let root = Rc::new(CustomProperties::default());
+        assert_eq!(*root.away(&all), [0, 1, 2]);
+        let layer = |a: &str| CustomValues::from([("--a".into(), Some(CustomValue::new(a))), ("--b".into(), Some(CustomValue::new("0"))), ("--c".into(), Some(CustomValue::new("7")))]);
+        let (away, at_first) = (CustomProperties::over(&root, layer("1")), CustomProperties::over(&root, layer("0")));
+        assert_eq!((&*away.away(&all), &*at_first.away(&all)), (&[0][..], &[][..]));
+        assert!(Rc::ptr_eq(&away.away(&all), &away.away(&all)));
+        let fewer: RegisteredNames = [registered("--c", true, "0")].into();
+        assert!(away.away(&fewer).is_empty(), "asked again for other properties");
     }
 }

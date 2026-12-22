@@ -3000,7 +3000,7 @@ impl Compilation {
             let resolved = crate::values::resolve_math(&self.resolve_units(d.value.trim(), k.font_size, self.root_font_size, &k));
             if let Some(v) = r.syntax.compute(&resolved) {
                 let taint = k.custom.value(&d.property).map(|v| v.taint).unwrap_or_default();
-                own.insert(d.property.clone(), Some(crate::computed::CustomValue { text: v.into(), taint }));
+                own.insert(d.property.as_str().into(), Some(crate::computed::CustomValue { text: v.into(), taint }));
                 moved.push(d.property.clone());
             }
         }

@@ -290,7 +290,7 @@ impl<'a> Reader<'a> {
             _ => return None,
         }
         let selectors = if nested { Some(self.list(depth + 1, name)?) } else { None };
-        Some(PseudoClass { name: name.to_owned(), selectors, nth, argument: argument.to_owned() })
+        Some(PseudoClass::new(name.to_owned(), selectors, nth, argument.to_owned()))
     }
 }
 

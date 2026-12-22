@@ -277,7 +277,7 @@ impl Compilation {
             Some(name) => of_pseudo.iter().filter(|(which, _)| which == name).map(|(_, d)| d.declaration.clone()).collect(),
             None => {
                 let at = own.iter().position(|d| !d.source.starts_with("the browser's defaults")).unwrap_or(own.len());
-                let mut ordered: Vec<Rc<Declaration>> = own.into_iter().map(|d| d.declaration).collect();
+                let mut ordered: Vec<Rc<Declaration>> = own.iter().map(|d| d.declaration.clone()).collect();
                 let hints = self.hints(element);
                 ordered.splice(at..at, hints.into_iter().map(Rc::new));
                 ordered

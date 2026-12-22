@@ -5,7 +5,8 @@ mod svg_motion;
 
 use super::build::{is_toggle, option_texts, FILL_MARKER};
 use super::Compilation;
-use crate::cascade::Cascaded;
+use crate::atom::Atom;
+use crate::cascade::{Cascaded, OfPseudo, Own, Sheets};
 use crate::computed::{CompiledScrollbar, Computed, CustomProperties, BLACK};
 use crate::css_parser::Declaration;
 use crate::html::{ElementId, DOCUMENT};
@@ -1666,11 +1667,15 @@ impl Compilation {
     pub(crate) fn start_matched(&mut self) -> Option<MatchedCache> {
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let off = MATCHED_ON.with(|on| on.get()).map_or_else(|| *OFF.get_or_init(|| std::env::var("LF_MATCHED_CACHE").is_ok_and(|v| v.trim() == "0")), |on| !on);
+        self.cascade.keep_lists(true);
         std::mem::replace(&mut self.matched, (!off).then(MatchedCache::default))
     }
 
     /// A pass ends: its cache dropped, the one it was inside of back. LF_TRACE_MATCHED=1: its hits and misses on stderr.
     pub(crate) fn end_matched(&mut self, held: Option<MatchedCache>, what: &str) {
+        if held.is_none() {
+            self.cascade.keep_lists(false);
+        }
         if let Some(m) = std::mem::replace(&mut self.matched, held)
             && std::env::var_os("LF_TRACE_MATCHED").is_some()
         {
@@ -1693,8 +1698,10 @@ impl Compilation {
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
         let (declarations, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
-        check_pseudo_elements(&pseudo, sink);
-        let webkit_scrollbar = webkit_scrollbar_width(&pseudo, sink);
+        if pseudo.read_by_element {
+            check_pseudo_elements(&pseudo, sink);
+        }
+        let webkit_scrollbar = pseudo.read_by_element.then(|| webkit_scrollbar_width(&pseudo, sink)).flatten();
         // HTML's presentational attributes: after the browser's style, under the page's.
         let hints = self.hints(element);
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
@@ -1740,8 +1747,10 @@ impl Compilation {
         let (sink, not_drawn) = (&mut own_sink, &mut own_not_drawn);
         let warnings_before = self.warnings.len();
         let substituted_before = super::apply::substituted();
-        let webkit_parts = self.webkit_scrollbar_parts(&pseudo, &c.custom.clone());
-        self.selection(&pseudo, &mut c);
+        let webkit_parts = pseudo.read_by_element.then(|| self.webkit_scrollbar_parts(&pseudo, &c.custom.clone())).flatten();
+        if pseudo.read_by_element {
+            self.selection(&pseudo, &mut c);
+        }
         self.pseudo_of.insert(element, pseudo);
         let author = declarations.iter().position(|d| !d.source.starts_with("the browser's defaults"));
         // (The rules' declarations shared, not copied: an element of VS Code's page took some 60 of them, each a property
@@ -1755,7 +1764,7 @@ impl Compilation {
             let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
             ordered.splice(at..at, animated.iter().cloned().map(Rc::new));
         }
-        let list = expand(ordered, sink, &mut self.warnings);
+        let list = self.expand_shared(ordered, sink);
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
         if let Some(declared) = self.content_declared.take() {
             c.content_image = self.element_image(&declared, &list, &c);
@@ -1917,7 +1926,7 @@ impl Compilation {
 
     /// The colours `::selection` gives the element's selected text. An element with such a rule has no background of the
     /// system's: none given, or `transparent`, is none (white with no alpha here, 0 being the system's).
-    fn selection(&self, pseudo: &[(String, Cascaded)], c: &mut Computed) {
+    fn selection(&self, pseudo: &[(Atom, Cascaded)], c: &mut Computed) {
         for (name, cascaded) in pseudo {
             if name != "selection" {
                 continue;
@@ -1943,7 +1952,7 @@ impl Compilation {
     }
 
     /// The look `::-webkit-scrollbar-thumb` and `::-webkit-scrollbar-track` give the element's scrollbars.
-    fn webkit_scrollbar_parts(&self, pseudo: &[(String, Cascaded)], custom: &Rc<CustomProperties>) -> Option<CompiledScrollbar> {
+    fn webkit_scrollbar_parts(&self, pseudo: &[(Atom, Cascaded)], custom: &Rc<CustomProperties>) -> Option<CompiledScrollbar> {
         let (mut thumb, mut hover, mut active, mut track) = (None, None, None, None);
         let (mut radius, mut border, mut padding) = (0.0, 0.0, 0.0);
         let mut clip = "border-box".to_string();
@@ -2012,7 +2021,7 @@ fn asked_alone(ch: char) -> bool {
 }
 
 /// The width `::-webkit-scrollbar` gives the element's scrollbars, 0 for `display: none`; None when no rule sets it.
-fn webkit_scrollbar_width(pseudo: &[(String, Cascaded)], sink: &mut HashSet<String>) -> Option<f64> {
+fn webkit_scrollbar_width(pseudo: &[(Atom, Cascaded)], sink: &mut HashSet<String>) -> Option<f64> {
     let (mut width, mut height) = (None, None);
     let mut hidden = false;
     for (name, cascaded) in pseudo {
@@ -2062,7 +2071,7 @@ pub(crate) fn layered_position(c: &mut Computed) {
 }
 
 /// What of the pseudo-elements' styles is not compiled.
-fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<String>) {
+fn check_pseudo_elements(pseudo: &[(Atom, Cascaded)], sink: &mut HashSet<String>) {
     for (name, cascaded) in pseudo {
         let d = &cascaded.declaration;
         if name == "first-line" && !super::IGNORED.contains(&d.property.as_str()) {
@@ -2470,50 +2479,38 @@ fn srcset_candidates(srcset: &str) -> Vec<(String, char, f64)> {
     result
 }
 
-/// A declaration as the matched-properties cache knows it: a rule's by its identity (the sheet's own, kept alive by the
-/// key, so no other can take its place while the key lives), a style attribute's (parsed again at each cascade) by
-/// what it says.
+/// A style attribute's declaration as the matched-properties cache knows it: by what it says (it is parsed again at each
+/// cascade, unless the attribute was met before).
 #[derive(Debug)]
 enum KeyDeclaration {
-    Rule(Rc<Declaration>),
-    Own(Declaration),
+    Own(Rc<Declaration>),
     PixelTop,
 }
 
 impl PartialEq for KeyDeclaration {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (KeyDeclaration::Rule(a), KeyDeclaration::Rule(b)) => Rc::ptr_eq(a, b),
-            (KeyDeclaration::Own(a), KeyDeclaration::Own(b)) => a == b,
+            (KeyDeclaration::Own(a), KeyDeclaration::Own(b)) => Rc::ptr_eq(a, b) || a == b,
             (KeyDeclaration::PixelTop, KeyDeclaration::PixelTop) => true,
             _ => false,
         }
     }
 }
 
-/// What an element's values are computed from besides its parent's (`Compilation::compute`): the cascade's
-/// declarations in order, its pseudo-elements' (`::selection`, the scrollbars'), HTML's presentational hints, its
-/// `lang`, and the root's font size and the viewport (rem and viewport units).
+/// What an element's values are computed from besides its parent's (`Compilation::compute`): the style sheets'
+/// declarations in order (each by its identity: the sheet's own, kept alive by the key, so no other can take its place
+/// while the key lives) and its style attribute's, whose places follow from both; its pseudo-elements' (`::selection`,
+/// the scrollbars'), HTML's presentational hints, its `lang`, and the root's font size and the viewport (rem and
+/// viewport units).
 #[derive(Debug, PartialEq)]
 pub(crate) struct MatchedKey {
     hash: u64,
-    declarations: Vec<KeyDeclaration>,
-    pseudo: PseudoKey,
+    sheets: Rc<Sheets>,
+    inline: Vec<KeyDeclaration>,
+    pseudo: OfPseudo,
     hints: Vec<Declaration>,
     lang: Option<crate::atom::Atom>,
     globals: [u64; 3],
-}
-
-/// The declarations of an element's pseudo-elements, as a key's: the same names and the same rules' declarations.
-#[derive(Debug)]
-struct PseudoKey(crate::cascade::OfPseudo);
-
-impl PartialEq for PseudoKey {
-    fn eq(&self, other: &PseudoKey) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-            || self.0.len() == other.0.len()
-                && self.0.iter().zip(other.0.iter()).all(|(a, b)| Rc::ptr_eq(&a.1.declaration, &b.1.declaration) && a.0 == b.0)
-    }
 }
 
 /// FxHash's step (rustc's hasher): a cheap hash of words.
@@ -2539,51 +2536,41 @@ impl std::hash::Hasher for Fx {
     }
 }
 
-fn key_declaration(c: &Cascaded, h: &mut Fx) -> KeyDeclaration {
-    use std::hash::Hash;
-    if &*c.source == "style attribute" {
-        c.declaration.property.hash(h);
-        c.declaration.value.hash(h);
-        c.declaration.important.hash(h);
-        KeyDeclaration::Own((*c.declaration).clone())
-    } else {
-        (Rc::as_ptr(&c.declaration) as usize).hash(h);
-        KeyDeclaration::Rule(c.declaration.clone())
-    }
-}
-
 impl MatchedKey {
-    pub(crate) fn new(declarations: &[Cascaded], pseudo: &crate::cascade::OfPseudo, hints: &[Declaration], lang: &Option<crate::atom::Atom>, globals: [u64; 3]) -> (MatchedKey, Option<f64>) {
+    pub(crate) fn new(own: &Own, pseudo: &OfPseudo, hints: &[Declaration], lang: &Option<Atom>, globals: [u64; 3]) -> (MatchedKey, Option<f64>) {
         use std::hash::{Hash, Hasher};
         let mut h = Fx::default();
+        h.write_u64(own.sheets.hash);
         // Virtual lists position otherwise identical rows with a final inline
         // top. A literal pixel offset can be restored after the cache lookup.
         // Other units, logical insets and later overrides keep their full key.
         let mut top = None;
-        let last = declarations.len();
-        let declarations: Vec<KeyDeclaration> = declarations.iter().enumerate().map(|(i, d)| {
-            if i + 1 == last && &*d.source == "style attribute" && d.declaration.property == "top"
-                && let Some(pixels) = d.declaration.value.trim().strip_suffix("px")
+        let last = own.last().map(|d| Rc::as_ptr(&d.declaration));
+        let mut inline = Vec::with_capacity(own.inline.as_ref().map_or(0, |list| list.len()));
+        for d in own.inline.iter().flat_map(|list| list.iter()) {
+            if last == Some(Rc::as_ptr(d)) && d.property == "top"
+                && let Some(pixels) = d.value.trim().strip_suffix("px")
                 && let Ok(value) = pixels.parse::<i32>()
             {
                 top = Some(f64::from(value));
                 0xFEu8.hash(&mut h);
-                KeyDeclaration::PixelTop
-            } else {
-                key_declaration(d, &mut h)
+                inline.push(KeyDeclaration::PixelTop);
+                continue;
             }
-        }).collect();
-        0xFFu8.hash(&mut h);
-        for (_, d) in pseudo.iter() {
-            (Rc::as_ptr(&d.declaration) as usize).hash(&mut h);
+            d.property.hash(&mut h);
+            d.value.hash(&mut h);
+            d.important.hash(&mut h);
+            inline.push(KeyDeclaration::Own(d.clone()));
         }
+        0xFFu8.hash(&mut h);
+        h.write_u64(pseudo.hash);
         for d in hints {
             d.property.hash(&mut h);
             d.value.hash(&mut h);
         }
         lang.hash(&mut h);
         globals.hash(&mut h);
-        (MatchedKey { hash: h.finish(), declarations, pseudo: PseudoKey(pseudo.clone()), hints: hints.to_vec(), lang: lang.clone(), globals }, top)
+        (MatchedKey { hash: h.finish(), sheets: own.sheets.clone(), inline, pseudo: pseudo.clone(), hints: hints.to_vec(), lang: lang.clone(), globals }, top)
     }
 
     fn same_parent(&self, a: &mut Computed, b: &Computed) -> bool {
@@ -2593,11 +2580,10 @@ impl MatchedKey {
         // A child can request its parent's position explicitly, including
         // through a shorthand or a custom property resolving to inherit.
         let inset = |d: &Declaration| matches!(d.property.as_str(), "top" | "all") || d.property.starts_with("inset");
-        if !self.pseudo.0.is_empty() || self.hints.iter().any(inset) || self.declarations.iter().any(|d| match d {
-            KeyDeclaration::Rule(d) => inset(d),
+        if !self.pseudo.is_empty() || self.hints.iter().any(inset) || self.inline.iter().any(|d| match d {
             KeyDeclaration::Own(d) => inset(d),
             KeyDeclaration::PixelTop => false,
-        }) {
+        }) || *self.sheets.insets.get_or_init(|| self.sheets.iter().any(|d| inset(&d.declaration))) {
             return false;
         }
         // The cache owns this parent snapshot. Compare with the row offset
@@ -2612,12 +2598,7 @@ impl MatchedKey {
     /// untouched and to compute without reading them. In particular no font
     /// shorthand, generic family change, substitution, relative unit or calc().
     fn inherits_metrics(&self) -> bool {
-        self.pseudo.0.is_empty() && self.hints.is_empty() && self.declarations.iter().all(|entry| {
-            let d = match entry {
-                KeyDeclaration::Rule(d) => d.as_ref(),
-                KeyDeclaration::Own(d) => d,
-                KeyDeclaration::PixelTop => return true,
-            };
+        let plain = |d: &Declaration| {
             let v = d.value.trim();
             match d.property.as_str() {
                 "font-size" | "line-height" => v == "inherit",
@@ -2632,7 +2613,13 @@ impl MatchedKey {
                     .all(|n| n == "0" || n.strip_suffix("px").is_some_and(|px| px.parse::<i32>().is_ok())),
                 _ => false,
             }
-        })
+        };
+        self.pseudo.is_empty() && self.hints.is_empty()
+            && *self.sheets.plain.get_or_init(|| self.sheets.iter().all(|d| plain(&d.declaration)))
+            && self.inline.iter().all(|entry| match entry {
+                KeyDeclaration::Own(d) => plain(d),
+                KeyDeclaration::PixelTop => true,
+            })
     }
 
     /// Reuse a run of identical boxes under a new font size. Update the
@@ -2667,6 +2654,10 @@ impl MatchedKey {
 pub(crate) struct MatchedCache {
     /// By the key's hash: the key, the parent's values, the values computed, the bytes their computation substituted.
     entries: HashMap<u64, Vec<(MatchedKey, Computed, Rc<Computed>, usize)>>,
+    /// What each declaration applied says, by its address (`Compilation::facts_of`).
+    pub(super) facts: crate::fast::HashMap<usize, (Rc<Declaration>, Rc<super::facts::Facts>)>,
+    /// What each shorthand `expand` splits is split in, by its address (`Compilation::expand_shared`).
+    pub(super) split: crate::fast::HashMap<usize, (Rc<Declaration>, Rc<[Rc<Declaration>]>)>,
     pub(crate) hits: u32,
     pub(crate) misses: u32,
 }

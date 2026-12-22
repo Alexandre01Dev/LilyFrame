@@ -31,16 +31,18 @@ pub(super) enum Kind {
 struct Alikes {
     /// The plain rules, in order.
     rules: Box<[u32]>,
-    found: Rc<[(u32, u32)]>,
+    found: Rc<Declared>,
     pseudo: OfPseudo,
     /// The eased rules one of them may match, in order: each tries these alone.
     may: Box<[u32]>,
     /// With such other rules besides.
-    with: RefCell<Vec<(Box<[u32]>, Rc<[(u32, u32)]>, OfPseudo)>>,
+    with: RefCell<Vec<(Box<[u32]>, Rc<Declared>, OfPseudo)>>,
 }
 
 pub(super) struct Alike {
     reads: Rc<Reads>,
+    /// The plain rules, tried on the first element of a signature.
+    plain: Option<Rc<RuleIndex>>,
     /// The eased rules, tried on the first element of a signature.
     eased: Option<Rc<RuleIndex>>,
     /// The others, tried on each element.
@@ -75,13 +77,9 @@ fn kind(entry: &Entry) -> &Kind {
     })
 }
 
-fn is_plain(entry: &Entry) -> bool {
-    matches!(kind(entry), Kind::Plain)
-}
-
 /// Whether a condition of the rule asks the size of its element's containers.
 fn in_container(entry: &Entry) -> bool {
-    entry.conditions.iter().any(|c| c.starts_with(CONTAINER_MARK))
+    entry.contained
 }
 
 fn plain_selector(selector: &Complex) -> bool {
@@ -108,8 +106,14 @@ fn eased(selector: &Complex) -> Option<Complex> {
         return None;
     }
     let beside = |i: usize| matches!(selector.combinators.get(i), Some(b'+' | b'~'));
+    // (`:is(.dark .button:hover)`: `:is(.dark .button)`.)
+    let part = |p: &Simple| match p {
+        p if plain_part(p) => Some(p.clone()),
+        Simple::Pseudo(p) => p.easing(eased).map(|p| Simple::Pseudo(Box::new(p))),
+        _ => None,
+    };
     let compounds = selector.compounds.iter().enumerate().filter(|(i, _)| !beside(*i)).map(|(_, c)| selector::Compound {
-        parts: c.parts.iter().filter(|p| plain_part(p)).cloned().collect(),
+        parts: c.parts.iter().filter_map(part).collect(),
         pseudo_element: c.pseudo_element.clone(),
     });
     let combinators = selector.combinators.iter().copied().filter(|c| matches!(c, b' ' | b'>'));
@@ -119,13 +123,18 @@ fn eased(selector: &Complex) -> Option<Complex> {
 impl Alike {
     fn new(entries: &[Rc<Entry>]) -> Alike {
         let mut reads = Reads::default();
-        let [eased, others] = read(entries, 0..entries.len(), &mut reads)
-            .map(|rules| (!rules.is_empty()).then(|| Rc::new(RuleIndex::new(entries, rules))));
-        Alike::of(Rc::new(reads), eased, others)
+        let indexes = read(entries, 0..entries.len(), &mut reads).map(|rules| (!rules.is_empty()).then(|| Rc::new(RuleIndex::new(entries, rules))));
+        Alike::of(Rc::new(reads), indexes)
     }
 
-    fn of(reads: Rc<Reads>, eased: Option<Rc<RuleIndex>>, others: Option<Rc<RuleIndex>>) -> Alike {
-        Alike { reads, eased, others, shared: Default::default(), classes: HashMap::default(), above: Default::default(), pass: 0 }
+    fn of(reads: Rc<Reads>, [plain, eased, others]: [Option<Rc<RuleIndex>>; 3]) -> Alike {
+        Alike { reads, plain, eased, others, shared: Default::default(), classes: HashMap::default(), above: Default::default(), pass: 0 }
+    }
+
+    /// The same for the same rules, no element matched yet.
+    pub(super) fn again(&self) -> Alike {
+        let indexes = [&self.plain, &self.eased, &self.others].map(Clone::clone);
+        Alike { classes: self.classes.clone(), ..Alike::of(self.reads.clone(), indexes) }
     }
 
     /// The same for `entries`, whose rules from `first` to `was` are now those from `first` to `now`: what the rules
@@ -141,10 +150,10 @@ impl Alike {
             }
             .filter(|index| !index.rules.is_empty())
         };
-        let [eased, others] = added;
-        let (eased, others) = (spliced(&self.eased, eased), spliced(&self.others, others));
+        let [plain, eased, others] = added;
+        let indexes = [spliced(&self.plain, plain), spliced(&self.eased, eased), spliced(&self.others, others)];
         let classes = if Rc::ptr_eq(&reads, &self.reads) { self.classes.clone() } else { HashMap::default() };
-        Alike { classes, ..Alike::of(reads, eased, others) }
+        Alike { classes, ..Alike::of(reads, indexes) }
     }
 
     /// The matches found let go: a media query answers otherwise.
@@ -207,46 +216,48 @@ impl Alike {
     }
 }
 
-/// Adds to `reads` what the plain rules among `these` read, and the eased ones as they are eased; these, and the others.
-fn read(entries: &[Rc<Entry>], these: std::ops::Range<usize>, reads: &mut Reads) -> [Vec<usize>; 2] {
-    let (mut eased, mut others) = (Vec::new(), Vec::new());
+/// Adds to `reads` what the plain rules among `these` read, and the eased ones as they are eased; these, those, and the
+/// others.
+fn read(entries: &[Rc<Entry>], these: std::ops::Range<usize>, reads: &mut Reads) -> [Vec<usize>; 3] {
+    let (mut plain, mut eased, mut others) = (Vec::with_capacity(these.len()), Vec::new(), Vec::new());
     for i in these {
         match kind(&entries[i]) {
-            Kind::Plain if reads.add_own(&entries[i].selector) => {}
+            Kind::Plain if reads.add_own(&entries[i].selector) => plain.push(i),
             Kind::Eased(selector) if reads.add_own(selector) => eased.push(i),
             _ => others.push(i),
         }
     }
-    [eased, others]
+    [plain, eased, others]
 }
 
 impl Cascade {
     /// What the element matches, from what one alike did when there was one, for `cascade` to keep in `matched_rules`;
     /// None for an element of a shadow tree, past the budget, or when a rule cannot be decided.
-    pub(super) fn match_alike(&mut self, dom: &Dom, element: ElementId) -> Option<(MatchState, Rc<[(u32, u32)]>, OfPseudo)> {
+    pub(super) fn match_alike(&mut self, dom: &Dom, element: ElementId) -> Option<(MatchState, Rc<Declared>, OfPseudo)> {
         if !ON.with(std::cell::Cell::get) {
             return None;
         }
-        let mut alike = self.alike.take().unwrap_or_else(|| Box::new(Alike::new(&self.entries)));
+        let mut alike = self.alike.take().unwrap_or_else(|| {
+            let started = std::time::Instant::now();
+            let new = Box::new(Alike::new(&self.entries));
+            add_index_ms(started);
+            new
+        });
         let matched = self.match_as(&mut alike, dom, element);
         self.alike = Some(alike);
         matched
     }
 
-    fn match_as(&mut self, alike: &mut Alike, dom: &Dom, element: ElementId) -> Option<(MatchState, Rc<[(u32, u32)]>, OfPseudo)> {
+    fn match_as(&mut self, alike: &mut Alike, dom: &Dom, element: ElementId) -> Option<(MatchState, Rc<Declared>, OfPseudo)> {
         let signature = alike.signature(dom, element)?;
         let state = selector::state();
         let shared = match alike.shared.get(&signature) {
             Some(shared) => shared.clone(),
             None => {
-                if self.index.is_none() {
-                    let started = std::time::Instant::now();
-                    self.index = Some(Rc::new(RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
-                    add_index_ms(started);
-                }
-                let index = self.index.clone()?;
                 let (mut rules, mut sure) = (Vec::new(), true);
-                self.match_these(dom, element, &index, is_plain, &mut rules, &mut sure)?;
+                if let Some(index) = &alike.plain {
+                    self.match_these(dom, element, index, &mut rules, &mut sure)?;
+                }
                 let (found, pseudo) = self.weighed(&rules);
                 let may = alike.eased.as_ref().map_or_else(Vec::new, |index| self.may_match_eased(index, dom, element));
                 let shared = Rc::new(Alikes { rules: rules.into(), found, pseudo, may: may.into(), with: RefCell::default() });
@@ -262,7 +273,7 @@ impl Cascade {
         let mut others = Vec::new();
         self.match_eased(dom, element, &shared.may, &mut others)?;
         if let Some(index) = &alike.others {
-            self.match_these(dom, element, index, |_| true, &mut others, &mut true)?;
+            self.match_these(dom, element, index, &mut others, &mut true)?;
         }
         if others.is_empty() {
             return Some((state, shared.found.clone(), shared.pseudo.clone()));
@@ -298,7 +309,7 @@ impl Cascade {
                 }
             }
             // (A media query answering otherwise lets all of it go, `forget`; a container is its element's own.)
-            if !in_container(&entry) && !entry.conditions.is_empty() && !self.holds(&entry.conditions) {
+            if !in_container(&entry) && !entry.conditions.is_empty() && !self.block_holds(&entry) {
                 continue;
             }
             if selector::matches(dom, eased, element, &mut None) != Match::No {
@@ -332,12 +343,6 @@ impl Cascade {
         }
         Some(())
     }
-
-    /// These rules' declarations as `matched_rules` keeps them.
-    pub(super) fn weighed(&self, rules: &[u32]) -> (Rc<[(u32, u32)]>, OfPseudo) {
-        let (found, generated) = self.weigh(rules);
-        (found.iter().map(|f| (f.entry, f.index as u32)).collect(), resolved_by_name(generated).into())
-    }
 }
 
 #[cfg(test)]
@@ -351,7 +356,11 @@ mod tests {
         a:link { color: green } .title:empty { color: gray } .card:has(i) .title { top: 10px } .title:is(.card *, .other) { bottom: 11px }
         .title::before { content: 'x'; all: revert } .card.last .title::after { color: red } @media (min-width: 500px) { .title { margin: 12px } }
         .title:focus-within { right: 13px } .card ~ p { color: pink } a[href^=http] { left: 14px } .title { color: black !important }
-        i:lang(fr) { top: 15px } .card:last-child b { bottom: 16px }";
+        i:lang(fr) { top: 15px } .card:last-child b { bottom: 16px }
+        :is(.dark .title) { top: 17px } :is(body .card:hover .title:hover) { top: 18px } :where(.card.last, #list) .title { left: 19px }
+        :is(.card:first-child, #list i) { left: 20px } :is(.last, a:not(.last .title)) { left: 21px } :is(.card:empty, *) b { top: 22px }
+        :is(.card:hover, .last) > :is(a, i) { left: 23px } :is(.card + .last) { left: 24px } :is(:is(.title, .last):hover, i) { left: 25px }
+        :not(:is(.card, a)) { top: 26px }";
 
     fn page() -> Dom {
         let card = |class: &str, more: &str, inside: &str| {

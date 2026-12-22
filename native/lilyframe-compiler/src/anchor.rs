@@ -86,6 +86,11 @@ impl AnchorSpec {
     }
 }
 
+/// Whether a property names an anchor, or where its element goes around one.
+pub fn names_one(property: &str) -> bool {
+    matches!(property, "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try")
+}
+
 /// The properties whose values may read an anchor, as the rule's property number.
 pub fn anchored_property(property: &str) -> Option<u8> {
     Some(match property {

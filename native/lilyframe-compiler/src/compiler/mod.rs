@@ -11,6 +11,7 @@ mod compute;
 pub use compute::{matched_hits, set_matched_cache};
 mod counter_styles;
 mod density;
+mod facts;
 mod finish;
 mod grid;
 mod hints;
