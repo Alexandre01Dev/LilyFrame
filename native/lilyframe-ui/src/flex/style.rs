@@ -782,7 +782,19 @@ impl Style {
     pub(crate) fn baseline_overflow(&self, own: Overflow) -> Overflow {
         match self.display {
             Display::Flex | Display::Grid | Display::Table | Display::Math => Overflow::Visible,
+            // (Nor does a baseline the page names hide.)
+            _ if self.inline_baseline.source != BaselineSource::Auto => Overflow::Visible,
             _ => own,
+        }
+    }
+
+    /// Whether its own baseline in a line is its first one, not its last (`baseline-source`): by default an
+    /// inline-block's is its last line's, any other box's its first.
+    pub(crate) fn on_first_baseline(&self) -> bool {
+        match self.inline_baseline.source {
+            BaselineSource::First => true,
+            BaselineSource::Last => false,
+            BaselineSource::Auto => matches!(self.display, Display::Flex | Display::Table | Display::Grid | Display::Math),
         }
     }
 
@@ -855,6 +867,17 @@ pub struct InlineBaseline {
     pub ignores_overflow: bool,
     /// The edge its baseline is synthesized from when it has none (or its overflow hides it).
     pub edge: BaselineEdge,
+    /// Which of its baselines it is.
+    pub source: BaselineSource,
+}
+
+/// `baseline-source` (CSS Inline 3 §4.2.1): which of an inline-level box's baselines is on its line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BaselineSource {
+    #[default]
+    Auto,
+    First,
+    Last,
 }
 
 /// The bottom edge an inline-level box's baseline is synthesized from (Blink's `EInlineBlockBaselineEdge`).
@@ -1221,6 +1244,7 @@ impl Style {
         inline_baseline: InlineBaseline {
             ignores_overflow: false,
             edge: BaselineEdge::Margin,
+            source: BaselineSource::Auto,
         },
     };
 

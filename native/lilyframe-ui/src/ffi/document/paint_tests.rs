@@ -1935,8 +1935,8 @@ fn abi45_hostile_orphans_widows_and_baselines_are_refused_and_commit_nothing() {
     let valid = raw_patch(root_id, fields::RGBA, RawStyle { rgba: 0x00ff_00ff, ..RawStyle::default() });
     // A patch of the display alone: every other member zero.
     let display = RawStyle { display: raw_style(&root).display, ..RawStyle::default() };
-    let mut hostile: Vec<u32> = (3..32).map(|bit| 1u32 << bit).collect();
-    hostile.extend([u32::MAX, 6, 7, BASELINE_IGNORES_OVERFLOW | (1 << 9)]);
+    let mut hostile: Vec<u32> = (5..32).map(|bit| 1u32 << bit).collect();
+    hostile.extend([u32::MAX, 6, 7, 24, BASELINE_IGNORES_OVERFLOW | (1 << 9)]);
     let mut cases = Vec::new();
     for &flags in &hostile {
         cases.push(insert_under(root_id, RawStyle { baseline_flags: flags, ..child }));
@@ -1975,7 +1975,7 @@ fn abi45_hostile_orphans_widows_and_baselines_are_refused_and_commit_nothing() {
         RawStyle { orphans: 4, widows: 1, baseline_flags: BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE_CONTENT, ..display },
     );
     assert_eq!(doc.apply(&[patch], b"").0, OK);
-    let button = flex::InlineBaseline { ignores_overflow: true, edge: flex::BaselineEdge::Content };
+    let button = flex::InlineBaseline { ignores_overflow: true, edge: flex::BaselineEdge::Content, ..Default::default() };
     assert_eq!(kept(&mut doc), Some((0x0000_ffff, 4, 1, button)));
     // The stacking context's marker goes with the background (document ABI 45), and comes off with it.
     let marked = |doc: &mut Doc| doc.document().style_of(node).map(|style| (style.stacking_context, style.outline));

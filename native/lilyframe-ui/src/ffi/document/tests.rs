@@ -1807,7 +1807,7 @@ fn an_outline_round_trips_through_the_abi() {
 /// is kept; an unknown flag or both edges at once is malformed, and so is any of them set outside that mask.
 #[test]
 fn orphans_widows_and_baselines_round_trip_through_the_abi() {
-    use crate::flex::{BaselineEdge, InlineBaseline};
+    use crate::flex::{BaselineEdge, BaselineSource, InlineBaseline};
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
     for (orphans, widows, used) in [(0u16, 0u16, (2u16, 2u16)), (1, 3, (1, 3)), (2, 2, (2, 2)), (u16::MAX, 7, (u16::MAX, 7))] {
         let raw = RawStyle { orphans, widows, ..base };
@@ -1819,16 +1819,21 @@ fn orphans_widows_and_baselines_round_trip_through_the_abi() {
     }
     for (flags, baseline) in [
         (0, InlineBaseline::default()),
-        (BASELINE_IGNORES_OVERFLOW, InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Margin }),
-        (BASELINE_EDGE_BORDER, InlineBaseline { ignores_overflow: false, edge: BaselineEdge::Border }),
-        (BASELINE_EDGE_CONTENT, InlineBaseline { ignores_overflow: false, edge: BaselineEdge::Content }),
+        (BASELINE_IGNORES_OVERFLOW, InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Margin, ..InlineBaseline::default() }),
+        (BASELINE_EDGE_BORDER, InlineBaseline { ignores_overflow: false, edge: BaselineEdge::Border, ..InlineBaseline::default() }),
+        (BASELINE_EDGE_CONTENT, InlineBaseline { ignores_overflow: false, edge: BaselineEdge::Content, ..InlineBaseline::default() }),
         (
             BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE_CONTENT,
-            InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Content },
+            InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Content, ..InlineBaseline::default() },
         ),
         (
             BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE_BORDER,
-            InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Border },
+            InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Border, ..InlineBaseline::default() },
+        ),
+        (BASELINE_SOURCE_FIRST, InlineBaseline { source: BaselineSource::First, ..InlineBaseline::default() }),
+        (
+            BASELINE_SOURCE_LAST | BASELINE_EDGE_CONTENT,
+            InlineBaseline { ignores_overflow: false, edge: BaselineEdge::Content, source: BaselineSource::Last },
         ),
     ] {
         let raw = RawStyle { baseline_flags: flags, ..base };
@@ -1836,7 +1841,7 @@ fn orphans_widows_and_baselines_round_trip_through_the_abi() {
         assert_eq!(style.layout.inline_baseline, baseline, "{flags}");
         assert_eq!(raw_style(&style).baseline_flags, flags);
     }
-    for flags in [6, 7, 8, 1 << 31, u32::MAX] {
+    for flags in [6, 7, 24, 32, 1 << 31, u32::MAX] {
         let raw = RawStyle { baseline_flags: flags, ..base };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{flags}");
     }

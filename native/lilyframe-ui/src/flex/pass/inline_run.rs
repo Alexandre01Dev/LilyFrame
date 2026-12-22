@@ -1204,10 +1204,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // An inline-block's last line box's baseline (CSS 2.1 §10.8.1), an inline-flex's or inline-table's
                     // first baseline; its bottom margin edge when it has none or, an inline-block, clips its content,
                     // unless its style says otherwise (a button's, `InlineBaseline`).
-                    let own = if matches!(
-                        style.display,
-                        Display::Flex | Display::Table | Display::Grid | Display::Math
-                    ) {
+                    let own = if style.on_first_baseline() {
                         laid.first_baseline()
                     } else {
                         self.ws.last_baseline(&laid)

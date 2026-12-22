@@ -390,6 +390,9 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
         ("LF_UI_BASELINE_EDGE_MARGIN", UiBaselineFlags::EdgeMargin),
         ("LF_UI_BASELINE_EDGE_BORDER", UiBaselineFlags::EdgeBorder),
         ("LF_UI_BASELINE_EDGE_CONTENT", UiBaselineFlags::EdgeContent),
+        ("LF_UI_BASELINE_SOURCE_AUTO", UiBaselineFlags::SourceAuto),
+        ("LF_UI_BASELINE_SOURCE_FIRST", UiBaselineFlags::SourceFirst),
+        ("LF_UI_BASELINE_SOURCE_LAST", UiBaselineFlags::SourceLast),
     ] {
         assert!(header.contains(&format!("#define {define} {}u", value.0)), "{define}");
     }

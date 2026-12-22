@@ -553,8 +553,9 @@ impl Compilation {
         if !inside && super::finish::stacking_context(&c, &style, group_opacity.is_some()) {
             style.paint_flags = UiPaintFlags(style.paint_flags.0 | UiPaintFlags::StackingContext.0);
         }
-        // Where a form control finds its baseline in its line (document ABI 45), as Blink's user agent style sets it.
-        style.baseline_flags = super::finish::baseline_flags_of(&self.dom, element, &c);
+        // Where a form control finds its baseline in its line (document ABI 45), as Blink's user agent style sets it,
+        // beside its `baseline-source`.
+        style.baseline_flags.0 |= super::finish::baseline_flags_of(&self.dom, element, &c).0;
         // `position-area`: its insets and self-alignment in the area of its containing block its anchor cuts out.
         let anchor = super::finish::position_area(&c, &mut style);
         if top_layer != 0 {
@@ -1091,6 +1092,7 @@ impl Compilation {
         let on_line = matches!(s.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex);
         s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
         super::finish::inline_box_only(s);
+        super::finish::on_last_line(s);
         s.justify_content = UiJustifyContent::Center;
         s.align_items = UiAlign::Center;
         // (One without a label is as high as a line of its text all the same.)
@@ -1338,6 +1340,7 @@ impl Compilation {
         let s = &mut self.tree[node].style;
         s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
         s.direction = UiFlexDirection::Column;
+        super::finish::on_last_line(s);
         // Safely: a content taller than the button starts at its top and overflows below it only (Blink centres it by
         // auto margins). YouTube's player: icons of 40 px on a line of 64, in buttons of 40.
         s.justify_content = UiJustifyContent(UiJustifyContent::Center.0 | UiAlign::Safe.0);

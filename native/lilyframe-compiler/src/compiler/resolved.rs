@@ -572,6 +572,11 @@ impl Compilation {
         put!("direction", c.direction.to_string());
         put!("writing-mode", c.writing_mode.to_string());
         put!("unicode-bidi", match declared!(&["unicode-bidi"]) { Some((_, v)) => lower_invariant(&v), None => "normal".into() });
+        put!("baseline-source", match s.baseline_flags {
+            crate::ui::UiBaselineFlags::SourceFirst => "first",
+            crate::ui::UiBaselineFlags::SourceLast => "last",
+            _ => "auto",
+        }.into());
         put!("vertical-align", match s.vertical_align {
             UiVerticalAlign::Sub => "sub".into(),
             UiVerticalAlign::Super => "super".into(),

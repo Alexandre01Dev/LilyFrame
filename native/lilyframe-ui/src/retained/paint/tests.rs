@@ -4219,6 +4219,7 @@ fn a_button_sits_on_its_last_line_whatever_its_overflow() {
     let button = InlineBaseline {
         ignores_overflow: true,
         edge: BaselineEdge::Content,
+        ..InlineBaseline::default()
     };
     for (baseline, ab_top) in [(InlineBaseline::default(), 24.0), (button, 19.0)] {
         // The inline-block clips its two lines.
@@ -4260,13 +4261,37 @@ fn a_button_sits_on_its_last_line_whatever_its_overflow() {
                         bottom: Length::Points(3.0),
                         ..padding(Length::Points(0.0))
                     };
-                    style.layout.inline_baseline = InlineBaseline { ignores_overflow, edge };
+                    style.layout.inline_baseline = InlineBaseline { ignores_overflow, edge, ..InlineBaseline::default() };
                     style
                 },
                 |_, _, _, _| {},
             );
             assert_eq!(ab, (0.0, ab_top, 16.0, 16.0), "{edge:?}");
             assert_eq!(boxed, (16.0, box_top, 32.0, 12.0), "{edge:?}");
+        }
+    }
+}
+
+/// `baseline-source` (CSS Inline 3 §4.2.1) names the baseline an inline-level box is on its line by, whatever its overflow
+/// and its display: its first line's (13 down, "ab" 1 below the top as its own is at 12) or its last one's (31, 19 below).
+#[test]
+fn baseline_source_puts_a_box_on_its_first_or_last_line() {
+    use crate::flex::{BaselineSource, InlineBaseline};
+    for (source, ab_top) in [(BaselineSource::First, 1.0), (BaselineSource::Last, 19.0)] {
+        for display in [Display::FlowRoot, Display::Flex] {
+            for overflow in [Overflow::Visible, Overflow::Hidden] {
+                let (ab, boxed) = beside_ab_as(
+                    display,
+                    |_, _| {
+                        let mut style = Style::default();
+                        style.layout.overflow = overflow;
+                        style.layout.inline_baseline = InlineBaseline { source, ..InlineBaseline::default() };
+                        style
+                    },
+                    |operations, at, font, text| operations.push(insert(Some(at), block_text(font, text, "cd ef"))),
+                );
+                assert_eq!((ab.1, boxed.1), (ab_top, 0.0), "{source:?} {display:?} {overflow:?}");
+            }
         }
     }
 }
@@ -21906,7 +21931,7 @@ fn a_line_with_only_an_atomic_inline_holds_its_strut() {
             bottom: Length::Points(2.0),
             ..padding(Length::Points(0.0))
         };
-        boxed.layout.inline_baseline = InlineBaseline { ignores_overflow: true, edge };
+        boxed.layout.inline_baseline = InlineBaseline { ignores_overflow: true, edge, ..InlineBaseline::default() };
         // Its own font, as a form control has (the page's range input: 13.33 px): no line, so no baseline of its own.
         boxed.strut = Some(Strut { font, style: SET });
         let ids = apply(&mut document, &[insert(None, block), insert(Some(0), boxed)], "");

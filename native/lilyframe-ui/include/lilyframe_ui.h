@@ -1128,11 +1128,16 @@ typedef struct lf_ui_style {
 } lf_ui_style;                  /* size 976 */
 
 /* lf_ui_style.baseline_flags (document ABI 45): IGNORES_OVERFLOW, or-ed with one edge (bits 1 and 2;
- * both set is malformed). */
+ * both set is malformed) and, document ABI 52, one source (bits 3 and 4; both set is malformed): CSS
+ * baseline-source, which of the box's baselines is on its line, whatever its overflow. AUTO: an inline-block's
+ * last, any other box's first. A button laid out as an inline flex container takes LAST. */
 #define LF_UI_BASELINE_IGNORES_OVERFLOW 1u
 #define LF_UI_BASELINE_EDGE_MARGIN 0u
 #define LF_UI_BASELINE_EDGE_BORDER 2u
 #define LF_UI_BASELINE_EDGE_CONTENT 4u
+#define LF_UI_BASELINE_SOURCE_AUTO 0u
+#define LF_UI_BASELINE_SOURCE_FIRST 8u
+#define LF_UI_BASELINE_SOURCE_LAST 16u
 
 /* CSS font-kerning (document ABI 39): the font's kerning pairs apply but with NONE. */
 #define LF_UI_FONT_KERNING_AUTO 0u

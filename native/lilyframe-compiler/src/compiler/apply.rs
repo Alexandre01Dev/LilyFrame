@@ -1799,6 +1799,16 @@ impl Compilation {
                 c.context_reasons = (c.context_reasons & !(CONTAIN_LAYOUT | CONTAIN_STYLE | NO_BASELINE)) | reasons;
                 true
             }
+            // Which of an inline-level box's baselines is on its line (CSS Inline 3 §4.2.1; not inherited).
+            "baseline-source" => {
+                c.style.baseline_flags = match value {
+                    "auto" => UiBaselineFlags::SourceAuto,
+                    "first" => UiBaselineFlags::SourceFirst,
+                    "last" => UiBaselineFlags::SourceLast,
+                    _ => return false,
+                };
+                true
+            }
             "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
                 // Points, or none (the core's auto); "auto <length>" is the length (no size is remembered here). Values
                 // Edge 158 does not take (from-element, the responsive iframes' proposal) leave the sizes alone.
@@ -2572,6 +2582,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "position" => c.position = source.position.clone(),
         "box-sizing" => s.box_sizing = from.box_sizing,
         "margin-trim" => s.margin_trim = from.margin_trim,
+        "baseline-source" => s.baseline_flags = from.baseline_flags,
         "vertical-align" => s.set_vertical_align(from.vertical_align, from.vertical_align_value),
         "flex-direction" => s.direction = from.direction,
         "flex-wrap" => s.wrap = from.wrap,

@@ -700,6 +700,15 @@ pub fn stacking_context(c: &Computed, s: &UiStyle, below_one: bool) -> bool {
         || (reasons & (context::CONTAIN_LAYOUT | context::CONTENT_VISIBILITY) != 0 && contained)
 }
 
+/// A block of lines (a button) laid out as a flexible box: on its line by its last one, as an inline-block is, where the
+/// page names no other (`baseline-source`).
+pub(super) fn on_last_line(s: &mut UiStyle) {
+    use crate::ui::UiBaselineFlags as B;
+    if s.baseline_flags.0 & (B::SourceFirst.0 | B::SourceLast.0) == 0 {
+        s.baseline_flags.0 |= B::SourceLast.0;
+    }
+}
+
 /// Where an inline-level box finds its baseline in its line (document ABI 45, `LF_UI_BASELINE_*`), from Blink 158's
 /// user agent style of the form controls (`HTMLButtonElement::AdjustStyle`, html_button_element.cc:78; layout_theme.cc;
 /// read, not copied): a button, IGNORES_OVERFLOW | EDGE_CONTENT; a checkbox or a radio of its native appearance,

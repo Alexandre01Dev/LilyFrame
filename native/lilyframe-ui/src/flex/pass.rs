@@ -16,7 +16,7 @@
 
 
 use super::style::{
-    Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
+    Align, AlignContent, BaselineSource, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, Justify, JustifyAlign, JustifyContent, Length, Overflow, Position, Style, WritingMode,
     contain, margin_trim, text_box,
 };
@@ -7504,7 +7504,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // one's (an inline-block's, its last line box's: `inline_block_part`).
         let mut first_baseline: Option<f64> = None;
         let mut last_baseline: Option<f64> = None;
-        let inline_block = style.inline && style.display == Display::FlowRoot;
+        let inline_block = style.inline && style.display == Display::FlowRoot && style.inline_baseline.source == BaselineSource::Auto;
         // Children before this index were laid out with a run of inline-level boxes.
         let mut run_end = 0usize;
         // The layout root's first block-level child in its flow is the root element.

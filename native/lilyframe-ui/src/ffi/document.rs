@@ -16,7 +16,7 @@ use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overla
 use crate::flex::Direction;
 use crate::flex::{ClipMarginEdge, OverflowClipMargin, ScrollbarGutter, MATH_PARAMS, MathKind, MathStyle, math_flags};
 use crate::flex::Multicol;
-use crate::flex::{BaselineEdge, InlineBaseline};
+use crate::flex::{BaselineEdge, BaselineSource, InlineBaseline};
 use crate::flex::{
     Align, AlignContent, Bound, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
@@ -472,15 +472,19 @@ pub(crate) const PAINT_FLAG_OUTLINE: u32 = 1;
 /// not see (`retained::Style::stacking_context`).
 pub(crate) const PAINT_FLAG_STACKING_CONTEXT: u32 = 2;
 /// The style's `baseline_flags` (document ABI 45, `flex::InlineBaseline`): `LF_UI_BASELINE_IGNORES_OVERFLOW`, and in
-/// bits 1 and 2 `LF_UI_BASELINE_EDGE_*` (margin 0, border, content; 3 is malformed).
+/// bits 1 and 2 `LF_UI_BASELINE_EDGE_*` (margin 0, border, content; 3 is malformed); in bits 3 and 4
+/// `LF_UI_BASELINE_SOURCE_*` (document ABI 52: auto 0, first, last; 3 is malformed).
 pub(crate) const BASELINE_IGNORES_OVERFLOW: u32 = 1;
 pub(crate) const BASELINE_EDGE_BORDER: u32 = 2;
 pub(crate) const BASELINE_EDGE_CONTENT: u32 = 4;
 const BASELINE_EDGE: u32 = BASELINE_EDGE_BORDER | BASELINE_EDGE_CONTENT;
+pub(crate) const BASELINE_SOURCE_FIRST: u32 = 8;
+pub(crate) const BASELINE_SOURCE_LAST: u32 = 16;
+const BASELINE_SOURCE: u32 = BASELINE_SOURCE_FIRST | BASELINE_SOURCE_LAST;
 
-/// How an inline-level box finds its baseline, from the style's `baseline_flags`: known bits and a known edge.
+/// How an inline-level box finds its baseline, from the style's `baseline_flags`: known bits, a known edge and source.
 fn inline_baseline(flags: u32) -> Option<InlineBaseline> {
-    if flags & !(BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE) != 0 {
+    if flags & !(BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE | BASELINE_SOURCE) != 0 {
         return None;
     }
     let edge = match flags & BASELINE_EDGE {
@@ -489,9 +493,16 @@ fn inline_baseline(flags: u32) -> Option<InlineBaseline> {
         BASELINE_EDGE_CONTENT => BaselineEdge::Content,
         _ => return None,
     };
+    let source = match flags & BASELINE_SOURCE {
+        0 => BaselineSource::Auto,
+        BASELINE_SOURCE_FIRST => BaselineSource::First,
+        BASELINE_SOURCE_LAST => BaselineSource::Last,
+        _ => return None,
+    };
     Some(InlineBaseline {
         ignores_overflow: flags & BASELINE_IGNORES_OVERFLOW != 0,
         edge,
+        source,
     })
 }
 
@@ -502,6 +513,11 @@ fn baseline_flags(baseline: InlineBaseline) -> u32 {
             BaselineEdge::Margin => 0,
             BaselineEdge::Border => BASELINE_EDGE_BORDER,
             BaselineEdge::Content => BASELINE_EDGE_CONTENT,
+        }
+        | match baseline.source {
+            BaselineSource::Auto => 0,
+            BaselineSource::First => BASELINE_SOURCE_FIRST,
+            BaselineSource::Last => BASELINE_SOURCE_LAST,
         }
 }
 

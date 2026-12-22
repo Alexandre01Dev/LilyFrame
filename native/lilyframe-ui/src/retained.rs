@@ -3185,11 +3185,7 @@ impl UiDocument {
         // An inline-level box sits on its last baseline (the first but for an inline-block's; inline-flex and
         // inline-table on their first), as the layout set its line.
         let layout = &self.styles[slot as usize].layout;
-        let baseline = if layout.inline
-            && !matches!(
-                layout.display,
-                flex::Display::Flex | flex::Display::Table | flex::Display::Grid
-            ) {
+        let baseline = if layout.inline && !layout.on_first_baseline() {
             self.engine.last_baseline(&laid_out).unwrap_or(f64::NAN)
         } else {
             laid_out.baseline

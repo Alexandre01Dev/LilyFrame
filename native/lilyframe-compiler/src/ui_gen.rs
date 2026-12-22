@@ -357,6 +357,9 @@ impl UiBaselineFlags {
     pub const EdgeMargin: Self = Self(0);
     pub const EdgeBorder: Self = Self(2);
     pub const EdgeContent: Self = Self(4);
+    pub const SourceAuto: Self = Self(0);
+    pub const SourceFirst: Self = Self(8);
+    pub const SourceLast: Self = Self(16);
 }
 
 #[repr(transparent)]

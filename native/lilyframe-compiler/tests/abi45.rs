@@ -77,8 +77,9 @@ fn form_controls_find_their_baselines_as_blinks_user_agent_style_says() {
          <select id=se><option>a</select><select id=lb multiple><option>a</select><textarea id=ta></textarea><div id=dv>d</div>",
     );
     let flags = |name: &str| node(&p, name).style.baseline_flags.0;
+    // (A button is a flexible box here, on its last line: 16.)
     for name in ["b", "s", "r", "ib"] {
-        assert_eq!(flags(name), 5, "{name}");
+        assert_eq!(flags(name), 21, "{name}");
     }
     assert_eq!((flags("c"), flags("o")), (3, 3));
     // Without its native appearance, a checkbox is any box.
@@ -305,4 +306,14 @@ fn restyles_patch_the_new_members_as_fresh_compiles_write_them() {
     }
     assert!(marked(&p, "w"));
     assert_eq!(node(&p, "w").style.widows, 3);
+}
+
+#[test]
+fn baseline_source_says_which_baseline_is_on_the_line() {
+    let p = page(
+        "#f, #b, #i, #u { baseline-source: first } #l { baseline-source: last } #i * { baseline-source: inherit } #u { baseline-source: up }",
+        "<div id=f></div><div id=l></div><button id=b>b</button><div id=i><p id=j>x</p></div><div id=u></div><div id=n></div>",
+    );
+    let flags = |name: &str| node(&p, name).style.baseline_flags.0;
+    assert_eq!(["f", "l", "b", "i", "j", "u", "n"].map(flags), [8, 16, 13, 8, 8, 8, 0]);
 }

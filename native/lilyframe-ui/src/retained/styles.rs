@@ -386,8 +386,8 @@ impl Fingerprint {
         self.length(contain_intrinsic_height);
         self.word((*line_clamp).into());
         self.word(u64::from(*orphans) | u64::from(*widows) << 16);
-        let flex::InlineBaseline { ignores_overflow, edge } = inline_baseline;
-        self.word(u64::from(*ignores_overflow));
+        let flex::InlineBaseline { ignores_overflow, edge, source } = inline_baseline;
+        self.word(u64::from(*ignores_overflow) | (*source as u64) << 1);
         self.variant(edge);
         // Lot 48 (document ABI 48).
         self.word(
