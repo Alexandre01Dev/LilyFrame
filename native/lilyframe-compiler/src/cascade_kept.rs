@@ -553,7 +553,7 @@ impl Rules {
         // The rule the last entry was of: its place in its rule's list, its rule's hashes.
         let (mut nth, mut of_rule, mut declared) = (0u64, 0u64, 0u64);
         for (i, e) in entries.iter().enumerate() {
-            let same = i > 0 && Rc::ptr_eq(&e.selectors, &entries[i - 1].selectors);
+            let same = i > 0 && Rc::ptr_eq(&e.rule, &entries[i - 1].rule);
             let (holds, conditions) = *holding.entry(e.conditions.as_ptr()).or_insert_with(|| {
                 (cascade.holds(&e.conditions), e.conditions.iter().fold(e.conditions.len() as u64, |h, c| mixed(&[h, text(6, c)])))
             });

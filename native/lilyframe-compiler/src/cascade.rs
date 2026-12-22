@@ -194,31 +194,58 @@ impl Trees {
     }
 }
 
+/// One selector of a rule. What it shares is reached through it as its own members: the rule's (`RuleShared`), and through
+/// that its block's (`BlockShared`).
 struct Entry {
+    rule: Rc<RuleShared>,
     selector: Complex,
-    /// The style sheets it is of (`Trees`), and where the elements it matches are, seen from them.
-    sheets: u64,
+    /// Where the elements it matches are, seen from its style sheets.
     subject: SubjectIn,
     /// What the selector requires of the subject's ancestors (`selector::ancestor_keys`): the ancestor filter's keys.
     ancestor_keys: Box<[u64]>,
     /// Whether the selector has a `:has()` anywhere: told as it is made, its parts at hand (`has_may_see` read them all
     /// again at the first change of a page, 25 ms of GitHub's).
     has: bool,
-    declarations: Rc<Vec<Rc<Declaration>>>,
-    origin: Origin,
-    layer: Rc<[i32]>,
-    unknown: Option<Box<str>>,
-    /// The stylesheet's name (shared by its rules) and the rule's selectors as written (shared by its entries): kept
-    /// apart, the name was written again in every rule's text, about 120 bytes a rule of VS Code's workbench sheet,
-    /// 1.3 MB.
-    sheet: Rc<str>,
-    selectors: Rc<str>,
-    conditions: Rc<[String]>,
     /// `content_hash`, once asked: the state rules of a cascade made again for a style sheet change are found in it by
     /// their content (each of VS Code's pane toggles hashed every state rule's declarations, 1.7 ms a toggle).
     hashed: std::cell::Cell<Option<u64>>,
     /// What the elements alike share of it (`alike::Kind`), once asked.
     kind: std::cell::OnceCell<alike::Kind>,
+}
+
+/// What the selectors of one rule share.
+struct RuleShared {
+    block: Rc<BlockShared>,
+    declarations: Box<[Rc<Declaration>]>,
+    /// The rule's selectors as written.
+    selectors: Box<str>,
+}
+
+/// What the rules of a style sheet share, those one after another in the same layer under the same conditions: held by
+/// each selector, it was half of a page's rules.
+struct BlockShared {
+    /// The stylesheet's name.
+    sheet: Rc<str>,
+    /// The style sheets it is of (`Trees`).
+    sheets: u64,
+    origin: Origin,
+    layer: Rc<[i32]>,
+    unknown: Option<Box<str>>,
+    conditions: Rc<[String]>,
+}
+
+impl std::ops::Deref for Entry {
+    type Target = RuleShared;
+    fn deref(&self) -> &RuleShared {
+        &self.rule
+    }
+}
+
+impl std::ops::Deref for RuleShared {
+    type Target = BlockShared;
+    fn deref(&self) -> &BlockShared {
+        &self.block
+    }
 }
 
 impl Entry {
@@ -339,9 +366,30 @@ pub struct SheetInput {
 struct SheetDeclarations {
     source: Rc<str>,
     values: HashSet<Rc<Declaration>>,
+    /// The last rule's block.
+    block: Option<Rc<BlockShared>>,
 }
 
 impl SheetDeclarations {
+    /// The block of a rule: the last one's when all of it is the same.
+    fn block(&mut self, sheets: u64, origin: Origin, layer: &Rc<[i32]>, unknown: Option<&str>, conditions: &Rc<[String]>) -> Rc<BlockShared> {
+        let same = |b: &&Rc<BlockShared>| {
+            (b.sheets, b.origin, b.unknown.as_deref()) == (sheets, origin, unknown) && Rc::ptr_eq(&b.layer, layer) && Rc::ptr_eq(&b.conditions, conditions)
+        };
+        if let Some(block) = self.block.as_ref().filter(same) {
+            return block.clone();
+        }
+        let block = Rc::new(BlockShared {
+            sheet: self.source.clone(),
+            sheets,
+            origin,
+            layer: layer.clone(),
+            unknown: unknown.map(Box::from),
+            conditions: conditions.clone(),
+        });
+        self.block.insert(block).clone()
+    }
+
     fn intern(&mut self, declaration: &Declaration) -> Rc<Declaration> {
         if let Some(value) = self.values.get(declaration) {
             return value.clone();
@@ -1734,7 +1782,7 @@ impl Cascade {
             key = direct_rules(&path);
             prefix = Some(p);
         }
-        let mut values = SheetDeclarations { source: Rc::from(source), values: HashSet::default() };
+        let mut values = SheetDeclarations { source: Rc::from(source), values: HashSet::default(), block: None };
         let outer = std::mem::replace(&mut self.selectors_read, selectors);
         self.with_condition(media_list, |c| c.flatten(&sheet.rules, origin, &mut values, &key, prefix.as_deref(), None));
         self.selectors_read = outer;
@@ -1999,23 +2047,20 @@ impl Cascade {
         };
         let at = self.order;
         self.order += 1;
-        let declarations: Rc<Vec<Rc<Declaration>>> = Rc::new(declarations.iter().map(|d| sheet.intern(d)).collect());
-        let entry_selectors: Rc<str> = Rc::from(selectors);
+        let sheets = if origin == Origin::UserAgent { EVERY_TREE } else { self.adding };
+        let rule = Rc::new(RuleShared {
+            block: sheet.block(sheets, origin, layer, unknown, &self.conditions),
+            declarations: declarations.iter().map(|d| sheet.intern(d)).collect(),
+            selectors: Box::from(selectors),
+        });
         for selector in list.selectors {
             self.orders.push(at);
             self.entries.push(Rc::new(Entry {
+                rule: rule.clone(),
                 ancestor_keys: selector::ancestor_keys(&selector),
                 has: selector::uses_has(&selector),
-                sheets: if origin == Origin::UserAgent { EVERY_TREE } else { self.adding },
                 subject: selector.subject_in(),
                 selector,
-                declarations: declarations.clone(),
-                origin,
-                layer: layer.clone(),
-                unknown: unknown.map(Box::from),
-                sheet: sheet.source.clone(),
-                selectors: entry_selectors.clone(),
-                conditions: self.conditions.clone(),
                 hashed: std::cell::Cell::new(None),
                 kind: std::cell::OnceCell::new(),
             }));
