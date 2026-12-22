@@ -67,6 +67,18 @@ export function platformSelectors(css) {
         .replaceAll("[data-lily-target=native]", ":where(:root):not([data-platform=web])");
 }
 
+/// Whether this Froglet draws the blocks of a style written for a width (`@medium`): the self-compiled one of 2026-12-21
+/// leaves them out without a word, so one small page is built to see.
+export async function drawsWidths(frog, folder) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "widths.moss"), "breakpoints { narrow: 0px; roomy: 700px }\nstyle box { padding: 1px; @roomy { padding: 2px } }\n");
+    writeFileSync(join(folder, "widths.fletx"), 'include "widths.moss" as s;\nexport fun App(): Node { return <p class={s.box}>{"-"}</p>; }\n');
+    const out = join(folder, "out");
+    const made = await run(frog, ["build", "--target", "web", "widths.fletx", "-o", out], { cwd: folder });
+    if (made.code !== 0 || !existsSync(out)) { return false; }
+    return readdirSync(out).some((name) => /\.(css|html|js)$/.test(name) && readFileSync(join(out, name), "utf8").includes("700px"));
+}
+
 function rewriteSheets(folder) {
     for (const entry of readdirSync(folder, { withFileTypes: true, recursive: true })) {
         if (!entry.isFile() || !entry.name.endsWith(".css")) { continue; }

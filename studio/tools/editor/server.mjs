@@ -10,7 +10,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Compiler, findFrog, linked, problems, run } from "./compile.mjs";
+import { Compiler, drawsWidths, findFrog, linked, problems, run } from "./compile.mjs";
 import { Flows, SILENT, TRANSPORT } from "./flows.mjs";
 import { ProjectFiles, fail } from "./files.mjs";
 import { Services } from "./services.mjs";
@@ -91,7 +91,8 @@ export async function launch({ folder, frog: asked, engine: askedEngine, port = 
     const compiler = new Compiler(files, frog);
     const { out, locales } = await buildEditor(frog, join(compiler.work, "editor"));
     const services = new Services(files, { keychain, engine: containers ?? "docker" });
-    const assistant = new Assistant({ keychain, choices, allowed: () => /^\s*feature lilyframe\.ai runtime\s*$/m.test(files.read("project.pad").text) });
+    const widths = await drawsWidths(frog, join(compiler.work, "widths"));
+    const assistant = new Assistant({ keychain, choices, widths, allowed: () => /^\s*feature lilyframe\.ai runtime\s*$/m.test(files.read("project.pad").text) });
     const flows = new Flows({ files, compiler, services, keychain, folder: flowStore });
     const token = randomBytes(32).toString("base64url");
     const heard = new Map();

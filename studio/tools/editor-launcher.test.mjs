@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
-import { platformSelectors, problems, withMessages } from "./editor/compile.mjs";
+import { drawsWidths, platformSelectors, problems, withMessages } from "./editor/compile.mjs";
 import { ProjectFiles } from "./editor/files.mjs";
 import { Keychain } from "./editor/keychain.mjs";
 import { pngOf } from "./editor/native.mjs";
@@ -228,6 +228,17 @@ test("every word of the interface is in French and in English", () => {
         for (const [, a, b, c] of uses) { if (!((a ?? b ?? c) in fr)) { missing.push(`${name}: ${a ?? b ?? c}`); } }
     }
     assert.deepEqual(missing, []);
+});
+
+test("whether a compiler draws the blocks of a width is seen on what it writes", { skip: process.platform === "win32" && "the stand-in is a shell script" }, async () => {
+    const compiler = (name, css) => {
+        const path = join(work, name);
+        writeFileSync(path, `#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\nmkdir -p "$2"\necho '${css}' > "$2/widths.css"\n`, { mode: 0o755 });
+        return path;
+    };
+    assert.equal(await drawsWidths(compiler("draws", "@media (min-width:700px){.b{padding:2px}}"), join(work, "w1")), true);
+    assert.equal(await drawsWidths(compiler("drops", ".b{padding:1px}"), join(work, "w2")), false);
+    assert.equal(await drawsWidths(join(work, "no-such-program"), join(work, "w3")), false);
 });
 
 test("a real project: only the editor's own page may ask, and what is published is what was drawn", { skip: !process.env.LILY_FROG && "LILY_FROG is not set", timeout: 180000 }, async () => {

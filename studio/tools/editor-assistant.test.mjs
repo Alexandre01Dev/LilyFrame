@@ -70,6 +70,13 @@ const said = (text, reason = "end_turn", before = []) => [
     { type: "message_delta", delta: { stop_reason: reason }, usage: { output_tokens: 34 } }, { type: "message_stop" },
 ];
 
+test("the guide speaks of widths only where the compiler draws them", () => {
+    const told = (options) => assistant(options).prepare({ request: "Hello" }).instructions;
+    assert.match(told({}), /Width breakpoints are not drawn/);
+    assert.match(told({ widths: true }), /such as \["@medium"\]/);
+    assert.doesNotMatch(told({ widths: true }), /Width breakpoints are not drawn/);
+});
+
 test("the key goes to the keychain, off the command line, and comes back nowhere", async () => {
     const { chain, lines, kept } = keychain();
     const choices = new Choices(join(work, "key", "settings.json"));

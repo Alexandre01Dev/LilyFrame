@@ -68,7 +68,7 @@ export const ANSWER = {
     },
 };
 
-const GUIDE = `You are the assistant inside LilyFrame Studio, a visual editor. The user looks at a page and asks for a change or a question. You answer with a short summary and with pieces of change they can accept or refuse one by one.
+const guide = (widths) => `You are the assistant inside LilyFrame Studio, a visual editor. The user looks at a page and asks for a change or a question. You answer with a short summary and with pieces of change they can accept or refuse one by one.
 
 The page is Froglet markup (.fletx): HTML elements inside a function \`App(): Node\`, close to JSX. Its styles are MOSS sheets (.moss): named styles with typed properties. A screen includes a sheet under an alias and an element uses a style as \`class={s.card}\`, or \`class={s.card(big: true)}\` when the style has variants.
 
@@ -90,7 +90,9 @@ Rules of the language:
 - Style properties are only those listed in the material "within reach". They are kebab-case CSS names, with these MOSS names: direction, wrap, justify, align, grow, shrink, basis, radius, shadow, grid, size. Write display: flex in a style that uses direction, justify, align or gap. Lengths need a unit (0 excepted).
 - A style holds declarations, states (:hover, :focus, :active, :disabled) and platform blocks. It never holds an element selector: give each element that needs a look a style of its own.
 - Prefer the project's tokens to raw values: write the token's name as the value (\`color: ink\`), or var(lf-ink) in a sheet that does not declare it. Token names with dots are written with hyphens inside var().
-- Width breakpoints are not drawn by the compiler in use: adapt with @mobile, @tablet and @desktop.
+- ${widths
+        ? "A sheet that has a `breakpoints` block names widths: a style's `path` may be one of those names, such as [\"@medium\"], and it applies between that width and the next. Never write a name the sheet does not declare. In a sheet without that block, adapt with @mobile, @tablet and @desktop."
+        : "Width breakpoints are not drawn by the compiler in use: adapt with @mobile, @tablet and @desktop."}
 - Pictures: only paths given to you. When there is none, leave the picture out.
 
 How to answer:
@@ -170,7 +172,8 @@ export function checked(answer) {
 }
 
 export class Assistant {
-    constructor({ keychain, choices = new Choices(), anthropic = process.env.LILY_ASSISTANT_TEST_ADDRESS, fetch: ask = fetch, allowed = () => true } = {}) {
+    constructor({ keychain, choices = new Choices(), anthropic = process.env.LILY_ASSISTANT_TEST_ADDRESS, fetch: ask = fetch, allowed = () => true, widths = false } = {}) {
+        this.guide = guide(widths);
         /// Whether the project says its sources may go to a service outside this computer.
         this.allowed = allowed;
         this.keychain = keychain;
@@ -215,8 +218,8 @@ export class Assistant {
         for (const old of this.prepared.keys()) { if (this.prepared.size > 8) { this.prepared.delete(old); } }
         return {
             id, to: this.destination(choices), model: choices.provider === "local" ? choices.localModel : choices.model,
-            instructions: GUIDE, text: body, pictures: shown.map((p) => ({ name: p.name, size: Math.round(p.data.length * 0.75) })),
-            size: Buffer.byteLength(body) + Buffer.byteLength(GUIDE),
+            instructions: this.guide, text: body, pictures: shown.map((p) => ({ name: p.name, size: Math.round(p.data.length * 0.75) })),
+            size: Buffer.byteLength(body) + Buffer.byteLength(this.guide),
         };
     }
 
@@ -249,7 +252,7 @@ export class Assistant {
         if (key === null) { fail(401, "no-key"); }
         const request = {
             model: choices.model, max_tokens: 64000, stream: true,
-            system: [{ type: "text", text: GUIDE, cache_control: { type: "ephemeral" } }],
+            system: [{ type: "text", text: this.guide, cache_control: { type: "ephemeral" } }],
             output_config: { effort: depth, format: { type: "json_schema", schema: ANSWER } },
             messages: [{ role: "user", content: [...pictures.map((p) => ({ type: "image", source: { type: "base64", media_type: p.type, data: p.data } })), { type: "text", text: body }] }],
         };
@@ -291,7 +294,7 @@ export class Assistant {
         const content = pictures.length === 0 ? body : [...pictures.map((p) => ({ type: "image_url", image_url: { url: `data:${p.type};base64,${p.data}` } })), { type: "text", text: body }];
         const response = await this.ask(`${choices.address.replace(/\/$/, "")}/v1/chat/completions`, {
             method: "POST", headers: { "content-type": "application/json" }, signal, redirect: "error",
-            body: JSON.stringify({ model: choices.localModel, stream: false, messages: [{ role: "system", content: GUIDE }, { role: "user", content }],
+            body: JSON.stringify({ model: choices.localModel, stream: false, messages: [{ role: "system", content: this.guide }, { role: "user", content }],
                 response_format: { type: "json_schema", json_schema: { name: "answer", strict: true, schema: ANSWER } } }),
         });
         if (!response.ok) { fail(502, "model-error", String(response.status)); }
