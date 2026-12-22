@@ -7,7 +7,7 @@ import core.logic.{Logic, Routine, Body, Step, Slot, wordsOf, wordsCode, compari
 import ui.words.{t, tt, known};
 import ui.kit.{Icon, placed};
 import ui.desk.{say};
-import ui.flowdesk.{logicNow, routineNow, stepNow, offers, Offer, addOffer, setPiece, moveStepTo, removeStepNow, toldStep, Told, lastStep, endTroubleNow, stepIcon, openLogic, Leafy, parameterNames, giveOtherwise};
+import ui.flowdesk.{troubleWords, logicNow, routineNow, stepNow, offers, Offer, addOffer, setPiece, moveStepTo, removeStepNow, toldStep, Told, lastStep, endTroubleNow, stepIcon, openLogic, Leafy, parameterNames, giveOtherwise};
 
 // ==== A piece that can be typed ====
 
@@ -167,7 +167,7 @@ fun Sentence(step: Step): Node {
 // ==== What the last run says ====
 
 export fun Mark(step: Int): Node {
-    return <span class={s.fine}>{if (toldStep(step) != null) <span class={s.ran(bad: hasTrouble(step))} title={if (hasTrouble(step)) (toldStep(step) as Told).trouble else ""}>{ranWords(step)}</span>}</span>;
+    return <span class={s.fine}>{if (toldStep(step) != null) <span class={s.ran(bad: hasTrouble(step))} title={if (hasTrouble(step)) troubleWords((toldStep(step) as Told).trouble) else ""}>{ranWords(step)}</span>}</span>;
 }
 
 fun hasTrouble(step: Int): Bool {

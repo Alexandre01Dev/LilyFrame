@@ -13,7 +13,7 @@ import ui.words.{t, tt};
 import ui.kit.{Icon, Round, Quiet, Strong, placed, move};
 import ui.desk.{activate, project, followed, layoutOf, host, run, refuse, selectNames, primary, setZoom, fit, heightOf, frameOf, toggleFrame, showFrames, live, setProperty, effective, shown, written, conditions, reaches, stylePlace, askValues, settle, exists, undo, setting};
 import ui.names.{nodeLabel, pageRoot, rootOfUse, isEditable, isBox};
-import ui.assistant.{AssistantPanel, pins, focusAssistant};
+import ui.assistant.{showing, AssistantPanel, pins, focusAssistant};
 import ui.library.{InsertMenu};
 import ui.carry.{carried, Carried};
 
@@ -47,7 +47,8 @@ fun shapes(frame: String): List<Shape> {
         for (m in board.marks()) { out.add(m); }
         return out;
     }
-    List<String> names = board.selection();
+    // What the assistant proposes is read without the marks of the selection over it.
+    List<String> names = if (showing()) List<String>() else board.selection();
     if (board.hover() != "" && active && !names.contains(board.hover())) {
         for (i in l.places(board.hover())) { out.add(boxOf("hover", l.items[i], "", "")); }
     }
@@ -689,7 +690,7 @@ export fun duplicateSelection(): Void {
 fun around(): Shape? {
     Int drawn = board.drawn();
     Int version = board.version();
-    if (board.selection().length == 0 || board.dragging() || board.typing() || board.section() == "code") { return null; }
+    if (board.selection().length == 0 || board.dragging() || board.typing() || board.section() == "code" || showing()) { return null; }
     Item? item = itemOf(board.active(), primary());
     if (item == null || primary() == pageRoot()) { return null; }
     Item at = item as Item;

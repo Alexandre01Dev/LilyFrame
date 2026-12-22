@@ -270,7 +270,8 @@ export fun checkStale(): Void {
 
 // ==== On the canvas ====
 
-fun showing(): Bool {
+/// Whether the canvas shows the page as the assistant would make it.
+export fun showing(): Bool {
     return board.proposalBuild() != "" && board.after();
 }
 

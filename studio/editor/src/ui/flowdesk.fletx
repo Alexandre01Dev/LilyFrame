@@ -532,6 +532,17 @@ export fun stepAt(line: Int): Step? {
     return best;
 }
 
+/// What a step says when it fails, in the language of the interface. The launcher says it in English, since a flow may
+/// read it; what a service answered stays as it said it.
+export fun troubleWords(said: String): String {
+    for (one in ["no-secret|the secret | is not set", "no-database|no database: add Postgres|", "no-mailbox|no mailbox: add one|", "no-program|no program “|” in lily.connector.toml", "not-json|this is not JSON, at character |", "no-address|“|” is not an address", "no-mail-address|“|” is not an e-mail address", "closed|the connection was closed|", "late|no answer in time|", "mailbox|the mailbox answered: |", "database|the database answered: |"]) {
+        List<String> of = splitOn(one, "|");
+        if (!said.startsWith(of[1]) || (of[2] != "" && !said.endsWith(of[2]))) { continue; }
+        return tt("trouble." + of[0], said.substring(of[1].length, said.length - of[1].length - of[2].length), "");
+    }
+    return said;
+}
+
 export fun stopFlow(): Void { host("flow-stop", [board.running()]); }
 
 export fun toldStep(id: Int): Told? {

@@ -8,7 +8,7 @@ import ui.kit.{Icon, Round, Quiet, Strong, Typed, placed};
 import ui.desk.{host, say, refuse, project};
 import ui.names.{spoken};
 import core.project.{baseName};
-import ui.flowdesk.{Entry, pageEntries, flowEntries, newFlow, openLogic, logicNow, routineNow, stepNow, isFlow, flowNow, whenFlow, setWhen, routineTitle, tryFlow, stopFlow, toldStep, Told, endNow, endTroubleNow, endTimeNow, reachable, Leafy, setPiece, removeStepNow, repeatStep, noteOf, secretsAsked, secretSet, secretsNow, codeOf, troubles, stepAt};
+import ui.flowdesk.{Entry, pageEntries, flowEntries, newFlow, openLogic, logicNow, routineNow, stepNow, isFlow, flowNow, whenFlow, setWhen, routineTitle, tryFlow, stopFlow, toldStep, Told, endNow, endTroubleNow, endTimeNow, reachable, Leafy, setPiece, removeStepNow, repeatStep, noteOf, secretsAsked, secretSet, secretsNow, codeOf, troubles, stepAt, troubleWords};
 import ui.types.{Problem};
 import ui.blocks.{Blocks, Value, Condition, giveCode, givenOf, givenLabel, iconOf, titleOf, opened};
 import ui.wires.{Wires, ZoomWires};
@@ -145,7 +145,7 @@ fun LastRun(step: Int): Node {
     Told of = toldStep(step) as Told;
     return <div class={s.group}>
         <h3 class={s.heading}>{t("logic.last-run")}<span class={s.extra}>{if (of.time > 0) "${of.time} ms" else if (of.times > 1) "× ${of.times}" else ""}</span></h3>
-        {if (of.trouble != "") <p class={s.note(bad: true)}>{of.trouble}</p>}
+        {if (of.trouble != "") <p class={s.note(bad: true)}>{troubleWords(of.trouble)}</p>}
         {if (of.way != "") <p class={s.explain}>{tt("logic.went", t("way." + of.way), "")}</p>}
         {if (of.answer != "" || of.made != "") <pre class={s.result}>{if (of.answer != "") of.answer else of.made}</pre>}
     </div>;
@@ -202,7 +202,7 @@ fun Trial(): Node {
         <h3 class={s.heading}>{t("logic.trial")}</h3>
         <Field label={t("logic.input")} inside={<textarea class={s.input(tall: true)} rows="4" spellcheck="false" placeholder={t("logic.input-hint")} aria-label={t("logic.input")} value={board.logicInput()} onInput={fun(e: Event) { board.setLogicInput((e.currentTarget as Element).value); }} onKeyDown={fun(e: Event) { e.stopPropagation(); }}></textarea>}/>
         {if (board.running() != "") <p class={s.explain}>{t(if (board.running() == "building") "logic.preparing" else "logic.going")}</p>}
-        {if (board.running() == "" && endTroubleNow() != "") <p class={s.note(bad: true)}>{endTroubleNow()}</p>}
+        {if (board.running() == "" && endTroubleNow() != "") <p class={s.note(bad: true)}>{troubleWords(endTroubleNow())}</p>}
         {if (board.running() == "" && endTroubleNow() == "" && endTimeNow() > 0) <p class={s.explain}>{tt("logic.answered", str(endTimeNow()), "")}</p>}
         {if (board.running() == "" && endNow() != "") <pre class={s.result}>{endNow()}</pre>}
     </div>;

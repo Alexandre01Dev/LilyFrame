@@ -724,5 +724,16 @@
  "review.no-name": "Bouton ou lien sans nom",
  "review.no-label": "Champ sans nom",
  "review.no-target": "Lien sans destination",
- "review.no-page": "Lien vers une page absente"
+ "review.no-page": "Lien vers une page absente",
+ "trouble.no-secret": "Le secret {0} n'est pas rempli.",
+ "trouble.no-database": "Aucune base de données : ajoutez Postgres dans la section Serveur.",
+ "trouble.no-mailbox": "Aucune boîte aux lettres : ajoutez-en une dans la section Serveur.",
+ "trouble.no-program": "Aucun programme « {0} » dans lily.connector.toml.",
+ "trouble.not-json": "Ce n'est pas du JSON, au caractère {0}",
+ "trouble.no-address": "« {0} » n'est pas une adresse web.",
+ "trouble.no-mail-address": "« {0} » n'est pas une adresse e-mail.",
+ "trouble.closed": "La connexion a été coupée.",
+ "trouble.late": "Pas de réponse à temps.",
+ "trouble.mailbox": "La boîte aux lettres a répondu : {0}",
+ "trouble.database": "La base de données a répondu : {0}"
 }

@@ -724,5 +724,16 @@
  "review.no-name": "Button or link without a name",
  "review.no-label": "Field without a name",
  "review.no-target": "Link that leads nowhere",
- "review.no-page": "Link to a page that does not exist"
+ "review.no-page": "Link to a page that does not exist",
+ "trouble.no-secret": "The secret {0} is not filled in.",
+ "trouble.no-database": "No database: add Postgres in the Server section.",
+ "trouble.no-mailbox": "No mailbox: add one in the Server section.",
+ "trouble.no-program": "No program “{0}” in lily.connector.toml.",
+ "trouble.not-json": "This is not JSON, at character {0}",
+ "trouble.no-address": "“{0}” is not a web address.",
+ "trouble.no-mail-address": "“{0}” is not an e-mail address.",
+ "trouble.closed": "The connection was closed.",
+ "trouble.late": "No answer in time.",
+ "trouble.mailbox": "The mailbox answered: {0}",
+ "trouble.database": "The database answered: {0}"
 }
