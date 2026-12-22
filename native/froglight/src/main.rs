@@ -3015,7 +3015,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         if first_picture.as_mut().is_some_and(|p| p.show(out, zoom.unwrap_or(1.0), || thread.is_finished())) {
                             trace("the page's kept picture shown");
                         } else if let Some(most) = top {
-                            let open = || open_page(site, &args.page, size, app, overlay, colors, options, electron_title_bar.as_ref());
+                            let open = || open_page(site, &args.page, size, app, overlay, colors, options.clone(), electron_title_bar.as_ref());
                             if first_screen::show(e, window, renderer, out, zoom, most, open, || thread.is_finished()) {
                                 trace("the page's top shown");
                             }

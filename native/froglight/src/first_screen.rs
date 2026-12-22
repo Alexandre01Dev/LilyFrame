@@ -23,6 +23,8 @@ const COUNTED: usize = 3 * *TOP.end();
 /// How many screens the top must fill: past them, what follows it does not move what is seen. (A browser shows less: what
 /// has come.)
 const SCREENS: f32 = 1.25;
+/// How many tops are made at most, each of twice as many elements as the one before it.
+const DOUBLED: u32 = 4;
 
 /// How many elements the top of the file's page is made of, when the page is long enough for one. (A count of its tags as
 /// they come: no page is read for it.)
@@ -43,8 +45,20 @@ fn fills(height: f32, window: f32) -> bool {
     window > 0.0 && height >= SCREENS * window
 }
 
+/// What became of a top.
+#[derive(Debug, PartialEq)]
+enum Top {
+    Shown,
+    /// It does not fill the window: what follows it would move what is seen.
+    Short,
+    /// The page is ready, or cannot be shown so.
+    Not,
+}
+
 /// The page's top (its first `most` elements), `open`ed on this thread, drawn once where the window shows the page; `whole` says the page itself is
-/// ready, which ends it. Whether it was shown.
+/// ready, which ends it. One too short to be shown is made again of twice as many elements, this thread having nothing
+/// else to do meanwhile: the first four thousand of a long article may be its menus and its contents, hidden, and its
+/// page was shown a second later than its top could be. Whether it was shown.
 pub fn show(
     e: &'static Engine,
     window: i32,
@@ -52,14 +66,35 @@ pub fn show(
     out: &mut ViewOut,
     zoom: Option<f32>,
     most: usize,
-    open: impl FnOnce() -> Result<Opened, String>,
+    open: impl Fn() -> Result<Opened, String>,
     whole: impl Fn() -> bool,
 ) -> bool {
     out.meet();
+    for most in (0..DOUBLED).map(|n| most << n) {
+        match one(e, window, renderer, out, zoom, most, &open, &whole) {
+            Top::Shown => return true,
+            Top::Not => return false,
+            Top::Short => crate::trace(&format!("the page's top of {most} elements is too short")),
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn one(
+    e: &'static Engine,
+    window: i32,
+    renderer: &mut Renderer,
+    out: &mut ViewOut,
+    zoom: Option<f32>,
+    most: usize,
+    open: &impl Fn() -> Result<Opened, String>,
+    whole: &impl Fn() -> bool,
+) -> Top {
     let (opened, cut) = lilyframe_host::top_of(most, open);
-    let Ok(mut opened) = opened else { return false };
+    let Ok(mut opened) = opened else { return Top::Not };
     if !cut || whole() {
-        return false;
+        return Top::Not;
     }
     if let Some(zoom) = zoom {
         opened.view.set_zoom(zoom);
@@ -79,9 +114,9 @@ fn draw(
     out: &mut ViewOut,
     opened: &mut Opened,
     host: &mut EngineHost<'static>,
-    whole: impl Fn() -> bool,
-) -> bool {
-    let Some(layout) = out.wait_shown(&whole) else { return false };
+    whole: &impl Fn() -> bool,
+) -> Top {
+    let Some(layout) = out.wait_shown(whole) else { return Top::Not };
     // (As the page's own frames are laid out: `run`.)
     let (w, h) = layout.pixels();
     let scale = w as f32 / (w as f32 / layout.scale).round().max(1.0) * opened.view.zoom();
@@ -91,10 +126,13 @@ fn draw(
     let mut list = DrawList::new();
     host.images.begin_frame();
     let ok = opened.view.frame(host, &mut list, bounds, scale).is_ok();
-    if !ok || !fills(opened.view.max_scroll_y() + bounds.h, bounds.h) || whole() {
-        return false;
+    if !ok || whole() {
+        return Top::Not;
     }
-    let Some(fbo) = out.begin_held(w, h) else { return false };
+    if !fills(opened.view.max_scroll_y() + bounds.h, bounds.h) {
+        return Top::Short;
+    }
+    let Some(fbo) = out.begin_held(w, h) else { return Top::Not };
     let clear = premultiplied(layout.background);
     // SAFETY: the engine's context is this thread's; the surface is `begin_held`'s.
     unsafe { (e.engine_bind_render_target)(fbo, w, h) };
@@ -102,7 +140,7 @@ fn draw(
     let sent = out.end();
     // SAFETY: as above.
     unsafe { (e.engine_bind_window_framebuffer)(window) };
-    sent
+    if sent { Top::Shown } else { Top::Not }
 }
 
 #[cfg(test)]
