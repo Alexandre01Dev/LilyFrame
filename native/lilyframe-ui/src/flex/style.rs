@@ -418,8 +418,18 @@ pub mod multicol_flags {
     /// Decoded and kept; the columns do not read them yet.
     pub const AVOID_BREAK_BEFORE: u32 = 1 << 7;
     pub const AVOID_BREAK_AFTER: u32 = 1 << 8;
-    pub const ALL: u32 =
-        FILL_AUTO | SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER | WRAP | AVOID_BREAK_BEFORE | AVOID_BREAK_AFTER;
+    /// A box's `box-decoration-break: clone`: each of its fragments has its block-start and block-end border and
+    /// padding, its background and radii (`multicol.rs`; else `slice`).
+    pub const DECORATION_CLONE: u32 = 1 << 9;
+    pub const ALL: u32 = FILL_AUTO
+        | SPAN_ALL
+        | AVOID_BREAK_INSIDE
+        | BREAK_BEFORE
+        | BREAK_AFTER
+        | WRAP
+        | AVOID_BREAK_BEFORE
+        | AVOID_BREAK_AFTER
+        | DECORATION_CLONE;
 }
 
 /// [`Multicol::rule_style`] values (`LF_UI_RULE_*`, CSS `column-rule-style`), in CSS's order.

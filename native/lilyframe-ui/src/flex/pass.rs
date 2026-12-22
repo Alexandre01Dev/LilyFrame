@@ -2309,8 +2309,62 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         match style.display {
             Display::Table => None,
             Display::Flex | Display::Grid => placed.first_baseline(),
-            _ => self.ws.last_baseline(placed),
+            _ => self.block_flow_baseline(child, placed),
         }
+    }
+
+    /// A block container's last baseline from its top as an inline-block's block flow gives it: a table there gives
+    /// none at any depth (Blink hands the inline-block's baseline algorithm down to its block children; Chromium 152,
+    /// probed, and WPT css-position `position-relative-table-tbody-left`: an inline-block of a block of a table sits on
+    /// its bottom edge). The in-flow box before the table gives it then; a flow with lines keeps its own baseline, as
+    /// their baselines are not kept, and so does a multi-column container.
+    fn block_flow_baseline(&self, node: u32, placed: &BoxRecord) -> Option<f64> {
+        let own = self.ws.last_baseline(placed);
+        let style = self.style(node);
+        if own.is_none()
+            || placed.child_count == 0
+            || !matches!(style.display, Display::Block | Display::FlowRoot)
+            || self.multicol_of(node).is_some()
+        {
+            return own;
+        }
+        let first = placed.children as usize;
+        let children = &self.ws.record_children[first..first + placed.child_count as usize];
+        let flowing = |record: &BoxRecord| {
+            record.node != NONE && self.in_flow(record.node) && !self.floating(record.node)
+        };
+        if children.iter().any(|&child| {
+            let record = &self.ws.records[child as usize];
+            flowing(record) && self.inline_level(record.node)
+        }) {
+            return own;
+        }
+        let inner_width = placed.width - placed.padding.horizontal() - style.border.horizontal();
+        let mut skipped = false;
+        for &child in children.iter().rev() {
+            let record = &self.ws.records[child as usize];
+            if !flowing(record) {
+                continue;
+            }
+            let child_style = self.style(record.node);
+            if child_style.display == Display::Table {
+                skipped = true;
+                continue;
+            }
+            let normal = self.ws.last_baseline(record);
+            match self.block_flow_baseline(record.node, record) {
+                // As in a block's own flow: nothing above changes it.
+                Some(part) if !skipped && Some(part) == normal => return own,
+                // Where the child is before its relative offset, as the block's own baseline.
+                Some(part) => {
+                    let (_, shift) = child_style.relative_offset(Some(inner_width.max(0.0)), None);
+                    return Some(record.y - shift + part);
+                }
+                None if normal.is_some() => skipped = true,
+                None => {}
+            }
+        }
+        if skipped { None } else { own }
     }
 
     /// Give `record` its last baseline: kept in the pool when it is not its first.

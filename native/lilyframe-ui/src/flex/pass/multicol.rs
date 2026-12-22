@@ -95,6 +95,12 @@ pub(crate) struct ColumnItem {
     /// The block-end border and padding of a box the columns split (step 2c): a break before it is a last resort, as
     /// Blink's `FinishFragmentation` has it, so the column takes the box's last piece along when it can (`fill`).
     pub tail: bool,
+    /// The block-start border and padding of the `box-decoration-break: clone` boxes a break before the piece would be
+    /// inside (`Pass::clone_costs`): each repeats them at the next column's top (CSS Fragmentation 3 §5.4).
+    pub clone_head: f64,
+    /// Their block-end border and padding when the piece is not one of theirs (theirs is their last fragment's):
+    /// every fragment of theirs ends with them, so the piece's column holds them after it.
+    pub clone_tail: f64,
 }
 
 /// A split box's height past its content (`rest_of`), its box's first piece in `line`: in parallel flows it ends as
@@ -330,6 +336,8 @@ impl ColumnItem {
             orphans: 2,
             widows: 2,
             tail: true,
+            clone_head: 0.0,
+            clone_tail: 0.0,
         }
     }
 
@@ -566,7 +574,8 @@ impl Filling<'_, '_> {
             at.top += self.height;
             at.shift = at.top - self.items[target].top;
         } else {
-            at.top = self.items[target].top + at.shift;
+            // (Below the block-start border and padding of the `clone` boxes the break is inside.)
+            at.top = self.items[target].top + at.shift - self.items[target].clone_head;
             self.record(Tops { column: at.column, top: at.top, step: 0.0 })?;
         }
         Ok(())
@@ -639,15 +648,17 @@ impl Filling<'_, '_> {
                 }
                 at.open = at.start;
             }
+            // The block-end border and padding of the `clone` boxes it is in, which end its column too (not in flows).
+            let reserve = if parallel { 0.0 } else { item.clone_tail };
             if index > at.start {
                 let forced = item.flags & multicol_flags::BREAK_BEFORE != 0
                     || if index == range.start { after } else { items[index - 1].flags & multicol_flags::BREAK_AFTER != 0 };
-                let used = top + item.height - at.top;
+                let used = top + item.height + reserve - at.top;
                 // An item that may be cut goes to the next column only when it starts past this one's end.
                 let breaks = if sliced {
                     forced
-                        || top >= at.top + height - 1e-9
-                        || top + item.head > at.top + height + 1e-9 && top > at.top + 1e-9
+                        || top >= at.top + height - reserve - 1e-9
+                        || top + item.head > at.top + height - reserve + 1e-9 && top > at.top + 1e-9
                 } else {
                     forced || used > height + 1e-9
                 };
@@ -702,14 +713,19 @@ impl Filling<'_, '_> {
             if sliced {
                 // Cut at each column's end until the rest fits: counted, not walked, and one segment of tops for all
                 // the columns it runs into, so that a pass costs one step per item however many columns it reaches.
-                let over = item.bottom() + at.shift - at.top - height - 1e-9;
+                // In `clone` boxes each column holds less of it, their border and padding at both its ends (none
+                // when that leaves no room: cut as without them).
+                let (reserve, repeat) =
+                    if parallel || height - item.clone_tail - item.clone_head < 1.0 / 64.0 { (0.0, 0.0) } else { (item.clone_tail, item.clone_head) };
+                let step = height - reserve - repeat;
+                let over = item.bottom() + at.shift - at.top - (height - reserve) - 1e-9;
                 if over > 0.0 {
-                    let cuts = (over / height).ceil().min(f64::from(MAX_SLICED_COLUMNS.saturating_sub(at.column))) as u32;
+                    let cuts = (over / step).ceil().min(f64::from(MAX_SLICED_COLUMNS.saturating_sub(at.column))) as u32;
                     if cuts > 0 {
                         if !parallel {
-                            self.record(Tops { column: at.column + 1, top: at.top + height, step: height })?;
+                            self.record(Tops { column: at.column + 1, top: at.top + step, step })?;
                         }
-                        at.top += f64::from(cuts) * height;
+                        at.top += f64::from(cuts) * step;
                         at.column += cuts;
                         (at.start, at.open) = (index, index);
                     }
@@ -905,6 +921,8 @@ fn rest_of(items: &[ColumnItem], end: f64, margin_inside: bool) -> Option<Column
         orphans: 2,
         widows: 2,
         tail: false,
+        clone_head: 0.0,
+        clone_tail: 0.0,
     })
 }
 
@@ -1308,6 +1326,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             orphans: style.orphans,
             widows: style.widows,
             tail: false,
+            clone_head: 0.0,
+            clone_tail: 0.0,
         };
         if breaks && count >= 2 {
             items.try_reserve(lines.len()).map_err(|_| failed(self))?;
@@ -1583,6 +1603,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (boxes.clear(), items.clear(), breaks.clear(), runs.clear(), absolutes.clear());
             parallels = Parallels::default();
         }
+        self.clone_costs(&boxes, &mut items);
         let mut placement = Vec::new();
         placement
             .try_reserve(items.len())
@@ -1776,6 +1797,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if own_items.is_empty() || !own_breaks.is_empty() {
             return Ok(None);
         }
+        self.clone_costs(&own_boxes, &mut own_items);
         // In a box that clips its overflow in the block direction: no further than its end.
         let mut at = laid_box.parent;
         while at != NONE {
@@ -2319,6 +2341,71 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (self.own_style(record.node).border.bottom + record.padding.bottom).max(0.0)
     }
 
+    /// What breaks inside `box-decoration-break: clone` boxes cost (CSS Fragmentation 3 §5.4, as Blink 158 lays out
+    /// a fragment of one): every fragment of such a box starts with its block-start border and padding and ends with
+    /// its block-end ones, so a break before a piece inside it moves the next column's content down by the first
+    /// (`ColumnItem::clone_head`) and ends the piece's column the second earlier (`ColumnItem::clone_tail`; not its
+    /// own last piece, its real block-end border and padding). A box cut anywhere (an empty block with a height) has
+    /// them around each cut. Slice boxes, the initial value, cost nothing: their pieces keep zeros.
+    fn clone_costs(&self, boxes: &[ColumnBox], items: &mut [ColumnItem]) {
+        for laid_box in boxes {
+            if !self.clone_breaks(laid_box, items) {
+                continue;
+            }
+            let record = &self.ws.records[laid_box.record as usize];
+            let pieces = laid_box.first as usize..(laid_box.last as usize).min(items.len());
+            let broken = laid_box.split || laid_box.lines != NONE;
+            let (head, tail) = (self.head_of(record), self.tail_of(record));
+            let last = pieces.end - 1;
+            for (index, item) in items[pieces.clone()].iter_mut().enumerate() {
+                item.clone_head += head;
+                // (Its own block-end border and padding, a piece of their own after its content, end it once.)
+                if !(broken && tail > 0.0 && pieces.start + index == last) {
+                    item.clone_tail += tail;
+                }
+            }
+        }
+    }
+
+    /// Whether `laid_box` is a `box-decoration-break: clone` box that breaks costs (`Pass::clone_costs`): one split
+    /// between its pieces, or cut anywhere.
+    fn clone_breaks(&self, laid_box: &ColumnBox, items: &[ColumnItem]) -> bool {
+        let record = &self.ws.records[laid_box.record as usize];
+        if laid_box.spanner
+            || record.node & VARIANT != 0
+            || self.source.multicol(self.source_of(record.node)).map_or(0, |own| own.flags) & multicol_flags::DECORATION_CLONE == 0
+        {
+            return false;
+        }
+        let pieces = laid_box.first as usize..(laid_box.last as usize).min(items.len());
+        let broken = laid_box.split || laid_box.lines != NONE;
+        pieces.len() >= usize::from(broken) + 1 && (broken || items[pieces.start].sliceable)
+    }
+
+    /// The block-start and block-end border and padding of the `clone` boxes around `laid_box`: where its fragments
+    /// after its first start, below their row's top, and where those before its last end, above their row's bottom.
+    /// Its first piece's costs less its own (none at all on a page without `clone`).
+    fn clone_around(&self, laid_box: &ColumnBox, items: &[ColumnItem]) -> (f64, f64) {
+        let Some(item) = items.get(laid_box.first as usize).filter(|_| laid_box.last > laid_box.first) else {
+            return (0.0, 0.0);
+        };
+        if item.clone_head == 0.0 && item.clone_tail == 0.0 {
+            return (0.0, 0.0);
+        }
+        let (head, tail) = self.own_clone(laid_box, items);
+        ((item.clone_head - head).max(0.0), (item.clone_tail - tail).max(0.0))
+    }
+
+    /// `laid_box`'s own block-start and block-end border and padding when it is a `clone` box that breaks: what each
+    /// of its fragments repeats.
+    fn own_clone(&self, laid_box: &ColumnBox, items: &[ColumnItem]) -> (f64, f64) {
+        if !self.clone_breaks(laid_box, items) {
+            return (0.0, 0.0);
+        }
+        let record = &self.ws.records[laid_box.record as usize];
+        (self.head_of(record), self.tail_of(record))
+    }
+
     /// Keeps the line boxes the run just laid out (`Workspace::run_lines`, from `run_top` in the box being laid out)
     /// as a pending [`LineSet`], which the box's record completes: nothing when there is no room for them (the box
     /// then stays whole in columns).
@@ -2484,6 +2571,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 orphans,
                 widows,
                 tail: false,
+                clone_head: 0.0,
+                clone_tail: 0.0,
             });
         }
         // The line a block offset is on: the first that ends below it.
@@ -2686,6 +2775,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         orphans,
                         widows,
                         tail: false,
+                        clone_head: 0.0,
+                        clone_tail: 0.0,
                     });
                 }
                 if pass.own_style(laid.node).overflow_y() == Overflow::Clip {
@@ -2733,6 +2824,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     orphans: 2,
                     widows: 2,
                     tail: false,
+                    clone_head: 0.0,
+                    clone_tail: 0.0,
                 });
                 before.set(0);
                 boxes[index].last = items.len() as u32;
@@ -2807,6 +2900,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         orphans: 2,
                         widows: 2,
                         tail: false,
+                        clone_head: 0.0,
+                        clone_tail: 0.0,
                     });
                     let end = boxes.len() as u32;
                     let closed = &mut boxes[index];
@@ -2950,6 +3045,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // last column and bottom, from the container's border-box origin.
             let definite = !matches!(self.own_style(laid.node).height, Length::Auto);
             let head = self.head_of(&laid);
+            // In `clone` boxes: its fragments after its first start below their border and padding, those before its
+            // last end above them; one of its own repeats its own in each fragment (Blink 158, WPT css-break
+            // `box-decoration-break-clone-001`: a child 140 high in a box of 15 at both ends, 70 in each column).
+            let (above, below) = self.clone_around(laid_box, items);
+            let (own_head, own_tail) = self.own_clone(laid_box, items);
             let own_end = (row_first == row_last).then(|| {
                 let row = &rows[row_first];
                 let (start, end) = (placement[first as usize].0, placement[last as usize - 1].1);
@@ -2969,18 +3069,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let row_top = layout_unit(content_top + row.row_top + lift(start));
                 let (mut left, mut piece) = (laid.height, first as usize);
                 for column in start..=end {
-                    let top = if column == start { y_in(row, start, laid_box.y) } else { row_top };
-                    let mut reach = (row_top + row.height).max(if column == start { top + head } else { top });
+                    let top = if column == start {
+                        y_in(row, start, laid_box.y)
+                    } else if above > 0.0 {
+                        row_top + above
+                    } else {
+                        row_top
+                    };
+                    let room = if below > 0.0 { row_top + row.height - below } else { row_top + row.height };
+                    let mut reach = room.max(if column == start { top + head } else { top });
                     while piece < last as usize && placement[piece].1 <= column {
                         if placement[piece].1 == column {
                             reach = reach.max(piece_end(row, column, piece as u32));
                         }
                         piece += 1;
                     }
-                    if left <= reach - top + 1e-9 {
-                        return Some((column, top + left));
+                    let repeated = if column > start { own_head } else { 0.0 };
+                    if left + repeated <= reach - top + 1e-9 {
+                        return Some((column, top + left + repeated));
                     }
-                    left -= reach - top;
+                    left -= reach - top - repeated - own_tail;
                 }
                 None
             });
@@ -3069,6 +3177,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     piece_end(row, end, piece)
                 };
                 let several = end > start;
+                // (Within the border and padding of the `clone` boxes around it.)
+                let (row_top, row_bottom) =
+                    if above > 0.0 || below > 0.0 { (row_top + above, row_bottom - below) } else { (row_top, row_bottom) };
                 top = top.min(if several { first_top.min(row_top) } else { first_top });
                 bottom = bottom.max(if several { last_bottom.max(row_bottom) } else { last_bottom });
                 // Its block-start border and padding are not broken: a first fragment at a column's top overflows it
@@ -3172,9 +3283,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     own.iter().map(|&(_, start, end, _)| shift(start).min(shift(end))).fold(f64::INFINITY, f64::min);
                 let start = self.ws.fragment_runs.len();
                 self.ws.fragment_runs.try_reserve(own.len()).map_err(|_| allocation_failed())?;
+                let (above, below) = self.clone_around(&laid_box, items);
                 for (at, &(row, first, last, piece)) in own.iter().enumerate() {
                     let row = &rows[row as usize];
                     let (row_top, row_bottom) = row_box(row, first);
+                    // (Within the border and padding of the `clone` boxes around it.)
+                    let (row_top, row_bottom) =
+                        if above > 0.0 || below > 0.0 { (row_top + above, row_bottom - below) } else { (row_top, row_bottom) };
                     let top = if at == 0 { y_in(row, first, laid_box.y) } else { row_top };
                     let bottom = if at + 1 == own.len() {
                         y_in(row, last, laid_box.y + laid_box.height)
@@ -3669,6 +3784,8 @@ mod tests {
             orphans: 2,
             widows: 2,
             tail: false,
+            clone_head: 0.0,
+            clone_tail: 0.0,
         }
     }
 

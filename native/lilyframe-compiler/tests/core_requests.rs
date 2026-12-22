@@ -58,3 +58,33 @@ fn line_heights_borders_inline_absolutes_and_physical_justify() {
     assert_eq!(node(&p, "gi").style.justify_items, UiJustify::End);
     assert_eq!(node(&p, "gs").style.justify_self, UiJustify(UiJustify::Start.0 | UiJustify::Safe.0));
 }
+
+/// justify-content's left and right on a flex container's main axis: line-left and line-right on a row's, the inline
+/// axis, in a vertical writing mode too, whatever the direction; physical on a column's where it is horizontal, a vertical writing mode's block
+/// axis (left is the end in vertical-rl, the start in vertical-lr), else the start (Chromium 152, WPT css-flexbox
+/// `flex-abspos-staticpos-justify-content-vertWM-001`: right in a vertical-rl row is at the bottom; `-002`: left in a
+/// vertical-rl column is at the left).
+#[test]
+fn left_and_right_on_a_vertical_main_axis() {
+    let p = page(
+        ".f { display: flex } .rl { writing-mode: vertical-rl } .lr { writing-mode: vertical-lr } .c { flex-direction: column }\
+         .cr { flex-direction: column-reverse } .l { justify-content: left } .r { justify-content: right }",
+        "<div class='f rl l' id=rowl></div><div class='f rl r' id=rowr></div>\
+         <div class='f rl c l' id=coll></div><div class='f rl c r' id=colr></div>\
+         <div class='f lr c l' id=lrl></div><div class='f lr c r' id=lrr></div>\
+         <div class='f c r' id=hr></div><div class='f rl cr l' id=revl></div>\
+         <div dir=rtl><div class='f rl l' id=rtll></div><div class='f rl r' id=rtlr></div><div class='f l' id=hrtll></div>\
+         <div class='f rl c l' id=rtlcl></div></div>",
+    );
+    let justify = |id: &str| node(&p, id).style.justify_content;
+    assert_eq!((justify("rowl"), justify("rowr")), (UiJustifyContent::FlexStart, UiJustifyContent::FlexEnd));
+    assert_eq!((justify("coll"), justify("colr")), (UiJustifyContent::FlexEnd, UiJustifyContent::FlexStart));
+    assert_eq!((justify("lrl"), justify("lrr")), (UiJustifyContent::FlexStart, UiJustifyContent::FlexEnd));
+    assert_eq!(justify("hr"), UiJustifyContent::FlexStart);
+    assert_eq!(justify("revl"), UiJustifyContent::FlexStart);
+    // Line-left and line-right stay where they are when the direction turns, the start moving: in a right-to-left row,
+    // vertical or not, left is the end; a column's physical left too.
+    assert_eq!((justify("rtll"), justify("rtlr")), (UiJustifyContent::FlexEnd, UiJustifyContent::FlexStart));
+    assert_eq!(justify("hrtll"), UiJustifyContent::FlexEnd);
+    assert_eq!(justify("rtlcl"), UiJustifyContent::FlexEnd);
+}

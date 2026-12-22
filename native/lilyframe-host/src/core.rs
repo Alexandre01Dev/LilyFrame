@@ -167,8 +167,9 @@ impl Op {
     }
 }
 
-/// `LF_UI_MULTICOL_*` bits (document ABI 44): a container's fill, a child's span and breaks.
-pub const MULTICOL_FLAGS: u32 = 0b1_1111_1111;
+/// `LF_UI_MULTICOL_*` bits (document ABI 44): a container's fill, a child's span and breaks, and any box's
+/// `box-decoration-break: clone` (bit 9).
+pub const MULTICOL_FLAGS: u32 = 0b11_1111_1111;
 /// `LF_UI_MULTICOL_MAX_COUNT`.
 pub const MULTICOL_MAX_COUNT: u32 = 65535;
 /// `LF_UI_RULE_OUTSET`, the last rule style.

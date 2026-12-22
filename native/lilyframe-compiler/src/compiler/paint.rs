@@ -27,8 +27,8 @@ pub const PAINT: &[&str] = &[
     "columns", "column-count", "column-width", "column-fill", "column-span", "column-rule", "column-rule-width",
     "column-rule-style", "column-rule-color", "break-before", "break-after", "break-inside", "page-break-before",
     "page-break-after", "page-break-inside",
-    // Document ABI 50: CSS Multi-column 2's rows of columns.
-    "column-height", "column-wrap",
+    // Document ABI 50: CSS Multi-column 2's rows of columns; how a box's fragments are decorated.
+    "column-height", "column-wrap", "box-decoration-break",
     // Document ABI 45: what makes a stacking context the core does not see (`context_reasons`), orphans and widows.
     "isolation", "transform-style", "view-transition-name", "will-change", "orphans", "widows",
     // Document ABI 48: integers and keywords the core keeps, applied here as orphans are.
@@ -1087,7 +1087,7 @@ impl Compilation {
             }
             "columns" | "column-count" | "column-width" | "column-fill" | "column-span" | "column-rule" | "column-rule-width"
             | "column-rule-style" | "column-rule-color" | "break-before" | "break-after" | "break-inside" | "page-break-before"
-            | "page-break-after" | "page-break-inside" | "column-height" | "column-wrap" => {
+            | "page-break-after" | "page-break-inside" | "column-height" | "column-wrap" | "box-decoration-break" => {
                 if !self.apply_multicol(c, parent, property, value) {
                     self.invalid(property, value);
                 }
@@ -1244,6 +1244,7 @@ impl Compilation {
                 c,
             ),
             "page-break-inside" => flag(f::AVOID_BREAK_INSIDE, match value { "avoid" => Some(true), "auto" => Some(false), _ => None }, c),
+            "box-decoration-break" => flag(f::DECORATION_CLONE, match value { "clone" => Some(true), "slice" => Some(false), _ => None }, c),
             // A forced break (column, page, always) or one to avoid in columns (avoid, avoid-column: Blink's
             // `IsAvoidBreakValue` in a multi-column container; avoid-page avoids none there).
             "break-before" | "break-after" | "page-break-before" | "page-break-after" => {

@@ -1192,6 +1192,8 @@ typedef struct lf_ui_math {
 /* A child's break-before and break-after: avoid or avoid-column (document ABI 50). Decoded and kept. */
 #define LF_UI_MULTICOL_AVOID_BREAK_BEFORE (1u << 7)
 #define LF_UI_MULTICOL_AVOID_BREAK_AFTER (1u << 8)
+/* A box's box-decoration-break: clone: each of its fragments has its block-start and block-end border and padding. */
+#define LF_UI_MULTICOL_DECORATION_CLONE (1u << 9)
 #define LF_UI_MULTICOL_MAX_COUNT 65535u
 #define LF_UI_RULE_NONE 0u
 #define LF_UI_RULE_HIDDEN 1u

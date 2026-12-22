@@ -249,8 +249,12 @@ pub mod multicol_flags {
     /// A child's `break-before: avoid` or `avoid-column`, and its `break-after` (document ABI 50).
     pub const AVOID_BREAK_BEFORE: u32 = 1 << 7;
     pub const AVOID_BREAK_AFTER: u32 = 1 << 8;
+    /// A box's `box-decoration-break: clone` (CSS Fragmentation 3 §5.4): each of its fragments has its block-start and
+    /// block-end border and padding, its background and radii (else `slice`).
+    pub const DECORATION_CLONE: u32 = 1 << 9;
     /// The bits a child carries (any box), the others a container's.
-    pub const CHILD: u32 = SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER | AVOID_BREAK_BEFORE | AVOID_BREAK_AFTER;
+    pub const CHILD: u32 =
+        SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER | AVOID_BREAK_BEFORE | AVOID_BREAK_AFTER | DECORATION_CLONE;
 }
 
 /// Document ABI 50: `table_layout`'s bits 12 to 15, a `border-style: hidden` side each (`LF_UI_BORDER_HIDDEN_*`), which

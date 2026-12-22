@@ -2894,5 +2894,7 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     assert!(columns(10.0, multicol_flags::WRAP).is_none());
     let avoid = columns(0.0, multicol_flags::AVOID_BREAK_BEFORE | multicol_flags::AVOID_BREAK_AFTER).unwrap();
     assert_eq!(avoid.flags, 0b1_1000_0000);
-    assert!(columns(0.0, 1 << 9).is_none());
+    // `box-decoration-break: clone` is bit 9; the bits past it are unknown.
+    assert_eq!(columns(0.0, multicol_flags::DECORATION_CLONE).unwrap().flags, multicol_flags::DECORATION_CLONE);
+    assert!(columns(0.0, 1 << 10).is_none());
 }

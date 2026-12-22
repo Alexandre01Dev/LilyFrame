@@ -625,14 +625,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let cell_style = self.style(node);
             let extra = extra_of(&cell_style, true, None);
             self.cells += 1;
-            let measured = self
-                .intrinsic_content(node, depth + 1, true, true, None, None, None)
-                .and_then(|min| {
-                    Ok((
-                        min,
-                        self.intrinsic_content(node, depth + 1, true, false, None, None, None)?,
-                    ))
-                });
+            let measured = if self.orthogonal(node) {
+                // A cell in the other writing mode: its block size, laid out in the inline size it gets (its own,
+                // else the fallback room), is its min- and max-content width alike (CSS Writing Modes 3 §7.3; Chromium
+                // 158 `BlockNode::ComputeMinMaxSizes` lays an orthogonal root out; Edge 158, WPT css-writing-modes
+                // `line-box-direction-vlr-016`: a `vertical-lr` cell 7em high around seven lines is 420 wide).
+                self.intrinsic(node, depth + 1, true, true, None, None)
+                    .map(|size| ((size - extra).max(0.0), (size - extra).max(0.0)))
+            } else {
+                self.intrinsic_content(node, depth + 1, true, true, None, None, None)
+                    .and_then(|min| {
+                        Ok((
+                            min,
+                            self.intrinsic_content(node, depth + 1, true, false, None, None, None)?,
+                        ))
+                    })
+            };
             self.cells -= 1;
             let (min, max) = measured?;
             let (min, max) = (min + extra, max + extra);

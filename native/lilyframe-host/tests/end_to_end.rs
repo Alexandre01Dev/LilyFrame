@@ -932,7 +932,11 @@ fn a_bundles_multicol_record_is_taken_and_one_out_of_the_cores_domain_left_out()
     let view = open(record(2, 0, 0.0, 2.0, 4));
     assert_eq!(view.page.nodes[1].multicol.as_deref().map(|m| m.column_count), Some(2));
     assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((150.0, 0.0)));
-    for bad in [record(70_000, 0, 0.0, 0.0, 0), record(2, 1 << 9, 0.0, 0.0, 0), record(2, (1 << 5) | (1 << 6), 0.0, 0.0, 0), record(0, 0, f64::NAN, 0.0, 0), record(0, 0, 2e9, 0.0, 0), record(2, 0, 0.0, f64::INFINITY, 4), record(2, 0, 0.0, 1.0, 10)] {
+    // `box-decoration-break: clone` (bit 9) is taken, not left out as unknown.
+    let view = open(record(2, 1 << 9, 0.0, 0.0, 0));
+    assert_eq!(view.page.nodes[1].multicol.as_deref().map(|m| m.flags), Some(1 << 9));
+    assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((150.0, 0.0)));
+    for bad in [record(70_000, 0, 0.0, 0.0, 0), record(2, 1 << 10, 0.0, 0.0, 0), record(2, (1 << 5) | (1 << 6), 0.0, 0.0, 0), record(0, 0, f64::NAN, 0.0, 0), record(0, 0, 2e9, 0.0, 0), record(2, 0, 0.0, f64::INFINITY, 4), record(2, 0, 0.0, 1.0, 10)] {
         let view = open(bad);
         assert_eq!(view.page.nodes[1].multicol, None);
         assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((0.0, 40.0)));

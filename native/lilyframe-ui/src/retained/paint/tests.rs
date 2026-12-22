@@ -17495,6 +17495,78 @@ fn decorated_boxes_are_split_between_columns_as_edge_splits_them() {
     assert_eq!(borders_of(&page, ids[2]), [(6.0, 0.0), (0.0, 0.0)]);
 }
 
+/// `box-decoration-break: clone` (CSS Fragmentation 3 §5.4, Chromium 152 as probed with `getBoundingClientRect`): each
+/// fragment of the box has its block-start and block-end border and padding, so each column holds less of its content.
+/// In two columns 50 wide and 100 high filled in turn, a box with borders of 10 around four blocks 30 high: two in the
+/// first column, its bottom border at that column's end; the third cut at 90 and its rest at 10 in the second, below the
+/// border repeated there; the fourth at 20. An empty box 150 high with borders of 10: 100 high in the first column, 90
+/// in the second, each fragment drawn with both borders. Balanced, a box with padding of 10 around four blocks 30 high:
+/// 80 high, two blocks in each column. A `slice` box is cut as before: three blocks in the first column.
+#[test]
+fn clone_boxes_repeat_their_borders_in_each_column() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let columns = |flags: u32, height: Option<f64>| {
+        let mut container = static_block(100.0, height.unwrap_or(0.0));
+        if height.is_none() {
+            container.layout.height = Length::Auto;
+        }
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count: 2, flags, ..Multicol::default() });
+        container
+    };
+    let boxed = |clone: bool, border: f64, padded: f64, height: Option<f64>| {
+        let mut style = column_block(height);
+        style.layout.border = Edges { top: border, bottom: border, ..Edges::default() };
+        let mut padded_by = padding(Length::Points(0.0));
+        (padded_by.top, padded_by.bottom) = (Length::Points(padded), Length::Points(padded));
+        style.layout.padding = padded_by;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        (style.rgba, style.border_rgba) = (0xcccc_ccff, INK);
+        style.multicol = clone.then_some(Multicol { flags: multicol_flags::DECORATION_CLONE, ..Multicol::default() });
+        style
+    };
+    let four = |operations: &mut Vec<Mutation>, parent: usize| {
+        operations.extend((0..4).map(|_| insert(Some(parent), column_block(Some(30.0)))));
+    };
+    for (clone, expected) in [
+        (true, [(0.0, 0.0, 100.0, 100.0), (0.0, 10.0, 50.0, 30.0), (0.0, 40.0, 50.0, 30.0), (0.0, 10.0, 100.0, 80.0), (50.0, 20.0, 50.0, 30.0)]),
+        (false, [(0.0, 0.0, 100.0, 100.0), (0.0, 10.0, 50.0, 30.0), (0.0, 40.0, 50.0, 30.0), (0.0, 70.0, 50.0, 30.0), (50.0, 0.0, 50.0, 30.0)]),
+    ] {
+        let (mut page, _) = document();
+        let mut operations =
+            vec![insert(None, root.clone()), insert(Some(0), columns(multicol_flags::FILL_AUTO, Some(100.0))), insert(Some(1), boxed(clone, 10.0, 0.0, None))];
+        four(&mut operations, 2);
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(rects_of(&page, &ids)[2..], expected, "clone {clone}");
+    }
+    // An empty box cut anywhere: both borders around each cut, in each fragment drawn.
+    let (mut page, _) = document();
+    let operations =
+        vec![insert(None, root.clone()), insert(Some(0), columns(multicol_flags::FILL_AUTO, Some(100.0))), insert(Some(1), boxed(true, 10.0, 0.0, Some(150.0)))];
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rects_of(&page, &ids)[2], (0.0, 0.0, 100.0, 100.0));
+    let borders: Vec<_> = page
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Border { node, rect, widths, .. } if node == ids[2] => Some((rect.x, rect.y, rect.width, rect.height, widths.top, widths.bottom)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(borders, [(0.0, 0.0, 50.0, 100.0, 10.0, 10.0), (50.0, 0.0, 50.0, 90.0, 10.0, 10.0)]);
+    // Balanced: each column ends with the padding, the second starts with it again.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), columns(0, None)), insert(Some(1), boxed(true, 0.0, 10.0, None))];
+    four(&mut operations, 2);
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(
+        rects_of(&page, &ids)[1..],
+        [(0.0, 0.0, 100.0, 80.0), (0.0, 0.0, 100.0, 80.0), (0.0, 10.0, 50.0, 30.0), (0.0, 40.0, 50.0, 30.0), (50.0, 10.0, 50.0, 30.0), (50.0, 40.0, 50.0, 30.0)]
+    );
+}
 /// The fills the display list draws for `node`.
 fn fills_of_node(document: &UiDocument, node: NodeId) -> Vec<(f64, f64, f64, f64)> {
     document
@@ -19748,6 +19820,145 @@ fn absolute_children_of_a_right_to_left_grid_start_at_its_right() {
 }
 
 /// An empty cell of `tables`' `row` with `width`, `min-width` and a column span (0 is 1).
+/// `border-spacing` is logical: its first value in the table's inline axis, its second in its block axis (Chromium 152,
+/// probed with `getBoundingClientRect`, two rows of two cells 20 wide and 10 high, `border-spacing: 10px 0`): a
+/// `vertical-lr` table is 40 by 50, its cells 10 apart from top to bottom and its rows touching; a horizontal one 70
+/// by 20, its cells 10 apart from left to right (WPT css-writing-modes `border-spacing-vlr-003`, `-vrl-002`).
+#[test]
+fn border_spacing_follows_the_tables_writing_mode() {
+    use crate::flex::{Position, WritingMode};
+    let part = |display: Display| {
+        let mut style = Style::default();
+        (style.layout.display, style.layout.position) = (display, Position::Static);
+        style
+    };
+    for (mode, expected) in [
+        (WritingMode::VerticalLr, [(0.0, 0.0, 40.0, 50.0), (0.0, 10.0, 20.0, 10.0), (0.0, 30.0, 20.0, 10.0), (20.0, 10.0, 20.0, 10.0)]),
+        (WritingMode::HorizontalTb, [(0.0, 0.0, 70.0, 20.0), (10.0, 0.0, 20.0, 10.0), (40.0, 0.0, 20.0, 10.0), (10.0, 10.0, 20.0, 10.0)]),
+    ] {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut table = part(Display::Table);
+        table.layout.writing_mode = mode;
+        (table.layout.table.spacing_x, table.layout.table.spacing_y) = (10.0, 0.0);
+        let mut cell = sized(20.0, 10.0);
+        (cell.layout.display, cell.layout.position, cell.layout.box_sizing) = (Display::TableCell, Position::Static, BoxSizing::ContentBox);
+        let (mut page, _) = document();
+        let operations = vec![
+            insert(None, root),
+            insert(Some(0), table),
+            insert(Some(1), part(Display::TableRow)),
+            insert(Some(2), cell),
+            insert(Some(2), cell),
+            insert(Some(1), part(Display::TableRow)),
+            insert(Some(5), cell),
+            insert(Some(5), cell),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        assert_eq!([rects[1], rects[3], rects[4], rects[6]], expected, "{mode:?}");
+    }
+}
+
+/// A cell in the other writing mode is as wide as its block size, laid out in its inline size (Chromium 152, probed
+/// with `getBoundingClientRect`): a `vertical-lr` cell 100 high around blocks 30 and 60 wide is 90 wide, the cell
+/// beside it at 90 (WPT css-writing-modes `line-box-direction-vlr-016`, `block-flow-direction-vlr-018`).
+#[test]
+fn an_orthogonal_cell_is_as_wide_as_its_block_size() {
+    use crate::flex::{Position, WritingMode};
+    let part = |display: Display, size: Option<(f64, f64)>| {
+        let mut style = Style::default();
+        if let Some((width, height)) = size {
+            style = sized(width, height);
+        }
+        (style.layout.display, style.layout.position, style.layout.box_sizing) = (display, Position::Static, BoxSizing::ContentBox);
+        style
+    };
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut cell = part(Display::TableCell, None);
+    (cell.layout.writing_mode, cell.layout.height) = (WritingMode::VerticalLr, Length::Points(100.0));
+    let block = |width: f64| {
+        let mut block = part(Display::Block, Some((width, 0.0)));
+        block.layout.height = Length::Auto;
+        block
+    };
+    let (mut page, _) = document();
+    let operations = vec![
+        insert(None, root),
+        insert(Some(0), part(Display::Table, None)),
+        insert(Some(1), part(Display::TableRow, None)),
+        insert(Some(2), cell),
+        insert(Some(3), block(30.0)),
+        insert(Some(3), block(60.0)),
+        insert(Some(2), part(Display::TableCell, Some((20.0, 20.0)))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(
+        rects_of(&page, &ids)[1..],
+        [(0.0, 0.0, 110.0, 100.0), (0.0, 0.0, 110.0, 100.0), (0.0, 0.0, 90.0, 100.0), (0.0, 0.0, 30.0, 100.0), (30.0, 0.0, 60.0, 100.0), (90.0, 0.0, 20.0, 100.0)]
+    );
+}
+
+/// What a table gives the baseline of the inline-level box around it (Chromium 152, probed with `getBoundingClientRect`:
+/// a box 150 by 200 holding a table of one empty cell 50 by 50, then an empty inline-block 20 by 20 on the same line,
+/// whose bottom is on the baseline). An inline-block's block flow takes none from a table at any depth: the empty box at
+/// 180, on the inline-block's bottom edge (WPT css-position `position-relative-table-tbody-left`); the box before the
+/// table gives it then: a box 30 high holding an inline-block 10 high puts it 10 down. An inline flex or grid container
+/// stretching the table takes none from it either; aligned to the start it takes the table's, 50 down (the empty box at
+/// 30); and an inline table on an inline-block's line gives the line its own.
+#[test]
+fn an_inline_blocks_block_flow_takes_no_baseline_from_a_table() {
+    use crate::flex::{Align, Position};
+    let boxed = |display: Display, inline: bool, size: Option<(f64, f64)>| {
+        let mut style = size.map_or_else(Style::default, |(width, height)| sized(width, height));
+        if size.is_none() {
+            (style.layout.width, style.layout.height) = (Length::Auto, Length::Auto);
+        }
+        (style.layout.display, style.layout.inline, style.layout.position) = (display, inline, Position::Static);
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style
+    };
+    // Where the box holding the table and the empty box are from the top of their line's container.
+    let lay_out = |holder: Style, wrapped: Option<Style>, before: bool, table_inline: bool| {
+        let (mut page, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut operations = vec![insert(None, root), insert(Some(0), boxed(Display::Block, false, None)), insert(Some(1), holder)];
+        let mut parent = 2;
+        if let Some(wrapped) = wrapped {
+            operations.push(insert(Some(2), wrapped));
+            parent = operations.len() - 1;
+        }
+        if before {
+            operations.push(insert(Some(parent), boxed(Display::Block, false, Some((150.0, 30.0)))));
+            let line = operations.len() - 1;
+            operations.push(insert(Some(line), boxed(Display::FlowRoot, true, Some((5.0, 10.0)))));
+        }
+        operations.push(insert(Some(parent), boxed(Display::Table, table_inline, None)));
+        let table = operations.len() - 1;
+        operations.push(insert(Some(table), boxed(Display::TableRow, false, None)));
+        operations.push(insert(Some(table + 1), boxed(Display::TableCell, false, Some((50.0, 50.0)))));
+        operations.push(insert(Some(1), boxed(Display::FlowRoot, true, Some((20.0, 20.0)))));
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        (rects[2].1 - rects[1].1, rects[ids.len() - 1].1 - rects[1].1)
+    };
+    let inline_block = boxed(Display::FlowRoot, true, Some((150.0, 200.0)));
+    let block = Some(boxed(Display::Block, false, None));
+    assert_eq!(lay_out(inline_block, block, false, false), (0.0, 180.0), "in a block");
+    assert_eq!(lay_out(inline_block, None, false, false), (0.0, 180.0), "a child");
+    assert_eq!(lay_out(inline_block, block, true, false), (10.0, 0.0), "after a line");
+    assert_eq!(lay_out(inline_block, None, false, true), (0.0, 30.0), "an inline table");
+    for display in [Display::Flex, Display::Grid] {
+        let mut container = boxed(display, true, Some((150.0, 200.0)));
+        container.layout.align_items = Align::Normal;
+        assert_eq!(lay_out(container, None, false, false), (0.0, 180.0), "{display:?} stretching");
+        container.layout.align_items = Align::FlexStart;
+        assert_eq!(lay_out(container, None, false, false), (0.0, 30.0), "{display:?} at the start");
+    }
+}
+
 fn sized_cell(tables: &mut Tables, row: usize, width: Length, min_width: Length, columns: u32) -> usize {
     let mut cell = Style::default();
     cell.layout.display = Display::TableCell;

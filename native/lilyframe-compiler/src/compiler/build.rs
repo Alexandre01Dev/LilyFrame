@@ -2414,19 +2414,35 @@ fn table_white_space(tree: &Tree, children: &mut Vec<NodeId>, breaks_kept: bool)
 /// row group, what is no part of a table in an anonymous row too (anonymous_rows).
 pub(super) fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<NodeId>) {
     let cell = |t: &Tree, n: NodeId| t[n].text.is_none() && t[n].style.display == UiDisplay::TableCell;
-    let row_like = |t: &Tree, n: NodeId| {
+    // A proper table child (a row, a row group, a caption, a column or a column group) outside a table, in one anonymous
+    // table with those beside it; a column in a column group is where it belongs (CSS 2.1 §17.2.1 rule 2.3, Blink's
+    // `LayoutObject::AddChild` `needs_table`; Edge 158, WPT CSS2 `table-layout-applies-to-002`: the column groups of a
+    // block's rows are its anonymous table's).
+    let proper = |t: &Tree, n: NodeId| {
         t[n].text.is_none()
-            && matches!(t[n].style.display, UiDisplay::TableRow | UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup)
+            && match t[n].style.display {
+                UiDisplay::TableRow
+                | UiDisplay::TableRowGroup
+                | UiDisplay::TableHeaderGroup
+                | UiDisplay::TableFooterGroup
+                | UiDisplay::TableCaption
+                | UiDisplay::TableColumnGroup => true,
+                UiDisplay::TableColumn => parent != UiDisplay::TableColumnGroup,
+                _ => false,
+            }
     };
+    // In an inline box, an inline table (Blink's `LayoutTable::CreateAnonymousWithParent`; Edge 158, WPT CSS2
+    // `table-layout-applies-to-001`).
+    let table = if parent == UiDisplay::Inline { UiDisplay::InlineTable } else { UiDisplay::Table };
     match parent {
         // A table that holds no part of a table keeps its content: the core gives it one anonymous cell.
         UiDisplay::Table | UiDisplay::InlineTable if children.iter().any(|&n| is_table_part(tree, n)) => anonymous_rows(tree, children),
         UiDisplay::Table | UiDisplay::InlineTable => {}
         UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup => anonymous_rows(tree, children),
-        UiDisplay::TableRow => wrap(tree, children, &row_like, UiDisplay::Table, "#anonymous-table"),
+        UiDisplay::TableRow => wrap(tree, children, &proper, table, "#anonymous-table"),
         _ => {
             wrap(tree, children, &cell, UiDisplay::TableRow, "#anonymous-row");
-            wrap(tree, children, &row_like, UiDisplay::Table, "#anonymous-table");
+            wrap(tree, children, &proper, table, "#anonymous-table");
         }
     }
 }

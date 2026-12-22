@@ -548,10 +548,11 @@ pub fn inline_box_only(s: &mut UiStyle) {
 }
 
 /// `start` and `end` follow the writing mode, `flex-start` and `flex-end` the flex lines: a logical keyword on a
-/// reversed axis is the other flex one (start on row-reverse is flex-end); on a column's main axis, left and right are
-/// start (CSS Box Alignment 3 §6.1). Left and right are physical: in a right-to-left row, left is the end (and in a grid,
-/// justify-items' and justify-self's left and right are the end and the start); in a vertical writing mode they are
-/// start.
+/// reversed axis is the other flex one (start on row-reverse is flex-end) (CSS Box Alignment 3 §6.1). Left and right
+/// are line-left and line-right on a row's main axis, the inline one: in a right-to-left row, left is the end (and in a
+/// grid, justify-items' and justify-self's left and right are the end and the start). On a column's they are physical
+/// where that axis is horizontal, a vertical writing mode's block axis (left is the end in vertical-rl), else start
+/// (Chromium 152, WPT css-flexbox `flex-abspos-staticpos-justify-content-vertWM-001` and `-002`).
 fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
     let flipped = |a: UiAlign| {
         if a == UiAlign::FlexStart {
@@ -563,12 +564,16 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
         }
     };
     if c.has(LOGICAL_JUSTIFY) {
-        let across = s.direction == UiFlexDirection::Column || s.direction == UiFlexDirection::ColumnReverse || c.writing_mode != "horizontal-tb";
-        let keyword = c.justify_keyword.as_deref();
-        if across && keyword == Some("right") {
-            s.justify_content = UiJustifyContent::FlexStart;
-        } else if !across && c.direction == "rtl" && matches!(keyword, Some("left" | "right")) {
-            s.justify_content = if keyword == Some("left") { UiJustifyContent::FlexEnd } else { UiJustifyContent::FlexStart };
+        let column = s.direction == UiFlexDirection::Column || s.direction == UiFlexDirection::ColumnReverse;
+        if let Some(side @ ("left" | "right")) = c.justify_keyword.as_deref() {
+            let start = if !column {
+                (side == "left") != (c.direction == "rtl")
+            } else if c.writing_mode == "horizontal-tb" {
+                true
+            } else {
+                (side == "left") == matches!(&*c.writing_mode, "vertical-lr" | "sideways-lr")
+            };
+            s.justify_content = if start { UiJustifyContent::FlexStart } else { UiJustifyContent::FlexEnd };
         }
         if s.direction == UiFlexDirection::RowReverse || s.direction == UiFlexDirection::ColumnReverse {
             s.justify_content = if s.justify_content == UiJustifyContent::FlexStart { UiJustifyContent::FlexEnd } else { UiJustifyContent::FlexStart };

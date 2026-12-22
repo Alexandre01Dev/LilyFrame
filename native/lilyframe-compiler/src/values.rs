@@ -134,6 +134,7 @@ pub fn logical_to_physical(property: &str) -> &str {
         "border-block-start" => "border-top",
         "border-block-end" => "border-bottom",
         "-webkit-box-sizing" => "box-sizing",
+        "-webkit-box-decoration-break" => "box-decoration-break",
         "-webkit-flex-direction" => "flex-direction",
         "-webkit-flex-wrap" => "flex-wrap",
         "-webkit-flex-flow" => "flex-flow",

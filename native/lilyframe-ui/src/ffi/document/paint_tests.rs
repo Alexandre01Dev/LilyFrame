@@ -1100,7 +1100,8 @@ fn abi44_hostile_multicol_records_are_refused_and_commit_nothing() {
         RawMulticol { rule_style: crate::flex::column_rule::LAST + 1, ..good },
         RawMulticol { rule_style: u32::MAX, ..good },
     ];
-    for bit in 9..32 {
+    // Bit 9 is `box-decoration-break: clone`; the bits past it are unknown.
+    for bit in 10..32 {
         records.push(RawMulticol { flags: 1 << bit, ..good });
     }
     let mut cases = Vec::new();

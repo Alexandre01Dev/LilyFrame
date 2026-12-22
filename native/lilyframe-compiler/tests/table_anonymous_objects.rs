@@ -4,6 +4,7 @@
 //! case was measured in Edge (the C# host's TableAnonymousObjectsTests).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::NodeId;
+use lilyframe_compiler::ui::UiDisplay;
 
 fn compiled(html: &str, width: f64) -> CompiledPage {
     compile(html, CompileOptions { viewport_width: width, viewport_height: 800.0, states: true, best_effort: true, ..CompileOptions::default() })
@@ -153,4 +154,34 @@ fn white_space_after_a_block_level_box_in_an_inline_box_makes_no_box() {
     assert_eq!(kids(&p, named(&p, "t")), r#"a " " #anonymous-table d " ""#);
     assert_eq!(kids(&p, named(&p, "e")), r#""e " #anonymous-table"#);
     assert_eq!(kids(&p, named(&p, "f")), r#"fl " " g"#);
+}
+
+/// Every proper table child outside a table (a row, a row group, a caption, a column or a column group) goes into the
+/// anonymous table of those beside it, with the white space between them; a column in a column group stays there. In an
+/// inline box the anonymous table is an inline table (Chromium 152 measured with `getBoundingClientRect`: a column
+/// group 50 wide before a row in a block, the row 50 wide under it; a caption above its row; in a span, "a", the cell's
+/// "b" and "c" on one line; WPT CSS2 `table-layout-applies-to-001` and `-002`).
+#[test]
+fn columns_and_captions_outside_a_table_share_the_anonymous_table_of_its_rows() {
+    let p = page(
+        r#"<style>.cg { display: table-column-group } .col { display: table-column }</style>
+           <div id="b"><span id="g" class="cg"><span id="k" class="col"></span></span> <span id="r" class="r"><span class="c">b</span></span></div>
+           <div id="cap"><span id="cp" class="cap">c</span> <span id="r2" class="r"><span class="c">b</span></span> <span id="k2" class="col"></span></div>
+           <div id="alone"><span id="g3" class="cg"></span><span id="g4" class="cg"></span></div>
+           <span id="s">a<span id="c" class="c">b</span>c</span>
+           <span id="s2"><span id="g5" class="cg"></span> <span id="r5" class="r"><span class="c">b</span></span></span>"#,
+    );
+    let table = |id: &str| {
+        let parent = named(&p, id);
+        let tables: Vec<NodeId> = p.tree[parent].children.iter().copied().filter(|&c| p.tree[c].name.as_deref() == Some("#anonymous-table")).collect();
+        assert_eq!(tables.len(), 1, "#{id}: {}", kids(&p, parent));
+        (p.tree[tables[0]].style.display, kids(&p, tables[0]))
+    };
+    assert_eq!(table("b"), (UiDisplay::Table, "g r".to_string()));
+    assert_eq!(kids(&p, named(&p, "g")), "k");
+    assert_eq!(table("cap"), (UiDisplay::Table, "cp r2 k2".to_string()));
+    assert_eq!(table("alone"), (UiDisplay::Table, "g3 g4".to_string()));
+    assert_eq!(kids(&p, named(&p, "s")), r#""a" #anonymous-table "c""#);
+    assert_eq!(table("s").0, UiDisplay::InlineTable);
+    assert_eq!(table("s2"), (UiDisplay::InlineTable, "g5 r5".to_string()));
 }

@@ -1113,7 +1113,7 @@ impl UiDocument {
         let bordered =
             border.left > 0.0 || border.top > 0.0 || border.right > 0.0 || border.bottom > 0.0;
         // A box the columns placed over several columns (multicol step 2c): its background and border in each
-        // fragment, sliced (`box-decoration-break: slice`).
+        // fragment, sliced (`box-decoration-break: slice`) or whole (`clone`: `paint_fragments`).
         // Past the list's budget (`Counting::fragments`), the union of them once, as a box in one piece (audit of step
         // 2c, C3: a later box drew nothing).
         let fragments = self.slots[slot as usize]
@@ -1235,12 +1235,14 @@ impl UiDocument {
         let style = &self.styles[slot as usize];
         let node = self.id_of(slot);
         let last_run = fragments.len().saturating_sub(1);
+        // `box-decoration-break: clone`: every fragment has all its edges and corners (CSS Fragmentation 3 §5.4).
+        let clone = style.multicol.is_some_and(|multicol| multicol.flags & crate::flex::multicol_flags::DECORATION_CLONE != 0);
         for (at, run) in fragments.iter().enumerate() {
             out.fragments = out.fragments.saturating_sub(run.count as usize);
             for index in 0..run.count {
                 let [x, y, width, height] = run.fragment(index);
-                let first = at == 0 && index == 0;
-                let last = at == last_run && index + 1 == run.count;
+                let first = clone || at == 0 && index == 0;
+                let last = clone || at == last_run && index + 1 == run.count;
                 self.paint_fragment(node, style, [x, y, width, height], (first, last), border_box, radii, (fills, borders), out);
             }
         }
