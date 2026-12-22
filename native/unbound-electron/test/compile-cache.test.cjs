@@ -35,6 +35,9 @@ test('a page has one name, whatever its fragment, which does not say its address
   assert.match(a.name, /^[0-9a-f]{40}$/);
   assert.deepEqual(option(cache.args('https://example.com/a?b=1#two', true)), { ...a, again: true });
   assert.notEqual(option(cache.args('https://example.com/a?b=2', false)).name, a.name);
+  // Its first picture, only when it is asked for.
+  cache.set({ maxBytes: 1000, pictures: true });
+  assert.deepEqual(option(cache.args('https://example.com/a?b=1', false)), { ...a, pictures: true });
   assert.deepEqual(cache.args('app://example/a', false), []);
   assert.throws(() => cache.set({ folder: 'compiled' }), TypeError);
   assert.throws(() => cache.set({ maxBytes: -1 }), TypeError);

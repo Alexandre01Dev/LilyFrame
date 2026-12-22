@@ -5,6 +5,9 @@
  * what changed in its HTML and its style sheets is worked out again. Off until it is set.
  *
  *   session.setCompileCache({ folder, maxBytes })   on, in `folder`, 200 MB at most
+ *   session.setCompileCache({ folder, pictures: true })   the page's first picture kept too, shown at once by its next
+ *                                                   load when its HTML, its sheets, its fonts, the view's size and the
+ *                                                   theme are the same, until the page itself is there
  *   session.setCompileCache(null)                   off: nothing read, nothing written
  *   await session.clearCompileCache()               what is kept removed, whether it is on or not
  *
@@ -44,7 +47,7 @@ class CompileCache {
     const max = options.maxBytes === undefined ? MAX_BYTES : options.maxBytes;
     if (!Number.isFinite(max) || max < 0) throw new TypeError('setCompileCache: maxBytes is a number of bytes');
     this._folder = path.join(folder, PAGES);
-    this._on = { folder: this._folder, max: Math.floor(max) };
+    this._on = { folder: this._folder, max: Math.floor(max), ...(options.pictures === true ? { pictures: true } : {}) };
   }
   /** The arguments of the FrogLight that opens `url`; none when nothing is kept of it. `again`: nothing taken up. */
   args(url, again) {

@@ -94,6 +94,7 @@ pub mod view;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.
 pub use lilyframe_compiler::fallback as font_fallback;
+pub use lilyframe_compiler::html::top_of;
 pub use lilyframe_compiler::prepared;
 pub use lilyframe_compiler::cascade::kept;
 /// prefers-color-scheme for every page the process compiles or restyles (FrogLight's --color-scheme).

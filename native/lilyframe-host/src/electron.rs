@@ -113,6 +113,10 @@ struct Link {
     files: Mutex<HashMap<String, Option<String>>>,
     /// The requests for such files sent before the page asked for them (`scheme_file_ahead`), by address: their ids.
     ahead: Mutex<HashMap<String, u64>>,
+    /// The addresses a thread waits for the file of (`scheme_file`): another one, reading the same page beside it, takes
+    /// its answer rather than ask again.
+    asking: Mutex<HashSet<String>>,
+    asked: Condvar,
     /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
     closer: Option<Closer>,
 }
@@ -458,6 +462,8 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
         next_request: AtomicU64::new(1),
         files: Mutex::new(HashMap::new()),
         ahead: Mutex::new(HashMap::new()),
+        asking: Mutex::default(),
+        asked: Condvar::new(),
         closer,
     }))
 }
@@ -641,9 +647,10 @@ pub fn scheme_file(url: &str) -> Option<String> {
     // (Its query and fragment are the handler's to read; the cache keeps the address as asked. Each page's own: a
     // view's page may be of another session, its handlers other.)
     let link = link()?;
-    if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
-        return known.clone();
-    }
+    let _asking = match link.ask(url) {
+        Ok(asking) => asking,
+        Err(known) => return known,
+    };
     // (Asked ahead: its answer, come or under way. Else asked now.)
     let ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).remove(url);
     let answer = match ahead {
@@ -653,6 +660,44 @@ pub fn scheme_file(url: &str) -> Option<String> {
     let file = file_of(&answer);
     remember_file(&link, url, file.clone());
     file
+}
+
+/// The addresses this thread's page read the files of so far (`scheme_file`), and those files.
+pub fn files_read() -> Vec<(String, Option<String>)> {
+    let Some(link) = link() else { return Vec::new() };
+    let mut files: Vec<_> = link.files.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(url, file)| (url.clone(), file.clone())).collect();
+    files.sort_unstable();
+    files
+}
+
+/// An address this thread asks the file of: the others that want it wait until this goes.
+struct Asking<'a> {
+    link: &'a Link,
+    url: &'a str,
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.link.asking.lock().unwrap_or_else(|e| e.into_inner()).remove(self.url);
+        self.link.asked.notify_all();
+    }
+}
+
+impl Link {
+    /// This thread asks the file of `url`; or the file, known, once no other thread is asking for it.
+    fn ask<'a>(&'a self, url: &'a str) -> Result<Asking<'a>, Option<String>> {
+        let mut asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(known) = self.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
+                return Err(known.clone());
+            }
+            if !asking.contains(url) {
+                asking.insert(url.to_owned());
+                return Ok(Asking { link: self, url });
+            }
+            asking = self.asked.wait(asking).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's).
@@ -706,6 +751,10 @@ pub fn scheme_file_ahead(url: &str) {
     }
     let Some(link) = link() else { return };
     if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
+        return;
+    }
+    // (Another thread waits for it.)
+    if link.asking.lock().unwrap_or_else(|e| e.into_inner()).contains(url) {
         return;
     }
     let mut ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner());
@@ -1683,5 +1732,47 @@ mod tests {
         assert_eq!(with_page(9302, || scheme_file("https://page.test/m3.js")).as_deref(), Some("/spool/m3.js"));
         drop_page(9302);
         assert_eq!(main.join().unwrap(), 3, "three requests in all: none sent again when the page asked");
+    }
+
+    /// Two threads that read one page (its top and the whole of it) ask once for a file both want, and both have it,
+    /// whichever waits for it; a file refused is asked again by neither.
+    #[cfg(unix)]
+    #[test]
+    fn two_threads_ask_once_for_the_same_file() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let main = std::thread::spawn(move || {
+            assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            let mut asked = 0;
+            main.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+            while let Ok(Some((kind, body))) = read_frame(&mut main) {
+                assert_eq!(kind, REQUEST);
+                asked += 1;
+                // (Time for the other thread to want it too.)
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let text = String::from_utf8(body[8..].to_vec()).unwrap();
+                let mut reply = body[..8].to_vec();
+                reply.extend_from_slice(if text.contains("a.css") { br#"{"path":"/spool/a.css"}"# } else { b"{}" });
+                write_frame(&mut main, REPLY, &reply).unwrap();
+            }
+            asked
+        });
+        connect_page_streams(9303, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let read = || {
+            with_page(9303, || {
+                scheme_file_ahead("https://page.test/a.css");
+                (scheme_file("https://page.test/a.css"), scheme_file("https://page.test/none.css"))
+            })
+        };
+        let files: Vec<_> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4).map(|_| scope.spawn(read)).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        for (sheet, none) in files {
+            assert_eq!((sheet.as_deref(), none), (Some("/spool/a.css"), None));
+        }
+        assert_eq!(main.join().unwrap(), 2, "each file asked once");
+        drop_page(9303);
     }
 }

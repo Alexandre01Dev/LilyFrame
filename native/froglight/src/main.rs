@@ -79,7 +79,11 @@ mod android;
 #[cfg(windows)]
 mod frames_out;
 #[cfg(target_os = "macos")]
+mod first_screen;
+#[cfg(target_os = "macos")]
 mod held_page;
+#[cfg(target_os = "macos")]
+mod kept_picture;
 #[cfg(target_os = "macos")]
 mod view_out;
 #[cfg(target_os = "macos")]
@@ -2510,13 +2514,16 @@ impl Ready {
         #[cfg(target_os = "macos")]
         let scale = window_motion::mac::primary_scale();
         #[cfg(target_os = "macos")]
-        if args.warm {
+        if args.warm && !sys::input_ready() {
             // (The compilation's own warm-up first: two of them at once would do the same work twice.)
             if let Some(compiling) = compiling {
                 let _ = compiling.join();
             }
-            lay_out_warm(e, window, args, scale as f32);
-            trace("warmed up");
+            // (The page may be known by now: it is what is laid out then.)
+            if !sys::input_ready() {
+                lay_out_warm(e, window, args, scale as f32);
+                trace("warmed up");
+            }
         }
         Ok(Ready {
             window,
@@ -2916,6 +2923,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     };
     let snapshot_options = options.clone();
     let mut early_identity = None;
+    #[cfg(target_os = "macos")]
+    let mut first_picture: Option<kept_picture::Opening> = None;
     let mut opened = match (&args.site, early_page) {
         (Some(site), Some(thread)) => {
             let OpenedElsewhere((opened, took, identity)) = thread.join().map_err(|_| "froglight: the page's opening panicked".to_string())?;
@@ -2926,16 +2935,61 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         (Some(site), None) => {
             let clock = Instant::now();
-            let opened = lilyframe_host::prepared::during_open(startup_cache.clone(), || kept_pages::during(args.keep_compiled.clone(), || open_page(
-                site,
-                &args.page,
-                args.size.unwrap_or((1000, 1000)),
-                args.app,
-                overlay,
-                (args.overlay_color, args.overlay_symbol_color),
-                options,
-                electron_title_bar.as_ref(),
-            )))?;
+            let (page, size, app) = (args.page.clone(), args.size.unwrap_or((1000, 1000)), args.app);
+            let (colors, title_bar) = ((args.overlay_color, args.overlay_symbol_color), electron_title_bar.clone());
+            let (folder, cache, kept) = (site.clone(), startup_cache.clone(), args.keep_compiled.clone());
+            let whole = {
+                let options = options.clone();
+                move || {
+                    lilyframe_host::prepared::during_open(cache, || {
+                        kept_pages::during(kept, || open_page(&folder, &page, size, app, overlay, colors, options, title_bar.as_ref()))
+                    })
+                }
+            };
+            // A page host's page seen before, or a long one: its first picture as it was, or its top, shown while a thread
+            // compiles the whole (kept_picture.rs, first_screen.rs). (Not one opened at a place of its own, which
+            // neither has.)
+            #[cfg(target_os = "macos")]
+            let opened = match (view_out.as_mut(), ready_renderer.as_mut(), ready_window) {
+                (Some(out), Some(renderer), Some(window))
+                    if view_surface::gl_current()
+                        && !args.page.contains('#')
+                        && args.scroll.is_none()
+                        && std::env::var_os("FROGLIGHT_SERIAL_START").is_none() =>
+                {
+                    let html = std::path::Path::new(site).join(args.page.split('?').next().unwrap_or_default());
+                    let picture = args.keep_compiled.as_ref().and_then(kept_pages::Page::picture);
+                    first_picture = picture.and_then(|page| kept_picture::Opening::new(page, &html, &options));
+                    let zoom = electron_start.as_ref().and_then(|s| s.zoom_factor);
+                    let long = first_screen::long(&html);
+                    let opened = if long || first_picture.as_ref().is_some_and(kept_picture::Opening::kept) {
+                        let thread = std::thread::Builder::new()
+                            .name("page open".into())
+                            .stack_size(16 << 20)
+                            .spawn(move || OpenedElsewhere(whole()))
+                            .map_err(|why| format!("froglight: no thread to open the page on: {why}"))?;
+                        if first_picture.as_mut().is_some_and(|p| p.show(out, zoom.unwrap_or(1.0), || thread.is_finished())) {
+                            trace("the page's kept picture shown");
+                        } else if long {
+                            let top = || open_page(site, &args.page, size, app, overlay, colors, options, electron_title_bar.as_ref());
+                            if first_screen::show(e, window, renderer, out, zoom, top, || thread.is_finished()) {
+                                trace("the page's top shown");
+                            }
+                        }
+                        let OpenedElsewhere(opened) = thread.join().map_err(|_| "froglight: the page's opening panicked".to_string())?;
+                        opened?
+                    } else {
+                        whole()?
+                    };
+                    if let Some(picture) = first_picture.as_mut() {
+                        picture.opened();
+                    }
+                    opened
+                }
+                _ => whole()?,
+            };
+            #[cfg(not(target_os = "macos"))]
+            let opened = whole()?;
             println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
             opened
         }
@@ -3370,7 +3424,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // macOS: the app's menu bar, as Electron and Tauri give every app's window one until its page sets its own (the
     // app's menu with About, Hide and Quit, then File, Edit, View, Window and Help). Put in place once the window is,
     // after GLFW's own; the page of an app's window (`--app`) may replace it (`lilyframe.menu`), a page browsed to never.
-    if lilyframe_host::desktop::menu_available() {
+    // (Not for a page host, whose window is never seen: AppKit takes some 25 ms over it.)
+    if lilyframe_host::desktop::menu_available() && args.view_out.is_none() {
         // (`--app-name`, an Electron app's own name, its manifest's: identity.rs.)
         let name = app_identity.name.clone().unwrap_or_else(|| "FrogLight".into());
         lilyframe_host::desktop::set_app_name(&name);
@@ -5767,6 +5822,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 .collect();
             vo.regions(regions);
             out_sent = vo.end();
+            // (Its first frame, before any of its scripts ran: what its next visit is shown at once.)
+            if let Some(picture) = first_picture.take()
+                && out_sent
+                && presented_frames == 0
+            {
+                picture.keep(vo, z);
+            }
             unsafe { (e.engine_bind_window_framebuffer)(window) };
         }
         times.draw += ms_since(draw_started, Instant::now());

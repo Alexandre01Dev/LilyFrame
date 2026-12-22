@@ -46,6 +46,8 @@ pub struct ViewOut {
     awake: Option<Awake>,
     /// The pointer over the page (moved over it, not left): it leaves when its window lets the view go or hides it.
     pointer_in: bool,
+    /// What the window said before the page was there to hear it (`meet`), for the first `poll`.
+    early: Polled,
 }
 
 /// What the view's window said since the last turn.
@@ -81,6 +83,7 @@ impl ViewOut {
             retry: None,
             beat: None,
             pointer_in: false,
+            early: Polled::default(),
         })
     }
 
@@ -136,9 +139,50 @@ impl ViewOut {
         self.link.as_ref().map(|_| self.layout.is_some_and(|l| l.focused))
     }
 
+    /// Takes in what the window said, for a page that is not there yet: its next `poll` is told it all.
+    pub fn meet(&mut self) {
+        self.early = self.poll();
+    }
+
+    /// The layout the window shows the view at, waited for: it says it as it links to the view, about when the page is
+    /// asked for. None once `whole` says the page itself is ready.
+    pub fn wait_shown(&mut self, whole: impl Fn() -> bool) -> Option<Layout> {
+        loop {
+            self.meet();
+            if let Some(layout) = self.showing() {
+                return Some(layout);
+            }
+            if whole() {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A picture already made (`w` by `h` pixels) shown as a frame: `fill` puts it in the surface's rows, and says whether
+    /// it could. Whether it was sent.
+    pub fn show_pixels(&mut self, w: i32, h: i32, fill: impl FnOnce(&mut [u8]) -> bool) -> bool {
+        if self.begin_held(w, h).is_none() {
+            return false;
+        }
+        if self.pool.fill(|pixels, _| fill(pixels)) != Some(true) {
+            self.pool.abandon();
+            return false;
+        }
+        self.end()
+    }
+
+    /// Calls `done` with the last frame's surface once the GPU has drawn it.
+    pub fn with_last(&mut self, done: Box<dyn FnOnce(crate::view_surface::Shot) + Send>) {
+        let Some(shot) = self.pool.last() else { return };
+        if let Some(Some(gpu)) = &self.gpu {
+            gpu.after(Box::new(move || done(shot)));
+        }
+    }
+
     /// What the window said since the last turn (a new window taking the view first: the last connected wins).
     pub fn poll(&mut self) -> Polled {
-        let mut out = Polled::default();
+        let mut out = std::mem::take(&mut self.early);
         for (hello, channel) in self.listener.accept() {
             if let Some(old) = self.link.take() {
                 old.close();

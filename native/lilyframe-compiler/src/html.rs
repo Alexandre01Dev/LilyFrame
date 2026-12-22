@@ -627,6 +627,26 @@ pub fn cap_depth(dom: &mut Dom, top: ElementId) {
     }
 }
 
+thread_local! {
+    /// How many elements of a page are read (`top_of`), and whether one had more.
+    static TOP: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((usize::MAX, false)) };
+}
+
+/// Runs `open` with the pages read on this thread ended after `most` elements, as if the rest had not come yet; and
+/// whether one was: the top of a long page, shown while the whole of it is compiled, as a browser shows a page that is
+/// still arriving.
+pub fn top_of<T>(most: usize, open: impl FnOnce() -> T) -> (T, bool) {
+    struct Back((usize, bool));
+    impl Drop for Back {
+        fn drop(&mut self) {
+            TOP.set(self.0);
+        }
+    }
+    let _back = Back(TOP.replace((most, false)));
+    let opened = open();
+    (opened, TOP.get().1)
+}
+
 /// Reads a page. `xml`: an XHTML page served as XML, read as XML (`crate::xhtml`).
 pub fn parse(html: &str, xml: bool) -> Dom {
     parse_with(html, xml, false)
@@ -645,6 +665,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
     let mut text: Vec<u8> = Vec::new();
     // The comments read: their parent, how many children it had then, and their text.
     let mut comments: Vec<(ElementId, usize, String)> = Vec::new();
+    let most = TOP.get().0;
     while i < n {
         if b[i] != b'<' || i + 1 >= n || !(b[i + 1].is_ascii_alphabetic() || matches!(b[i + 1], b'/' | b'!' | b'?')) {
             text.push(b[i]);
@@ -663,6 +684,10 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             comments.push((top, dom[top].children.len(), html[start.min(end)..end].to_string()));
             i = next;
             continue;
+        }
+        if dom.nodes.len() > most {
+            TOP.set((most, true));
+            break;
         }
         let Some(close) = tag_end(b, i) else { break };
         let mut tag = &html[i + 1..close];
@@ -1296,6 +1321,19 @@ fn find_ignore_case(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_top_of_a_page_ends_after_so_many_elements() {
+        let page = format!("<!DOCTYPE html><body><ul>{}</ul><p>after", "<li><b>x</b></li>".repeat(100));
+        let count = |dom: &Dom| dom.nodes.len();
+        let (whole, cut) = top_of(1000, || parse(&page, false));
+        assert!(!cut, "a page of fewer is whole");
+        assert_eq!(count(&whole), count(&parse(&page, false)));
+        let (top, cut) = top_of(50, || parse(&page, false));
+        assert!(cut);
+        assert!((50..60).contains(&count(&top)), "{}", count(&top));
+        assert_eq!(count(&parse(&page, false)), count(&whole), "read whole again after it");
+    }
 
     #[test]
     fn entities_are_sorted() {

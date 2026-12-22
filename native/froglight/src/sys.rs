@@ -418,3 +418,32 @@ pub fn ask_user(title: &str, text: &str) -> bool {
         false
     }
 }
+
+/// This thread's work waits for whatever the user waits for.
+#[cfg(target_os = "macos")]
+pub fn in_background() {
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
+    }
+    const QOS_CLASS_UTILITY: u32 = 0x11;
+    // SAFETY: this thread's own class.
+    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
+}
+
+/// Whether the standard input has something to read, or has ended: a host started before its page is told of it there.
+#[cfg(target_os = "macos")]
+pub fn input_ready() -> bool {
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    unsafe extern "C" {
+        fn poll(fds: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
+    }
+    const POLLIN: i16 = 1;
+    let mut input = PollFd { fd: 0, events: POLLIN, revents: 0 };
+    // SAFETY: one entry, ours, for the call; no wait.
+    unsafe { poll(&mut input, 1, 0) > 0 }
+}
