@@ -1,0 +1,124 @@
+/// The theme: the tokens every style reads. Changing one shows at once on the page, everywhere it is used.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.project.{Project};
+import core.sheet.{Token, Sheet, tokenUses};
+import core.operations.{Operation};
+import core.values.{isColour};
+import ui.words.{t, tt};
+import ui.kit.{Icon, Round, Quiet, Typed};
+import ui.desk.{project, followed, themeTokens, run, host, refuse};
+
+fun colours(): List<Token> { return themeTokens().filter((x: Token) -> isColour(x.value)).collect(); }
+fun others(): List<Token> { return themeTokens().filter((x: Token) -> !isColour(x.value)).collect(); }
+
+fun TokenRow(token: Token): Node {
+    Element el = <button type="button" class={s.tokenrow(active: board.token() == token.name)} onClick={fun(e: Event) { board.setToken(token.name); }}>
+        {if (isColour(token.value)) <i data-swatch="1"></i> else <em>#</em>}{token.name}<span>{token.value}</span>
+    </button> as Element;
+    Element? swatch = el.querySelector("[data-swatch]");
+    if (swatch != null) { (swatch as Element).style.setProperty("background", token.value); }
+    return el;
+}
+
+export fun ThemeList(): Node {
+    return <section class={s.side} aria-label={t("section.theme")}>
+        <div class={s.scroll}>
+            <div class={s.head}>{t("theme.colours")}<Round icon="plus" word="theme.new" small={true} onPress={fun(): Void { board.setMenu("token"); host("focus", ["new-token", ""]); }}/></div>
+            {if (board.menu() == "token") <input id="new-token" class={s.input} placeholder={t("theme.name")} aria-label={t("theme.name")} spellcheck="false" onKeyDown={fun(e: Event) {
+                e.stopPropagation();
+                if (e.key == "Escape") { board.setMenu(""); }
+                if (e.key == "Enter") {
+                    String name = (e.currentTarget as Element).value.trim();
+                    Operation op = Operation("token");
+                    op.name = name;
+                    op.value = "#888888";
+                    if (project().themePath() == "" || name == "") { refuse("no-sheet", name); return; }
+                    if (run([op], "step.token", name)) { board.setToken(name); board.setMenu(""); }
+                }
+            }}/>}
+            {for (x in colours()) key(x.name) <TokenRow token={x}/>}
+            <div class={s.space}></div>
+            <div class={s.head}>{t("theme.sizes")}</div>
+            {for (x in others()) key(x.name) <TokenRow token={x}/>}
+            {if (themeTokens().length == 0) <p class={s.note}>{t("theme.none")}</p>}
+        </div>
+    </section>;
+}
+
+fun valueOf(theme: String): String {
+    Project p = followed();
+    if (p.themePath() == "" || board.token() == "") { return ""; }
+    Token? found = p.sheet(p.themePath()).token(board.token(), theme);
+    return if (found == null) "" else (found as Token).value;
+}
+
+fun setValue(theme: String, value: String): Void {
+    if (value.trim() == valueOf(theme) || (value.trim() == "" && theme == "")) { return; }
+    Operation op = Operation("token");
+    op.name = board.token();
+    op.theme = theme;
+    op.value = if (value.trim() == "") null else value.trim();
+    if (theme == "" && value.trim() != "") { host("all-frames", ["token", board.token().replace(".", "-"), value.trim()]); }
+    run([op], "step.token", board.token());
+}
+
+/// How many declarations read the token, in every sheet.
+fun uses(): Int {
+    Project p = followed();
+    if (board.token() == "") { return 0; }
+    var n = 0;
+    for (path in p.sheetPaths()) {
+        if (path == p.themePath()) { n += tokenUses(p.sheet(path), board.token()).length; }
+        else if (p.text(path).contains("var(lf-${board.token().replace(".", "-")})")) { n += 1; }
+    }
+    return n;
+}
+
+fun ValueField(theme: String, word: String): Node {
+    return <div class={s.field(still: true)}><label>{t(word)}</label>
+        <Typed value={fun(): String { return valueOf(theme); }} hint={fun(): String { return valueOf(""); }} take={fun(v: String): Void { setValue(theme, v); }} label={t(word)}/>
+        {if (isColour(valueOf(theme) + valueOf(""))) <input type="color" aria-label={t(word)} value={picked(theme)} onChange={fun(e: Event) { setValue(theme, (e.currentTarget as Element).value); }}/>}
+    </div>;
+}
+
+/// A colour field only takes six digits.
+fun picked(theme: String): String {
+    String v = if (valueOf(theme) != "") valueOf(theme) else valueOf("");
+    if (v.length == 4) { return "#" + v.substring(1, 1) + v.substring(1, 1) + v.substring(2, 1) + v.substring(2, 1) + v.substring(3, 1) + v.substring(3, 1); }
+    return if (v.length >= 7) v.substring(0, 7) else "#000000";
+}
+
+export fun TokenSettings(): Node {
+    return <aside class={s.settings} aria-label={t("theme.token")}>
+        {if (board.token() == "" || valueOf("") == "") <div class={s.group}><div class={s.name}>{t("theme.title")}</div><p class={s.note}>{t("theme.note")}</p></div> else <div>
+            <div class={s.group}>
+                <div class={s.name}>{board.token()}</div>
+                <p class={s.note}>{tt("theme.uses", str(uses()), "")}</p>
+            </div>
+            <div class={s.group}>
+                <h3>{t("theme.values")}</h3>
+                <ValueField theme="" word="theme.light"/>
+                <ValueField theme="dark" word="theme.dark"/>
+            </div>
+            <div class={s.group}>
+                <h3>{t("theme.rename")}</h3>
+                <Typed value={fun(): String { return board.token(); }} hint={fun(): String { return ""; }} label={t("theme.rename")} take={fun(v: String): Void {
+                    if (v.trim() == board.token() || v.trim() == "") { return; }
+                    Operation op = Operation("rename-token");
+                    op.name = board.token();
+                    op.value = v.trim();
+                    if (run([op], "step.rename-token", v.trim())) { board.setToken(v.trim()); }
+                }}/>
+                <div class={s.space}></div>
+                <Quiet word="theme.remove" icon="trash" boxed={true} small={true} onPress={fun(): Void {
+                    Operation op = Operation("token");
+                    op.name = board.token();
+                    op.value = null;
+                    if (run([op], "step.token", board.token())) { board.setToken(""); }
+                }}/>
+            </div>
+        </div>}
+    </aside>;
+}

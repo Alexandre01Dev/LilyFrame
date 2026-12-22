@@ -46,7 +46,13 @@ export class History {
     fun attempt(operations: List<Operation>): Draft {
         Draft draft = Draft(this.project.copy());
         for (op in operations) {
-            draft.selected = perform(draft.project, op);
+            List<Anchor> left = perform(draft.project, op);
+            // A property set on several nodes leaves them all selected; a change of structure leaves what it made.
+            if (["style", "attribute", "variant", "text"].contains(op.kind)) {
+                for (a in left) { draft.selected.add(draft.project.anchor(a.path, a.offset)); }
+            } else {
+                draft.selected = left;
+            }
         }
         return draft;
     }
@@ -66,7 +72,8 @@ export class History {
             step.parts.add(part);
             this.project.replay(part, false);
         }
-        this.select(draft.selected);
+        // What changes no node (a token, a style by its name) leaves the selection where it was.
+        if (draft.selected.length > 0) { this.select(draft.selected); }
         step.after = this.copied(this.selection);
         if (joins) { return true; }
         step.label = label;

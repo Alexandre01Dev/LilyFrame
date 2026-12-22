@@ -1,0 +1,47 @@
+/// What the parts of the interface hand each other.
+
+/// A platform the page is shown on. `system` is empty for one that is only a size: a phone, whoever made it.
+export record Frame { id: String, icon: String, name: String, system: String, form: String, width: Int, height: Int }
+
+/// Something drawn over a frame, in pixels of the screen. `act` is what dragging it does.
+export record Shape { kind: String, x: Int, y: Int, w: Int, h: Int, text: String, act: String }
+
+/// What the compiler says of the project's sources.
+export record Problem { level: String, code: String, message: String, path: String, line: Int, help: String }
+
+/// A line of the page's tree.
+export record Leaf { node: String, icon: String, name: String, depth: Int, note: String, open: Bool, page: Bool }
+
+/// A word to the user at the bottom of the window: a key of the locale file and what it is about.
+export record Notice { key: String, detail: String, bad: Bool }
+
+/// A line of the history, the oldest first.
+export record Past { at: Int, label: String, detail: String, author: String, done: Bool }
+
+/// A section of the page in its small plan.
+export record Part { node: String, name: String, y: Int, h: Int, current: Bool }
+
+export class FileEntry {
+    var path: String = "";
+    var kind: String = "";
+    var size: Int = 0;
+}
+
+/// The platforms the editor offers. The sizes are those of common devices; the form and the system are what the page's
+/// styles can name (`@mobile`, `@ios`).
+export fun platforms(): List<Frame> {
+    return [
+        Frame(id: "desktop", icon: "desk", name: "platform.desktop", system: "", form: "desktop", width: 1200, height: 800),
+        Frame(id: "tablet", icon: "tab", name: "platform.tablet", system: "", form: "tablet", width: 820, height: 1180),
+        Frame(id: "phone", icon: "phone", name: "platform.phone", system: "", form: "mobile", width: 390, height: 844),
+        Frame(id: "iphone", icon: "phone", name: "iPhone", system: "ios", form: "mobile", width: 390, height: 844),
+        Frame(id: "android", icon: "phone", name: "Android", system: "android", form: "mobile", width: 412, height: 915),
+        Frame(id: "ipad", icon: "tab", name: "iPad", system: "ios", form: "tablet", width: 820, height: 1180),
+        Frame(id: "mac", icon: "desk", name: "Mac", system: "macos", form: "desktop", width: 1440, height: 900),
+        Frame(id: "windows", icon: "desk", name: "Windows", system: "windows", form: "desktop", width: 1440, height: 900),
+        Frame(id: "linux", icon: "desk", name: "Linux", system: "linux", form: "desktop", width: 1440, height: 900),
+        Frame(id: "wide", icon: "desk", name: "platform.wide", system: "", form: "desktop", width: 1920, height: 1080),
+        Frame(id: "smallphone", icon: "phone", name: "platform.smallphone", system: "", form: "mobile", width: 360, height: 740),
+        Frame(id: "landscape", icon: "tab", name: "platform.landscape", system: "", form: "tablet", width: 1112, height: 834)
+    ];
+}

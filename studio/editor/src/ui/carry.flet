@@ -1,0 +1,18 @@
+/// What is being dragged from the library onto the page. The library sets it, the canvas takes it.
+export class Carried {
+    var label: String = "";
+    var markup: String = "";
+    var moss: String = "";
+    var waiting: Bool = false;
+}
+
+Carried hand = Carried();
+
+export fun carried(): Carried { return hand; }
+
+export fun carry(label: String, markup: String, moss: String): Void {
+    hand.label = label;
+    hand.markup = markup;
+    hand.moss = moss;
+    hand.waiting = true;
+}

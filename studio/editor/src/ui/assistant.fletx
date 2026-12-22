@@ -1,0 +1,418 @@
+/// The assistant's panel, at the bottom of the canvas. A asked goes in three steps the user sees: what would be sent
+/// and to whom, the answer drawn on the page as pieces, and the pieces kept or left.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.project.{Project, nodeRef, nodeName, Definition};
+import core.markup.{Screen, Mark, Link};
+import core.instrument.{numbered};
+import core.proposal.{Proposal, Piece, readProposal, trial};
+import core.history.{Draft};
+import core.geometry.{Layout, Item};
+import core.wire.{Wire};
+import ui.types.{Shape, Frame};
+import ui.words.{t, tt, known};
+import ui.kit.{Icon, Drop, Round, Quiet, Strong};
+import ui.desk.{project, past, host, primary, askBuild, showFrames, keep, refuse, say, followed};
+import ui.names.{nodeLabel, currentSection};
+
+/// Who answers, as the launcher says it.
+export class Helper {
+    var provider: String = "";
+    var model: String = "";
+    var address: String = "";
+    var localModel: String = "";
+    var to: String = "";
+    var hasKey: Bool = false;
+    var lasting: Bool = true;
+    var models: List<String> = [];
+    var names: List<String> = [];
+}
+
+class Request {
+    var id: String = "";
+    var to: String = "";
+    var model: String = "";
+    var size: String = "";
+    var text: String = "";
+    var instructions: String = "";
+    var pictures: List<String> = [];
+    var words: String = "";
+    var read: Map<String, String> = {};
+}
+
+Helper helper = Helper();
+Request asked = Request();
+Proposal? proposal = null;
+Draft? tried = null;
+var pictures: List<String> = [];
+var proposalTicket: Int = 0;
+var question: String = "";
+
+export fun helperNow(): Helper {
+    Int now = board.assistant();
+    return helper;
+}
+
+export fun learnHelper(wire: Wire): Void {
+    Helper h = Helper();
+    h.provider = wire.next();
+    h.model = wire.next();
+    h.address = wire.next();
+    h.localModel = wire.next();
+    h.to = wire.next();
+    h.hasKey = wire.flag();
+    h.lasting = wire.flag();
+    Int count = wire.number();
+    for (i in 0..count) {
+        h.models.add(wire.next());
+        h.names.add(wire.next());
+    }
+    helper = h;
+    board.setAssistant(board.assistant() + 1);
+}
+
+export fun canAsk(): Bool {
+    Helper h = helperNow();
+    return if (h.provider == "local") h.address != "" && h.localModel != "" else h.hasKey;
+}
+
+export fun focusAssistant(): Void { host("focus", ["ask", ""]); }
+
+export fun tookPictures(names: List<String>): Void {
+    pictures = names;
+    board.setAssistant(board.assistant() + 1);
+}
+
+fun picturesNow(): List<String> {
+    Int now = board.assistant();
+    return pictures;
+}
+
+// ==== Asking ====
+
+/// What the assistant needs to answer: the page with its nodes numbered, its sheets, the components it uses, and what
+/// is selected. Nothing else of the project goes.
+fun materials(words: String): List<String> {
+    Project p = project();
+    String page = board.page();
+    List<String> paths = [page];
+    for (m in p.screen(page).marks) {
+        if (m.kind != "component") { continue; }
+        Definition? found = p.definition(page, m.name);
+        if (found != null && !paths.contains((found as Definition).path)) { paths.add((found as Definition).path); }
+    }
+    List<String> sheets = [];
+    for (path in paths) {
+        for (l in p.screen(path).links) {
+            if (l.kind != "sheet") { continue; }
+            String sheet = p.sheetPath(path, l.alias);
+            if (sheet != "" && !sheets.contains(sheet)) { sheets.add(sheet); }
+        }
+    }
+    String theme = p.themePath();
+    if (theme != "" && !sheets.contains(theme)) { sheets.add(theme); }
+    asked = Request();
+    asked.words = words;
+    List<String> parts = [];
+    for (path in paths) {
+        parts.add(path);
+        parts.add(numbered(p.screen(path)));
+        asked.read[path] = p.text(path);
+    }
+    for (path in sheets) {
+        parts.add(path);
+        parts.add(p.text(path));
+        asked.read[path] = p.text(path);
+    }
+    List<String> about = [];
+    for (n in board.selection()) { about.add("- ${n} (${nodeLabel(n)})"); }
+    parts.add("selection");
+    parts.add((if (about.length == 0) "Nothing is selected: the asked is about the page ${page}." else "Selected on the page ${page}:\n" + about.join("\n")) + "\nPlatforms shown: " + board.frames().map((f: Frame) -> f.id + " " + str(f.width)).join(", ") + ".");
+    List<String> out = [str(parts.length / 2)];
+    for (x in parts) { out.add(x); }
+    return out;
+}
+
+export fun ask(words: String, depth: String): Void {
+    if (words.trim() == "" || board.page() == "") { return; }
+    if (!canAsk()) {
+        board.setSection("settings");
+        say("assistant.first", "", false);
+        return;
+    }
+    drop();
+    List<String> parts = [words.trim(), depth];
+    for (x in materials(words.trim())) { parts.add(x); }
+    question = words.trim();
+    board.setAsking("preparing");
+    host("prepare", parts);
+}
+
+export fun prepared(wire: Wire): Void {
+    asked.id = wire.next();
+    asked.to = wire.next();
+    asked.model = wire.next();
+    asked.size = wire.next();
+    asked.text = wire.next();
+    asked.instructions = wire.next();
+    Int count = wire.number();
+    for (i in 0..count) {
+        asked.pictures.add(wire.next());
+        String size = wire.next();
+    }
+    board.setAsking("review");
+}
+
+fun sendIt(): Void {
+    board.setHeard(0);
+    board.setAsking("waiting");
+    host("send", [asked.id]);
+}
+
+export fun answered(wire: Wire): Void {
+    String input = wire.next();
+    String output = wire.next();
+    Proposal got = readProposal(wire.next());
+    got.read = asked.read;
+    if (got.stale(project())) {
+        board.setAsking("");
+        refuse("stale", "");
+        return;
+    }
+    proposal = got;
+    board.setAsking("answer");
+    board.setAfter(true);
+    if (got.pieces.length > 0) { tryIt(); } else { board.setProposal(board.proposal() + 1); }
+}
+
+/// Tries the pieces kept on a copy, and builds that copy to show it.
+fun tryIt(): Void {
+    Proposal p = proposal as Proposal;
+    tried = trial(past(), p);
+    board.setProposal(board.proposal() + 1);
+    if (tried == null) {
+        board.setProposalBuild("");
+        showFrames();
+        return;
+    }
+    proposalTicket = askBuild("proposal", (tried as Draft).project, true);
+}
+
+export fun proposalBuilt(of: Int, id: String): Void {
+    if (of != proposalTicket || proposal == null) { return; }
+    if (id == "") {
+        // The compiler refuses what the operations wrote: nothing of it may be kept.
+        (proposal as Proposal).refusal = "does-not-compile";
+        tried = null;
+        board.setProposal(board.proposal() + 1);
+        return;
+    }
+    board.setProposalBuild(id);
+    showFrames();
+}
+
+export fun drop(): Void {
+    proposal = null;
+    tried = null;
+    board.setAsking("");
+    board.setProposal(board.proposal() + 1);
+    if (board.proposalBuild() != "") {
+        board.setProposalBuild("");
+        showFrames();
+    }
+}
+
+fun keepIt(): Void {
+    Proposal p = proposal as Proposal;
+    if (p.stale(project())) {
+        drop();
+        refuse("stale", "");
+        return;
+    }
+    Draft? draft = trial(past(), p);
+    if (draft == null) { return; }
+    String model = p.model;
+    String words = question;
+    drop();
+    keep(draft as Draft, "step.assistant", words, if (model == "") "assistant" else model);
+}
+
+export fun failed(code: String, detail: String): Void {
+    board.setAsking("");
+    if (code != "stopped") { refuse(code, detail); }
+}
+
+/// The project changed under a proposal: what it was made for is no longer there.
+export fun checkStale(): Void {
+    if (proposal != null && (proposal as Proposal).pieces.length > 0 && (proposal as Proposal).stale(project())) {
+        drop();
+        refuse("stale", "");
+    }
+}
+
+// ==== On the canvas ====
+
+fun showing(): Bool {
+    return board.proposalBuild() != "" && board.after();
+}
+
+/// The assistant's pieces drawn on the page, each with its number.
+export fun pins(l: Layout, zoom: Int): List<Shape> {
+    Int now = board.proposal();
+    List<Shape> out = [];
+    if (!showing() || proposal == null) { return out; }
+    Proposal p = proposal as Proposal;
+    for (i in 0..p.pieces.length) {
+        Piece piece = p.pieces[i];
+        if (!piece.kept) { continue; }
+        var first = true;
+        for (node in piece.touched) {
+            for (at in l.places(node)) {
+                Item item = l.items[at];
+                if (item.w == 0) { continue; }
+                Int x = item.x * zoom / 100;
+                Int y = item.y * zoom / 100;
+                out.add(Shape(kind: "ai", x: x, y: y, w: item.w * zoom / 100, h: item.h * zoom / 100, text: "", act: ""));
+                if (first) { out.add(Shape(kind: "pin", x: x - 10, y: y - 10, w: 20, h: 20, text: str(i + 1), act: "piece-${i}")); }
+                first = false;
+            }
+        }
+    }
+    return out;
+}
+
+// ==== The panel ====
+
+fun proposalNow(): Proposal? {
+    Int now = board.proposal();
+    return proposal;
+}
+
+fun pieceCount(): Int {
+    Proposal? p = proposalNow();
+    return if (p == null) 0 else (p as Proposal).pieces.length;
+}
+
+fun keptCount(): Int {
+    Proposal? p = proposalNow();
+    return if (p == null) 0 else (p as Proposal).count();
+}
+
+fun refusal(): String {
+    Proposal? p = proposalNow();
+    return if (p == null) "" else (p as Proposal).refusal;
+}
+
+fun refusalWords(): String {
+    Proposal? found = proposalNow();
+    if (found == null) { return ""; }
+    Proposal p = found as Proposal;
+    String why = if (known("error." + p.refusal)) tt("error." + p.refusal, p.refusedDetail, "") else p.refusal + " " + p.refusedDetail;
+    return if (p.refusedPiece == "") why else p.refusedPiece + " : " + why;
+}
+
+fun PieceTick(index: Int): Node {
+    Piece piece = (proposal as Proposal).pieces[index];
+    fun(): Bool ticked = () -> {
+        Int now = board.proposal();
+        return piece.kept;
+    };
+    return <button type="button" role="checkbox" class={s.piece(active: ticked())} aria-checked={ticked()} title={piece.why} onClick={fun(e: Event) {
+        piece.kept = !piece.kept;
+        if (keptCount() > 0) { tryIt(); } else { board.setProposal(board.proposal() + 1); }
+    }}><i><Icon name="check" size={12}/></i>{str(index + 1) + ". " + piece.title}</button>;
+}
+
+fun indexes(): List<Int> {
+    List<Int> out = [];
+    for (i in 0..pieceCount()) { out.add(i); }
+    return out;
+}
+
+fun Answer(): Node {
+    return <div>
+        <div class={s.question}><Drop/><p>{(proposal as Proposal).summary}</p>
+            {if (pieceCount() > 0 && board.proposalBuild() != "") <div class={s.beforeafter}>
+                <button type="button" class={s.flip(active: !board.after())} aria-pressed={!board.after()} onClick={fun(e: Event) { board.setAfter(false); showFrames(); }}>{t("assistant.before")}</button>
+                <button type="button" class={s.flip(active: board.after())} aria-pressed={board.after()} onClick={fun(e: Event) { board.setAfter(true); showFrames(); }}>{t("assistant.after")}</button>
+            </div>}
+        </div>
+        {if (refusal() != "") <div class={s.pieces}><p class={s.note(bad: true)}>{t("assistant.refused") + " " + refusalWords()}</p><Quiet word="do.close" onPress={fun(): Void { drop(); }} boxed={true} small={true}/></div>}
+        {if (refusal() == "") <div class={s.pieces}>
+            {for (i in indexes()) key(str(i)) <PieceTick index={i}/>}
+            <div class={s.spring}></div>
+            <Quiet word={if (pieceCount() > 0) "assistant.none" else "do.close"} onPress={fun(): Void { drop(); }}/>
+            {if (keptCount() > 0) <button type="button" class={s.strong(teal: true)} onClick={fun(e: Event) { keepIt(); }}>{if (keptCount() == pieceCount()) t("assistant.keep") else tt("assistant.keep-some", str(keptCount()), str(pieceCount()))}</button>}
+        </div>}
+    </div>;
+}
+
+/// What leaves the computer, before it does: to whom, how much, and the whole of it.
+fun Review(): Node {
+    state open: Bool = false;
+    return <div>
+        <div class={s.question}><Drop/><p>{question}</p></div>
+        <div class={s.review}>
+            <p>{tt("assistant.sends", asked.to, sizeWords())}{if (asked.pictures.length > 0) " + " + asked.pictures.join(", ")}</p>
+            <button type="button" class={s.source} aria-expanded={open} onClick={fun(e: Event) { open = !open; }}>{t(if (open) "assistant.hide" else "assistant.see")}</button>
+            <Quiet word="do.cancel" onPress={fun(): Void { board.setAsking(""); }}/>
+            <Strong word="assistant.send" teal={true} onPress={fun(): Void { sendIt(); }}/>
+        </div>
+        {if (open) <div class={s.sent} tabindex="0">{t("assistant.model") + " " + asked.model + "\n\n" + asked.text + "\n\n" + t("assistant.instructions") + "\n\n" + asked.instructions}</div>}
+    </div>;
+}
+
+fun sizeWords(): String {
+    List<String> names = [];
+    for (path, text in asked.read) { names.add(path); }
+    return names.join(", ");
+}
+
+fun ideas(): List<String> {
+    return if (board.selection().length == 0) ["section", "variants", "mobile", "theme", "access", "sketch"] else ["rewrite", "variants", "mobile", "theme", "access", "explain"];
+}
+
+/// The ideas are askeds written for the user: they go in the entry, to be read and changed before they are asked.
+fun Ideas(): Node {
+    return <div class={s.ideas}>{for (i in ideas()) <button type="button" onPointerDown={fun(e: Event) { e.preventDefault(); }} onClick={fun(e: Event) {
+        Element field = document.getElementById("ask") as Element;
+        field.value = t("idea." + i + ".ask");
+        if (i == "sketch") { host("picture", ["ask"]); }
+        host("focus", ["ask", ""]);
+    }}>{t("idea." + i)}</button>}</div>;
+}
+
+export fun AssistantPanel(): Node {
+    state focused: Bool = false;
+    return <section class={s.assistant} aria-label={t("assistant.title")} onPointerDown={fun(e: Event) { e.stopPropagation(); }}>
+        {if (board.asking() == "review") <Review/>}
+        {if (board.asking() == "waiting" || board.asking() == "preparing") <div class={s.question}><Drop/><p>{question}</p><span class={s.saved}>{if (board.heard() > 0) tt("assistant.heard", str(board.heard()), "") else t("assistant.thinking")}</span><Quiet word="do.stop" icon="stop" small={true} boxed={true} onPress={fun(): Void { host("stop", [asked.id]); }}/></div>}
+        {if (board.asking() == "answer" && proposalNow() != null) <Answer/>}
+        {if (focused && board.asking() == "") <Ideas/>}
+        <div class={s.entry}>
+            <input id="ask" class={s.words} autocomplete="off" placeholder={t(if (canAsk()) "assistant.ask" else "assistant.connect")} aria-label={t("assistant.title")}
+                onFocus={fun(e: Event) { focused = true; }} onBlur={fun(e: Event) { focused = false; }}
+                onKeyDown={fun(e: Event) {
+                    e.stopPropagation();
+                    Element field = e.currentTarget as Element;
+                    if (e.key == "Escape") { field.blur(); }
+                    if (e.key == "Enter") { ask(field.value, "medium"); field.value = ""; }
+                }}/>
+            {if (primary() != "") <b>{selectionWords()}</b>}
+            {if (picturesNow().length > 0) <button type="button" class={s.source} title={t("assistant.no-picture")} onClick={fun(e: Event) { host("drop-pictures", []); }}>{picturesNow().join(", ")}</button>}
+            <Round icon="image" word="assistant.picture" onPress={fun(): Void { host("picture", ["ask"]); }}/>
+            <button type="button" class={s.go} title={t("do.ask")} aria-label={t("do.ask")} onClick={fun(e: Event) {
+                Element field = document.getElementById("ask") as Element;
+                ask(field.value, "medium");
+                field.value = "";
+            }}><Icon name="send" size={15}/></button>
+        </div>
+    </section>;
+}
+
+fun selectionWords(): String {
+    Project p = followed();
+    List<String> names = board.selection();
+    return if (names.length == 0) "" else if (names.length > 1) tt("canvas.several", str(names.length), "") else nodeLabel(names[0]);
+}

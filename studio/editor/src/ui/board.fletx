@@ -1,0 +1,59 @@
+/// What the interface shows and follows. The project itself is in the desk: `version` says it changed.
+import ui.types.{Frame, Problem, Notice, Shape, FileEntry};
+
+store {
+    language: String = ""
+    theme: String = ""
+    ready: Bool = false
+    failure: String = ""
+    project: String = ""
+    compiler: String = ""
+    engine: Bool = false
+
+    section: String = "page"
+    page: String = ""
+    version: Int = 0
+    selection: List<String> = []
+    opened: List<String> = []
+    saving: String = "saved"
+    problems: List<Problem> = []
+    build: String = ""
+    building: Bool = false
+    notice: Notice? = null
+    menu: String = ""
+
+    frames: List<Frame> = []
+    active: String = "desktop"
+    zoom: Int = 48
+    drawn: Int = 0
+    hover: String = ""
+    marks: List<Shape> = []
+    marksOn: String = ""
+    typing: Bool = false
+    dragging: Bool = false
+
+    scope: String = ""
+    state: String = ""
+    measured: Int = 0
+    search: String = ""
+
+    files: List<FileEntry> = []
+    codeFile: String = ""
+    token: String = ""
+    published: List<String> = []
+    publishing: Bool = false
+    native: String = ""
+    nativeOf: String = ""
+    tests: String = ""
+    testing: String = ""
+
+    assistant: Int = 0
+    asking: String = ""
+    heard: Int = 0
+    after: Bool = true
+    proposal: Int = 0
+    proposalBuild: String = ""
+
+    server: Int = 0
+    lines: Int = 0
+}

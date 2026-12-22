@@ -85,6 +85,7 @@ Operations:
 Rules of the language:
 - Everything visible is in the markup. No script, no iframe, no style attribute, no event handler, no class written as a string.
 - Property names are kebab-case CSS names, with these MOSS names: direction, wrap, justify, align, grow, shrink, basis, radius, shadow, grid, size. Write display: flex in a style that uses direction, justify, align or gap. Lengths need a unit (0 excepted).
+- A style holds declarations, states (:hover, :focus, :active, :disabled) and platform blocks. It never holds an element selector: give each element that needs a look a style of its own.
 - Prefer the project's tokens to raw values: write the token's name as the value (\`color: ink\`), or var(lf-ink) in a sheet that does not declare it. Token names with dots are written with hyphens inside var().
 - Width breakpoints are not drawn by the compiler in use: adapt with @mobile, @tablet and @desktop.
 - Pictures: only paths given to you. When there is none, leave the picture out.

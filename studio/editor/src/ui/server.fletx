@@ -1,0 +1,280 @@
+/// The server: the services the project uses (databases, caches, test mail) and its own backends, on this computer.
+/// They are declared in the project's lily.connector.toml; the launcher runs them.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.project.{Project};
+import core.wire.{Wire};
+import core.operations.{Operation};
+import ui.words.{t, tt, known};
+import ui.kit.{Icon, Quiet, Strong};
+import ui.desk.{host, run, refuse, say, followed, unsaved};
+
+class Service {
+    var name: String = "";
+    var image: String = "";
+    var kind: String = "";
+    var state: String = "";
+    var line: Int = 0;
+    var data: String = "";
+    var ports: List<String> = [];
+    var env: List<String> = [];
+    var gives: List<String> = [];
+}
+
+class Backend {
+    var name: String = "";
+    var command: String = "";
+    var folder: String = "";
+    var port: Int = 0;
+    var state: String = "";
+    var line: Int = 0;
+    var exit: String = "";
+    var env: List<String> = [];
+    var secrets: List<String> = [];
+    var set: List<String> = [];
+}
+
+class Offer {
+    var name: String = "";
+    var image: String = "";
+    var from: String = "";
+    var size: String = "";
+}
+
+export record LogLine { at: String, source: String, text: String, level: String }
+
+List<Service> services = [];
+List<Backend> backends = [];
+List<String> catalogue = [];
+List<LogLine> lines = [];
+Offer? offer = null;
+var engine: String = "";
+var lastLine: Int = 0;
+var following: Bool = false;
+
+export fun learnServices(wire: Wire): Void {
+    String file = wire.next();
+    engine = wire.next();
+    services = List<Service>();
+    Int count = wire.number();
+    for (i in 0..count) {
+        Service x = Service();
+        x.name = wire.next();
+        x.image = wire.next();
+        x.kind = wire.next();
+        x.state = wire.next();
+        x.line = wire.number();
+        x.data = wire.next();
+        Int ports = wire.number();
+        for (j in 0..ports) {
+            String here = wire.next();
+            x.ports.add("127.0.0.1:" + here);
+            String inside = wire.next();
+        }
+        x.env = wire.list();
+        Int gives = wire.number();
+        for (j in 0..gives) {
+            String name = wire.next();
+            x.gives.add(name + " = " + wire.next());
+        }
+        services.add(x);
+    }
+    backends = List<Backend>();
+    count = wire.number();
+    for (i in 0..count) {
+        Backend b = Backend();
+        b.name = wire.next();
+        b.command = wire.next();
+        b.folder = wire.next();
+        b.port = wire.number();
+        b.state = wire.next();
+        b.line = wire.number();
+        b.exit = wire.next();
+        b.env = wire.list();
+        Int secrets = wire.number();
+        for (j in 0..secrets) {
+            String name = wire.next();
+            b.secrets.add(name);
+            if (wire.flag()) { b.set.add(name); }
+        }
+        backends.add(b);
+    }
+    catalogue = List<String>();
+    count = wire.number();
+    for (i in 0..count) {
+        catalogue.add(wire.next());
+        String image = wire.next();
+    }
+    board.setServer(board.server() + 1);
+}
+
+export fun learnLines(wire: Wire): Void {
+    Int count = wire.number();
+    for (i in 0..count) {
+        lastLine = wire.number();
+        String at = wire.next();
+        String source = wire.next();
+        String text = wire.next();
+        lines.add(LogLine(at: at, source: source, text: text, level: wire.next()));
+    }
+    while (lines.length > 400) { lines.removeAt(0); }
+    board.setLines(board.lines() + 1);
+}
+
+/// Nothing is downloaded before the user has read what, from where and how large, and said yes.
+export fun learnOffer(wire: Wire): Void {
+    Offer o = Offer();
+    o.name = wire.next();
+    o.image = wire.next();
+    o.from = wire.next();
+    o.size = wire.next();
+    offer = o;
+    board.setServer(board.server() + 1);
+}
+
+export fun wasReset(wire: Wire): Void {
+    String name = wire.next();
+    String count = wire.next();
+    say(if (count == "") "server.reset-done" else "server.reset-count", if (count == "") name else count, false);
+}
+
+export fun wasDeclared(wire: Wire): Void {
+    Operation op = Operation("source");
+    op.sheet = wire.next();
+    op.value = wire.next();
+    if (run([op], "step.service", wire.next())) { setTimeout(fun() { host("services", []); }, 900); }
+}
+
+/// Asks for the state while the section is on screen.
+export fun followServer(): Void {
+    if (following) { return; }
+    following = true;
+    poll();
+}
+
+fun poll(): Void {
+    if (board.section() != "server") {
+        following = false;
+        return;
+    }
+    host("services", []);
+    host("log", [str(lastLine)]);
+    setTimeout(poll, 2000);
+}
+
+fun servicesNow(): List<Service> {
+    Int now = board.server();
+    return services;
+}
+
+fun backendsNow(): List<Backend> {
+    Int now = board.server();
+    return backends;
+}
+
+fun offerNow(): Offer? {
+    Int now = board.server();
+    return offer;
+}
+
+fun Lamp(state_: String): Node {
+    s.LampKind kind = if (state_ == "running") s.LampKind.lit else if (state_ == "starting") s.LampKind.busy else if (state_ == "failed") s.LampKind.bad else s.LampKind.idle;
+    return <i class={s.lamp(kind: kind)} title={t("server.state." + state_)}></i>;
+}
+
+fun act(what: String, name: String, more: String = ""): Void { host("service", [what, name, more]); }
+
+fun ServiceView(x: Service): Node {
+    return <div class={s.service}>
+        <Lamp state_={x.state}/>
+        <div><b>{x.name}</b> {t("server.state." + x.state)}<br/><small>{x.image + (if (x.ports.length > 0) "  " + x.ports.join(", ") else "") + (if (x.gives.length > 0) "\n" + x.gives.join("\n") else "")}</small></div>
+        <div class={s.actions}>
+            {if (x.state == "running" && x.data != "") <Quiet word="server.reset" boxed={true} small={true} onPress={fun(): Void { act("reset", x.name); }}/>}
+            {if (x.state == "running") <Quiet word="server.stop" boxed={true} small={true} onPress={fun(): Void { act("stop", x.name); }}/> else <Quiet word="server.start" icon="play" boxed={true} small={true} onPress={fun(): Void { if (engine != "ready") { refuse("engine-" + engine, ""); return; }; act("start", x.name); }}/>}
+        </div>
+    </div>;
+}
+
+fun SecretField(owner: String, name: String, isSet: Bool): Node {
+    String id = "secret-" + owner + "-" + name;
+    return <div class={s.row}>
+        <label for={id}>{name}</label>
+        <input id={id} class={s.input} type="password" autocomplete="off" placeholder={t(if (isSet) "server.secret-set" else "server.secret-missing")} onKeyDown={fun(e: Event) { e.stopPropagation(); if (e.key == "Enter") { host("secret", [owner, name, id]); } }}/>
+        <Quiet word="do.keep" small={true} boxed={true} onPress={fun(): Void { host("secret", [owner, name, id]); }}/>
+    </div>;
+}
+
+fun BackendView(b: Backend): Node {
+    return <div class={s.service}>
+        <Lamp state_={b.state}/>
+        <div><b>{b.name}</b> {t("server.state." + b.state)}{if (b.exit != "" && b.exit != "0") " (" + b.exit + ")"}<br/><small>{b.command + (if (b.folder == "") "" else "  " + b.folder + "/") + (if (b.port > 0) "  127.0.0.1:${b.port}" else "")}</small></div>
+        <div class={s.actions}>
+            {if (b.state == "running" || b.state == "starting") <Quiet word="server.stop" boxed={true} small={true} onPress={fun(): Void { host("backend", ["stop", b.name]); }}/> else <Quiet word="server.start" icon="play" boxed={true} small={true} onPress={fun(): Void { host("backend", ["start", b.name]); }}/>}
+        </div>
+        <span></span>
+        <div>{for (n in b.secrets) key(n) <SecretField owner={b.name} name={n} isSet={b.set.contains(n)}/>}</div>
+        <span></span>
+    </div>;
+}
+
+fun OfferView(): Node {
+    Offer o = offer as Offer;
+    return <div class={s.banner} role="dialog" aria-label={t("server.download")}>
+        <b>{t("server.download")}</b>
+        <p>{tt("server.download-what", o.image, o.from) + (if (o.size == "") " " + t("server.size-unknown") else " " + o.size)}</p>
+        <div class={s.actions}>
+            <Quiet word="do.cancel" boxed={true} small={true} onPress={fun(): Void { offer = null; board.setServer(board.server() + 1); }}/>
+            <Quiet word="server.download-yes" boxed={true} small={true} onPress={fun(): Void { String name = o.name; offer = null; board.setServer(board.server() + 1); act("start", name, "download"); }}/>
+        </div>
+    </div>;
+}
+
+fun logText(): String {
+    Int now = board.lines();
+    return lines.map((l: LogLine) -> l.at + "  " + l.source + "  " + l.text).join("\n");
+}
+
+fun offers(): List<String> {
+    Int now = board.server();
+    return catalogue;
+}
+
+fun engineWords(): String {
+    Int now = board.server();
+    return if (engine == "" || engine == "ready") "" else t("error.engine-" + engine);
+}
+
+export fun Server(): Node {
+    followServer();
+    return <section class={s.whole} aria-label={t("section.server")}>
+        <div class={s.column}>
+            <h2>{t("server.title")}</h2>
+            <p class={s.lead}>{t("server.lead")}</p>
+            {if (engineWords() != "") <p class={s.note(bad: true)}>{engineWords()}</p>}
+            <div class={s.group}>
+                <h3>{t("server.services")}</h3>
+                {for (x in servicesNow()) key(x.name) <ServiceView x={x}/>}
+                {if (servicesNow().length == 0) <p class={s.note}>{t("server.none")}</p>}
+                <div class={s.space}></div>
+                <div class={s.actions}>{for (c in offers()) key(c) <button type="button" class={s.quiet(boxed: true, small: true)} onClick={fun(e: Event) { if (unsaved()) { say("server.wait", "", false); return; }; act("add", c); }}><Icon name="plus" size={14}/>{t("server.kind." + c)}</button>}</div>
+            </div>
+            <div class={s.group}>
+                <h3>{t("server.backends")}</h3>
+                {for (b in backendsNow()) key(b.name) <BackendView b={b}/>}
+                {if (backendsNow().length == 0) <p class={s.note}>{t("server.no-backend")}</p>}
+                <p class={s.note}>{t("server.backend-note")}</p>
+                <Quiet word="server.file" icon="code" boxed={true} small={true} onPress={fun(): Void {
+                    if (!followed().has("lily.connector.toml")) { say("server.no-file", "", false); return; }
+                    board.setCodeFile("lily.connector.toml");
+                    board.setSection("code");
+                }}/>
+            </div>
+            <div class={s.group}>
+                <h3>{t("server.log")}</h3>
+                <div class={s.output} tabindex="0">{if (logText() == "") t("server.log-empty") else logText()}</div>
+            </div>
+        </div>
+        {if (offerNow() != null) <OfferView/>}
+    </section>;
+}

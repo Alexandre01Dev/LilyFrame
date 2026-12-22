@@ -66,7 +66,9 @@ export fun perform(draft: Project, op: Operation): List<Anchor> {
     else if (kind == "rename-token") { renameToken(draft, op); }
     else if (kind == "extract") { selected.add(extractComponent(draft, op)); }
     else if (kind == "page") { selected.add(newPage(draft, op)); }
-    else if (kind == "source") { draft.change(op.sheet, difference(draft.text(op.sheet), op.value ?? "")); }
+    else if (kind == "source") {
+        if (draft.has(op.sheet)) { draft.change(op.sheet, difference(draft.text(op.sheet), op.value ?? "")); } else { draft.create(op.sheet, op.value ?? ""); }
+    }
     else { throw Error("unknown", kind); }
     return selected;
 }

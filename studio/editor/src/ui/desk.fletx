@@ -1,0 +1,708 @@
+/// The desk: the open project with its history, what is saved, what is built, and the frames that show it. The views
+/// read it through the functions here and follow `board.version()`.
+include std.dom;
+include ui.board as board;
+import core.project.{Project, Anchor, NodeRef, nodeRef, nodeName, Definition, folderOf};
+import core.registry.{Registry};
+import core.history.{History, Draft, Step};
+import core.operations.{Operation};
+import core.markup.{Screen, Mark, Component, StyleUse, styleUse};
+import core.sheet.{Sheet, Block, Declaration, Token};
+import core.instrument.{instrumented};
+import core.geometry.{Layout, Item, readLayout};
+import core.wire.{Wire, pack};
+import core.values.{wordsOf};
+import ui.types.{Frame, Problem, Notice, FileEntry, platforms};
+import ui.words.{t, known, learnWord};
+
+History history = History(Project(Registry()));
+Map<String, String> saved = {};
+Map<String, String> revisions = {};
+Map<String, String> inFlight = {};
+Map<String, Layout> layouts = {};
+Map<String, String> computed = {};
+Map<String, Int> grown = {};
+var saveTimer: Int = 0;
+var buildTimer: Int = 0;
+var noticeTimer: Int = 0;
+var ticket: Int = 0;
+var isSaving: Bool = false;
+var saveAgain: Bool = false;
+var siteFolder: String = "dist";
+var behind: String = "";
+var contrastNow: Int = 0;
+var keptFrames: String = "";
+
+export fun host(channel: String, parts: List<String>): Void {
+    send(channel, pack(parts));
+}
+
+export fun project(): Project { return history.project; }
+export fun past(): History { return history; }
+export fun site(): String { return siteFolder; }
+
+/// The project, for a view that must be drawn again when it changes.
+export fun followed(): Project {
+    Int now = board.version();
+    return history.project;
+}
+
+export fun layoutOf(frame: String): Layout? { return layouts.get(frame); }
+
+// ==== Words to the user ====
+
+export fun say(key: String, detail: String, bad: Bool): Void {
+    board.setNotice(Notice(key: key, detail: detail, bad: bad));
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(fun() { board.setNotice(null); }, if (bad) 7000 else 3500);
+}
+
+/// Why something could not be done, by its code.
+export fun refuse(code: String, detail: String): Void {
+    say(if (known("error." + code)) "error." + code else "error.other", if (known("error." + code)) detail else code + " " + detail, true);
+}
+
+// ==== Opening ====
+
+export fun opened(wire: Wire): Void {
+    board.setProject(wire.next());
+    board.setCompiler(wire.next());
+    board.setEngine(wire.flag());
+    Project fresh = Project(Registry());
+    fresh.sources = wire.next() + "/";
+    siteFolder = wire.next();
+    readFiles(wire);
+    Int count = wire.number();
+    saved = Map<String, String>();
+    revisions = Map<String, String>();
+    for (i in 0..count) {
+        String path = wire.next();
+        String text = wire.next();
+        fresh.put(path, text);
+        saved[path] = text;
+        revisions[path] = wire.next();
+    }
+    List<String> names = board.selection();
+    history = History(fresh);
+    List<String> pages = fresh.pages();
+    if (!pages.contains(board.page())) {
+        String first = if (pages.length > 0) pages[0] else "";
+        for (p in pages) {
+            if (p.endsWith("/home.fletx") || p.endsWith("/index.fletx")) { first = p; }
+        }
+        board.setPage(first);
+    }
+    if (board.frames().length == 0) { firstFrames(); }
+    if (board.codeFile() == "" || !fresh.has(board.codeFile())) { board.setCodeFile(board.page()); }
+    board.setSaving("saved");
+    board.setVersion(board.version() + 1);
+    selectNames(names.filter((n: String) -> exists(n)));
+    board.setReady(true);
+    build();
+}
+
+fun readFiles(wire: Wire): Void {
+    Int count = wire.number();
+    List<FileEntry> files = [];
+    for (i in 0..count) {
+        FileEntry f = FileEntry();
+        f.path = wire.next();
+        f.kind = wire.next();
+        f.size = wire.number();
+        files.add(f);
+    }
+    board.setFiles(files);
+}
+
+export fun exists(name: String): Bool {
+    try {
+        Mark m = history.project.mark(name);
+        return true;
+    } catch (e: Error) {
+        return false;
+    }
+}
+
+// ==== Changing ====
+
+/// Does operations as one step. What cannot be done is said, and nothing changes.
+export fun run(operations: List<Operation>, label: String, detail: String, key: String = ""): Bool {
+    if (operations.length == 0) { return false; }
+    try {
+        Draft draft = history.attempt(operations);
+        if (!history.accept(draft, label, detail, "you", key)) {
+            board.setSelection(history.selected());
+            return false;
+        }
+    } catch (e: Error) {
+        refuse(e.code, e.message);
+        return false;
+    }
+    changed();
+    return true;
+}
+
+/// Takes a draft tried elsewhere, the assistant's, as one step.
+export fun keep(draft: Draft, label: String, detail: String, author: String): Bool {
+    if (!history.accept(draft, label, detail, author, "")) { return false; }
+    changed();
+    return true;
+}
+
+fun changed(): Void {
+    List<String> pages = history.project.pages();
+    List<String> names = history.selected();
+    if (names.length > 0) {
+        String at = nodeRef(names[0]).path;
+        if (at != board.page() && pages.contains(at)) { setPage(at); }
+    }
+    if (!pages.contains(board.page()) && pages.length > 0) { setPage(pages[0]); }
+    if (!history.project.has(board.codeFile())) { board.setCodeFile(board.page()); }
+    board.setSelection(names);
+    board.setVersion(board.version() + 1);
+    clearTimeout(saveTimer);
+    board.setSaving(if (board.saving() == "conflict") "conflict" else "saving");
+    saveTimer = setTimeout(save, 500);
+    clearTimeout(buildTimer);
+    buildTimer = setTimeout(build, 90);
+}
+
+export fun undo(): Void {
+    history.settle();
+    if (history.undo().length > 0) {
+        host("all-frames", ["clear"]);
+        changed();
+    }
+}
+
+export fun redo(): Void {
+    if (history.redo().length > 0) {
+        host("all-frames", ["clear"]);
+        changed();
+    }
+}
+
+/// Goes back, or forward, to a step of the history.
+export fun travel(done: Int): Void {
+    history.settle();
+    while (history.done > done) { history.undo(); }
+    while (history.done < done && history.done < history.steps.length) { history.redo(); }
+    host("all-frames", ["clear"]);
+    changed();
+}
+
+export fun settle(): Void { history.settle(); }
+
+// ==== Saving ====
+
+fun save(): Void {
+    if (isSaving) {
+        saveAgain = true;
+        return;
+    }
+    if (board.saving() == "conflict") { return; }
+    List<String> parts = [];
+    var count = 0;
+    inFlight = Map<String, String>();
+    for (path, text in history.project.files) {
+        if (saved.get(path) == text) { continue; }
+        count += 1;
+        for (p in [path, "1", text, revisions.get(path, "")]) { parts.add(p); }
+        inFlight[path] = text;
+    }
+    for (path, text in saved) {
+        if (history.project.has(path)) { continue; }
+        count += 1;
+        for (p in [path, "0", "", revisions.get(path, "")]) { parts.add(p); }
+    }
+    if (count == 0) {
+        board.setSaving("saved");
+        return;
+    }
+    isSaving = true;
+    List<String> all = [str(count)];
+    for (p in parts) { all.add(p); }
+    host("save", all);
+}
+
+export fun wasSaved(wire: Wire): Void {
+    isSaving = false;
+    Int count = wire.number();
+    for (i in 0..count) {
+        String path = wire.next();
+        String revision = wire.next();
+        String? text = inFlight.get(path);
+        if (text == null) {
+            saved.remove(path);
+            revisions.remove(path);
+        } else {
+            saved[path] = text as String;
+            revisions[path] = revision;
+        }
+    }
+    if (saveAgain) {
+        saveAgain = false;
+        save();
+    } else if (!unsaved()) {
+        board.setSaving("saved");
+    }
+}
+
+export fun notSaved(code: String, detail: String): Void {
+    isSaving = false;
+    saveAgain = false;
+    board.setSaving(if (code == "changed-outside") "conflict" else "failed");
+    if (code != "changed-outside") { refuse(code, detail); }
+}
+
+export fun retrySave(): Void {
+    board.setSaving("saving");
+    save();
+}
+
+export fun unsaved(): Bool {
+    for (path, text in history.project.files) {
+        if (saved.get(path) != text) { return true; }
+    }
+    for (path, text in saved) {
+        if (!history.project.has(path)) { return true; }
+    }
+    return false;
+}
+
+var keepingMine: Bool = false;
+
+/// Another program changed a file: the version of the disk is opened, or the one here is written over it.
+export fun takeTheirs(): Void {
+    host("open", []);
+    host("all-frames", ["clear"]);
+}
+
+export fun keepMine(): Void {
+    keepingMine = true;
+    host("revisions", []);
+}
+
+export fun look(): Void {
+    if (board.ready() && !isSaving && board.saving() == "saved") { host("revisions", []); }
+}
+
+export fun compared(wire: Wire): Void {
+    Map<String, String> now = {};
+    Int count = wire.number();
+    for (i in 0..count) {
+        String path = wire.next();
+        now[path] = wire.next();
+    }
+    if (keepingMine) {
+        keepingMine = false;
+        for (path, revision in now) {
+            if (history.project.has(path) || saved.containsKey(path)) { revisions[path] = revision; }
+        }
+        board.setSaving("saving");
+        save();
+        return;
+    }
+    if (isSaving) { return; }
+    var same = true;
+    for (path, revision in now) {
+        if (revisions.get(path) != revision) { same = false; }
+    }
+    for (path, revision in revisions) {
+        if (!now.containsKey(path)) { same = false; }
+    }
+    if (same) { return; }
+    if (unsaved()) {
+        board.setSaving("conflict");
+    } else {
+        say("notice.outside", "", false);
+        takeTheirs();
+    }
+}
+
+// ==== Building ====
+
+/// The sources to build, as the host takes them: the screens with their nodes named, and what is not saved yet.
+export fun sourcesOf(from: Project, named: Bool): List<String> {
+    List<String> texts = [];
+    var count = 0;
+    for (path, text in from.files) {
+        String built = if (named && path.endsWith(".fletx") && from.screen(path).problems.length == 0) instrumented(path, from.screen(path)) else text;
+        if (built == saved.get(path)) { continue; }
+        count += 1;
+        texts.add(path);
+        texts.add(built);
+    }
+    List<String> out = [str(count)];
+    for (x in texts) { out.add(x); }
+    List<String> gone = [];
+    for (path, text in saved) {
+        if (!from.has(path)) { gone.add(path); }
+    }
+    out.add(str(gone.length));
+    for (g in gone) { out.add(g); }
+    return out;
+}
+
+export fun askBuild(slot: String, from: Project, named: Bool): Int {
+    ticket += 1;
+    List<String> parts = [slot, str(ticket)];
+    for (p in sourcesOf(from, named)) { parts.add(p); }
+    host("build", parts);
+    return ticket;
+}
+
+var canvasTicket: Int = 0;
+
+export fun build(): Void {
+    board.setBuilding(true);
+    canvasTicket = askBuild("canvas", history.project, true);
+}
+
+export fun readProblems(wire: Wire): List<Problem> {
+    Int count = wire.number();
+    List<Problem> out = [];
+    for (i in 0..count) {
+        String level = wire.next();
+        String code = wire.next();
+        String message = wire.next();
+        String path = wire.next();
+        Int line = wire.number();
+        String column = wire.next();
+        out.add(Problem(level: level, code: code, message: message, path: path, line: line, help: wire.next()));
+    }
+    return out;
+}
+
+export fun wasBuilt(of: Int, id: String, problems: List<Problem>): Void {
+    if (of != canvasTicket) { return; }
+    board.setBuilding(false);
+    board.setProblems(problems.filter((p: Problem) -> p.level == "error"));
+    if (id == "") { return; }
+    board.setBuild(id);
+    grown = Map<String, Int>();
+    showFrames();
+}
+
+// ==== Frames ====
+
+fun firstFrames(): Void {
+    List<Frame> out = [];
+    for (f in platforms()) {
+        if (("," + keptFrames + ",").contains("," + f.id + ",")) { out.add(f); }
+    }
+    if (out.length == 0) {
+        for (f in platforms()) {
+            if (f.id == "desktop" || f.id == "phone") { out.add(f); }
+        }
+    }
+    board.setFrames(out);
+    board.setActive(out[0].id);
+    setTimeout(fit, 60);
+}
+
+export fun rememberFrames(list: String): Void { keptFrames = list; }
+
+export fun frameOf(id: String): Frame? {
+    for (f in board.frames()) {
+        if (f.id == id) { return f; }
+    }
+    return null;
+}
+
+export fun toggleFrame(frame: Frame): Void {
+    List<Frame> now = board.frames();
+    List<Frame> next = [];
+    if (now.any((f: Frame) -> f.id == frame.id)) {
+        if (now.length == 1) { return; }
+        next = now.filter((f: Frame) -> f.id != frame.id);
+    } else {
+        // They stand in the order of the list, whatever the order they were added in.
+        next = platforms().filter((f: Frame) -> f.id == frame.id || now.any((n: Frame) -> n.id == f.id));
+    }
+    board.setFrames(next);
+    if (!next.any((f: Frame) -> f.id == board.active())) { board.setActive(next[0].id); }
+    host("remember", ["frames", next.map((f: Frame) -> f.id).join(",")]);
+    setTimeout(fit, 0);
+    showFrames();
+}
+
+export fun setPage(path: String): Void {
+    if (path == board.page()) { return; }
+    board.setPage(path);
+    board.setOpened(List<String>());
+    grown = Map<String, Int>();
+    layouts = Map<String, Layout>();
+    showFrames();
+}
+
+export fun pageAddress(path: String): String {
+    String inside = if (path.startsWith(history.project.sources)) path.substring(history.project.sources.length) else path;
+    return inside.replace(".fletx", ".html");
+}
+
+/// A frame is as high as its page, and never lower than its device.
+export fun heightOf(frame: Frame): Int {
+    Layout? l = layouts.get(frame.id);
+    if (l == null) { return frame.height; }
+    Int h = (l as Layout).height;
+    return if (h > frame.height) h else frame.height;
+}
+
+export fun showFrames(): Void { setTimeout(placeFrames, 0); }
+
+fun placeFrames(): Void {
+    String id = if (board.after() && board.proposalBuild() != "") board.proposalBuild() else board.build();
+    if (id == "" || board.page() == "") { return; }
+    String page = pageAddress(board.page());
+    for (f in board.frames()) {
+        host("frame", [f.id, id, page, str(f.width), str(heightOf(f)), if (f.system == "") "web" else f.system, f.form, ""]);
+    }
+    host("frame", ["map", board.build(), page, "1200", str(mapHeight()), "web", "desktop", ""]);
+}
+
+export fun mapHeight(): Int {
+    Layout? l = layouts.get("map");
+    return if (l == null) 800 else (l as Layout).height;
+}
+
+export fun measuredFrame(id: String, wire: Wire): Void {
+    Layout l = readLayout(wire);
+    Layout? before = layouts.get(id);
+    layouts[id] = l;
+    board.setDrawn(board.drawn() + 1);
+    // A page that is taller than its own window (100vh and something) would grow for ever.
+    Int times = grown.get(id, 0);
+    if (times < 4 && (before == null || (before as Layout).height != l.height)) {
+        grown[id] = times + 1;
+        Frame? f = frameOf(id);
+        if (f != null) { host("frame-size", [id, str((f as Frame).width), str(heightOf(f as Frame))]); }
+        if (id == "map") { host("frame-size", ["map", "1200", str(l.height)]); }
+    }
+}
+
+export fun frameReady(id: String): Void {
+    if (id == board.active()) { askValues(); }
+}
+
+/// The zoom at which the frames shown fit the width of the canvas.
+export fun fit(): Void {
+    Element? well = document.querySelector("[data-well]");
+    if (well == null) { return; }
+    var wide = 0;
+    for (f in board.frames()) { wide += f.width; }
+    Int room = (well as Element).clientWidth - 24 - 32 * board.frames().length;
+    if (wide == 0 || room <= 0) { return; }
+    setZoom(room * 100 / wide);
+}
+
+export fun setZoom(percent: Int): Void {
+    board.setZoom(if (percent < 10) 10 else if (percent > 200) 200 else percent);
+}
+
+// ==== Selecting ====
+
+export fun selectNames(names: List<String>): Void {
+    List<Anchor> anchors = [];
+    for (n in names) {
+        if (exists(n)) { anchors.add(Anchor(nodeRef(n).path, history.project.mark(n).start)); }
+    }
+    history.settle();
+    history.select(anchors);
+    board.setSelection(history.selected());
+    board.setHover("");
+    board.setState("");
+    askValues();
+}
+
+export fun primary(): String {
+    List<String> names = board.selection();
+    return if (names.length == 0) "" else names.last;
+}
+
+export fun askValues(): Void {
+    computed = Map<String, String>();
+    String name = primary();
+    if (name == "") {
+        board.setMeasured(board.measured() + 1);
+        return;
+    }
+    host("frame-order", [board.active(), "read", name, "0"]);
+}
+
+export fun tookValues(wire: Wire): Void {
+    if (wire.next() != primary()) { return; }
+    behind = wire.next();
+    contrastNow = wire.number();
+    Int count = wire.number() ;
+    computed = Map<String, String>();
+    while (wire.more()) {
+        String key = wire.next();
+        computed[key] = wire.next();
+    }
+    board.setMeasured(board.measured() + 1);
+}
+
+/// What the page really shows for a property of the selected node, in the active frame.
+export fun shown(property: String): String {
+    Int now = board.measured();
+    return computed.get(property, "");
+}
+
+export fun contrast(): Int {
+    Int now = board.measured();
+    return contrastNow;
+}
+
+// ==== Styles ====
+
+/// The sheet and the style of a node: where its settings are written. Null when it has none yet.
+export class StylePlace {
+    var sheet: String = "";
+    var style: String = "";
+    var arguments: String = "";
+}
+
+export fun stylePlace(name: String): StylePlace? {
+    if (name == "" || !exists(name)) { return null; }
+    StyleUse? used = styleUse(history.project.mark(name));
+    if (used == null) { return null; }
+    StyleUse u = used as StyleUse;
+    StylePlace out = StylePlace();
+    out.sheet = history.project.sheetPath(nodeRef(name).path, u.sheet);
+    out.style = u.style;
+    out.arguments = u.arguments;
+    return if (out.sheet == "" || history.project.sheet(out.sheet).style(u.style) == null) null else out;
+}
+
+/// The blocks a setting goes in: the platform chosen above the settings, then the state.
+export fun conditions(): List<String> {
+    List<String> out = [];
+    if (board.scope() != "") { out.add("@" + board.scope()); }
+    if (board.state() != "") { out.add(board.state()); }
+    return out;
+}
+
+/// The value the source gives a property in a block, or "".
+export fun written(name: String, property: String, path: List<String>): String {
+    StylePlace? place = stylePlace(name);
+    if (place == null) { return ""; }
+    StylePlace at = place as StylePlace;
+    Block? block = history.project.sheet(at.sheet).at(at.style, path);
+    if (block == null) { return ""; }
+    Declaration? found = (block as Block).declaration(property);
+    return if (found == null) "" else (found as Declaration).value;
+}
+
+/// What the current settings hold for a property, and what it would be without them.
+export fun setting(property: String): String {
+    Project p = followed();
+    return written(primary(), property, conditions());
+}
+
+export fun under(property: String): String {
+    Project p = followed();
+    List<String> none = [];
+    if (board.state() != "" && board.scope() != "") {
+        String there = written(primary(), property, ["@" + board.scope()]);
+        if (there != "") { return there; }
+    }
+    if (conditions().length == 0) { return ""; }
+    return written(primary(), property, none);
+}
+
+export fun effective(property: String): String {
+    String own = setting(property);
+    return if (own != "") own else under(property);
+}
+
+/// Whether a setting made in this scope shows in a frame.
+export fun reaches(frame: Frame): Bool {
+    String scope = board.scope();
+    return scope == "" || scope == frame.form || scope == frame.system || (scope == "web" && frame.system == "") || (scope == "native" && frame.system != "");
+}
+
+/// A value as the drawn page understands it: a token is its custom property.
+export fun drawnValue(sheet: String, value: String): String {
+    if (sheet == "" || !history.project.has(sheet)) { return value; }
+    List<String> out = [];
+    for (w in wordsOf(value)) {
+        Bool token = history.project.sheet(sheet).token(w, "") != null;
+        out.add(if (token) "var(--lf-${w.replace(".", "-")})" else if (w.startsWith("var(lf-")) w.replace("var(lf-", "var(--lf-") else w);
+    }
+    return out.join(" ");
+}
+
+/// Shows a value at once on every frame it reaches, before the page is built again.
+export fun live(property: String, value: String, names: List<String>): Void {
+    if (board.state() != "" || names.length == 0) { return; }
+    StylePlace? place = stylePlace(names[0]);
+    String css = drawnValue(if (place == null) "" else (place as StylePlace).sheet, value);
+    List<String> all = [];
+    for (n in names) {
+        StylePlace? at = stylePlace(n);
+        if (at == null) {
+            all.add(n);
+            continue;
+        }
+        for (u in history.project.styleUses((at as StylePlace).sheet, (at as StylePlace).style)) {
+            if (!all.contains(u)) { all.add(u); }
+        }
+    }
+    for (f in board.frames()) {
+        if (!reaches(f)) { continue; }
+        List<String> parts = [f.id, "style", property, css];
+        for (n in all) { parts.add(n); }
+        host("frame-order", parts);
+    }
+}
+
+/// Sets a property of what is selected, or takes it away when `value` is "".
+export fun setProperty(property: String, value: String, key: String = ""): Void {
+    if (value == setting(property)) { return; }
+    List<Operation> operations = [];
+    List<String> done = [];
+    List<String> names = [];
+    for (name in board.selection()) {
+        if (!history.project.mark(name).isTag() || history.project.mark(name).kind == "component") { continue; }
+        StylePlace? place = stylePlace(name);
+        if (place != null) {
+            // Two nodes of the same style take one change.
+            String id = (place as StylePlace).sheet + " " + (place as StylePlace).style;
+            if (done.contains(id)) { continue; }
+            done.add(id);
+        }
+        Operation op = Operation("style");
+        op.node = name;
+        op.name = property;
+        op.path = conditions();
+        op.value = if (value == "") null else value;
+        operations.add(op);
+        names.add(name);
+    }
+    if (value != "") { live(property, value, names); }
+    run(operations, if (value == "") "step.unstyle" else "step.style", property, key);
+}
+
+export fun setAttribute(name: String, attribute: String, value: String): Void {
+    Operation op = Operation("attribute");
+    op.node = name;
+    op.name = attribute;
+    op.value = if (value == "" && attribute != "alt") null else value;
+    run([op], "step.attribute", attribute);
+}
+
+export fun setText(name: String, text: String): Void {
+    Operation op = Operation("text");
+    op.node = name;
+    op.value = text;
+    run([op], "step.text", text);
+}
+
+/// The theme's tokens, by the sheet that declares the most of them.
+export fun themeTokens(): List<Token> {
+    Project p = followed();
+    String path = p.themePath();
+    if (path == "") { return List<Token>(); }
+    return p.sheet(path).tokens().filter((x: Token) -> x.theme == "");
+}

@@ -1,0 +1,133 @@
+/// What can be added: elements, whole sections, and the project's own components. A click puts it after the selection,
+/// a drag puts it where it is dropped.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.project.{Project, nodeRef, nodeName, NodeRef};
+import core.markup.{Screen, Mark, Component};
+import core.operations.{Operation, parametersOf, Local};
+import ui.stock.{Stock, elements, sectionStock};
+import ui.words.{t, tt};
+import ui.kit.{Icon, Quiet};
+import ui.desk.{project, followed, primary, run, exists, selectNames, setPage};
+import ui.names.{pageRoot, currentSection, sections, spoken};
+import ui.carry.{carry};
+
+/// Puts markup after what is selected, or at the end of the page.
+export fun putAfter(label: String, markup: String, moss: String): Void {
+    Operation op = Operation("insert");
+    op.markup = markup;
+    op.moss = moss;
+    String node = primary();
+    if (node == "" || node == pageRoot()) {
+        op.parent = pageRoot();
+        op.index = 100000;
+    } else {
+        NodeRef spot = nodeRef(node);
+        Screen screen = project().screen(spot.path);
+        var at = project().mark(node);
+        while (at.parent >= 0 && !screen.marks[at.parent].isTag()) { at = screen.marks[at.parent]; }
+        if (at.parent < 0) {
+            op.parent = node;
+            op.index = 100000;
+        } else {
+            op.parent = nodeName(spot.path, at.parent);
+            op.index = screen.marks[at.parent].children.indexOf(at.id) + 1;
+        }
+    }
+    board.setMenu("");
+    run([op], "step.insert", label);
+}
+
+/// A section goes after the one the selection is in, before the foot of the page.
+fun putSection(stock: Stock): Void {
+    String here = currentSection();
+    List<String> all = sections();
+    if (here == "" && all.length > 1) { here = all[all.length - 2]; }
+    if (here != "") { selectNames([here]); }
+    putAfter(t("stock." + stock.id), stock.markup, stock.moss);
+}
+
+fun StockButton(stock: Stock): Node {
+    var from: Int = -1;
+    return <button type="button" class={s.element} title={t("library.drag")} onPointerDown={fun(e: Event) { if (e.button == 0) { carry(t("stock." + stock.id), stock.markup, stock.moss); } }}
+        onClick={fun(e: Event) { putAfter(t("stock." + stock.id), stock.markup, stock.moss); }}><Icon name={stock.icon} size={15}/>{t("stock." + stock.id)}</button>;
+}
+
+export fun InsertMenu(): Node {
+    return <div class={s.panel} data-context="1" data-menu="insert">
+        <h3>{t("library.elements")}</h3>
+        {for (x in elements()) <button type="button" class={s.line} onClick={fun(e: Event) { putAfter(t("stock." + x.id), x.markup, x.moss); }}><Icon name={x.icon} size={15}/>{t("stock." + x.id)}</button>}
+    </div>;
+}
+
+export fun SectionMenu(): Node {
+    Element panel = <div class={s.panel} data-menu="section">
+        {for (x in sectionStock()) <button type="button" class={s.line} onClick={fun(e: Event) { putSection(x); }}><Icon name={x.icon} size={15}/>{t("stock." + x.id)}</button>}
+    </div> as Element;
+    panel.style.setProperty("left", "14px");
+    panel.style.setProperty("bottom", "52px");
+    panel.style.setProperty("width", "240px");
+    return panel;
+}
+
+// ==== The project's components ====
+
+record Made { name: String, path: String, uses: Int, parameters: String, markup: String }
+
+/// The functions of the project that return markup, the pages' `App` apart.
+fun components(): List<Made> {
+    Project p = followed();
+    List<Made> out = [];
+    for (path in p.screenPaths()) {
+        for (c in p.screen(path).components) {
+            if (c.name == "App" || c.roots.length == 0) { continue; }
+            var uses = 0;
+            for (other in p.screenPaths()) {
+                for (m in p.screen(other).marks) {
+                    if (m.kind == "component" && m.name == c.name) { uses += 1; }
+                }
+            }
+            List<String> needs = [];
+            List<String> words = [];
+            for (one in parametersOf(c.parameters)) {
+                words.add(one.name);
+                needs.add(" ${one.name}=" + (if (one.type == "String") "\"${spoken(one.name)}\"" else if (one.type == "Bool") "{false}" else if (one.type == "Int") "{0}" else "{}"));
+            }
+            out.add(Made(name: c.name, path: path, uses: uses, parameters: words.join(", "), markup: "<${c.name}${needs.join("")}/>"));
+        }
+    }
+    return out;
+}
+
+/// Whether a component can be written on the page shown: its file, or one the page imports it from.
+fun usable(one: Made): Bool {
+    return project().definition(board.page(), one.name) != null && !one.markup.contains("={}");
+}
+
+fun ComponentLine(one: Made): Node {
+    return <button type="button" class={s.line} title={if (usable(one)) t("library.drag") else tt("library.elsewhere", one.path, "")}
+        onPointerDown={fun(e: Event) { if (usable(one)) { carry(spoken(one.name), one.markup, ""); } }}
+        onClick={fun(e: Event) {
+            if (usable(one)) { putAfter(spoken(one.name), one.markup, ""); return; }
+            // Not a component of this page: its source is what can be shown.
+            board.setCodeFile(one.path);
+            board.setSection("code");
+        }}><Icon name="comp" size={15}/>{spoken(one.name)}<span>{tt(if (one.uses == 1) "library.use" else "library.uses", str(one.uses), "")}</span></button>;
+}
+
+export fun Library(): Node {
+    return <section class={s.side} aria-label={t("section.library")}>
+        <div class={s.scroll}>
+            <div class={s.head}>{t("library.elements")}</div>
+            <div class={s.elements}>{for (x in elements()) <StockButton stock={x}/>}</div>
+            <div class={s.space}></div>
+            <div class={s.head}>{t("library.sections")}</div>
+            {for (x in sectionStock()) <button type="button" class={s.line} onClick={fun(e: Event) { putSection(x); }}><Icon name={x.icon} size={15}/>{t("stock." + x.id)}</button>}
+            <div class={s.space}></div>
+            <div class={s.head}>{t("library.components")}</div>
+            {if (components().length == 0) <p class={s.note}>{t("library.none")}</p>}
+            {for (c in components()) key(c.path + c.name) <ComponentLine one={c}/>}
+        </div>
+    </section>;
+}

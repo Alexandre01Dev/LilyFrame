@@ -1,0 +1,1067 @@
+// The Studio's look (studio/DESIGN.md): warm neutrals, vermilion for what the user holds, teal for what the
+// assistant proposes, and the lily in the plant's own green and pink. docs/design/palette.mjs computed the colours.
+tokens {
+    frame: #e3dfd9
+    well: #f0ede9
+    sheet: #fefdfc
+    ink: #1f1b16
+    dim: #68625c
+    line: #e2dfdb
+    soft: #f3f1ed
+    raised: #fffffe
+    you: #d4350b
+    onyou: #fffcfc
+    youbg: #ffe7e1
+    youwash: #d4350b21
+    ai: #046879
+    onai: #f7fdfe
+    aibg: #d9f0f6
+    leaf: #2f8f4e
+    flower: #ea5f98
+    edge: #1f1b1612
+    shade: #1e140a29
+    lift: #1e140a24
+}
+tokens @dark {
+    frame: #141210
+    well: #0e0d0b
+    sheet: #22201d
+    ink: #efece9
+    dim: #ada8a3
+    line: #393633
+    soft: #302d2a
+    raised: #4a4743
+    you: #fe7f57
+    onyou: #270d08
+    youbg: #4d2d25
+    youwash: #fe7f5733
+    ai: #72cede
+    onai: #021c22
+    aibg: #1b383e
+    leaf: #4fb36b
+    flower: #f78bb6
+    edge: #ffffff14
+    shade: #00000080
+    lift: #00000059
+}
+
+page {
+    html, body { margin: 0; height: 100%; overflow: hidden }
+    body { background: frame; color: ink; font: 13px 18px system-ui, "Segoe UI Variable", sans-serif; font-smoothing: antialiased; user-select: none }
+    * { box-sizing: border-box; [hidden] { display: none } }
+    button, input, textarea, select { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; margin: 0 }
+    button { cursor: default; text-align: left; :focus { outline: 2px solid you; outline-offset: -2px } }
+    input, textarea { outline: none; user-select: text }
+    svg { display: block; shrink: 0 }
+    h2, h3, p, ul { margin: 0; padding: 0 }
+    svg {
+        when in tab(active) { color: you; fill: youwash }
+        when in item { color: dim }
+        when in leafrow { color: dim }
+        when in leafrow(active) { color: you }
+        when in line { color: dim }
+        when in line(active) { color: you }
+        when in more { color: dim }
+        when in question { color: ai }
+        when in element { color: dim }
+        when in element:hover { color: you }
+    }
+    span {
+        when in item { margin-left: auto; color: dim; font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums }
+        when in leafrow { margin-left: auto; color: dim; font-size: 12px }
+        when in caption { color: dim; font-weight: 400 }
+        when in line { margin-left: auto; color: dim; font-size: 12px; font-variant-numeric: tabular-nums }
+        when in group { font-weight: 400; color: dim; font-size: 12px }
+        when in more { margin-left: auto; color: dim; margin-right: 8px }
+        when in tokenrow { margin-left: auto; color: dim; font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis }
+    }
+    b {
+        when in part { margin-left: 120px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+        when in part:hover { color: you }
+        when in part(active) { font-weight: 650 }
+        when in leafrow { font-weight: 400; overflow: hidden; text-overflow: ellipsis }
+        when in leafrow(active) { font-weight: 650 }
+        when in leafrow(page) { font-weight: 550 }
+        when in mark { background: you; color: onyou; padding: 0 4px; radius: 3px; line-height: 14px }
+        when in banner { display: block; font-weight: 650 }
+        when in colours { margin-left: auto; font-weight: 500 }
+        when in entry { color: you; font-weight: 600; white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis }
+        when in service { font-weight: 650; font-size: 14px }
+    }
+    button {
+        when in caption { color: dim; :hover { color: ink } }
+        when in context { display: flex; align: center; justify: center; height: 28px; min-width: 32px; padding: 0 8px; radius: 14px; :hover { background: soft } }
+        when in segments { flex: 1; height: 26px; radius: 8px; display: flex; align: center; justify: center; gap: 5px; padding: 0 6px; white-space: nowrap; overflow: hidden }
+        when in beforeafter { padding: 2px 9px; radius: 11px }
+        when in ideas { height: 26px; padding: 0 10px; radius: 13px; background: soft; color: dim; :hover { color: ink; background: aibg } }
+    }
+    h3 {
+        when in panel { padding: 8px 10px 4px; font-size: 12px; font-weight: 400; color: dim }
+        when in group { display: flex; align: center; justify: space-between; margin: 0 0 9px; font-size: 13px; font-weight: 650 }
+    }
+    p {
+        when in panel { margin: 6px 0 0; padding: 10px 10px 6px; border-top: 1px solid line; color: dim; font-size: 12px; line-height: 17px }
+        when in banner { color: dim; user-select: text; white-space: pre-wrap }
+        when in question { flex: 1; min-width: 0; user-select: text }
+        when in review { flex: 1; color: dim }
+    }
+    i {
+        when in paddot { width: 4px; height: 4px; radius: 50%; background: dim; opacity: 0.6 }
+        when in paddot:hover { opacity: 1; background: you }
+        when in paddot(active) { width: 14px; height: 6px; radius: 2px; background: ink; opacity: 1 }
+        when in piece { width: 18px; height: 18px; radius: 6px; display: flex; align: center; justify: center; shadow: inset 0 0 0 1.5px dim; color: transparent }
+        when in piece(active) { background: ai; color: onai; shadow: none }
+        when in tokenrow { width: 18px; height: 18px; radius: 50%; shadow: inset 0 0 0 1px #80808066; shrink: 0 }
+    }
+    label {
+        when in field { color: dim; white-space: nowrap; min-width: 62px; cursor: ew-resize }
+        when in field(still) { cursor: default }
+        when in field(changed) { color: you; font-weight: 600 }
+        when in form { color: dim }
+    }
+    em {
+        when in colours { font-style: normal; color: dim; width: 44px }
+        when in tokenrow { font-style: normal; color: dim; width: 18px; text-align: center; shrink: 0 }
+    }
+    h2 {
+        when in whole { font-size: 22px; line-height: 28px; font-weight: 650; letter-spacing: -0.3px; margin: 0 0 4px }
+    }
+    small {
+        when in service { color: dim; font-size: 12px; user-select: text }
+    }
+    ::scrollbar { width: 9px; height: 9px }
+    ::scrollbar-thumb { background: line; radius: 5px }
+    ::scrollbar-track { background: transparent }
+}
+
+// ==== The frame: bar, sections, sheet ====
+
+style app {
+    position: relative
+    width: 100vw
+    height: 100vh
+    min-width: 1080px
+    overflow: hidden
+}
+
+style bar {
+    position: absolute
+    left: 0
+    right: 10px
+    top: 0
+    height: 52px
+    display: flex
+    align: center
+    gap: 2px
+}
+
+style logo {
+    width: 86px
+    display: flex
+    justify: center
+}
+
+style leaf { fill: leaf }
+style flower { fill: flower }
+
+style project {
+    font-size: 16px
+    font-weight: 650
+    letter-spacing: -0.16px
+}
+
+style saved {
+    color: dim
+    margin-left: 14px
+    variant bad { color: you; font-weight: 600 }
+}
+
+style spring { flex: 1 }
+
+style round {
+    display: flex
+    align: center
+    justify: center
+    width: 34px
+    height: 32px
+    radius: 16px
+    shrink: 0
+    :hover { background: edge }
+    :disabled { opacity: 0.35; background: transparent }
+    variant small { width: 26px; height: 24px; radius: 8px; color: dim }
+    variant active { background: ink; color: sheet }
+}
+
+style quiet {
+    display: flex
+    align: center
+    justify: center
+    gap: 7px
+    height: 32px
+    padding: 0 14px
+    radius: 16px
+    font-weight: 550
+    white-space: nowrap
+    :hover { background: edge }
+    :disabled { opacity: 0.4; background: transparent }
+    variant boxed { background: soft; radius: 10px }
+    variant small { height: 28px; padding: 0 10px; radius: 9px }
+}
+
+style strong {
+    display: flex
+    align: center
+    justify: center
+    gap: 7px
+    height: 32px
+    padding: 0 17px
+    radius: 16px
+    font-weight: 650
+    white-space: nowrap
+    background: you
+    color: onyou
+    :hover { opacity: 0.92 }
+    :disabled { opacity: 0.45 }
+    :focus { outline: 2px solid ink; outline-offset: 2px }
+    variant teal { background: ai; color: onai }
+    variant wide { width: 100%; radius: 11px }
+}
+
+style nav {
+    position: absolute
+    left: 0
+    top: 52px
+    bottom: 10px
+    width: 86px
+    display: flex
+    direction: column
+    color: dim
+    padding: 0 0 0 8px
+}
+
+style tab {
+    position: relative
+    height: 55px
+    display: flex
+    direction: column
+    align: center
+    justify: center
+    gap: 4px
+    font-size: 11.5px
+    line-height: 14px
+    radius: 13px 0 0 13px
+    shrink: 0
+    :hover { color: ink }
+    variant active {
+        background: sheet
+        color: ink
+        font-weight: 650
+
+    }
+}
+
+style gap16 { height: 16px; shrink: 0 }
+
+style sheet {
+    position: absolute
+    left: 86px
+    top: 52px
+    right: 10px
+    bottom: 10px
+    radius: 16px
+    background: sheet
+    display: grid
+    grid: 244px minmax(0, 1fr) 270px
+    overflow: hidden
+    variant first { radius: 0 16px 16px 16px }
+    variant code { grid: 200px minmax(0, 1fr) minmax(0, 1fr) }
+    variant whole { grid: minmax(0, 1fr) }
+}
+
+// ==== The left column ====
+
+style side {
+    display: flex
+    direction: column
+    padding: 14px 10px 12px 14px
+    min-height: 0
+    overflow: hidden
+}
+
+style scroll {
+    flex: 1
+    min-height: 0
+    overflow-y: auto
+    overflow-x: hidden
+    margin: 0 -8px 0 0
+    padding: 0 8px 0 0
+}
+
+style head {
+    display: flex
+    align: center
+    justify: space-between
+    color: dim
+    font-size: 12px
+    height: 24px
+    margin: 0 0 4px 6px
+    shrink: 0
+}
+
+style item {
+    display: flex
+    align: center
+    gap: 8px
+    width: 100%
+    height: 28px
+    padding: 0 8px
+    radius: 8px
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: ellipsis
+    :hover { background: soft }
+
+    variant active { background: soft; font-weight: 650 }
+    variant hot { background: youbg }
+}
+
+style space { height: 14px; shrink: 0 }
+
+style plan {
+    position: relative
+    margin: 0 0 14px 6px
+    shrink: 0
+}
+
+style paper {
+    position: absolute
+    left: 0
+    top: 0
+    width: 108px
+    background: #ffffff
+    radius: 6px
+    overflow: hidden
+    shadow: 0 0 0 1px line
+}
+
+style shrunk {
+    position: absolute
+    left: 0
+    top: 0
+    transform-origin: 0 0
+    pointer-events: none
+}
+
+style part {
+    position: absolute
+    left: 0
+    right: 0
+    display: flex
+    align: center
+    variant active { }
+}
+
+style ring {
+    position: absolute
+    left: -2px
+    top: -1px
+    bottom: -1px
+    width: 112px
+    border: 2px solid you
+    radius: 4px
+}
+
+style leafrow {
+    display: flex
+    align: center
+    gap: 8px
+    width: 100%
+    height: 27px
+    padding: 0 8px 0 6px
+    radius: 8px
+    white-space: nowrap
+    overflow: hidden
+
+
+    :hover { background: soft }
+    variant active { background: youbg; }
+    variant page { }
+}
+
+style dropline {
+    position: absolute
+    left: 0
+    right: 0
+    height: 2px
+    background: you
+    pointer-events: none
+    z-index: 2
+    variant inside { height: 27px; background: youwash; radius: 8px }
+}
+
+style foot {
+    display: flex
+    align: center
+    gap: 8px
+    height: 34px
+    padding: 0 6px
+    margin: 6px 0 0
+    radius: 9px
+    font-weight: 600
+    shrink: 0
+    :hover { background: soft }
+}
+
+// ==== The canvas ====
+
+style well {
+    position: relative
+    background: well
+    radius: 12px
+    margin: 8px 0
+    overflow: hidden
+    min-width: 0
+    variant beside { margin: 8px }
+}
+
+style platforms {
+    position: absolute
+    left: 10px
+    right: 10px
+    top: 8px
+    height: 34px
+    display: flex
+    align: center
+    gap: 2px
+    z-index: 4
+}
+
+style platform {
+    display: flex
+    align: center
+    gap: 7px
+    height: 30px
+    padding: 0 11px 0 9px
+    radius: 9px
+    color: dim
+    white-space: nowrap
+    :hover { color: ink }
+    variant active { background: sheet; color: ink; font-weight: 600; shadow: 0 1px 2px lift }
+}
+
+style ground {
+    position: absolute
+    left: 0
+    right: 0
+    top: 44px
+    bottom: 0
+    overflow: auto
+}
+
+style floor { position: relative }
+
+style caption {
+    position: absolute
+    top: 8px
+    display: flex
+    gap: 7px
+    font-size: 12px
+    font-weight: 600
+    white-space: nowrap
+
+}
+
+style holder {
+    position: absolute
+    top: 34px
+    background: #ffffff
+    radius: 4px
+    shadow: 0 1px 2px #1e140a12, 0 10px 30px #1e140a14
+}
+
+style page {
+    position: absolute
+    left: 0
+    top: 0
+    transform-origin: 0 0
+    overflow: hidden
+    radius: 4px
+}
+
+style over {
+    position: absolute
+    left: 0
+    top: 0
+    right: 0
+    bottom: 0
+    overflow: visible
+    variant away { pointer-events: none }
+}
+
+style mark {
+    position: absolute
+    pointer-events: none
+    radius: 2px
+    variant kind: hover | chosen | twin | pad | handle | bar | drop | inside | guide | measure | marquee | ai | tag | teal | pin | pinoff | ghost {
+        hover { shadow: 0 0 0 1px you }
+        chosen { shadow: 0 0 0 2px you }
+        twin { border: 1px dashed you }
+        pad { background: youwash; color: you; font-size: 11px; font-weight: 650; display: flex; align: center; justify: center; pointer-events: auto; overflow: hidden }
+        handle { background: #ffffff; shadow: 0 0 0 2px you; radius: 5px; pointer-events: auto }
+        bar { pointer-events: auto; background: transparent }
+        drop { background: you; radius: 1px }
+        inside { shadow: 0 0 0 1px you; background: youwash }
+        guide { background: you }
+        measure { background: you; color: onyou; font-size: 10.5px; font-weight: 650; overflow: visible; display: flex; align: center; justify: center }
+        marquee { border: 1px solid you; background: youwash }
+        ai { shadow: 0 0 0 2px ai; radius: 3px }
+        tag { background: you; color: onyou; font-size: 11.5px; font-weight: 650; line-height: 20px; padding: 0 8px; radius: 5px 5px 0 0; white-space: nowrap }
+        teal { background: ai; color: onai; font-size: 11.5px; font-weight: 650; line-height: 20px; padding: 0 8px; radius: 5px 5px 0 0; white-space: nowrap }
+        pin { background: ai; color: onai; font-size: 11.5px; font-weight: 700; line-height: 20px; text-align: center; radius: 50% 0 50% 50%; pointer-events: auto }
+        pinoff { background: well; color: ai; shadow: inset 0 0 0 1.5px ai; font-size: 11.5px; font-weight: 700; line-height: 20px; text-align: center; radius: 50% 0 50% 50%; pointer-events: auto }
+        ghost { background: youwash; color: you; font-size: 12px; font-weight: 600; padding: 4px 9px; radius: 7px; white-space: nowrap }
+    }
+
+}
+
+style context {
+    position: absolute
+    height: 36px
+    display: flex
+    align: center
+    gap: 1px
+    padding: 0 4px
+    radius: 18px
+    white-space: nowrap
+    background: sheet
+    shadow: 0 0 0 1px edge, 0 10px 34px shade
+    z-index: 3
+
+}
+
+style ask { color: ai; font-weight: 650 }
+
+style plus {
+    position: absolute
+    width: 26px
+    height: 26px
+    radius: 50%
+    background: you
+    color: onyou
+    display: flex
+    align: center
+    justify: center
+    z-index: 3
+}
+
+style panel {
+    position: absolute
+    background: sheet
+    shadow: 0 0 0 1px edge, 0 10px 34px shade
+    radius: 16px
+    padding: 8px
+    z-index: 8
+    max-height: 70vh
+    overflow-y: auto
+
+}
+
+style line {
+    display: flex
+    align: center
+    gap: 10px
+    width: 100%
+    height: 34px
+    padding: 0 10px
+    radius: 9px
+    white-space: nowrap
+    :hover { background: soft }
+
+    variant active { font-weight: 650; }
+}
+
+style banner {
+    position: absolute
+    left: 50%
+    top: 50px
+    transform: translateX(-50%)
+    max-width: 90%
+    width: max-content
+    background: sheet
+    shadow: 0 0 0 1.5px you, 0 10px 34px shade
+    radius: 14px
+    padding: 10px 14px
+    z-index: 6
+
+}
+
+style notice {
+    position: absolute
+    left: 50%
+    bottom: 26px
+    transform: translateX(-50%)
+    background: ink
+    color: sheet
+    radius: 12px
+    padding: 9px 15px
+    max-width: 640px
+    z-index: 20
+    display: flex
+    gap: 12px
+    align: center
+    shadow: 0 10px 34px shade
+}
+
+// ==== The settings column ====
+
+style settings {
+    padding: 14px 16px
+    overflow-y: auto
+    overflow-x: hidden
+    min-height: 0
+}
+
+style name {
+    font-size: 17px
+    line-height: 22px
+    font-weight: 650
+    letter-spacing: -0.17px
+    overflow: hidden
+    text-overflow: ellipsis
+}
+
+style source {
+    color: dim
+    font-size: 12px
+    :hover { color: ink; text-decoration: underline }
+}
+
+style note {
+    color: dim
+    font-size: 12px
+    line-height: 17px
+    margin: 8px 0 0
+    variant bad { color: you }
+}
+
+style segments {
+    display: flex
+    background: soft
+    radius: 11px
+    padding: 3px
+    margin: 12px 0 0
+
+}
+
+style segment {
+    variant active { background: raised; font-weight: 650; shadow: 0 1px 3px lift }
+}
+
+style dot { width: 5px; height: 5px; radius: 50%; background: you; shrink: 0 }
+
+style group {
+    padding: 14px 0 15px
+    border-bottom: 1px solid line
+
+    :last-child { border-bottom: 0 }
+}
+
+style layouts {
+    display: grid
+    grid: 1fr 1fr 1fr 1fr
+    background: soft
+    radius: 12px
+    padding: 3px
+}
+
+style layout {
+    height: 52px
+    radius: 9px
+    display: flex
+    direction: column
+    align: center
+    justify: center
+    gap: 5px
+    font-size: 12px
+    color: dim
+    :hover { color: ink }
+    variant active { background: raised; color: ink; font-weight: 650; shadow: 0 1px 3px lift }
+}
+
+style aligned { display: flex; gap: 14px; margin: 12px 0 0; align: center }
+
+style pad {
+    width: 60px
+    height: 60px
+    radius: 12px
+    background: soft
+    display: grid
+    grid: 1fr 1fr 1fr
+    padding: 5px
+    shrink: 0
+}
+
+style paddot {
+    display: flex
+    align: center
+    justify: center
+    variant active { }
+}
+
+style fields { flex: 1; min-width: 0 }
+
+style field {
+    display: flex
+    align: center
+    gap: 8px
+    height: 30px
+
+    variant still { }
+    variant changed { }
+}
+
+style input {
+    flex: 1
+    min-width: 0
+    width: 100%
+    height: 26px
+    padding: 0 8px
+    radius: 8px
+    background: soft
+    font-variant-numeric: tabular-nums
+    text-overflow: ellipsis
+    :focus { shadow: inset 0 0 0 1.5px you; background: sheet }
+    ::placeholder { color: dim }
+    variant tall { height: auto; padding: 6px 8px; min-height: 58px; line-height: 18px }
+}
+
+style pick {
+    flex: 1
+    min-width: 0
+    height: 26px
+    padding: 0 6px
+    radius: 8px
+    background: soft
+    :focus { shadow: inset 0 0 0 1.5px you }
+}
+
+style box {
+    position: relative
+    height: 112px
+    radius: 12px
+    background: youbg
+    font-variant-numeric: tabular-nums
+    font-weight: 600
+}
+
+style boxin {
+    position: absolute
+    left: 46px
+    right: 46px
+    top: 30px
+    bottom: 30px
+    radius: 6px
+    background: sheet
+    color: dim
+    display: flex
+    align: center
+    justify: center
+    font-weight: 400
+    font-size: 12px
+}
+
+style boxed {
+    position: absolute
+    width: 44px
+    height: 24px
+    text-align: center
+    radius: 7px
+    font-weight: 600
+    font-variant-numeric: tabular-nums
+    :hover { background: youwash }
+    :focus { background: sheet; shadow: inset 0 0 0 1.5px you }
+    ::placeholder { color: dim; font-weight: 400 }
+    variant side: top | right | bottom | left {
+        top { left: 50%; margin-left: -22px; top: 3px }
+        bottom { left: 50%; margin-left: -22px; bottom: 3px }
+        left { left: 1px; top: 44px }
+        right { right: 1px; top: 44px }
+    }
+}
+
+style colours {
+    display: flex
+    align: center
+    gap: 8px
+    min-height: 32px
+    wrap: wrap
+
+}
+
+style swatch {
+    width: 20px
+    height: 20px
+    radius: 50%
+    shadow: inset 0 0 0 1px #80808066
+    :hover { transform: scale(1.12) }
+    :focus { outline: 2px solid ink; outline-offset: 2px }
+    variant active { outline: 2px solid ink; outline-offset: 2px }
+}
+
+style more {
+    display: flex
+    align: center
+    width: 100%
+    height: 30px
+
+    :hover { color: you }
+}
+
+// ==== The assistant ====
+
+style assistant {
+    position: absolute
+    left: 50%
+    bottom: 14px
+    width: 690px
+    max-width: 94%
+    transform: translateX(-50%)
+    radius: 20px
+    padding: 8px
+    background: sheet
+    shadow: 0 0 0 1px edge, 0 10px 34px shade
+    z-index: 5
+}
+
+style question {
+    display: flex
+    align: center
+    gap: 9px
+    padding: 4px 8px 0 10px
+    font-size: 14px
+    font-weight: 650
+
+}
+
+style beforeafter {
+    display: flex
+    gap: 2px
+    font-size: 12px
+    font-weight: 400
+    color: dim
+
+}
+
+style flip { variant active { background: aibg; color: ink; font-weight: 600 } }
+
+style pieces {
+    display: flex
+    align: center
+    wrap: wrap
+    gap: 4px 18px
+    padding: 9px 4px 10px 10px
+}
+
+style piece {
+    display: flex
+    align: center
+    gap: 8px
+    height: 28px
+    radius: 8px
+
+    color: dim
+    variant active { color: ink; }
+}
+
+style entry {
+    display: flex
+    align: center
+    gap: 10px
+    min-height: 40px
+    radius: 14px
+    background: soft
+    padding: 0 6px 0 12px
+
+    :focus-within { shadow: inset 0 0 0 1.5px ai }
+}
+
+style words {
+    flex: 1
+    min-width: 0
+    height: 34px
+    ::placeholder { color: dim }
+}
+
+style go {
+    width: 28px
+    height: 28px
+    radius: 50%
+    background: ink
+    color: sheet
+    display: flex
+    align: center
+    justify: center
+    shrink: 0
+    :disabled { opacity: 0.3 }
+}
+
+style ideas {
+    display: flex
+    wrap: wrap
+    gap: 4px
+    padding: 2px 4px 8px
+
+}
+
+style sent {
+    max-height: 260px
+    overflow: auto
+    margin: 8px 4px
+    padding: 10px 12px
+    radius: 10px
+    background: soft
+    font: 11.5px 17px ui-monospace, Menlo, monospace
+    white-space: pre-wrap
+    user-select: text
+}
+
+style review {
+    display: flex
+    align: center
+    gap: 8px
+    padding: 8px 4px 8px 10px
+
+}
+
+// ==== The other sections ====
+
+style whole {
+    padding: 26px 34px 34px
+    overflow-y: auto
+    min-height: 0
+
+}
+
+style column { max-width: 860px }
+
+style lead { color: dim; margin: 0 0 20px; max-width: 620px }
+
+style service {
+    display: grid
+    grid: 12px minmax(0, 1fr) auto
+    gap: 4px 14px
+    align: center
+    padding: 14px 0
+    border-bottom: 1px solid line
+
+}
+
+style lamp {
+    width: 9px
+    height: 9px
+    radius: 50%
+    background: line
+    variant kind: idle | lit | busy | bad {
+        lit { background: leaf }
+        busy { background: #e0a100 }
+        bad { background: you }
+    }
+}
+
+style actions { display: flex; gap: 6px; align: center }
+
+style output {
+    font: 11.5px 18px ui-monospace, Menlo, monospace
+    background: soft
+    radius: 12px
+    padding: 12px 14px
+    white-space: pre-wrap
+    user-select: text
+    overflow: auto
+    max-height: 320px
+    min-height: 60px
+}
+
+style codes {
+    position: relative
+    margin: 8px 0
+    min-width: 0
+    overflow: hidden
+    display: flex
+    direction: column
+}
+
+style code {
+    flex: 1
+    width: 100%
+    min-height: 0
+    padding: 12px 16px
+    font: 12.5px 20px ui-monospace, Menlo, monospace
+    white-space: pre
+    overflow: auto
+    user-select: text
+    ::selection { background: youbg }
+}
+
+style tokenrow {
+    display: flex
+    align: center
+    gap: 9px
+    width: 100%
+    height: 30px
+    padding: 0 8px
+    radius: 8px
+
+
+    :hover { background: soft }
+    variant active { background: youbg; font-weight: 650 }
+}
+
+style elements {
+    display: grid
+    grid: 1fr 1fr
+    gap: 4px
+}
+
+style element {
+    display: flex
+    align: center
+    gap: 8px
+    height: 34px
+    padding: 0 9px
+    radius: 9px
+    background: soft
+    white-space: nowrap
+    overflow: hidden
+
+    :hover { background: youbg; }
+}
+
+style form {
+    display: grid
+    grid: 170px minmax(0, 340px)
+    gap: 10px 18px
+    align: center
+    margin: 0 0 26px
+
+}
+
+style row { display: flex; gap: 8px; align: center }
+
+style hole {
+    position: absolute
+    left: 50%
+    top: 50%
+    transform: translate(-50%, -50%)
+    text-align: center
+    max-width: 420px
+    color: dim
+}
+
+style picture {
+    position: absolute
+    left: 0
+    top: 0
+    width: 100%
+    radius: 4px
+}

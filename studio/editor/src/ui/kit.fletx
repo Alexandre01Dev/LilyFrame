@@ -1,0 +1,58 @@
+/// The small parts every section uses.
+include std.dom;
+include "look.moss" as s;
+import ui.icons.{iconPath};
+import ui.words.{t};
+
+export fun Icon(name: String, size: Int = 16): Node {
+    return <svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={iconPath(name)}/></svg>;
+}
+
+/// The mark: the lily pad and its flower.
+export fun Lily(): Node {
+    return <svg viewBox="0 0 20 20" width="27" height="27" role="img" aria-label="LilyFrame Studio"><path class={s.leaf} d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle class={s.flower} cx="14.4" cy="5.6" r="2.9"/></svg>;
+}
+
+/// The assistant's mark, the shape of its pins on the canvas.
+export fun Drop(): Node {
+    return <svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path d="M8 1.2C10.6 4.4 13 7 13 10A5 5 0 0 1 3 10C3 7 5.4 4.4 8 1.2Z" fill="currentColor"/></svg>;
+}
+
+/// A button that is an icon: its word is its title.
+export fun Round(icon: String, word: String, onPress: fun(): Void, small: Bool = false): Node {
+    return <button type="button" class={s.round(small: small)} title={t(word)} aria-label={t(word)} onClick={fun(e: Event) { onPress(); }}><Icon name={icon} size={if (small) 14 else 17}/></button>;
+}
+
+export fun Quiet(word: String, onPress: fun(): Void, icon: String = "", boxed: Bool = false, small: Bool = false): Node {
+    return <button type="button" class={s.quiet(boxed: boxed, small: small)} onClick={fun(e: Event) { onPress(); }}>{if (icon != "") <Icon name={icon} size={15}/>}{t(word)}</button>;
+}
+
+export fun Strong(word: String, onPress: fun(): Void, teal: Bool = false): Node {
+    return <button type="button" class={s.strong(teal: teal)} onClick={fun(e: Event) { onPress(); }}>{t(word)}</button>;
+}
+
+/// Runs `set` now and each time what it reads changes: for what markup cannot follow, a style of the element.
+export fun placed(node: Node, set: fun(Element): Void): Node {
+    Element el = node as Element;
+    effect { set(el); }
+    return el;
+}
+
+export fun move(el: Element, x: Int, y: Int, w: Int, h: Int): Void {
+    el.style.setProperty("left", "${x}px");
+    el.style.setProperty("top", "${y}px");
+    if (w >= 0) { el.style.setProperty("width", "${w}px"); }
+    if (h >= 0) { el.style.setProperty("height", "${h}px"); }
+}
+
+/// A field whose text is taken when it is left or on Enter; Escape brings back what it held.
+export fun Typed(value: fun(): String, hint: fun(): String, take: fun(String): Void, id: String = "", label: String = "", wide: Bool = true): Node {
+    return <input id={if (id == "") null else id} class={s.input} spellcheck="false" autocomplete="off" aria-label={if (label == "") null else label} value={value()} placeholder={hint()}
+        onChange={fun(e: Event) { take((e.currentTarget as Element).value); }}
+        onKeyDown={fun(e: Event) {
+            Element field = e.currentTarget as Element;
+            if (e.key == "Enter") { field.blur(); }
+            if (e.key == "Escape") { field.value = value(); field.blur(); }
+            e.stopPropagation();
+        }}/>;
+}

@@ -1,0 +1,788 @@
+/// The canvas: the page on the platforms shown, what is drawn over it, and every gesture made on it.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.project.{Project, NodeRef, nodeRef, nodeName};
+import core.markup.{Screen, Mark, StyleUse, styleUse};
+import core.operations.{Operation, textOf};
+import core.geometry.{Layout, Item, Drop, Snap, Measure, picked, dropAt, snapped, linesFor, measures};
+import core.values.{sides, fromSides, pixels, wordsOf};
+import core.history.{Draft};
+import ui.types.{Frame, Shape, platforms, Problem};
+import ui.words.{t, tt};
+import ui.kit.{Icon, Round, Quiet, Strong, placed, move};
+import ui.desk.{project, followed, layoutOf, host, run, refuse, selectNames, primary, setZoom, fit, heightOf, frameOf, toggleFrame, showFrames, live, setProperty, effective, shown, written, conditions, reaches, stylePlace, askValues, settle, exists, undo};
+import ui.names.{nodeLabel, pageRoot, rootOfUse, isEditable, isBox};
+import ui.assistant.{AssistantPanel, pins, focusAssistant};
+import ui.library.{InsertMenu};
+import ui.carry.{carried, Carried};
+
+// ==== Where things are ====
+
+fun onScreen(page: Int): Int { return page * board.zoom() / 100; }
+
+fun boxOf(kind: String, item: Item, text: String, act: String): Shape {
+    return Shape(kind: kind, x: onScreen(item.x), y: onScreen(item.y), w: onScreen(item.w), h: onScreen(item.h), text: text, act: act);
+}
+
+/// The element a node is drawn as: a component's is the one its root gave.
+fun itemOf(frame: String, node: String): Item? {
+    Layout? l = layoutOf(frame);
+    return if (l == null) null else (l as Layout).first(node);
+}
+
+/// What is drawn over a frame: the selection with its paddings and handles, what the pointer is on, the guides of the
+/// gesture under way, and the assistant's pieces.
+fun shapes(frame: String): List<Shape> {
+    Int drawn = board.drawn();
+    Int zoom = board.zoom();
+    Project p = followed();
+    List<Shape> out = [];
+    Layout? found = layoutOf(frame);
+    if (found == null || board.typing()) { return out; }
+    Layout l = found as Layout;
+    Bool active = frame == board.active();
+    for (pin in pins(l, zoom)) { out.add(pin); }
+    if (board.marksOn() == frame && board.dragging()) {
+        for (m in board.marks()) { out.add(m); }
+        return out;
+    }
+    List<String> names = board.selection();
+    if (board.hover() != "" && active && !names.contains(board.hover())) {
+        for (i in l.places(board.hover())) { out.add(boxOf("hover", l.items[i], "", "")); }
+    }
+    for (node in names) {
+        List<Int> places = l.places(node);
+        for (i in 0..places.length) {
+            Item item = l.items[places[i]];
+            if (item.w == 0 && item.h == 0) { continue; }
+            if (i > 0) {
+                out.add(boxOf("twin", item, "", ""));
+                continue;
+            }
+            Bool whole = active && node == names.last;
+            if (whole && isEditable(node) && names.length == 1) {
+                for (pad in paddings(item)) { out.add(pad); }
+            }
+            out.add(boxOf("chosen", item, "", ""));
+            if (!whole) { continue; }
+            Int x = onScreen(item.x);
+            Int y = onScreen(item.y);
+            Int w = onScreen(item.w);
+            Int h = onScreen(item.h);
+            out.add(Shape(kind: "tag", x: x - 2, y: if (y < 20) y + h + 2 else y - 22, w: -1, h: 20, text: if (names.length > 1) tt("canvas.several", str(names.length), "") else nodeLabel(node), act: ""));
+            if (isEditable(node) && names.length == 1 && node != pageRoot()) {
+                out.add(Shape(kind: "bar", x: x + w - 3, y: y, w: 7, h: h, text: "", act: "size-e"));
+                out.add(Shape(kind: "bar", x: x, y: y + h - 3, w: w, h: 7, text: "", act: "size-s"));
+                out.add(Shape(kind: "handle", x: x + w - 4, y: y + h / 2 - 9, w: 8, h: 18, text: "", act: "size-e"));
+                out.add(Shape(kind: "handle", x: x + w / 2 - 9, y: y + h - 4, w: 18, h: 8, text: "", act: "size-s"));
+                out.add(Shape(kind: "handle", x: x + w - 5, y: y + h - 5, w: 10, h: 10, text: "", act: "size-se"));
+            }
+        }
+    }
+    for (m in board.marks()) {
+        if (board.marksOn() == frame) { out.add(m); }
+    }
+    return out;
+}
+
+fun paddings(item: Item): List<Shape> {
+    List<Shape> out = [];
+    Int now = board.measured();
+    Int top = onScreen(pixels(shown("padding-top")));
+    Int right = onScreen(pixels(shown("padding-right")));
+    Int bottom = onScreen(pixels(shown("padding-bottom")));
+    Int left = onScreen(pixels(shown("padding-left")));
+    Int x = onScreen(item.x);
+    Int y = onScreen(item.y);
+    Int w = onScreen(item.w);
+    Int h = onScreen(item.h);
+    fun(String, Int, Int): String word = (side: String, a: Int, b: Int) -> if (a >= 13 && b >= 20) str(pixels(shown("padding-" + side))) else "";
+    if (top > 2) { out.add(Shape(kind: "pad", x: x, y: y, w: w, h: top, text: word("top", top, w), act: "pad-top")); }
+    if (bottom > 2) { out.add(Shape(kind: "pad", x: x, y: y + h - bottom, w: w, h: bottom, text: word("bottom", bottom, w), act: "pad-bottom")); }
+    if (left > 2) { out.add(Shape(kind: "pad", x: x, y: y + top, w: left, h: h - top - bottom, text: word("left", h - top - bottom, left), act: "pad-left")); }
+    if (right > 2) { out.add(Shape(kind: "pad", x: x + w - right, y: y + top, w: right, h: h - top - bottom, text: word("right", h - top - bottom, right), act: "pad-right")); }
+    return out;
+}
+
+fun ShapeView(m: Shape): Node {
+    // The marks' look is one choice of the sheet's `mark` style, by the shape's kind.
+    s.MarkKind kind = if (m.kind == "hover") s.MarkKind.hover else if (m.kind == "chosen") s.MarkKind.chosen else if (m.kind == "twin") s.MarkKind.twin
+        else if (m.kind == "pad") s.MarkKind.pad else if (m.kind == "handle") s.MarkKind.handle else if (m.kind == "bar") s.MarkKind.bar
+        else if (m.kind == "drop") s.MarkKind.drop else if (m.kind == "inside") s.MarkKind.inside else if (m.kind == "guide") s.MarkKind.guide
+        else if (m.kind == "measure") s.MarkKind.measure else if (m.kind == "marquee") s.MarkKind.marquee else if (m.kind == "ai") s.MarkKind.ai
+        else if (m.kind == "tag") s.MarkKind.tag else if (m.kind == "teal") s.MarkKind.teal else if (m.kind == "pin") s.MarkKind.pin
+        else if (m.kind == "pinoff") s.MarkKind.pinoff else s.MarkKind.ghost;
+    Element el = <div class={s.mark(kind: kind)} data-act={if (m.act == "") null else m.act}>{if (m.kind == "measure") <b>{m.text}</b> else <span>{m.text}</span>}</div> as Element;
+    move(el, m.x, m.y, m.w, m.h);
+    if (m.act == "size-e") { el.style.setProperty("cursor", "ew-resize"); }
+    if (m.act == "size-s" || m.act == "pad-top" || m.act == "pad-bottom") { el.style.setProperty("cursor", "ns-resize"); }
+    if (m.act == "pad-left" || m.act == "pad-right") { el.style.setProperty("cursor", "ew-resize"); }
+    if (m.act == "size-se") { el.style.setProperty("cursor", "nwse-resize"); }
+    return el;
+}
+
+// ==== Gestures ====
+
+class Gesture {
+    /// press, move, free, size, pad, marquee: what is being done.
+    var kind: String = "";
+    var act: String = "";
+    var frame: String = "";
+    var startX: Int = 0;
+    var startY: Int = 0;
+    var nodes: List<String> = [];
+    var item: Int;
+    var left: Int = 0;
+    var top: Int = 0;
+    var begun: Bool = false;
+    var deep: Bool = false;
+    var values: List<String> = [];
+    var onlySelect: String = "";
+    var markup: String = "";
+    var moss: String = "";
+    var label: String = "";
+
+    init() { this.item = -1; }
+}
+
+Gesture? gesture = null;
+Element? surface = null;
+
+fun pointOn(over: Element, e: Event): List<Int> {
+    DOMRect r = over.getBoundingClientRect();
+    return [(e.clientX - r.left) * 100 / board.zoom(), (e.clientY - r.top) * 100 / board.zoom()];
+}
+
+fun allOpened(node: String): List<String> {
+    return board.opened();
+}
+
+fun nodeUnder(frame: String, x: Int, y: Int, deep: Bool): String {
+    Layout? found = layoutOf(frame);
+    if (found == null) { return ""; }
+    Layout l = found as Layout;
+    Int hit = l.under(x, y);
+    if (hit < 0) { return ""; }
+    if (deep && l.items[hit].name != "") { return l.items[hit].name; }
+    return picked(l, hit, board.page(), board.opened());
+}
+
+fun press(frame: String, e: Event): Void {
+    if (e.button != 0) { return; }
+    e.preventDefault();
+    (document.activeElement as Element?)?.blur();
+    board.setMenu("");
+    Element over = e.currentTarget as Element;
+    surface = over;
+    List<Int> at = pointOn(over, e);
+    if (board.active() != frame) {
+        board.setActive(frame);
+        askValues();
+    }
+    Gesture g = Gesture();
+    g.frame = frame;
+    g.startX = at[0];
+    g.startY = at[1];
+    Element? act = (e.target as Element).closest("[data-act]");
+    if (act != null) {
+        g.act = (act as Element).getAttribute("data-act") ?? "";
+        if (g.act.startsWith("piece-")) { return; }
+        g.kind = if (g.act.startsWith("size")) "size" else "pad";
+        g.nodes = board.selection();
+        Item? item = itemOf(frame, primary());
+        if (item != null) {
+            g.left = (item as Item).w;
+            g.top = (item as Item).h;
+        }
+        g.values = ["padding-top", "padding-right", "padding-bottom", "padding-left"].map((p: String) -> shown(p));
+        gesture = g;
+        return;
+    }
+    String node = nodeUnder(frame, at[0], at[1], e.metaKey || e.ctrlKey);
+    List<String> now = board.selection();
+    if (e.shiftKey) {
+        if (node == "") { return; }
+        selectNames(if (now.contains(node)) without(now, node) else withOne(now, node));
+        return;
+    }
+    if (node == "" || node == pageRoot()) {
+        g.kind = "marquee";
+        g.onlySelect = node;
+        gesture = g;
+        return;
+    }
+    // Pressing inside the selection keeps it, so that it can be dragged; releasing without a move goes deeper.
+    if (now.contains(node) || insideOf(frame, at[0], at[1], now)) {
+        g.onlySelect = node;
+    } else {
+        selectNames([node]);
+        now = board.selection();
+    }
+    g.kind = "press";
+    g.nodes = board.selection();
+    gesture = g;
+}
+
+fun without(names: List<String>, one: String): List<String> {
+    List<String> out = [];
+    for (n in names) {
+        if (n != one) { out.add(n); }
+    }
+    return out;
+}
+
+fun withOne(names: List<String>, one: String): List<String> {
+    List<String> out = without(names, one);
+    out.add(one);
+    return out;
+}
+
+fun insideOf(frame: String, x: Int, y: Int, names: List<String>): Bool {
+    Layout? found = layoutOf(frame);
+    if (found == null) { return false; }
+    Layout l = found as Layout;
+    Int hit = l.under(x, y);
+    for (n in names) {
+        if (n != pageRoot() && hit >= 0 && l.inside(hit, n)) { return true; }
+    }
+    return false;
+}
+
+fun drag(e: Event): Void {
+    if (gesture == null) { takeCarried(); }
+    if (gesture == null || surface == null) { return; }
+    Gesture g = gesture as Gesture;
+    List<Int> at = pointOn(surface as Element, e);
+    if (g.kind == "insert" && g.startX == 0 && g.startY == 0) {
+        g.startX = at[0];
+        g.startY = at[1];
+    }
+    Int dx = at[0] - g.startX;
+    Int dy = at[1] - g.startY;
+    if (!g.begun) {
+        if (onScreen(dx) * onScreen(dx) + onScreen(dy) * onScreen(dy) < 16) { return; }
+        g.begun = true;
+        board.setMarksOn(g.frame);
+        if (g.kind == "press") { begin(g); }
+        if (gesture == null) { return; }
+        if (g.kind == "move" || g.kind == "marquee" || g.kind == "insert") { board.setDragging(true); }
+    }
+    if (g.kind == "move" || g.kind == "insert") { dragFlow(g, at[0], at[1]); }
+    if (g.kind == "free") { dragFree(g, dx, dy); }
+    if (g.kind == "size") { dragSize(g, dx, dy); }
+    if (g.kind == "pad") { dragPadding(g, dx, dy, e.altKey); }
+    if (g.kind == "marquee") { dragMarquee(g, at[0], at[1]); }
+}
+
+fun begin(g: Gesture): Void {
+    for (n in g.nodes) {
+        if (n == pageRoot()) {
+            gesture = null;
+            return;
+        }
+    }
+    Item? item = itemOf(g.frame, g.nodes.last);
+    if (item != null && (item as Item).free && g.nodes.length == 1 && isEditable(g.nodes[0])) {
+        g.kind = "free";
+        g.left = pixels(shown("left"));
+        g.top = pixels(shown("top"));
+        g.item = (layoutOf(g.frame) as Layout).places(g.nodes[0])[0];
+        return;
+    }
+    g.kind = "move";
+}
+
+/// An item can take what is dropped when it is a box of a file that can be edited from here.
+fun accepts(l: Layout, item: Int): Bool {
+    Item at = l.items[item];
+    if (at.name == "" || !exists(at.name)) { return false; }
+    Mark mark = project().mark(at.name);
+    if (mark.kind != "element" || ["img", "svg", "input", "textarea", "select", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "strong", "b", "em", "i", "small", "label", "a", "button", "path", "g", "circle", "video"].contains(mark.name)) { return false; }
+    if (textOf(project().screen(nodeRef(at.name).path), mark) != null) { return false; }
+    // What a component drew is not touched until the component is opened.
+    var up = item;
+    while (up >= 0) {
+        for (u in l.items[up].uses) {
+            if (!board.opened().contains(u)) { return false; }
+        }
+        up = l.items[up].parent;
+    }
+    return true;
+}
+
+Drop? landing = null;
+
+fun dragFlow(g: Gesture, x: Int, y: Int): Void {
+    Layout l = layoutOf(g.frame) as Layout;
+    landing = dropAt(l, x, y, (i: Int) -> accepts(l, i), g.nodes);
+    List<Shape> marks = [];
+    for (n in g.nodes) {
+        Item? item = l.first(n);
+        if (item != null) { marks.add(boxOf("twin", item as Item, "", "")); }
+    }
+    if (landing != null) {
+        Drop d = landing as Drop;
+        marks.add(boxOf("inside", l.items[d.item], "", ""));
+        Bool upright = d.w <= 2;
+        marks.add(Shape(kind: "drop", x: onScreen(d.x), y: onScreen(d.y), w: if (upright) 3 else onScreen(d.w), h: if (upright) onScreen(d.h) else 3, text: "", act: ""));
+    }
+    String word = if (g.kind == "insert") g.label else if (g.nodes.length > 1) tt("canvas.several", str(g.nodes.length), "") else nodeLabel(g.nodes[0]);
+    marks.add(Shape(kind: "ghost", x: onScreen(x) + 12, y: onScreen(y) + 10, w: -1, h: -1, text: word, act: ""));
+    board.setMarks(marks);
+}
+
+/// Where a landing is in the source: the parent, and the rank among its children.
+fun indexOf(l: Layout, d: Drop, parent: String): Int {
+    Mark into = project().mark(parent);
+    if (d.before < 0) { return into.children.length; }
+    Item next = l.items[d.before];
+    String path = nodeRef(parent).path;
+    Screen screen = project().screen(path);
+    List<String> names = next.uses.map((u: String) -> u);
+    names.add(next.name);
+    for (n in names) {
+        if (n == "" || nodeRef(n).path != path) { continue; }
+        var at = nodeRef(n).id;
+        while (at >= 0 && screen.marks[at].parent != into.id) { at = screen.marks[at].parent; }
+        if (at >= 0) { return into.children.indexOf(at); }
+    }
+    return into.children.length;
+}
+
+fun dropFlow(g: Gesture): Void {
+    if (landing == null) { return; }
+    Drop d = landing as Drop;
+    Layout l = layoutOf(g.frame) as Layout;
+    String parent = l.items[d.item].name;
+    Int index = indexOf(l, d, parent);
+    if (g.kind == "insert") {
+        Operation op = Operation("insert");
+        op.parent = parent;
+        op.index = index;
+        op.markup = g.markup;
+        op.moss = g.moss;
+        run([op], "step.insert", g.label);
+        return;
+    }
+    Operation op = Operation("move");
+    op.nodes = g.nodes;
+    op.parent = parent;
+    op.index = index;
+    run([op], "step.move", nodeLabel(g.nodes[0]));
+}
+
+fun dragFree(g: Gesture, dx: Int, dy: Int): Void {
+    Layout l = layoutOf(g.frame) as Layout;
+    Item item = l.items[g.item];
+    Int reach = 600 / board.zoom();
+    // The first edge that lines up wins: the left one, the middle, the right one.
+    Int x = item.x + dx;
+    Int y = item.y + dy;
+    List<Int> across = linesFor(l, g.item, true);
+    List<Int> down = linesFor(l, g.item, false);
+    List<Shape> marks = [];
+    var bestX = 0;
+    for (offset in [0, item.w / 2, item.w]) {
+        Snap at = snapped(x + offset, across, reach);
+        if (at.line >= 0) {
+            bestX = at.value - x - offset;
+            marks.add(Shape(kind: "guide", x: onScreen(at.line), y: 0, w: 1, h: onScreen(l.height), text: "", act: ""));
+            break;
+        }
+    }
+    var bestY = 0;
+    for (offset in [0, item.h / 2, item.h]) {
+        Snap at = snapped(y + offset, down, reach);
+        if (at.line >= 0) {
+            bestY = at.value - y - offset;
+            marks.add(Shape(kind: "guide", x: 0, y: onScreen(at.line), w: onScreen(l.width), h: 1, text: "", act: ""));
+            break;
+        }
+    }
+    g.values = [str(g.left + dx + bestX) + "px", str(g.top + dy + bestY) + "px"];
+    marks.add(Shape(kind: "ghost", x: onScreen(x + bestX), y: onScreen(y + bestY + item.h) + 8, w: -1, h: -1, text: g.values[0] + "  " + g.values[1], act: ""));
+    board.setMarks(marks);
+    live("left", g.values[0], g.nodes);
+    live("top", g.values[1], g.nodes);
+}
+
+fun dragSize(g: Gesture, dx: Int, dy: Int): Void {
+    Layout l = layoutOf(g.frame) as Layout;
+    Int item = l.places(primary())[0];
+    Item at = l.items[item];
+    Int reach = 600 / board.zoom();
+    List<Shape> marks = [];
+    var w = -1;
+    var h = -1;
+    if (g.act != "size-s") {
+        Snap edge = snapped(at.x + g.left + dx, linesFor(l, item, true), reach);
+        w = edge.value - at.x;
+        if (w < 1) { w = 1; }
+        if (edge.line >= 0) { marks.add(Shape(kind: "guide", x: onScreen(edge.line), y: 0, w: 1, h: onScreen(l.height), text: "", act: "")); }
+        live("width", str(w) + "px", g.nodes);
+    }
+    if (g.act != "size-e") {
+        Snap edge = snapped(at.y + g.top + dy, linesFor(l, item, false), reach);
+        h = edge.value - at.y;
+        if (h < 1) { h = 1; }
+        if (edge.line >= 0) { marks.add(Shape(kind: "guide", x: 0, y: onScreen(edge.line), w: onScreen(l.width), h: 1, text: "", act: "")); }
+        live("height", str(h) + "px", g.nodes);
+    }
+    g.values = [if (w < 0) "" else str(w) + "px", if (h < 0) "" else str(h) + "px"];
+    marks.add(Shape(kind: "ghost", x: onScreen(at.x + (if (w < 0) g.left else w)) + 10, y: onScreen(at.y + (if (h < 0) g.top else h)) + 8, w: -1, h: -1, text: (if (w < 0) str(g.left) else str(w)) + " × " + (if (h < 0) str(g.top) else str(h)), act: ""));
+    board.setMarks(marks);
+}
+
+/// The paddings step by 4, the unit of the look; with Alt, both sides go together.
+fun dragPadding(g: Gesture, dx: Int, dy: Int, both: Bool): Void {
+    Int side = ["pad-top", "pad-right", "pad-bottom", "pad-left"].indexOf(g.act);
+    Int by = if (side == 0) dy else if (side == 1) 0 - dx else if (side == 2) 0 - dy else dx;
+    Int before = pixels(g.values[side]);
+    var next = (before + by + 2) / 4 * 4;
+    if (next < 0) { next = 0; }
+    List<String> now = sides(if (effective("padding") == "") g.values.join(" ") else effective("padding"));
+    now[side] = str(next) + "px";
+    if (next == 0) { now[side] = "0"; }
+    if (both) { now[(side + 2) % 4] = now[side]; }
+    String value = fromSides(now);
+    g.onlySelect = value;
+    live("padding", value, g.nodes);
+    board.setMarks([Shape(kind: "ghost", x: onScreen(g.startX + dx) + 12, y: onScreen(g.startY + dy) + 10, w: -1, h: -1, text: str(next), act: "")]);
+}
+
+fun dragMarquee(g: Gesture, x: Int, y: Int): Void {
+    Int left = if (x < g.startX) x else g.startX;
+    Int top = if (y < g.startY) y else g.startY;
+    Int w = if (x < g.startX) g.startX - x else x - g.startX;
+    Int h = if (y < g.startY) g.startY - y else y - g.startY;
+    board.setMarks([Shape(kind: "marquee", x: onScreen(left), y: onScreen(top), w: onScreen(w), h: onScreen(h), text: "", act: "")]);
+    g.values = [str(left), str(top), str(w), str(h)];
+    g.left = left;
+    g.top = top;
+    g.item = w * 100000 + h;
+}
+
+/// The nodes a marquee holds whole, the outermost ones.
+fun caught(g: Gesture): List<String> {
+    List<String> out = [];
+    Layout l = layoutOf(g.frame) as Layout;
+    Int w = g.item / 100000;
+    Int h = g.item % 100000;
+    List<Int> taken = [];
+    for (i in 0..l.items.length) {
+        Item item = l.items[i];
+        if (item.w == 0 || taken.contains(item.parent)) {
+            if (taken.contains(item.parent)) { taken.add(i); }
+            continue;
+        }
+        if (item.x >= g.left && item.y >= g.top && item.x + item.w <= g.left + w && item.y + item.h <= g.top + h) {
+            taken.add(i);
+            String node = picked(l, i, board.page(), board.opened());
+            if (node != "" && !out.contains(node)) { out.add(node); }
+        }
+    }
+    return out;
+}
+
+fun release(e: Event): Void {
+    carried().waiting = false;
+    if (gesture == null) { return; }
+    Gesture g = gesture as Gesture;
+    gesture = null;
+    board.setDragging(false);
+    board.setMarks(List<Shape>());
+    if (!g.begun) {
+        if (g.kind == "insert") { return; }
+        if (g.kind == "marquee") { selectNames(if (g.onlySelect == "") List<String>() else [g.onlySelect]); }
+        else if (g.kind == "press" && g.onlySelect != "") { selectNames([g.onlySelect]); }
+        return;
+    }
+    if (g.kind == "move" || g.kind == "insert") { dropFlow(g); }
+    if (g.kind == "free") {
+        setProperty("left", g.values[0], "free");
+        setProperty("top", g.values[1], "free");
+        settle();
+    }
+    if (g.kind == "size") {
+        if (g.values[0] != "") { setProperty("width", g.values[0], "size"); }
+        if (g.values[1] != "") { setProperty("height", g.values[1], "size"); }
+        settle();
+    }
+    if (g.kind == "pad") { setProperty("padding", g.onlySelect); }
+    if (g.kind == "marquee") { selectNames(caught(g)); }
+    landing = null;
+}
+
+/// Something of the library was pressed: it is dragged over the active frame.
+fun takeCarried(): Void {
+    Carried hand = carried();
+    if (!hand.waiting) { return; }
+    hand.waiting = false;
+    Element? over = document.querySelector("[data-over=\"${board.active()}\"]");
+    if (over == null) { return; }
+    Gesture g = Gesture();
+    g.kind = "insert";
+    g.frame = board.active();
+    g.label = hand.label;
+    g.markup = hand.markup;
+    g.moss = hand.moss;
+    surface = over;
+    gesture = g;
+}
+
+fun hoverOn(frame: String, e: Event): Void {
+    if (gesture != null) { return; }
+    List<Int> at = pointOn(e.currentTarget as Element, e);
+    String node = nodeUnder(frame, at[0], at[1], e.metaKey || e.ctrlKey);
+    if (frame == board.active()) { board.setHover(if (node == pageRoot()) "" else node); }
+    if (e.altKey && frame == board.active() && node != "" && primary() != "" && node != primary()) {
+        Item? a = itemOf(frame, primary());
+        Item? b = itemOf(frame, node);
+        if (a == null || b == null) { return; }
+        List<Shape> marks = [];
+        for (m in measures(a as Item, b as Item)) {
+            marks.add(Shape(kind: "measure", x: onScreen(m.x), y: onScreen(m.y), w: if (m.vertical) 1 else onScreen(m.length), h: if (m.vertical) onScreen(m.length) else 1, text: str(m.length), act: ""));
+        }
+        board.setMarksOn(frame);
+        board.setMarks(marks);
+    } else if (board.marks().length > 0) {
+        board.setMarks(List<Shape>());
+    }
+}
+
+/// Twice on a component opens it; twice on words writes in them.
+fun again(frame: String, e: Event): Void {
+    List<Int> at = pointOn(e.currentTarget as Element, e);
+    String node = nodeUnder(frame, at[0], at[1], false);
+    if (node == "" || !exists(node)) { return; }
+    enter(node);
+}
+
+export fun enter(node: String): Void {
+    Mark mark = project().mark(node);
+    if (mark.kind == "component") {
+        String root = rootOfUse(node);
+        if (root == "") {
+            refuse("no-definition", mark.name);
+            return;
+        }
+        List<String> opened = board.opened().map((o: String) -> o);
+        if (!opened.contains(node)) { opened.add(node); }
+        board.setOpened(opened);
+        selectNames([root]);
+        return;
+    }
+    if (textOf(project().screen(nodeRef(node).path), mark) == null) { return; }
+    selectNames([node]);
+    board.setTyping(true);
+    host("frame-order", [board.active(), "edit", node, "0"]);
+}
+
+export fun stopTyping(): Void {
+    if (!board.typing()) { return; }
+    host("frame-order", [board.active(), "done"]);
+    board.setTyping(false);
+}
+
+// ==== What is around the frames ====
+
+fun frameLeft(id: String): Int {
+    var x = 22;
+    for (f in board.frames()) {
+        if (f.id == id) { return x; }
+        x += onScreen(f.width) + 32;
+    }
+    return x;
+}
+
+fun FrameView(f: Frame): Node {
+    return <div>
+        {placed(<div class={s.caption}><b>{if (f.system == "" && f.name.contains(".")) t(f.name) else f.name}</b><span>{f.width}</span></div>, fun(e: Element): Void { e.style.setProperty("left", "${frameLeft(f.id)}px"); })}
+        {placed(<div class={s.holder}>
+            {placed(<div class={s.page} data-frame={f.id}></div>, fun(e: Element): Void {
+                Int drawn = board.drawn();
+                e.style.setProperty("width", "${f.width}px");
+                e.style.setProperty("height", "${heightOf(f)}px");
+                e.style.setProperty("transform", "scale(calc(${board.zoom()} / 100))");
+            })}
+            <div class={s.over(away: board.typing() && board.active() == f.id)} data-over={f.id}
+                onPointerDown={fun(e: Event) { press(f.id, e); }} onPointerMove={fun(e: Event) { hoverOn(f.id, e); }}
+                onPointerLeave={fun(e: Event) { board.setHover(""); }} onDblClick={fun(e: Event) { again(f.id, e); }}>
+                {for (m in shapes(f.id)) <ShapeView m={m}/>}
+            </div>
+        </div>, fun(e: Element): Void {
+            Int drawn = board.drawn();
+            move(e, frameLeft(f.id), 34, onScreen(f.width), onScreen(heightOf(f)));
+        })}
+    </div>;
+}
+
+fun PlatformTab(f: Frame): Node {
+    return <button type="button" class={s.platform(active: board.active() == f.id)} onClick={fun(e: Event) {
+        board.setActive(f.id);
+        askValues();
+        host("reveal", ["frame-" + f.id]);
+    }}><Icon name={f.icon} size={15}/>{if (f.name.contains(".")) t(f.name) else f.name}</button>;
+}
+
+fun PlatformLine(f: Frame): Node {
+    return <button type="button" class={s.line(active: board.frames().any((x: Frame) -> x.id == f.id))} onClick={fun(e: Event) { toggleFrame(f); }}>
+        <Icon name={f.icon} size={15}/>{if (f.name.contains(".")) t(f.name) else f.name}<span>{"${f.width} × ${f.height}"}</span>
+    </button>;
+}
+
+fun PlatformMenu(): Node {
+    Element panel = <div class={s.panel} data-menu="platforms">
+        <h3>{t("canvas.platforms")}</h3>
+        {for (f in platforms()) key(f.id) <PlatformLine f={f}/>}
+        <p>{t("canvas.platforms.note")}</p>
+    </div> as Element;
+    panel.style.setProperty("left", "260px");
+    panel.style.setProperty("top", "46px");
+    panel.style.setProperty("width", "300px");
+    return panel;
+}
+
+/// The few settings one reaches for all the time, above the selection.
+fun Context(): Node {
+    fun(): String flow = () -> { return if (shown("flex-direction").startsWith("row") && shown("display").contains("flex")) "row" else "col"; };
+    return <div class={s.context} data-context="1">
+        {if (isBox(primary())) <button type="button" title={t("layout.turn")} aria-label={t("layout.turn")} onClick={fun(e: Event) { turn(); }}>{if (flow() == "row") <Icon name="row"/> else <Icon name="col"/>}</button>}
+        <button type="button" title={t("do.duplicate")} aria-label={t("do.duplicate")} onClick={fun(e: Event) { duplicateSelection(); }}><Icon name="copy"/></button>
+        <button type="button" title={t("do.remove")} aria-label={t("do.remove")} onClick={fun(e: Event) { removeSelection(); }}><Icon name="trash"/></button>
+        <button type="button" class={s.ask} onClick={fun(e: Event) { focusAssistant(); }}>{t("do.ask")}</button>
+    </div>;
+}
+
+fun turn(): Void {
+    Bool row = shown("display").contains("flex") && shown("flex-direction").startsWith("row");
+    if (!shown("display").contains("flex")) { setProperty("display", "flex", "turn"); }
+    setProperty("direction", if (row) "column" else "row", "turn");
+    settle();
+}
+
+export fun removeSelection(): Void {
+    List<String> names = board.selection();
+    if (names.length == 0) { return; }
+    Operation op = Operation("remove");
+    op.nodes = names;
+    run([op], "step.remove", nodeLabel(names[0]));
+}
+
+export fun duplicateSelection(): Void {
+    List<String> names = board.selection();
+    if (names.length == 0) { return; }
+    Operation op = Operation("duplicate");
+    op.nodes = names;
+    run([op], "step.duplicate", nodeLabel(names[0]));
+}
+
+/// Where the toolbar and the plus of the selection stand, in pixels of the floor; null when there is nothing to hold.
+fun around(): Shape? {
+    Int drawn = board.drawn();
+    Int version = board.version();
+    if (board.selection().length == 0 || board.dragging() || board.typing() || board.section() == "code") { return null; }
+    Item? item = itemOf(board.active(), primary());
+    if (item == null || primary() == pageRoot()) { return null; }
+    Item at = item as Item;
+    return Shape(kind: "", x: frameLeft(board.active()) + onScreen(at.x), y: 34 + onScreen(at.y), w: onScreen(at.w), h: onScreen(at.h), text: "", act: "");
+}
+
+fun ProblemsBanner(): Node {
+    return <div class={s.banner} role="alert">
+        <b>{t("problem.title")}</b>
+        {for (p in board.problems().take(3).collect()) <p>{(if (p.path == "") "" else "${p.path}, ${tt("problem.line", str(p.line), "")} ") + p.message + (if (p.help == "") "" else "\n" + p.help)}</p>}
+        <div class={s.actions}>
+            <Quiet word="do.undo" onPress={fun(): Void { undo(); }} small={true} boxed={true}/>
+            <Quiet word="problem.code" onPress={fun(): Void {
+                board.setCodeFile(board.problems()[0].path);
+                board.setSection("code");
+            }} small={true} boxed={true}/>
+        </div>
+    </div>;
+}
+
+export fun Canvas(): Node {
+    document.addEventListener("pointermove", fun(e: Event) { drag(e); });
+    document.addEventListener("pointerup", fun(e: Event) { release(e); });
+    return <section class={s.well(beside: board.section() == "code")} data-well="1" aria-label={t("canvas.title")}>
+        <div class={s.platforms}>
+            {for (f in board.frames()) key(f.id) <PlatformTab f={f}/>}
+            <Round icon="plus" word="canvas.add-platform" onPress={fun(): Void { board.setMenu(if (board.menu() == "platforms") "" else "platforms"); }}/>
+            <div class={s.spring}></div>
+            <Round icon="native" word="canvas.native" onPress={fun(): Void { askNative(); }}/>
+            <button type="button" class={s.platform} title={t("canvas.fit")} onClick={fun(e: Event) { fit(); }}>{board.zoom()} %</button>
+        </div>
+        {if (board.menu() == "platforms") <PlatformMenu/>}
+        <div class={s.ground} data-ground="1" onPointerDown={fun(e: Event) {
+            if ((e.target as Element).closest("[data-over], [data-context]") == null) {
+                stopTyping();
+                selectNames(List<String>());
+                board.setMenu("");
+            }
+        }}>
+            {placed(<div class={s.floor}>
+                {for (f in board.frames()) key(f.id) <FrameView f={f}/>}
+                {if (around() != null) placed(<Context/>, fun(e: Element): Void {
+                    Shape? a = around();
+                    if (a == null) { return; }
+                    Shape at = a as Shape;
+                    e.style.setProperty("top", "${if (at.y - 46 < 0) at.y + 8 else at.y - 46}px");
+                    e.style.setProperty("left", "${if (at.w > 260) at.x + at.w - 214 else at.x + 140}px");
+                })}
+                {if (around() != null && board.selection().length == 1) placed(<button type="button" class={s.plus} title={t("canvas.insert")} aria-label={t("canvas.insert")} onClick={fun(e: Event) { board.setMenu(if (board.menu() == "insert") "" else "insert"); }}><Icon name="plus" size={14}/></button>, fun(e: Element): Void {
+                    Shape? a = around();
+                    if (a == null) { return; }
+                    Shape at = a as Shape;
+                    e.style.setProperty("top", "${at.y + at.h - 13}px");
+                    e.style.setProperty("left", "${at.x + at.w / 2 + 24}px");
+                })}
+                {if (board.menu() == "insert" && around() != null) placed(<InsertMenu/>, fun(e: Element): Void {
+                    Shape? a = around();
+                    if (a == null) { return; }
+                    Shape at = a as Shape;
+                    e.style.setProperty("top", "${at.y + at.h + 20}px");
+                    e.style.setProperty("left", "${at.x + at.w / 2 - 130}px");
+                    e.style.setProperty("width", "260px");
+                })}
+            </div>, fun(e: Element): Void {
+                Int drawn = board.drawn();
+                var tall = 0;
+                for (f in board.frames()) {
+                    if (onScreen(heightOf(f)) > tall) { tall = onScreen(heightOf(f)); }
+                }
+                e.style.setProperty("width", "${frameLeft("") - 10}px");
+                e.style.setProperty("height", "${tall + 34 + 170}px");
+            })}
+        </div>
+        {if (board.problems().length > 0 && board.section() != "code") <ProblemsBanner/>}
+        {if (board.section() != "code") <AssistantPanel/>}
+        {if (board.native() != "") <NativePicture/>}
+    </section>;
+}
+
+// ==== The page as LilyFrame's own engine draws it ====
+
+fun askNative(): Void {
+    if (!board.engine()) {
+        refuse("no-engine", "");
+        return;
+    }
+    Frame? found = frameOf(board.active());
+    if (found == null || board.build() == "") { return; }
+    Frame f = found as Frame;
+    board.setNativeOf(f.id);
+    board.setNative("…");
+    String page = board.page().substring(project().sources.length).replace(".fletx", ".html");
+    host("native", [f.id, board.build(), page, str(f.width), str(heightOf(f)), if (f.system == "") "web" else f.system, f.form]);
+}
+
+fun NativePicture(): Node {
+    return <div class={s.banner}>
+        <b>{t("native.title")}</b>
+        {if (board.native() == "…") <p>{t("native.drawing")}</p> else <img src={board.native()} alt={t("native.title")} width="360"/>}
+        <p>{t("native.note")}</p>
+        <Quiet word="do.close" onPress={fun(): Void { board.setNative(""); }} small={true} boxed={true}/>
+    </div>;
+}

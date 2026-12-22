@@ -1,0 +1,306 @@
+/// LilyFrame Studio's editor. `App` is the window: the bar, the sections and the sheet; what surrounds the page (the
+/// launcher, the frames) speaks to it through the "studio" event that host.js sends.
+include std.dom;
+include "ui/look.moss" as s;
+include ui.board as board;
+import core.wire.{Wire};
+import core.markup.{Mark, Screen};
+import core.operations.{Operation};
+import core.project.{Project, NodeRef, nodeRef, nodeName};
+import ui.types.{Problem, Notice, Frame};
+import ui.words.{t, tt, learnWord};
+import ui.kit.{Icon, Lily, Round, Quiet, Strong};
+import ui.desk.{project, past, host, opened, undo, redo, wasSaved, notSaved, retrySave, takeTheirs, keepMine, look, compared, readProblems, wasBuilt, rememberFrames, measuredFrame, frameReady, tookValues, setText, setAttribute, setZoom, fit, selectNames, primary, refuse, say, askBuild, pageAddress, exists, run, build};
+import ui.canvas.{Canvas, removeSelection, duplicateSelection, enter, stopTyping};
+import ui.outline.{Outline};
+import ui.settings.{Settings, wrapSelection};
+import ui.library.{Library, putAfter};
+import ui.theme.{ThemeList, TokenSettings};
+import ui.code.{Files, Code, cursorAt, showSelection};
+import ui.assistant.{learnHelper, prepared, answered, tookPictures, proposalBuilt, failed, focusAssistant, checkStale};
+import ui.server.{Server, learnServices, learnLines, learnOffer, wasReset, wasDeclared};
+import ui.others.{Tests, Preferences, HistoryMenu, Published};
+
+var previewTicket: Int = 0;
+
+// ==== What the host says ====
+
+fun hear(text: String): Void {
+    Wire wire = Wire(text);
+    String kind = wire.next();
+    if (kind == "words") {
+        String language = wire.next();
+        board.setTheme(wire.next());
+        rememberFrames(wire.next());
+        Int count = wire.number();
+        for (i in 0..count) {
+            String key = wire.next();
+            learnWord(key, wire.next());
+        }
+        board.setLanguage("");
+        board.setLanguage(language);
+    }
+    else if (kind == "project") { opened(wire); }
+    else if (kind == "revisions") { compared(wire); }
+    else if (kind == "saved") { wasSaved(wire); }
+    else if (kind == "built") { built(wire); }
+    else if (kind == "published") { published(wire); }
+    else if (kind == "native") { String frame = wire.next(); if (board.native() != "") { board.setNative(wire.next()); } }
+    else if (kind == "tested") { board.setTesting(if (wire.flag()) "passed" else "failed"); board.setTests(wire.next()); }
+    else if (kind == "services") { learnServices(wire); }
+    else if (kind == "log") { learnLines(wire); }
+    else if (kind == "download") { learnOffer(wire); }
+    else if (kind == "declared") { wasDeclared(wire); }
+    else if (kind == "reset") { wasReset(wire); }
+    else if (kind == "assistant") { learnHelper(wire); }
+    else if (kind == "prepared") { prepared(wire); }
+    else if (kind == "heard") { board.setHeard(wire.number()); }
+    else if (kind == "answer") { answered(wire); }
+    else if (kind == "pictures") { tookPictures(wire.list()); }
+    else if (kind == "picture") { picture(wire); }
+    else if (kind == "failed") { hostFailed(wire); }
+    else if (kind == "frame-ready") { frameReady(wire.next()); }
+    else if (kind == "frame-layout") { String id = wire.next(); measuredFrame(id, wire); }
+    else if (kind == "frame-values") { String id = wire.next(); if (id == board.active()) { tookValues(wire); } }
+    else if (kind == "frame-text") { typed(wire); }
+    else if (kind == "cursor") { cursorAt(wire.number()); }
+    else if (kind == "zoom") { setZoom(board.zoom() + wire.number() * (if (board.zoom() < 40) 3 else 6)); }
+    else if (kind == "look") { look(); }
+    else if (kind == "resized") { fit(); }
+}
+
+fun built(wire: Wire): Void {
+    String slot = wire.next();
+    Int of = wire.number();
+    String id = wire.next();
+    String time = wire.next();
+    List<Problem> problems = readProblems(wire);
+    if (slot == "canvas") { wasBuilt(of, id, problems); }
+    if (slot == "proposal") { proposalBuilt(of, id); }
+    if (slot == "preview" && of == previewTicket) {
+        if (id == "") { refuse("does-not-compile", ""); } else { host("window", [id, pageAddress(board.page())]); }
+    }
+}
+
+fun published(wire: Wire): Void {
+    String id = wire.next();
+    String folder = wire.next();
+    List<Problem> problems = readProblems(wire);
+    board.setPublishing(false);
+    if (id == "") {
+        board.setMenu("");
+        refuse("does-not-compile", "");
+        return;
+    }
+    List<String> out = [folder];
+    Int count = wire.number();
+    for (i in 0..count) {
+        String path = wire.next();
+        Int size = wire.number();
+        out.add(path + "   " + (if (size < 1024) "1" else str(size / 1024)) + " KB");
+    }
+    List<String> others = wire.list();
+    if (others.length > 0) { out.add(tt("publish.others", str(others.length), "")); }
+    board.setPublished(out);
+}
+
+fun picture(wire: Wire): Void {
+    String purpose = wire.next();
+    String path = wire.next();
+    String address = path.replace(project().sources, "");
+    if (purpose == "src" && primary() != "") { setAttribute(primary(), "src", address); }
+}
+
+fun typed(wire: Wire): Void {
+    String frame = wire.next();
+    String node = wire.next();
+    Bool keep = wire.flag();
+    String text = wire.next();
+    board.setTyping(false);
+    if (keep && exists(node)) { setText(node, text); }
+}
+
+fun hostFailed(wire: Wire): Void {
+    String channel = wire.next();
+    String code = wire.next();
+    String detail = wire.next();
+    if (channel == "open" || code == "open-from-the-launcher") { board.setFailure(code); }
+    else if (channel == "save") { notSaved(code, detail); }
+    else if (channel == "prepare" || channel == "send") { failed(code, detail); }
+    else if (channel == "test") { board.setTesting(""); refuse(code, detail); }
+    else if (channel == "publish") { board.setPublishing(false); board.setMenu(""); refuse(code, detail); }
+    else if (channel == "native") { board.setNative(""); refuse(code, detail); }
+    else if (channel == "revisions" || channel == "log" || (channel == "services" && code == "launcher-gone")) { if (code == "launcher-gone") { board.setSaving("gone"); } }
+    else { refuse(code, detail); }
+}
+
+// ==== The keyboard ====
+
+fun writes(e: Event): Bool {
+    Element at = e.target as Element;
+    return ["INPUT", "TEXTAREA", "SELECT"].contains(at.tagName);
+}
+
+var clipMarkup: String = "";
+
+fun keys(e: Event): Void {
+    Bool command = e.metaKey || e.ctrlKey;
+    if (command && (e.key == "z" || e.key == "Z")) {
+        e.preventDefault();
+        if (e.shiftKey) { redo(); } else { undo(); }
+        return;
+    }
+    if (writes(e)) { return; }
+    if (e.key == "Escape") {
+        if (board.menu() != "") { board.setMenu(""); return; }
+        parent();
+        return;
+    }
+    if (!["page", "theme", "library"].contains(board.section())) { return; }
+    if (command) {
+        if (e.key == "d") { e.preventDefault(); duplicateSelection(); }
+        if (e.key == "g") { e.preventDefault(); wrapSelection(); }
+        if (e.key == "k") { e.preventDefault(); focusAssistant(); }
+        if (e.key == "0") { e.preventDefault(); fit(); }
+        if (e.key == "=" || e.key == "+") { e.preventDefault(); setZoom(board.zoom() + 8); }
+        if (e.key == "-") { e.preventDefault(); setZoom(board.zoom() - 8); }
+        if (e.key == "c" || e.key == "x") { copy(e.key == "x"); }
+        if (e.key == "v" && clipMarkup != "") { e.preventDefault(); putAfter(t("do.paste"), clipMarkup, ""); }
+        return;
+    }
+    if (primary() == "") { return; }
+    if (e.key == "Delete" || e.key == "Backspace") { e.preventDefault(); removeSelection(); }
+    if (e.key == "Enter") { e.preventDefault(); enter(primary()); }
+    if (e.key == "ArrowUp" || e.key == "ArrowLeft") { e.preventDefault(); neighbour(-1, e.altKey); }
+    if (e.key == "ArrowDown" || e.key == "ArrowRight") { e.preventDefault(); neighbour(1, e.altKey); }
+}
+
+fun parent(): Void {
+    if (primary() == "") { return; }
+    String path = nodeRef(primary()).path;
+    var at = project().mark(primary());
+    while (at.parent >= 0) {
+        at = project().screen(path).marks[at.parent];
+        if (at.isTag()) {
+            selectNames([nodeName(path, at.id)]);
+            return;
+        }
+    }
+    selectNames(List<String>());
+}
+
+/// The arrows go from a node to the next; with Alt they move it.
+fun neighbour(by: Int, moves: Bool): Void {
+    String path = nodeRef(primary()).path;
+    Mark at = project().mark(primary());
+    if (at.parent < 0) { return; }
+    List<Int> all = project().screen(path).marks[at.parent].children;
+    Int rank = all.indexOf(at.id) + by;
+    if (rank < 0 || rank >= all.length) { return; }
+    if (!moves) {
+        selectNames([nodeName(path, all[rank])]);
+        return;
+    }
+    Operation op = Operation("move");
+    op.node = primary();
+    op.parent = nodeName(path, at.parent);
+    op.index = if (by > 0) rank + 1 else rank;
+    run([op], "step.move", at.name);
+}
+
+fun copy(cut: Bool): Void {
+    if (primary() == "") { return; }
+    Mark at = project().mark(primary());
+    clipMarkup = project().text(nodeRef(primary()).path).substring(at.start, at.end - at.start);
+    host("copy", [clipMarkup]);
+    if (cut) { removeSelection(); }
+}
+
+// ==== The window ====
+
+fun SectionTab(id: String, icon: String): Node {
+    return <button type="button" class={s.tab(active: board.section() == id)} aria-current={if (board.section() == id) "page" else null} onClick={fun(e: Event) { go(id); }}><Icon name={icon} size={21}/>{t("section." + id)}</button>;
+}
+
+fun go(id: String): Void {
+    stopTyping();
+    board.setMenu("");
+    board.setSection(id);
+    if (id == "code") {
+        if (primary() == "") { board.setCodeFile(board.page()); }
+        setTimeout(showSelection, 0);
+    }
+    setTimeout(fit, 0);
+}
+
+fun savedWords(): String { return if (board.building()) t("save.building") else t("save." + board.saving()); }
+
+fun Bar(): Node {
+    return <header class={s.bar}>
+        <div class={s.logo}><Lily/></div>
+        <div class={s.project}>{board.project()}</div>
+        <span class={s.saved(bad: ["conflict", "failed", "gone"].contains(board.saving()))} role="status">{savedWords()}</span>
+        {if (board.saving() == "failed") <Quiet word="save.retry" small={true} onPress={fun(): Void { retrySave(); }}/>}
+        {if (board.saving() == "conflict") <Quiet word="save.theirs" small={true} onPress={fun(): Void { takeTheirs(); }}/>}
+        {if (board.saving() == "conflict") <Quiet word="save.mine" small={true} onPress={fun(): Void { keepMine(); }}/>}
+        <div class={s.spring}></div>
+        <Round icon="undo" word="do.undo" onPress={fun(): Void { undo(); }}/>
+        <Round icon="redo" word="do.redo" onPress={fun(): Void { redo(); }}/>
+        <Round icon="clock" word="history.title" onPress={fun(): Void { board.setMenu(if (board.menu() == "history") "" else "history"); }}/>
+        <Quiet word="do.preview" onPress={fun(): Void { previewTicket = askBuild("preview", project(), false); }}/>
+        <Strong word="do.publish" onPress={fun(): Void {
+            if (board.saving() != "saved") { say("publish.wait", "", false); return; }
+            board.setPublished(List<String>());
+            board.setPublishing(true);
+            board.setMenu("published");
+            host("publish", []);
+        }}/>
+    </header>;
+}
+
+fun hasCanvas(): Bool { return ["page", "theme", "library", "code"].contains(board.section()); }
+
+fun NoticeView(): Node {
+    Notice n = board.notice() as Notice;
+    return <div class={s.notice} role={if (n.bad) "alert" else "status"}>{tt(n.key, n.detail, "")}</div>;
+}
+
+export fun App(): Node {
+    document.addEventListener("studio", fun(e: Event) { hear(str(e.detail)); });
+    document.addEventListener("keydown", fun(e: Event) { keys(e); });
+    effect {
+        List<String> names = board.selection();
+        setTimeout(showSelection, 0);
+    }
+    effect {
+        Int now = board.version();
+        setTimeout(checkStale, 0);
+    }
+    return <div class={s.app}>
+        <Bar/>
+        <nav class={s.nav} aria-label={t("nav.title")}>
+            <SectionTab id="page" icon="layout"/><SectionTab id="theme" icon="theme"/><SectionTab id="library" icon="lib"/>
+            <div class={s.gap16}></div>
+            <SectionTab id="code" icon="code"/><SectionTab id="server" icon="server"/><SectionTab id="tests" icon="test"/>
+            <div class={s.spring}></div>
+            <SectionTab id="settings" icon="gear"/>
+        </nav>
+        <main class={s.sheet(first: board.section() == "page", code: board.section() == "code", whole: !hasCanvas())}>
+            {if (board.section() == "page") <Outline/>}
+            {if (board.section() == "theme") <ThemeList/>}
+            {if (board.section() == "library") <Library/>}
+            {if (board.section() == "code") <Files/>}
+            {if (board.section() == "code") <Code/>}
+            {if (hasCanvas()) <Canvas/>}
+            {if (board.section() == "page" || board.section() == "library") <Settings/>}
+            {if (board.section() == "theme") <TokenSettings/>}
+            {if (board.section() == "server") <Server/>}
+            {if (board.section() == "tests") <Tests/>}
+            {if (board.section() == "settings") <Preferences/>}
+        </main>
+        {if (board.menu() == "history") <HistoryMenu/>}
+        {if (board.menu() == "published") <Published/>}
+        {if (board.notice() != null) <NoticeView/>}
+        {if (board.failure() != "") <div class={s.notice} role="alert">{t("error." + board.failure())}</div>}
+    </div>;
+}

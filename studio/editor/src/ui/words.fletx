@@ -1,0 +1,23 @@
+/// The interface's words, in the user's language: `studio/locales/editor.<language>.json`.
+include ui.board as board;
+
+Map<String, String> table = {};
+
+export fun learnWord(key: String, word: String): Void {
+    table[key] = word;
+}
+
+/// The word of a key; the key itself when no file has it.
+export fun t(key: String): String {
+    if (board.language() == "") { return ""; }
+    return table.get(key, key);
+}
+
+export fun known(key: String): Bool {
+    return table.containsKey(key);
+}
+
+/// A sentence with its `{0}` and `{1}` replaced.
+export fun tt(key: String, first: String, second: String): String {
+    return t(key).replace("{0}", first).replace("{1}", second);
+}

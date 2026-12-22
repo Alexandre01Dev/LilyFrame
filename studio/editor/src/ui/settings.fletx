@@ -1,0 +1,574 @@
+/// The right column: what the selection is, its content, and its look, for every platform or for one.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.project.{Project, nodeRef, nodeName};
+import core.markup.{Screen, Mark, Attribute, StyleUse, styleUse, Component, plainText};
+import core.operations.{Operation, textOf, splitArguments, parametersOf, Local};
+import core.registry.{Registry, Property};
+import core.sheet.{Sheet, Token, Block, Declaration};
+import core.values.{sides, fromSides, asLength, asTyped, pixels, isColour};
+import core.scan.{splitOn, leadingInt};
+import core.project.{Definition};
+import ui.words.{t, tt, known};
+import ui.kit.{Icon, Round, Quiet, Typed, placed};
+import ui.types.{Frame};
+import ui.desk.{project, followed, primary, setProperty, setAttribute, setText, setting, under, effective, shown, contrast, stylePlace, StylePlace, written, conditions, run, frameOf, settle, exists, themeTokens, host, selectNames, live, refuse};
+import ui.names.{nodeLabel, placeOf, pageRoot, rootOfUse, isBox};
+import ui.canvas.{enter};
+
+fun mark(): Mark { return project().mark(primary()); }
+fun screen(): Screen { return project().screen(nodeRef(primary()).path); }
+
+fun isOne(): Bool {
+    Project p = followed();
+    return primary() != "" && exists(primary());
+}
+
+// ==== Lengths ====
+
+/// A length: typed, or dragged from its name. What is only what the page shows is written pale.
+fun LengthField(property: String, word: String, id: String = ""): Node {
+    fun(String): Void take = (typed: String) -> { setProperty(property, asLength(typed)); };
+    return <div class={s.field(changed: setting(property) != "" && board.scope() != "")}>
+        <label onPointerDown={fun(e: Event) { scrub(e, property); }}>{t(word)}</label>
+        <Typed value={fun(): String { return asTyped(setting(property)); }} hint={fun(): String { return asTyped(if (under(property) != "") under(property) else shown(cssName(property))); }} take={take} label={t(word)}/>
+    </div>;
+}
+
+/// The name a property has in a browser, for what the page shows.
+export fun cssName(property: String): String {
+    Map<String, String> names = {"direction": "flex-direction", "wrap": "flex-wrap", "justify": "justify-content", "align": "align-items", "radius": "border-top-left-radius", "shadow": "box-shadow", "grid": "grid-template-columns", "gap": "column-gap", "background": "background-color", "border": "border-top-width"};
+    return names.get(property, property);
+}
+
+fun scrub(e: Event, property: String): Void {
+    e.preventDefault();
+    Int start = e.clientX;
+    String from = if (effective(property) != "") effective(property) else shown(cssName(property));
+    Int first = leadingInt(from) ?? 0;
+    List<String> names = board.selection();
+    var last = first;
+    var moved = false;
+    fun(Event): Void go = (m: Event) -> {
+        Int next = first + (m.clientX - start) / 2;
+        last = if (next < 0 && !["margin", "letter-spacing", "left", "top"].contains(property)) 0 else next;
+        moved = true;
+        live(property, "${last}px", names);
+    };
+    fun(Event): Void stop = (m: Event) -> {
+        document.removeEventListener("pointermove", go);
+        if (moved && last != first) { setProperty(property, if (last == 0) "0" else "${last}px"); }
+    };
+    document.addEventListener("pointermove", go);
+    document.addEventListener("pointerup", fun(m: Event) { if (moved) { stop(m); moved = false; } else { document.removeEventListener("pointermove", go); } });
+}
+
+fun WordField(property: String, word: String): Node {
+    return <div class={s.field(still: true)}><label>{t(word)}</label>
+        <Typed value={fun(): String { return setting(property); }} hint={fun(): String { return if (under(property) != "") under(property) else shown(cssName(property)); }} take={fun(v: String): Void { setProperty(property, v.trim()); }} label={t(word)}/></div>;
+}
+
+/// A property whose values are words: those of the registry.
+fun Choice(property: String, word: String): Node {
+    Property known_ = project().registry.find(property) as Property;
+    return <div class={s.field(still: true)}><label>{t(word)}</label>
+        <select class={s.pick} aria-label={t(word)} onChange={fun(e: Event) { setProperty(property, (e.currentTarget as Element).value); }}>
+            <option value="" selected={setting(property) == ""}>{"(" + (if (under(property) != "") under(property) else shown(cssName(property))) + ")"}</option>
+            {for (k in known_.keywords) <option value={k} selected={setting(property) == k}>{k}</option>}
+        </select></div>;
+}
+
+// ==== Groups ====
+
+fun Head(): Node {
+    return <div class={s.group}>
+        <div class={s.name}>{if (board.selection().length > 1) tt("canvas.several", str(board.selection().length), "") else nodeLabel(primary())}</div>
+        <button type="button" class={s.source} title={t("node.code")} onClick={fun(e: Event) { board.setCodeFile(nodeRef(primary()).path); board.setSection("code"); }}>{placeOf(primary())}</button>
+        {if (mark().kind == "element") <Scope/>}
+        {if (shared() > 1) <p class={s.note}>{tt("style.shared", styleName(), str(shared()))} <button type="button" class={s.source} onClick={fun(e: Event) {
+            Operation op = Operation("own-style");
+            op.node = primary();
+            run([op], "step.own", styleName());
+        }}>{t("style.own")}</button></p>}
+    </div>;
+}
+
+fun styleName(): String {
+    StylePlace? at = stylePlace(primary());
+    return if (at == null) "" else (at as StylePlace).style;
+}
+
+fun shared(): Int {
+    Project p = followed();
+    StylePlace? at = stylePlace(primary());
+    if (at == null) { return 0; }
+    return p.styleUses((at as StylePlace).sheet, (at as StylePlace).style).length;
+}
+
+fun scopes(): List<String> {
+    Frame? f = frameOf(board.active());
+    List<String> out = [""];
+    if (f == null) { return out; }
+    Frame frame = f as Frame;
+    out.add(frame.form);
+    if (frame.system != "") { out.add(frame.system); }
+    return out;
+}
+
+fun hasOwn(scope: String): Bool {
+    Project p = followed();
+    StylePlace? at = stylePlace(primary());
+    if (at == null || scope == "") { return false; }
+    return p.sheet((at as StylePlace).sheet).at((at as StylePlace).style, ["@" + scope]) != null;
+}
+
+fun ScopeButton(scope: String): Node {
+    return <button type="button" class={s.segment(active: board.scope() == scope)} aria-pressed={board.scope() == scope} onClick={fun(e: Event) { board.setScope(scope); }}>
+        {t(if (scope == "") "scope.all" else "scope." + scope)}{if (hasOwn(scope)) <i class={s.dot}></i>}
+    </button>;
+}
+
+fun states(): List<String> { return ["", ":hover", ":focus-visible", ":active", ":disabled"]; }
+
+fun Scope(): Node {
+    return <div>
+        <div class={s.segments} role="group" aria-label={t("scope.title")}>{for (x in scopes()) <ScopeButton scope={x}/>}</div>
+        {if (["a", "button", "input", "textarea", "select"].contains(mark().name) || board.state() != "") <div class={s.field(still: true)}><label>{t("state.title")}</label>
+            <select class={s.pick} aria-label={t("state.title")} onChange={fun(e: Event) { board.setState((e.currentTarget as Element).value); }}>
+                {for (x in states()) <option value={x} selected={board.state() == x}>{t(if (x == "") "state.none" else "state" + x.replace(":", "."))}</option>}
+            </select></div>}
+        {if (board.scope() != "" && hasOwn(board.scope())) <Quiet word="scope.reset" small={true} boxed={true} onPress={fun(): Void { resetScope(); }}/>}
+    </div>;
+}
+
+/// Takes away everything a platform has of its own for this style.
+fun resetScope(): Void {
+    StylePlace at = stylePlace(primary()) as StylePlace;
+    Block? block = project().sheet(at.sheet).at(at.style, ["@" + board.scope()]);
+    if (block == null) { return; }
+    List<Operation> operations = [];
+    for (d in (block as Block).declarations) {
+        Operation op = Operation("style");
+        op.node = primary();
+        op.name = d.name;
+        op.path = ["@" + board.scope()];
+        op.value = null;
+        operations.add(op);
+    }
+    run(operations, "step.reset", styleName());
+}
+
+fun Content(): Node {
+    return <div class={s.group}>
+        {if (textOf(screen(), mark()) != null) <textarea class={s.input(tall: true)} rows="2" aria-label={t("content.text")} value={wordsNow()}
+            onKeyDown={fun(e: Event) { e.stopPropagation(); }} onChange={fun(e: Event) { setText(primary(), (e.currentTarget as Element).value); }}></textarea>}
+        {if (mark().name == "a") <AttributeField name="href" word="content.link"/>}
+        {if (mark().name == "img") <div><AttributeField name="src" word="content.picture"/><AttributeField name="alt" word="content.alt"/>
+            <Quiet word="content.choose" icon="image" boxed={true} small={true} onPress={fun(): Void { host("picture", ["src"]); }}/></div>}
+        {if (["input", "textarea"].contains(mark().name)) <div><AttributeField name="placeholder" word="content.placeholder"/><AttributeField name="aria-label" word="content.label"/></div>}
+    </div>;
+}
+
+fun hasContent(): Bool {
+    return mark().kind != "component" && (textOf(screen(), mark()) != null || ["a", "img", "input", "textarea"].contains(mark().name));
+}
+
+fun wordsNow(): String {
+    Project p = followed();
+    if (!isOne()) { return ""; }
+    Mark? found = textOf(screen(), mark());
+    if (found == null) { return ""; }
+    Mark text = found as Mark;
+    String raw = screen().text.substring(text.start, text.end - text.start);
+    if (text.kind == "value") {
+        String inside = text.name;
+        return inside.substring(1, inside.length - 2).replace("\\n", "\n").replace("\\\"", "\"");
+    }
+    return plainText(raw).trim();
+}
+
+fun attributeOf(name: String): String {
+    Project p = followed();
+    if (!isOne()) { return ""; }
+    Attribute? a = mark().attribute(name);
+    return if (a == null) "" else (a as Attribute).value;
+}
+
+fun isCode(name: String): Bool {
+    Attribute? a = if (isOne()) mark().attribute(name) else null;
+    return a != null && (a as Attribute).kind == "code";
+}
+
+fun AttributeField(name: String, word: String): Node {
+    if (isCode(name)) {
+        return <div class={s.field(still: true)}><label>{t(word)}</label><span>{"{" + attributeOf(name) + "}"}</span></div>;
+    }
+    return <div class={s.field(still: true)}><label>{t(word)}</label><Typed value={fun(): String { return attributeOf(name); }} hint={fun(): String { return ""; }} take={fun(v: String): Void { if (v != attributeOf(name)) { setAttribute(primary(), name, v); } }} label={t(word)}/></div>;
+}
+
+// ==== Layout ====
+
+fun flow(): String {
+    String display = if (effective("display") != "") effective("display") else shown("display");
+    if (display.contains("grid")) { return "grid"; }
+    if (display.contains("flex")) {
+        String direction = if (effective("direction") != "") effective("direction") else shown("flex-direction");
+        return if (direction.startsWith("column")) "column" else "row";
+    }
+    return "block";
+}
+
+fun FlowButton(kind: String, icon: String): Node {
+    return <button type="button" class={s.layout(active: flow() == kind)} aria-pressed={flow() == kind} onClick={fun(e: Event) {
+        if (kind == "grid") {
+            setProperty("display", "grid", "flow");
+            if (effective("grid") == "") { setProperty("grid", "1fr 1fr", "flow"); }
+        } else if (kind == "block") {
+            setProperty("display", "block", "flow");
+        } else {
+            setProperty("display", "flex", "flow");
+            setProperty("direction", kind, "flow");
+        }
+        settle();
+    }}><Icon name={icon} size={18}/>{t("layout." + kind)}</button>;
+}
+
+/// The nine places: across is `justify` in a row and `align` in a column.
+fun PadDot(place: Int): Node {
+    return <button type="button" class={s.paddot(active: padNow() == place)} aria-label={t("align." + str(place))} title={t("align." + str(place))} onClick={fun(e: Event) {
+        List<String> words = ["flex-start", "center", "flex-end"];
+        String across = words[place % 3];
+        String down = words[place / 3];
+        Bool row = flow() == "row";
+        setProperty("justify", if (row) across else down, "pad");
+        setProperty("align", if (row) down else across, "pad");
+        settle();
+    }}><i></i></button>;
+}
+
+fun padNow(): Int {
+    Bool row = flow() == "row";
+    String justify = if (effective("justify") != "") effective("justify") else shown("justify-content");
+    String align = if (effective("align") != "") effective("align") else shown("align-items");
+    fun(String): Int rank = (w: String) -> if (w == "center") 1 else if (w.endsWith("end")) 2 else if (w == "stretch" || w.startsWith("space")) -9 else 0;
+    Int across = rank(if (row) justify else align);
+    Int down = rank(if (row) align else justify);
+    return if (across < 0 || down < 0) -1 else down * 3 + across;
+}
+
+fun spread(): Bool { return effective("justify").startsWith("space"); }
+
+fun Layouts(): Node {
+    return <div class={s.group}>
+        <h3>{t("layout.title")}</h3>
+        <div class={s.layouts} role="group" aria-label={t("layout.title")}><FlowButton kind="column" icon="col"/><FlowButton kind="row" icon="row"/><FlowButton kind="grid" icon="grid"/><FlowButton kind="block" icon="box"/></div>
+        {if (flow() == "row" || flow() == "column") <div class={s.aligned}>
+            <div class={s.pad} role="group" aria-label={t("align.title")}>{for (i in [0, 1, 2, 3, 4, 5, 6, 7, 8]) <PadDot place={i}/>}</div>
+            <div class={s.fields}>
+                <LengthField property="gap" word="layout.gap"/>
+                <button type="button" class={s.quiet(small: true, boxed: true)} aria-pressed={spread()} onClick={fun(e: Event) { setProperty("justify", if (spread()) "" else "space-between"); }}>{t(if (spread()) "layout.together" else "layout.spread")}</button>
+            </div>
+        </div>}
+        {if (flow() == "grid") <div><WordField property="grid" word="layout.columns"/><LengthField property="gap" word="layout.gap"/></div>}
+    </div>;
+}
+
+// ==== Space ====
+
+fun sideNow(property: String, index: Int): String {
+    String own = setting(property + "-" + sideName(index));
+    if (own != "") { return own; }
+    String whole = setting(property);
+    return if (whole == "") "" else sides(whole)[index];
+}
+
+fun sideName(index: Int): String { return ["top", "right", "bottom", "left"][index]; }
+
+fun setSide(property: String, index: Int, typed: String): Void {
+    String value = asLength(typed);
+    if (value == sideNow(property, index)) { return; }
+    if (setting(property) == "" && value == "") { return; }
+    List<String> now = [];
+    for (i in 0..4) {
+        String kept = sideNow(property, i);
+        String below = if (under(property) != "") sides(under(property))[i] else shown(property + "-" + sideName(i));
+        now.add(if (kept != "") kept else if (below == "" || below == "0px") "0" else below);
+    }
+    now[index] = if (value == "") "0" else value;
+    setProperty(property, fromSides(now));
+}
+
+fun SideField(property: String, index: Int): Node {
+    s.BoxedSide side = if (index == 0) s.BoxedSide.top else if (index == 1) s.BoxedSide.right else if (index == 2) s.BoxedSide.bottom else s.BoxedSide.left;
+    return <input class={s.boxed(side: side)} spellcheck="false" aria-label={t(property + "." + sideName(index))} title={t(property + "." + sideName(index))}
+        value={asTyped(sideNow(property, index))} placeholder={asTyped(shown(property + "-" + sideName(index)))}
+        onChange={fun(e: Event) { setSide(property, index, (e.currentTarget as Element).value); }}
+        onKeyDown={fun(e: Event) { e.stopPropagation(); if (e.key == "Enter" || e.key == "Escape") { (e.currentTarget as Element).blur(); } }}/>;
+}
+
+fun SpaceBox(property: String): Node {
+    return <div class={s.box}>{for (i in [0, 1, 2, 3]) <SideField property={property} index={i}/>}<span class={s.boxin}>{t(property + ".inside")}</span></div>;
+}
+
+fun Space(): Node {
+    state outside: Bool = false;
+    return <div class={s.group}>
+        <h3>{t(if (outside) "margin.title" else "padding.title")}<button type="button" class={s.source} onClick={fun(e: Event) { outside = !outside; }}>{t(if (outside) "padding.title" else "margin.title")}</button></h3>
+        {if (outside) <SpaceBox property="margin"/> else <SpaceBox property="padding"/>}
+    </div>;
+}
+
+fun Size(): Node {
+    return <div class={s.group}>
+        <h3>{t("size.title")}</h3>
+        <LengthField property="width" word="size.width"/>
+        <LengthField property="height" word="size.height"/>
+        <LengthField property="max-width" word="size.max"/>
+        <Choice property="position" word="size.position"/>
+        {if (["absolute", "fixed", "sticky", "relative"].contains(effective("position"))) <div><LengthField property="top" word="size.top"/><LengthField property="left" word="size.left"/></div>}
+    </div>;
+}
+
+// ==== Colours ====
+
+export fun colourTokens(): List<Token> {
+    return themeTokens().filter((x: Token) -> isColour(x.value)).collect();
+}
+
+fun ColourLine(property: String, word: String): Node {
+    return <div class={s.colours}>
+        <em>{t(word)}</em>
+        {for (x in colourTokens()) key(x.name) <Swatch property={property} name={x.name} value={x.value}/>}
+        <b>{if (effective(property) != "") effective(property) else shown(cssName(property))}</b>
+    </div>;
+}
+
+fun Swatch(property: String, name: String, value: String): Node {
+    Element el = <button type="button" class={s.swatch(active: effective(property) == name || effective(property) == "var(lf-${name.replace(".", "-")})")} title={name} aria-label={name} onClick={fun(e: Event) {
+        StylePlace? at = stylePlace(primary());
+        String written_ = if (at == null) name else project().tokenIn((at as StylePlace).sheet, name);
+        setProperty(property, if (setting(property) == written_) "" else written_);
+    }}></button> as Element;
+    el.style.setProperty("background", value);
+    return el;
+}
+
+fun contrastWords(): String {
+    Int c = contrast();
+    return if (c == 0) "" else tt("colour.contrast", "${c / 10}" + (if (c % 10 == 0 || c >= 100) "" else ",${c % 10}"), "");
+}
+
+fun Colours(): Node {
+    return <div class={s.group}>
+        <h3>{t("colour.title")}<span>{contrastWords()}</span></h3>
+        {if (colourTokens().length == 0) <p class={s.note}>{t("colour.none")}</p>}
+        <ColourLine property="background" word="colour.background"/>
+        <ColourLine property="color" word="colour.text"/>
+        <WordField property="background" word="colour.other"/>
+        {if (contrast() > 0 && contrast() < 45 && hasWords()) <p class={s.note(bad: true)}>{t("colour.low")}</p>}
+    </div>;
+}
+
+fun hasWords(): Bool { return isOne() && textOf(screen(), mark()) != null; }
+
+// ==== Text, surface ====
+
+fun Letters(): Node {
+    return <div class={s.group}>
+        <h3>{t("text.title")}<span>{splitOn(shown("font-family"), ",")[0].replace("\"", "")}</span></h3>
+        <LengthField property="font-size" word="text.size"/>
+        <WordField property="font-weight" word="text.weight"/>
+        <WordField property="line-height" word="text.line"/>
+        <LengthField property="letter-spacing" word="text.spacing"/>
+        <Choice property="text-align" word="text.align"/>
+        <WordField property="font-family" word="text.family"/>
+    </div>;
+}
+
+fun Surface(): Node {
+    return <div class={s.group}>
+        <h3>{t("surface.title")}</h3>
+        <LengthField property="radius" word="surface.radius"/>
+        <WordField property="border" word="surface.border"/>
+        <WordField property="shadow" word="surface.shadow"/>
+        <WordField property="opacity" word="surface.opacity"/>
+        <WordField property="transition" word="surface.transition"/>
+    </div>;
+}
+
+// ==== Every property of the registry ====
+
+/// What the source writes for this node here, as it is written.
+fun declarations(): List<Declaration> {
+    Project p = followed();
+    StylePlace? at = stylePlace(primary());
+    if (at == null) { return List<Declaration>(); }
+    Block? block = p.sheet((at as StylePlace).sheet).at((at as StylePlace).style, conditions());
+    return if (block == null) List<Declaration>() else (block as Block).declarations;
+}
+
+fun DeclarationLine(name: String): Node {
+    return <div class={s.field(still: true)}><label title={name}>{name}</label>
+        <Typed value={fun(): String { return setting(name); }} hint={fun(): String { return ""; }} take={fun(v: String): Void { setProperty(name, v.trim()); }} label={name}/>
+        <Round icon="x" word="do.remove" small={true} onPress={fun(): Void { setProperty(name, ""); }}/></div>;
+}
+
+fun PropertyLine(name: String): Node {
+    return <button type="button" class={s.item} onClick={fun(e: Event) {
+        Property p = project().registry.find(name) as Property;
+        String first = if (p.keywords.length > 0) p.keywords[0] else shown(cssName(name));
+        board.setSearch("");
+        setProperty(name, if (first == "" || first == "normal" || first == "none") "0" else first);
+    }}>{name}</button>;
+}
+
+fun matching(): List<String> {
+    String wanted = board.search().trim().toLower();
+    List<String> out = [];
+    if (wanted == "") { return out; }
+    for (p in project().registry.all) {
+        if (p.name.contains(wanted) && setting(p.name) == "" && out.length < 8) { out.add(p.name); }
+    }
+    return out;
+}
+
+fun Everything(): Node {
+    return <div class={s.group}>
+        <h3>{t("all.title")}<span>{conditions().join(" ")}</span></h3>
+        {for (d in declarations()) key(d.name) <DeclarationLine name={d.name}/>}
+        <input class={s.input} placeholder={t("all.search")} aria-label={t("all.search")} value={board.search()} spellcheck="false" onInput={fun(e: Event) { board.setSearch((e.currentTarget as Element).value); }} onKeyDown={fun(e: Event) { e.stopPropagation(); }}/>
+        {for (n in matching()) key(n) <PropertyLine name={n}/>}
+    </div>;
+}
+
+// ==== A component where it is used, and variants ====
+
+fun parameters(): List<Local> {
+    Project p = followed();
+    if (!isOne() || mark().kind != "component") { return List<Local>(); }
+    Definition? found = p.definition(nodeRef(primary()).path, mark().name);
+    return if (found == null) List<Local>() else parametersOf((found as Definition).component.parameters);
+}
+
+fun ParameterField(one: Local): Node {
+    if (one.type == "String" && !isCode(one.name)) {
+        return <div class={s.field(still: true)}><label>{one.name}</label><Typed value={fun(): String { return attributeOf(one.name); }} hint={fun(): String { return ""; }} take={fun(v: String): Void { setAttribute(primary(), one.name, v); }} label={one.name}/></div>;
+    }
+    return <div class={s.field(still: true)}><label>{one.name}</label><Typed value={fun(): String { return attributeOf(one.name); }} hint={fun(): String { return one.type; }} take={fun(v: String): Void {
+        if (v.trim() == attributeOf(one.name)) { return; }
+        Operation op = Operation("attribute");
+        op.node = primary();
+        op.name = one.name;
+        op.code = true;
+        op.value = if (v.trim() == "") null else v.trim();
+        run([op], "step.attribute", one.name);
+    }} label={one.name}/></div>;
+}
+
+fun ComponentSettings(): Node {
+    return <div class={s.group}>
+        <h3>{t("component.title")}</h3>
+        {for (x in parameters()) key(x.name) <ParameterField one={x}/>}
+        <Quiet word="component.open" icon="comp" boxed={true} small={true} onPress={fun(): Void { enter(primary()); }}/>
+        <p class={s.note}>{t("component.note")}</p>
+    </div>;
+}
+
+fun variantNames(): List<String> {
+    Project p = followed();
+    StylePlace? at = stylePlace(primary());
+    if (at == null) { return List<String>(); }
+    return p.sheet((at as StylePlace).sheet).variants((at as StylePlace).style);
+}
+
+fun variantValue(name: String): String {
+    Project p = followed();
+    StylePlace? at = stylePlace(primary());
+    if (at == null) { return ""; }
+    for (a in splitArguments((at as StylePlace).arguments)) {
+        Int colon = a.indexOf(":");
+        if (a.substring(0, colon).trim() == name) { return a.substring(colon + 1).trim(); }
+    }
+    return "";
+}
+
+fun VariantLine(name: String): Node {
+    // A variant with choices is written `kind: a | b`; one without is on or off.
+    Int colon = name.indexOf(":");
+    String word = if (colon < 0) name else name.substring(0, colon).trim();
+    List<String> choices = if (colon < 0) ["", "true"] else splitOn(name.substring(colon + 1), "|").map((c: String) -> c.trim());
+    return <div class={s.field(still: true)}><label>{word}</label>
+        <select class={s.pick} aria-label={word} onChange={fun(e: Event) {
+            String v = (e.currentTarget as Element).value;
+            Operation op = Operation("variant");
+            op.node = primary();
+            op.name = word;
+            StyleUse used = styleUse(mark()) as StyleUse;
+            op.value = if (v == "") null else if (colon < 0) v else used.sheet + "." + used.style.substring(0, 1).toUpper() + used.style.substring(1) + word.substring(0, 1).toUpper() + word.substring(1) + "." + v;
+            run([op], "step.variant", word);
+        }}>
+            {if (colon >= 0) <option value="" selected={variantValue(word) == ""}>{t("variant.default")}</option>}
+            {for (c in choices) <option value={c} selected={variantValue(word) == c || (c != "" && variantValue(word).endsWith("." + c))}>{if (colon >= 0) c else t(if (c == "") "variant.off" else "variant.on")}</option>}
+        </select></div>;
+}
+
+fun Variants(): Node {
+    return <div class={s.group}><h3>{t("variant.title")}</h3>{for (v in variantNames()) key(v) <VariantLine name={v}/>}</div>;
+}
+
+// ==== The column ====
+
+/// Several nodes, or none.
+fun Nothing(): Node {
+    return <div class={s.group}><div class={s.name}>{t("none.title")}</div><p class={s.note}>{t("none.note")}</p></div>;
+}
+
+fun Structure(): Node {
+    return <div class={s.group}>
+        <h3>{t("structure.title")}</h3>
+        <div class={s.actions}>
+            <Quiet word="do.wrap" icon="box" boxed={true} small={true} onPress={fun(): Void { wrapSelection(); }}/>
+            {if (board.selection().length == 1 && primary() != pageRoot()) <Quiet word="do.component" icon="comp" boxed={true} small={true} onPress={fun(): Void { board.setMenu("extract"); host("focus", ["component-name", ""]); }}/>}
+        </div>
+        {if (board.menu() == "extract") <input id="component-name" class={s.input} placeholder={t("component.name")} aria-label={t("component.name")} spellcheck="false" onKeyDown={fun(e: Event) {
+            e.stopPropagation();
+            if (e.key == "Escape") { board.setMenu(""); }
+            if (e.key == "Enter") {
+                Operation op = Operation("extract");
+                op.node = primary();
+                String typed = (e.currentTarget as Element).value.trim();
+                op.name = if (typed == "") "" else typed.substring(0, 1).toUpper() + typed.substring(1).replace(" ", "");
+                if (run([op], "step.extract", op.name)) { board.setMenu(""); }
+            }
+        }}/>}
+    </div>;
+}
+
+export fun wrapSelection(): Void {
+    List<String> names = board.selection();
+    if (names.length == 0) { return; }
+    Operation op = Operation("wrap");
+    op.nodes = names;
+    op.name = "div";
+    op.moss = "style group {\n    display: flex\n    direction: column\n    gap: 12px\n}";
+    run([op], "step.wrap", nodeLabel(names[0]));
+}
+
+export fun Settings(): Node {
+    return <aside class={s.settings} aria-label={t("settings.title")}>
+        {if (!isOne()) <Nothing/>}
+        {if (isOne()) <Head/>}
+        {if (isOne() && board.selection().length == 1 && hasContent()) <Content/>}
+        {if (isOne() && mark().kind == "component") <ComponentSettings/>}
+        {if (isOne() && variantNames().length > 0) <Variants/>}
+        {if (isOne() && isBox(primary())) <Layouts/>}
+        {if (isOne() && mark().kind == "element") <Space/>}
+        {if (isOne() && mark().kind == "element") <Colours/>}
+        {if (isOne() && hasWords()) <Letters/>}
+        {if (isOne() && mark().kind == "element") <Size/>}
+        {if (isOne() && mark().kind == "element") <Surface/>}
+        {if (isOne() && mark().kind == "element") <Everything/>}
+        {if (isOne()) <Structure/>}
+    </aside>;
+}

@@ -1,0 +1,95 @@
+/// The code, in step with the canvas both ways: what is typed is drawn, what is selected on the page is found here.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.project.{Project, NodeRef, nodeRef, nodeName};
+import core.markup.{Screen, Mark};
+import core.operations.{Operation};
+import ui.types.{Problem};
+import ui.words.{t, tt};
+import ui.kit.{Icon};
+import ui.desk.{project, followed, run, host, selectNames, primary, setPage, settle};
+import ui.names.{nodeLabel};
+
+fun textFiles(): List<String> {
+    Project p = followed();
+    List<String> out = [];
+    for (path in p.files) { out.add(path); }
+    out.sort();
+    return out;
+}
+
+fun FileLine(path: String): Node {
+    return <button type="button" class={s.item(active: board.codeFile() == path)} title={path} onClick={fun(e: Event) { openFile(path); }}>
+        <Icon name={if (path.endsWith(".moss")) "theme" else if (path.endsWith(".fletx")) "layout" else "page"} size={15}/>{path.replace(project().sources, "")}
+    </button>;
+}
+
+export fun openFile(path: String): Void {
+    settle();
+    board.setCodeFile(path);
+    if (project().pages().contains(path)) { setPage(path); }
+}
+
+export fun Files(): Node {
+    return <section class={s.side} aria-label={t("code.files")}>
+        <div class={s.head}>{t("code.files")}</div>
+        <div class={s.scroll}>{for (p in textFiles()) key(p) <FileLine path={p}/>}</div>
+    </section>;
+}
+
+fun codeText(): String {
+    Project p = followed();
+    return if (p.has(board.codeFile())) p.text(board.codeFile()) else "";
+}
+
+var selecting: Bool = false;
+
+/// The cursor moved in the code: the node it stands in is selected on the page.
+export fun cursorAt(offset: Int): Void {
+    if (board.section() != "code" || !board.codeFile().endsWith(".fletx") || !project().has(board.codeFile())) { return; }
+    Mark? around = project().screen(board.codeFile()).markAround(offset);
+    if (around == null) { return; }
+    var at = around as Mark;
+    Screen screen = project().screen(board.codeFile());
+    while (!at.isTag() && at.parent >= 0) { at = screen.marks[at.parent]; }
+    String name = nodeName(board.codeFile(), at.id);
+    if (board.selection().contains(name)) { return; }
+    selecting = true;
+    selectNames([name]);
+    selecting = false;
+}
+
+/// Something else was selected: the code shows it.
+export fun showSelection(): Void {
+    if (selecting || board.section() != "code" || primary() == "") { return; }
+    NodeRef spot = nodeRef(primary());
+    if (spot.path != board.codeFile()) { board.setCodeFile(spot.path); }
+    Mark mark = project().mark(primary());
+    host("caret", ["code", str(mark.start), str(if (mark.openEnd > mark.start) mark.openEnd else mark.end)]);
+}
+
+fun type(text: String): Void {
+    if (text == codeText()) { return; }
+    Operation op = Operation("source");
+    op.sheet = board.codeFile();
+    op.value = text;
+    run([op], "step.source", board.codeFile(), "source " + board.codeFile());
+}
+
+fun mine(): List<Problem> {
+    return board.problems().filter((p: Problem) -> p.path == board.codeFile() || p.path == "").collect();
+}
+
+export fun Code(): Node {
+    return <section class={s.codes} aria-label={t("section.code")}>
+        <textarea id="code" class={s.code} spellcheck="false" autocomplete="off" aria-label={board.codeFile()} value={codeText()}
+            onInput={fun(e: Event) { type((e.currentTarget as Element).value); }}
+            onKeyDown={fun(e: Event) {
+                // Undo is the project's: it takes back a gesture of the canvas as well as what was typed.
+                if ((e.metaKey || e.ctrlKey) && (e.key == "z" || e.key == "Z" || e.key == "y")) { return; }
+                e.stopPropagation();
+            }}></textarea>
+        {if (board.problems().length > 0) <div class={s.output} role="alert">{for (p in board.problems()) <div>{(if (p.path == "") "" else p.path + ", " + tt("problem.line", str(p.line), "") + " ") + p.message + (if (p.help == "") "" else "\n" + p.help)}</div>}</div>}
+    </section>;
+}

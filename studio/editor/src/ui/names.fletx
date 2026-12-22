@@ -1,0 +1,239 @@
+/// What nodes are called and how the page is told in words: its sections, and the tree of one of them.
+include std.dom;
+include ui.board as board;
+import core.project.{Project, Definition, NodeRef, nodeRef, nodeName};
+import core.markup.{Screen, Mark, Component, StyleUse, styleUse, plainText};
+import core.operations.{textOf};
+import core.geometry.{Layout, Item};
+import core.scan.{isUpper, wordEnd};
+import ui.types.{Leaf, Part};
+import ui.words.{t, tt, known};
+import ui.desk.{project, followed, layoutOf, exists};
+
+/// `weekList` is « Week list ».
+export fun spoken(name: String): String {
+    List<String> out = [];
+    for (i in 0..name.length) {
+        String c = name.substring(i, 1);
+        if (i == 0) { out.add(c.toUpper()); }
+        else if (isUpper(c) && !isUpper(name.substring(i - 1, 1))) { out.add(" " + c.toLower()); }
+        else { out.add(if (c == "-" || c == "_") " " else c); }
+    }
+    return out.join("");
+}
+
+fun cut(text: String, most: Int): String {
+    return if (text.length <= most) text else text.substring(0, most - 1).trim() + "…";
+}
+
+fun tagWord(tag: String): String {
+    return if (known("tag." + tag)) t("tag." + tag) else tag;
+}
+
+/// The last word of an expression: `b.name` is « name ».
+fun lastWord(code: String): String {
+    var from = 0;
+    for (i in 0..code.length) {
+        if (code.substring(i, 1) == ".") { from = i + 1; }
+    }
+    Int end = wordEnd(code, from);
+    return if (end > from) code.substring(from, end - from) else code;
+}
+
+/// What a person calls a node: a text by its words, a component by its name, a box by its style.
+export fun nodeLabel(name: String): String {
+    if (!exists(name)) { return ""; }
+    Screen screen = project().screen(nodeRef(name).path);
+    Mark mark = project().mark(name);
+    if (mark.kind == "component") { return spoken(mark.name); }
+    if (mark.kind == "for") { return t("tag.for"); }
+    if (mark.kind == "if") { return t("tag.if"); }
+    if (mark.kind == "value") { return spoken(lastWord(mark.name)); }
+    if (mark.kind != "element") { return cut(plainText(mark.name), 26); }
+    if (["svg", "img", "input", "textarea"].contains(mark.name)) {
+        return tagWord(mark.name);
+    }
+    if (mark.children.length == 1) {
+        Mark child = screen.marks[mark.children[0]];
+        if (child.kind == "text") { return cut(plainText(screen.text.substring(child.start, child.end - child.start)).trim(), 26); }
+        if (child.kind == "value") { return spoken(lastWord(child.name)); }
+    }
+    StyleUse? used = styleUse(mark);
+    if (used != null) { return spoken((used as StyleUse).style); }
+    return tagWord(mark.name);
+}
+
+export fun nodeIcon(name: String): String {
+    Mark mark = project().mark(name);
+    if (mark.kind == "component") { return "comp"; }
+    if (mark.kind == "value" || mark.kind == "text") { return "text"; }
+    if (["img", "svg", "picture", "video"].contains(mark.name)) { return "image"; }
+    if (["a", "button"].contains(mark.name)) { return "link"; }
+    if (["h1", "h2", "h3", "h4", "p", "span", "strong", "b", "em", "small", "label", "i"].contains(mark.name)) { return "text"; }
+    if (["ul", "ol", "table"].contains(mark.name)) { return "list"; }
+    return "box";
+}
+
+export fun isEditable(node: String): Bool {
+    return exists(node) && project().mark(node).kind == "element";
+}
+
+export fun isBox(node: String): Bool {
+    return isEditable(node) && textOf(project().screen(nodeRef(node).path), project().mark(node)) == null && !["img", "svg", "input"].contains(project().mark(node).name);
+}
+
+/// The node a component's tag draws: the root of the function it names.
+export fun rootOfUse(name: String): String {
+    NodeRef spot = nodeRef(name);
+    Mark mark = project().mark(name);
+    if (mark.kind != "component") { return ""; }
+    Definition? found = project().definition(spot.path, mark.name);
+    if (found == null) { return ""; }
+    Definition at = found as Definition;
+    return if (at.component.roots.length == 0) "" else nodeName(at.path, at.component.roots[0]);
+}
+
+export fun pageRoot(): String {
+    String page = board.page();
+    if (page == "" || !project().has(page)) { return ""; }
+    Component? app = project().screen(page).component("App");
+    if (app == null || (app as Component).roots.length == 0) { return ""; }
+    return nodeName(page, (app as Component).roots[0]);
+}
+
+/// Loops and conditions are passed through: the node a person sees is what they show.
+fun shownChildren(screen: Screen, mark: Mark): List<Int> {
+    List<Int> out = [];
+    for (c in mark.children) {
+        Mark child = screen.marks[c];
+        if (child.kind == "for" || child.kind == "if") {
+            for (inner in shownChildren(screen, child)) { out.add(inner); }
+        } else if (child.kind != "comment") {
+            out.add(c);
+        }
+    }
+    return out;
+}
+
+/// The sections of the page: what its root holds.
+export fun sections(): List<String> {
+    Project p = followed();
+    String root = pageRoot();
+    if (root == "") { return List<String>(); }
+    Screen screen = p.screen(board.page());
+    List<String> out = [];
+    for (c in shownChildren(screen, p.mark(root))) {
+        if (screen.marks[c].isTag()) { out.add(nodeName(board.page(), c)); }
+    }
+    return out;
+}
+
+/// The section the selection is in, "" when it is the page itself.
+export fun currentSection(): String {
+    List<String> names = board.selection();
+    if (names.length == 0) { return ""; }
+    List<String> all = sections();
+    for (o in board.opened()) {
+        if (nodeRef(names.last).path != board.page()) {
+            // Inside a component that was opened: the section that uses it.
+            String up = enclosing(o, all);
+            if (up != "") { return up; }
+        }
+    }
+    return enclosing(names.last, all);
+}
+
+fun enclosing(name: String, among: List<String>): String {
+    if (!exists(name)) { return ""; }
+    String path = nodeRef(name).path;
+    var at = nodeRef(name).id;
+    while (at >= 0) {
+        if (among.contains(nodeName(path, at))) { return nodeName(path, at); }
+        at = project().screen(path).marks[at].parent;
+    }
+    return "";
+}
+
+export fun parts(scale: Int): List<Part> {
+    Int drawn = board.drawn();
+    String here = currentSection();
+    Layout? found = layoutOf("map");
+    List<Part> out = [];
+    var last = 0;
+    for (name in sections()) {
+        Item? item = if (found == null) null else (found as Layout).first(name);
+        if (item == null) {
+            out.add(Part(node: name, name: nodeLabel(name), y: last, h: 24, current: name == here));
+            last += 26;
+            continue;
+        }
+        Item at = item as Item;
+        Int y = at.y * scale / 1000;
+        Int h = at.h * scale / 1000;
+        out.add(Part(node: name, name: nodeLabel(name), y: y, h: if (h < 8) 8 else h, current: name == here));
+        last = y + h;
+    }
+    return out;
+}
+
+fun noteOf(screen: Screen, mark: Mark): String {
+    if (mark.parent < 0) { return ""; }
+    Mark above = screen.marks[mark.parent];
+    if (above.kind == "for") {
+        Layout? l = layoutOf(board.active());
+        Int times = if (l == null) 0 else (l as Layout).places(nodeName(board.page(), mark.id)).length;
+        return if (times > 0) tt("tree.times", str(times), "") else t("tag.for");
+    }
+    if (above.kind == "if") { return t("tag.if"); }
+    return "";
+}
+
+/// The tree under a node, the node itself left out.
+export fun leaves(under: String): List<Leaf> {
+    Project p = followed();
+    Int drawn = board.drawn();
+    List<Leaf> out = [];
+    if (under == "" || !exists(under)) { return out; }
+    collect(p, under, 0, out);
+    return out;
+}
+
+fun collect(p: Project, name: String, depth: Int, out: List<Leaf>): Void {
+    NodeRef spot = nodeRef(name);
+    Screen screen = p.screen(spot.path);
+    Mark mark = p.mark(name);
+    if (mark.kind == "component") {
+        if (board.opened().contains(name)) {
+            String root = rootOfUse(name);
+            if (root != "") { collect(p, root, depth, out); }
+        }
+        return;
+    }
+    // An element that only holds words is a leaf: its words are its name.
+    if (textOf(screen, mark) != null) { return; }
+    if (mark.children.length == 1 && screen.marks[mark.children[0]].kind == "value") { return; }
+    if (mark.name == "svg") { return; }
+    for (c in shownChildren(screen, mark)) {
+        Mark child = screen.marks[c];
+        String at = nodeName(spot.path, c);
+        String label = nodeLabel(at);
+        if (label.trim() == "") { continue; }
+        out.add(Leaf(node: at, icon: nodeIcon(at), name: label, depth: depth, note: noteOf(screen, child), open: board.opened().contains(at), page: false));
+        if (out.length < 400) { collect(p, at, depth + 1, out); }
+    }
+}
+
+export fun placeOf(name: String): String {
+    NodeRef spot = nodeRef(name);
+    String text = project().text(spot.path);
+    var line = 1;
+    Int end = project().mark(name).start;
+    var i = 0;
+    while (true) {
+        Int next = text.substring(i).indexOf("\n");
+        if (next < 0 || i + next >= end) { break; }
+        line += 1;
+        i = i + next + 1;
+    }
+    return tt("node.place", spot.path, str(line));
+}

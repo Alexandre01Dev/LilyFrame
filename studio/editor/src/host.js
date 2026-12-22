@@ -237,7 +237,7 @@
         const language = kept("language") || (navigator.language.startsWith("fr") ? "fr" : "en");
         document.documentElement.lang = language;
         const [english, chosen] = await Promise.all(["en", language].map(async (l) => (await fetch(`/locales/${l}.json`)).json()));
-        tell("words", language, kept("theme"), ...list(Object.entries({ ...english, ...chosen }), (w) => w));
+        tell("words", language, kept("theme"), kept("frames"), ...list(Object.entries({ ...english, ...chosen }), (w) => w));
     }
 
     // ==== From Froglet ====
