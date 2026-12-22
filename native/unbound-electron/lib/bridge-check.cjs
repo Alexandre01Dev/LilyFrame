@@ -36,7 +36,6 @@ const BRIDGE_FEATURES = [
   { what: 'blob: and data: modules', since: 'c3bcea4e', file: '09-host.js', text: '/^(blob|data):/i.test(url) ? workerScriptText(url)' },
   { what: "relList.supports() answering Chromium's rel keywords", since: '22b960e2', file: '03-html.js', text: "case 't': d = { get() { return tokenListOf(this[ID], attr, def); }" },
   { what: "the scripts an app scheme's page adds and the modules it imports", since: 'd85e4870', file: '09-host.js', text: 'const address = code === undefined || code === null ? scriptAddress(src) : null;' },
-  { what: "a style sheet link's load and error events", since: '850b85bc', file: '09-host.js', text: "if (sheetLink(id)) fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));" },
   { what: "an http page's own files asked for by their path", since: '850b85bc', file: '09-host.js', text: 'if (u.protocol === page.protocol && u.host === page.host && /^(https?|file):$/.test(page.protocol))' },
   { what: "a standard scheme's origin", since: '6a05598c', file: '09-host.js', text: "for (const scheme of m.standardSchemes) if (typeof scheme === 'string'" },
   { what: "a web page's cookies and navigations as its main process's", since: '6b062b5c', file: '07-window.js', text: 'const ownNetwork = networkPage && /^https?:/i.test(target.href);' },
@@ -62,6 +61,7 @@ const BRIDGE_FEATURES = [
   { what: "a blob: URL's image given to the host as the URL is made, for a style that names it", since: '9f5d9691', file: '07-window.js', text: 'putBlobImage(id, blobData.get(blob));' },
   { what: "a page's img of another origin asked of the host's network (its session) before the bridge's own", since: '6cf157a1', file: '03-html.js', text: "doc === N.main() && !imageResources.has(href) && netRoute(href)" },
   { what: "an img's width and height its natural size until it shows (a preloaded new Image()), then its content box", since: 'b5460278', file: '03-html.js', text: "return imageNaturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;" },
+  { what: "a style sheet link's load event, once its sheet is read", since: '4487ef2e', file: '09-host.js', text: "if (sheetLink(id)) fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));" },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */

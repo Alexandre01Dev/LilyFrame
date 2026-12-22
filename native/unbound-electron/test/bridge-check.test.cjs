@@ -65,7 +65,7 @@ test('a bridge built on main just before round 5 (5835066b) is refused for what 
     const before = path.join(release, 'liblilyframe_jsbridge.dylib');
     fs.writeFileSync(before, bridgeBuiltAt('5835066b^1'));
     const round5 = BRIDGE_FEATURES.filter((f) => ['22b960e2', 'd85e4870', '850b85bc', '6a05598c', '6b062b5c'].includes(f.since));
-    assert.equal(round5.length, 6);
+    assert.equal(round5.length, 5);
     const lacks = bridgeLacks(before).map((f) => f.what);
     assert.deepEqual(lacks, lackedAt('5835066b^1'));
     for (const f of round5) assert.ok(lacks.includes(f.what), `a bridge from before round 5 passes for "${f.what}"`);
