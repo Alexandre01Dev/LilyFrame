@@ -89,6 +89,7 @@ export fun Condition(step: Step): Node {
 
 export fun iconOf(step: Step): String {
     if (step.calls == "json.parse") { return "list"; }
+    if (step.calls == "e.preventDefault") { return "lock"; }
     if (step.calls == "send") { return "wire"; }
     if ((step.kind == "call" || step.kind == "make") && step.calls != "" && !step.calls.contains(".")) { return stepIcon(step.calls); }
     Map<String, String> all = {"make": "box", "set": "edit", "state": "box", "derived": "link", "if": "row", "each": "repeat", "while": "repeat", "answer": "out", "show": "layout", "effect": "eye", "try": "warn", "function": "code", "note": "edit"};

@@ -702,20 +702,29 @@ export fun textOf(screen: Screen, mark: Mark): Mark? {
     return null;
 }
 
+/// What an element holds when it is one text or one value.
+export fun soleContent(screen: Screen, mark: Mark): Mark? {
+    if (mark.kind == "text" || mark.kind == "value") { return mark; }
+    if (mark.kind != "element" || mark.children.length != 1) { return null; }
+    Mark inner = screen.marks[mark.children[0]];
+    return if (inner.kind == "text" || inner.kind == "value") inner else null;
+}
+
 fun setText(draft: Project, op: Operation): List<Anchor> {
     NodeRef spot = nodeRef(op.node);
     Screen screen = draft.screen(spot.path);
     Mark mark = draft.mark(op.node);
     String words = op.value ?? "";
     Anchor at = draft.anchor(spot.path, mark.start);
-    if (op.name == "value") {
-        // A value of the page instead of fixed words.
-        if (!isWhole(words)) { throw Error("bad-code", words); }
-        Mark? inner = textOf(screen, mark);
-        if (mark.isTag() && mark.children.length == 0 && !isVoid(mark.name) && !mark.selfClosed) {
-            draft.change(spot.path, [edit(mark.openEnd, mark.closeStart - mark.openEnd, "{" + words + "}")]);
-        } else if (inner != null) {
-            draft.change(spot.path, [edit((inner as Mark).start, (inner as Mark).end - (inner as Mark).start, "{" + words + "}")]);
+    if (op.name == "value" || op.name == "fixed") {
+        // A value of the page instead of fixed words, or fixed words again.
+        if (op.name == "value" && !isWhole(words)) { throw Error("bad-code", words); }
+        String inside = if (op.name == "value") "{" + words + "}" else markupText(words);
+        Mark? inner = soleContent(screen, mark);
+        if (inner != null) {
+            draft.change(spot.path, [edit((inner as Mark).start, (inner as Mark).end - (inner as Mark).start, inside)]);
+        } else if (mark.isTag() && mark.children.length == 0 && !isVoid(mark.name) && !mark.selfClosed) {
+            draft.change(spot.path, [edit(mark.openEnd, mark.closeStart - mark.openEnd, inside)]);
         } else { throw Error("not-text", mark.name); }
         return [at];
     }

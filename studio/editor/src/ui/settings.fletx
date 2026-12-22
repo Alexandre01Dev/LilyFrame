@@ -4,7 +4,7 @@ include "look.moss" as s;
 include ui.board as board;
 import core.project.{Project, nodeRef, nodeName};
 import core.markup.{Screen, Mark, Attribute, StyleUse, styleUse, Component, plainText};
-import core.operations.{Operation, textOf, splitArguments, parametersOf, Local};
+import core.operations.{Operation, textOf, soleContent, splitArguments, parametersOf, Local};
 import core.registry.{Registry, Property};
 import core.sheet.{Sheet, Token, Block, Declaration};
 import core.values.{sides, fromSides, asLength, asTyped, pixels, isColour, rounded};
@@ -16,6 +16,8 @@ import ui.types.{Frame};
 import ui.desk.{project, followed, primary, setProperty, setAttribute, setText, setting, under, effective, shown, contrast, stylePlace, StylePlace, written, conditions, run, frameOf, settle, exists, themeTokens, host, selectNames, live, refuse};
 import ui.names.{nodeLabel, placeOf, pageRoot, rootOfUse, isBox};
 import ui.canvas.{enter};
+import core.logic.{Logic, Routine, namesAt};
+import ui.flowdesk.{openHappening, happeningWord};
 
 fun mark(): Mark { return project().mark(primary()); }
 fun screen(): Screen { return project().screen(nodeRef(primary()).path); }
@@ -163,6 +165,7 @@ fun Content(): Node {
     return <div class={s.group}>
         {if (textOf(screen(), mark()) != null) <textarea class={s.input(tall: true)} rows="2" aria-label={t("content.text")} value={wordsNow()}
             onKeyDown={fun(e: Event) { e.stopPropagation(); }} onChange={fun(e: Event) { setText(primary(), (e.currentTarget as Element).value); }}></textarea>}
+        <ShownValue/>
         {if (mark().name == "a") <AttributeField name="href" word="content.link"/>}
         {if (mark().name == "img") <div><AttributeField name="src" word="content.picture"/><AttributeField name="alt" word="content.alt"/>
             <Quiet word="content.choose" icon="image" boxed={true} small={true} onPress={fun(): Void { host("picture", ["src"]); }}/></div>}
@@ -170,8 +173,71 @@ fun Content(): Node {
     </div>;
 }
 
+/// The value an element shows, or an empty text when it holds fixed words.
+fun shownCode(): String {
+    if (!isOne()) { return ""; }
+    Mark? inner = soleContent(screen(), mark());
+    return if (inner == null || (inner as Mark).kind != "value" || textOf(screen(), mark()) != null) "" else (inner as Mark).name;
+}
+
+/// What the page remembers and computes, which its elements can show.
+fun remembered(): List<String> {
+    if (!isOne()) { return List<String>(); }
+    Logic logic = project().logic(nodeRef(primary()).path);
+    for (r in logic.routines) {
+        if (r.kind == "function" && r.returns == "Node" && r.inside < 0 && r.start < mark().start && r.end > mark().start) { return namesAt(logic, r.body, 100000); }
+    }
+    return List<String>();
+}
+
+fun showValue(code: String): Void {
+    Operation op = Operation("text");
+    op.node = primary();
+    op.name = if (code == "") "fixed" else "value";
+    op.value = if (code == "") t("content.fixed") else code;
+    run([op], if (code == "") "step.text" else "step.show-value", code);
+}
+
+fun ShownValue(): Node {
+    List<String> names = remembered();
+    String now = shownCode();
+    if (now == "" && (names.length == 0 || textOf(screen(), mark()) == null)) { return <span class={s.fine}></span>; }
+    if (now != "" && !names.contains(now)) { names.add(now); }
+    return <div class={s.field(below: true)}>
+        <label class={s.tagged}>{t("content.shows")}</label>
+        <select class={s.pick} aria-label={t("content.shows")} onChange={fun(e: Event) { showValue((e.currentTarget as Element).value); }}>
+            <option value="" selected={now == ""}>{t("content.fixed")}</option>
+            {for (n in names) <option value={n} selected={n == now}>{n}</option>}
+        </select>
+    </div>;
+}
+
+// ==== What happens ====
+
+/// The happenings an element already has.
+fun happenings(): List<Routine> {
+    Project p = followed();
+    if (!isOne() || mark().kind != "element") { return List<Routine>(); }
+    Int id = mark().id;
+    return p.logic(nodeRef(primary()).path).routines.filter((r: Routine) -> r.kind == "happening" && r.mark == id).collect();
+}
+
+fun offeredHappenings(): List<String> {
+    List<String> all = if (["input", "textarea", "select"].contains(mark().name)) ["onInput", "onChange", "onFocus", "onKeyDown"] else if (mark().name == "form") ["onSubmit"] else ["onClick", "onDblClick", "onPointerEnter", "onPointerLeave"];
+    List<Routine> has = happenings();
+    return all.filter((n: String) -> !has.any((r: Routine) -> r.name == n)).collect();
+}
+
+fun Happenings(): Node {
+    return <div class={s.group}>
+        <h3 class={s.heading}>{t("happens.title")}</h3>
+        {for (r in happenings()) <button type="button" class={s.line} title={t("happens.open")} onClick={fun(e: Event) { openHappening(primary(), r.name); }}><Icon name="hand" size={15}/><span class={s.clipped}>{t("happens." + r.name)}</span><Icon name="right" size={13}/></button>}
+        <div class={s.actions}>{for (n in offeredHappenings()) <button type="button" class={s.quiet(boxed: true, small: true)} onClick={fun(e: Event) { openHappening(primary(), n); }}><Icon name="plus" size={13}/>{t("happens." + n)}</button>}</div>
+    </div>;
+}
+
 fun hasContent(): Bool {
-    return mark().kind != "component" && (textOf(screen(), mark()) != null || ["a", "img", "input", "textarea"].contains(mark().name));
+    return mark().kind != "component" && (textOf(screen(), mark()) != null || shownCode() != "" || ["a", "img", "input", "textarea"].contains(mark().name));
 }
 
 fun wordsNow(): String {
@@ -587,6 +653,7 @@ export fun Settings(): Node {
         {if (isOne()) <Head/>}
         {if (isOne() && board.selection().length == 1 && hasContent()) <Content/>}
         {if (isOne() && mark().kind == "component") <ComponentSettings/>}
+        {if (isOne() && board.selection().length == 1 && mark().kind == "element") <Happenings/>}
         {if (isOne() && variantNames().length > 0) <Variants/>}
         {if (isOne() && isBox(primary())) <Layouts/>}
         {if (isOne() && mark().kind == "element") <Space/>}

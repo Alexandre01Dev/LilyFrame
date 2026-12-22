@@ -618,7 +618,6 @@
  "happens.onPointerLeave": "when the pointer leaves",
  "happens.onFocus": "when it gets the focus",
  "happens.onKeyDown": "when a key is pressed",
- "content.value": "Show a value",
  "content.fixed": "Fixed text",
  "error.bad-when": "“{0}” cannot be read: write 30s, 10m, 2h, or 07:30",
  "error.no-steps": "These steps are gone",
@@ -630,5 +629,12 @@
  "error.no-flow": "The flow {0} is not meant for a page",
  "error.no-run": "This try is over",
  "error.flow-not-built": "The flow does not compile: {0}",
- "error.flow-failed": "The flow stopped: {0}"
+ "error.flow-failed": "The flow stopped: {0}",
+ "content.shows": "Content",
+ "offer.e.preventDefault": "Stay on the page",
+ "about.e.preventDefault": "A link or a form no longer opens another page: only your blocks run.",
+ "wires.zoom": "Size of the view",
+ "wires.smaller": "Smaller",
+ "wires.larger": "Larger",
+ "wires.whole": "See all of it"
 }

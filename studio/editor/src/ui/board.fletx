@@ -60,6 +60,8 @@ store {
     logicView: String = "blocks"
     logicAdd: String = ""
     logicInput: String = ""
+    wireZoom: Int = 0
+    wireFit: Int = 100
     flows: Int = 0
     running: String = ""
     told: Int = 0

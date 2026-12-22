@@ -19,6 +19,7 @@ import ui.theme.{ThemeList, TokenSettings};
 import ui.code.{Files, Code, cursorAt, showSelection};
 import ui.assistant.{learnHelper, prepared, answered, tookPictures, proposalBuilt, failed, focusAssistant, checkStale};
 import ui.logic.{LogicList, LogicDesk, LogicSettings};
+import ui.wires.{zoomWires};
 import ui.flowdesk.{learnFlows, learnRun, removeStepNow, repeatStep};
 import ui.server.{Server, learnServices, learnLines, learnOffer, wasReset, wasDeclared};
 import ui.others.{Tests, Preferences, HistoryMenu, Published};
@@ -68,6 +69,7 @@ fun hear(text: String): Void {
     else if (kind == "frame-values") { String id = wire.next(); if (id == board.active()) { tookValues(wire); } }
     else if (kind == "frame-text") { typed(wire); }
     else if (kind == "cursor") { cursorAt(wire.number()); }
+    else if (kind == "zoom" && board.section() == "logic") { zoomWires(wire.number()); }
     else if (kind == "zoom") { setZoom(board.zoom() + wire.number() * (if (board.zoom() < 40) 3 else 6)); }
     else if (kind == "look") { look(); }
     else if (kind == "resized") { fit(); }

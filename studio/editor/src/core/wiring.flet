@@ -12,7 +12,7 @@ const GAP_Y = 30;
 export record Spot { step: Int, body: Int, x: Int, y: Int }
 
 /// A wire, and where a step dropped on it goes: a body and a place in it, or -1 when none can go there.
-export record Thread { x1: Int, y1: Int, x2: Int, y2: Int, label: String, body: Int, place: Int, back: Bool, down: Bool }
+export record Thread { x1: Int, y1: Int, x2: Int, y2: Int, label: String, body: Int, place: Int, back: Bool, down: Bool, low: Int }
 
 record Loose { x: Int, y: Int, label: String, body: Int, place: Int, down: Bool }
 
@@ -37,7 +37,7 @@ class Plotter {
 
     fun join(from: List<Loose>, x: Int, y: Int) {
         for (l in from) {
-            this.out.threads.add(Thread(x1: l.x, y1: l.y, x2: x, y2: y + NODE_H / 2, label: l.label, body: l.body, place: l.place, back: false, down: l.down));
+            this.out.threads.add(Thread(x1: l.x, y1: l.y, x2: x, y2: y + NODE_H / 2, label: l.label, body: l.body, place: l.place, back: false, down: l.down, low: 0));
         }
     }
 
@@ -86,10 +86,12 @@ class Plotter {
                 var low = y + NODE_H;
                 for (b in step.bodies) {
                     Body inner = this.logic.bodies[b];
-                    Loose start = Loose(x: x + 26, y: y + NODE_H, label: inner.name, body: if (inner.bare || inner.steps.length == 0) -1 else inner.id, place: 0, down: true);
+                    Loose start = Loose(x: x + 32, y: y + NODE_H, label: inner.name, body: if (inner.bare || inner.steps.length == 0) -1 else inner.id, place: 0, down: true);
                     List<Loose> ends = this.lay(inner, x + GAP_X, low + GAP_Y, [start]);
                     if (step.kind == "each" || step.kind == "while") {
-                        for (end in ends) { this.out.threads.add(Thread(x1: end.x, y1: end.y, x2: x + NODE_W - 26, y2: y + NODE_H, label: "", body: end.body, place: end.place, back: true, down: false)); }
+                        // Back under everything it repeats, and up at the left of the way in.
+                        this.bottom += 18;
+                        for (end in ends) { this.out.threads.add(Thread(x1: end.x, y1: end.y, x2: x + 12, y2: y + NODE_H, label: "", body: end.body, place: end.place, back: true, down: end.down, low: this.bottom)); }
                     }
                     if (this.right > right) { right = this.right; }
                     low = this.bottom;
@@ -124,8 +126,8 @@ export fun wiringOf(logic: Logic, body: Int): Wiring {
 /// The path of a wire, for an SVG.
 export fun threadPath(t: Thread): String {
     if (t.back) {
-        Int low = t.y1 + NODE_H / 2 + 14;
-        return "M${t.x1} ${t.y1}h14q10 0 10 10V${low - 10}q0 10 -10 10H${t.x2 + 10}q-10 0 -10 -10V${t.y2 + 5}";
+        String out = if (t.down) "V${t.low - 10}" else "h6q10 0 10 10V${t.low - 10}";
+        return "M${t.x1} ${t.y1}${out}q0 10 -10 10H${t.x2 + 10}q-10 0 -10 -10V${t.y2 + 5}";
     }
     if (t.down) {
         // Down from the step, then along to the next one, under what stands between them.

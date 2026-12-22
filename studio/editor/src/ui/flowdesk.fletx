@@ -291,6 +291,7 @@ export fun offers(body: Int, place: Int): List<Offer> {
         add("try", "ways", "warn", "try {\n} catch (e: Error) {\n}");
         add("answer", "ways", "out", if (inside != null && (inside as Routine).returns == "String") "return \"\";" else "return;");
     }
+    if (inside != null && (inside as Routine).kind == "happening" && names.contains("e")) { add("e.preventDefault", "ways", "lock", "e.preventDefault();"); }
     if (!isFlow()) {
         add("later", "ways", "clock", "setTimeout(fun(): Void {\n}, 1000);");
         for (n in flowNames()) { out.add(Offer(id: "flow " + n, group: "outside", icon: "wire", name: tt("offer.flow", n, ""), note: "", code: "send(\"${n}\", ${firstText(logic, names)});")); }
@@ -458,7 +459,8 @@ export fun openHappening(node: String, name: String): Void {
     Operation op = Operation("happening");
     op.node = node;
     op.name = name;
-    op.value = "";
+    // A form left alone reloads the page.
+    op.value = if (name == "onSubmit") "e.preventDefault();" else "";
     Logic logic = project().logic(nodeRef(node).path);
     for (r in logic.routines) {
         if (r.mark == nodeRef(node).id && r.name == name) {

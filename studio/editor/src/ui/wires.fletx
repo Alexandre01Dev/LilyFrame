@@ -5,7 +5,7 @@ include ui.board as board;
 import core.logic.{Logic, Routine, Body, Step, Slot, wordsOf};
 import core.wiring.{Wiring, Spot, Thread, wiringOf, threadPath, NODE_W, NODE_H};
 import ui.words.{t, tt};
-import ui.kit.{Icon, placed, move};
+import ui.kit.{Icon, Round, placed, move};
 import ui.flowdesk.{logicNow, routineNow, toldStep, Told, isFlow, flowNow, whenFlow, whenWords, routineTitle};
 import ui.blocks.{Mark, Palette, hold, dragOver, drop, iconOf, sortOf, titleOf, opened};
 
@@ -76,11 +76,16 @@ fun ThreadView(logic: Logic, thread: Thread): Node {
 fun JointView(thread: Thread): Node {
     String here = "${thread.body} ${thread.place}";
     Bool offers = thread.body >= 0 && !thread.back;
-    Element el = <div class={s.joint} data-gap={if (offers) here else null}>
+    Element el = <div class={s.joint(below: thread.down && thread.y2 > thread.y1)} data-gap={if (offers) here else null}>
         {if (thread.label != "" && !thread.back) <span class={s.waylabel}>{t("way." + thread.label)}</span>}
         {if (offers) <button type="button" class={s.between} title={t("logic.add")} aria-label={t("logic.add")} onClick={fun(e: Event) { board.setLogicAdd(if (board.logicAdd() == here) "" else here); }}><Icon name="plus" size={11}/></button>}
         {if (offers && board.logicAdd() == here) <div class={s.floating}><Palette body={thread.body} place={thread.place}/></div>}
     </div> as Element;
+    if (thread.down && thread.y2 > thread.y1) {
+        el.style.setProperty("left", "${thread.x1}px");
+        el.style.setProperty("top", "${thread.y1 + 15}px");
+        return el;
+    }
     Int y = if (thread.down) (if (thread.y2 > thread.y1) thread.y2 else thread.y1 + 30) else if (thread.y1 != thread.y2) thread.y2 else thread.y1;
     el.style.setProperty("left", "${thread.x2 - 33}px");
     el.style.setProperty("top", "${y}px");
@@ -96,21 +101,61 @@ fun Picture(logic: Logic, body: Int): Node {
     </div> as Element;
     all.style.setProperty("width", "${w.width + 80}px");
     all.style.setProperty("height", "${w.height + 80}px");
-    setTimeout(fun() { fitWires(all, w.width); }, 0);
-    return all;
+    setTimeout(fun() { fitWires(all, w.width, w.height); }, 0);
+    return placed(all, fun(e: Element): Void { e.style.setProperty("zoom", "${wireScale()}%"); });
 }
 
 /// A long flow is drawn smaller, so that it is seen whole; never so small that it cannot be read.
-fun fitWires(all: Element, width: Int): Void {
-    Element? room = all.closest("[data-room]");
-    if (room == null || width == 0) { return; }
-    Int percent = ((room as Element).clientWidth - 110) * 100 / width;
-    all.style.setProperty("zoom", "${if (percent > 100) 100 else if (percent < 74) 74 else percent}%");
+fun fitWires(all: Element, width: Int, height: Int): Void {
+    Element? found = all.closest("[data-room]");
+    if (found == null || width == 0) { return; }
+    Element room = found as Element;
+    Int across = (room.clientWidth - 110) * 100 / width;
+    Int down = (room.clientHeight - 130) * 100 / height;
+    Int least = if (across < down) across else down;
+    board.setWireFit(if (least > 100) 100 else if (least < 30) 30 else least);
+}
+
+/// What the user chose, or else as small as it still reads.
+fun wireScale(): Int {
+    if (board.wireZoom() > 0) { return board.wireZoom(); }
+    return if (board.wireFit() < 74) 74 else board.wireFit();
+}
+
+export fun zoomWires(by: Int): Void {
+    Int next = wireScale() + by * 12;
+    board.setWireZoom(if (next < 30) 30 else if (next > 160) 160 else next);
+}
+
+export fun ZoomWires(): Node {
+    return <div class={s.zooms} role="group" aria-label={t("wires.zoom")}>
+        <Round icon="minus" word="wires.smaller" small={true} onPress={fun(): Void { zoomWires(-1); }}/>
+        <button type="button" class={s.percent} title={t("wires.whole")} onClick={fun(e: Event) { board.setWireZoom(if (board.wireZoom() == board.wireFit()) 0 else board.wireFit()); }}>{"${wireScale()} %"}</button>
+        <Round icon="plus" word="wires.larger" small={true} onPress={fun(): Void { zoomWires(1); }}/>
+    </div>;
+}
+
+/// Dragging the ground moves the view.
+fun pan(e: Event, area: Element): Void {
+    Element? found = area.closest("[data-room]");
+    if (found == null || e.button != 0) { return; }
+    Element room = found as Element;
+    Int x = e.clientX;
+    Int y = e.clientY;
+    Int left = room.scrollLeft;
+    Int top = room.scrollTop;
+    fun(Event): Void go = (m: Event) -> {
+        room.scrollLeft = left - (m.clientX - x);
+        room.scrollTop = top - (m.clientY - y);
+    };
+    var held = true;
+    document.addEventListener("pointermove", go);
+    document.addEventListener("pointerup", fun(m: Event) { if (held) { held = false; document.removeEventListener("pointermove", go); } });
 }
 
 export fun Wires(): Node {
     Element line = <div class={s.landing} hidden={true}></div> as Element;
-    Element area = <div class={s.wirefield} onPointerDown={fun(e: Event) { if ((e.target as Element).closest("[data-step], [data-gap]") == null) { board.setLogicStep(-1); board.setLogicAdd(""); } }}>
+    Element area = <div class={s.wirefield} onPointerDown={fun(e: Event) { if ((e.target as Element).closest("[data-step], [data-gap]") == null) { board.setLogicStep(-1); board.setLogicAdd(""); pan(e, e.currentTarget as Element); } }}>
         {for (r in opened()) <Picture logic={logicNow() as Logic} body={r.body}/>}
         {line}
     </div> as Element;

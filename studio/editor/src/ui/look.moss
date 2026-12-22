@@ -1103,12 +1103,17 @@ style aside { color: dim; font-size: 12px; line-height: 17px; margin: 4px 8px 6p
 style clipped { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left }
 
 style logic {
+    position: relative
     display: flex
     direction: column
     min-width: 0
     min-height: 0
     background: well
 }
+
+style zooms { position: absolute; left: 14px; bottom: 14px; display: flex; align: center; padding: 3px; radius: 12px; background: sheet; shadow: 0 0 0 1px edge, 0 2px 8px shade }
+
+style percent { width: 48px; height: 24px; text-align: center; font-size: 12px; color: dim; font-variant-numeric: tabular-nums; :hover { color: ink } }
 
 style logichead {
     display: flex
@@ -1310,6 +1315,8 @@ style joint {
     gap: 4px
     transform: translate(-50%, -50%)
     z-index: 2
+    // On a wire that goes down, the plus stands on it and its word beside.
+    variant below { direction: row-reverse; transform: translate(-10px, -50%); }
 }
 
 style waylabel { background: well; padding: 0 4px; font-size: 12px; font-weight: 600; color: dim; radius: 4px }
