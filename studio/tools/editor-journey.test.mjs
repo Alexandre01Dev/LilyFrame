@@ -141,6 +141,7 @@ test("a project is opened, changed by hand and by the assistant, saved, opened a
         assert.ok(preview.startsWith(session.preview), preview);
         await page.press(w("do.publish"));
         await page.until(`document.querySelector("[data-menu=published]")?.textContent.includes(${JSON.stringify(w("publish.site"))})`, "the published site", 40000);
+        assert.ok(await page.run(`return document.querySelector("[data-menu=published]").textContent.includes(${JSON.stringify(w("review.good"))})`));
         assert.deepEqual(sourcesOf(folder), byBoth);
         assert.deepEqual(page.troubles, []);
         await page.open("about:blank");

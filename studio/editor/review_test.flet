@@ -1,0 +1,53 @@
+// What is said of a page before it is published.
+import core.project.{Project};
+import core.registry.{Registry};
+import core.review.{Finding, review};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) { panic("${label}:\n--- got\n${got}\n--- want\n${expected}"); }
+}
+
+/// What is found in a page of these lines, one finding a line.
+fun said(lines: List<String>): String {
+    Project project = Project(Registry());
+    project.put("src/home.fletx", "include std.dom;\nimport shared.{Top};\n\nfun Dot(): Node { return <svg aria-hidden=\"true\"><path d=\"M0 0\"/></svg>; }\n\nexport fun App(): Node {\n    return <main>\n" + lines.join("\n") + "\n    </main>;\n}\n");
+    project.put("src/visit.fletx", "include std.dom;\nexport fun App(): Node { return <h1>Visit</h1>; }\n");
+    project.put("src/shared.fletx", "include std.dom;\nexport fun Top(): Node { return <nav><h1>Mill</h1><a href=\"visit.html\">Visit</a></nav>; }\n");
+    return review(project, "src/home.fletx").map((f: Finding) -> (f.code + " " + f.detail).trim()).join("\n");
+}
+
+fun aGoodPageIsNotTalkedAbout(): Void {
+    want("good", said([
+        "<Top/>",
+        "<h2>Bread</h2>",
+        "<img src=\"bread.jpg\" alt=\"\"/>",
+        "<a href=\"visit.html#map\"><Dot/>Come</a>",
+        "<a href=\"https://example.com/x.html\">Elsewhere</a>",
+        "<a href=\"mailto:mill@example.com\">Write</a>",
+        "<button aria-label=\"Close\"><Dot/></button>",
+        "<label>Name <input name=\"name\"/></label>",
+        "<label for=\"mail\">Mail</label><input id=\"mail\"/>",
+        "<input type=\"hidden\" name=\"k\"/>"
+    ]), "");
+}
+
+fun whatIsMissingIsFound(): Void {
+    want("missing", said([
+        "<h2>Bread</h2>",
+        "<h4>Rye</h4>",
+        "<img src=\"bread.jpg\"/>",
+        "<img src=\"\" alt=\"\"/>",
+        "<button><svg aria-hidden=\"true\"></svg></button>",
+        "<a href=\"shop.html\">Shop</a>",
+        "<a href=\"#\">Nothing</a>",
+        "<input name=\"count\"/>"
+    ]), ["level h2 → h4", "no-alt bread.jpg", "no-picture", "no-name button", "no-page shop.html", "no-target #", "no-label count", "no-title"].join("\n"));
+}
+
+fun whatIsHiddenIsLeft(): Void {
+    want("hidden", said(["<Top/>", "<div aria-hidden=\"true\"><img src=\"x.png\"/><button></button></div>"]), "");
+}
+
+aGoodPageIsNotTalkedAbout();
+whatIsMissingIsFound();
+whatIsHiddenIsLeft();

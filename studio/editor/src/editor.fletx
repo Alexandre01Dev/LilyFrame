@@ -7,7 +7,7 @@ import core.wire.{Wire};
 import core.markup.{Mark, Screen};
 import core.operations.{Operation};
 import core.project.{Project, NodeRef, nodeRef, nodeName};
-import ui.types.{Problem, Notice, Frame, Shipped};
+import ui.types.{Problem, Notice, Frame, Shipped, PageWeight};
 import ui.words.{t, tt, learnWord};
 import ui.kit.{Icon, Lily, Round, Quiet, Strong};
 import ui.desk.{project, past, host, opened, undo, redo, wasSaved, notSaved, retrySave, takeTheirs, keepMine, look, compared, readProblems, wasBuilt, rememberFrames, measuredFrame, frameReady, tookValues, setText, setAttribute, setZoom, fit, selectNames, primary, refuse, say, askBuild, pageAddress, exists, run, build};
@@ -90,6 +90,8 @@ fun built(wire: Wire): Void {
     }
 }
 
+fun roundedUp(bytes: Int): Int { return (bytes + 1023) / 1024; }
+
 fun published(wire: Wire): Void {
     String id = wire.next();
     String folder = wire.next();
@@ -104,11 +106,20 @@ fun published(wire: Wire): Void {
     out.folder = folder;
     out.files = wire.number();
     var bytes = 0;
+    Map<String, Int> sizes = {};
     for (i in 0..out.files) {
         String path = wire.next();
-        bytes += wire.number();
+        Int size = wire.number();
+        sizes[path] = size;
+        bytes += size;
     }
-    out.kilobytes = (bytes + 1023) / 1024;
+    Int shared = sizes.get("froglet-vm.js", 0) + sizes.get("flows.js", 0);
+    for (path, size in sizes) {
+        if (!path.endsWith(".html")) { continue; }
+        String name = path.substring(0, path.length - 5);
+        out.pages.add(PageWeight(name: name, html: roundedUp(size), script: roundedUp(sizes.get(name + ".js", 0) + shared), style: roundedUp(sizes.get(name + ".css", 0))));
+    }
+    out.kilobytes = roundedUp(bytes);
     out.others = wire.list().length;
     out.server = wire.next();
     List<String> written = wire.list();

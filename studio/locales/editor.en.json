@@ -710,5 +710,19 @@
  "error.refused-attribute": "This attribute is not allowed: {0}",
  "native.note-web": "The page as an application on this computer. A still picture: it cannot be edited.",
  "publish.native": "This folder is a site. The Studio does not pack an application for {0} yet: LilyFrame's native engine opens this folder as it is.",
- "publish.no-server": "Not written: {0} does not compile. {1} The published pages will get no answer from this flow."
+ "publish.no-server": "Not written: {0} does not compile. {1} The published pages will get no answer from this flow.",
+ "publish.page": "{0}: {1}",
+ "publish.weight": "{0} KB to load, {1} of them program",
+ "review.title": "To look at before sharing",
+ "review.good": "Nothing to look at in the pages",
+ "review.more": "and {0} more",
+ "review.contrast": "Checked in the code: headings, pictures, links, buttons and fields. Contrast is read in each element's settings.",
+ "review.no-title": "Page without a main heading",
+ "review.level": "A heading level is skipped",
+ "review.no-alt": "Picture without a description",
+ "review.no-picture": "Picture still empty",
+ "review.no-name": "Button or link without a name",
+ "review.no-label": "Field without a name",
+ "review.no-target": "Link that leads nowhere",
+ "review.no-page": "Link to a page that does not exist"
 }

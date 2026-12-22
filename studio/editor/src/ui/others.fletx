@@ -3,10 +3,12 @@ include std.dom;
 include "look.moss" as s;
 include ui.board as board;
 import core.history.{History, Step};
-import ui.types.{Past, Problem, Shipped};
+import ui.types.{Past, Problem, Shipped, PageWeight};
+import core.review.{Finding, review};
+import core.project.{Project, baseName};
 import ui.words.{t, tt};
 import ui.kit.{Icon, Round, Quiet, Strong, Typed};
-import ui.desk.{host, past, travel, site};
+import ui.desk.{host, past, travel, site, project, setPage, selectNames};
 import ui.assistant.{helperNow, canAsk, Helper};
 
 // ==== Tests ====
@@ -119,6 +121,7 @@ fun Parcel(x: Shipped): Node {
         <b class={s.strongly}>{t("publish.site")}</b>
         <span class={s.path}>{x.folder}</span>
         <span class={s.small}>{tt("publish.count", str(x.files), str(x.kilobytes))}</span>
+        <div class={s.weights}>{for (p in x.pages) <span class={s.small}>{tt("publish.page", p.name, tt("publish.weight", str(p.html + p.script + p.style), str(p.script)))}</span>}</div>
         {if (x.others > 0) <span class={s.small}>{tt("publish.others", str(x.others), "")}</span>}
         {if (x.troubles.length == 0) <p class={s.explain}>{t(if (x.server == "") "publish.note" else "publish.note-server")}</p>}
         {if (x.troubles.length > 0) <b class={s.strongly}>{t("publish.server")}</b>}
@@ -132,6 +135,40 @@ fun Parcel(x: Shipped): Node {
 
 fun commandOf(x: Shipped): String { return "node ${x.server}/serve.mjs"; }
 
+record Seen { page: String, node: String, code: String, detail: String }
+
+/// What is found in every page, said once for what several pages share.
+fun findings(): List<Seen> {
+    List<Seen> out = [];
+    List<String> seen = [];
+    for (page in project().pages()) {
+        for (f in review(project(), page)) {
+            String of = f.code + " " + (if (f.node == "") page else f.node);
+            if (seen.contains(of)) { continue; }
+            seen.add(of);
+            out.add(Seen(page: page, node: f.node, code: f.code, detail: if (f.node == "") baseName(page) else f.detail));
+        }
+    }
+    return out;
+}
+
+fun openAt(x: Seen): Void {
+    board.setMenu("");
+    setPage(x.page);
+    board.setSection("page");
+    selectNames(if (x.node == "") List<String>() else [x.node]);
+}
+
+/// What to look at before others read the site. A click opens the page at the element.
+fun Reviewed(all: List<Seen>): Node {
+    return <div class={s.parcel}>
+        <b class={s.strongly}>{t(if (all.length == 0) "review.good" else "review.title")}</b>
+        {for (f in all.take(6).collect()) <button type="button" class={s.trouble} onClick={fun(e: Event) { openAt(f); }}><Icon name="eye" size={15}/><span>{t("review." + f.code)}{if (f.detail != "") <span class={s.quietly}> {f.detail}</span>}</span></button>}
+        {if (all.length > 6) <span class={s.small}>{tt("review.more", str(all.length - 6), "")}</span>}
+        <p class={s.explain}>{t("review.contrast")}</p>
+    </div>;
+}
+
 /// The systems among the platforms shown: a site is published, no application is packed for them.
 fun nativeNames(): String {
     List<String> out = [];
@@ -144,6 +181,7 @@ export fun Published(): Node {
         <h3 class={s.heading}>{t("publish.title")}</h3>
         {if (board.publishing()) <p class={s.para}>{t("publish.running")}</p>}
         {if (board.published() != null) <Parcel x={board.published() as Shipped}/>}
+        {if (board.published() != null) <Reviewed all={findings()}/>}
         {if (nativeNames() != "") <p class={s.note}>{tt("publish.native", nativeNames(), "")}</p>}
     </div> as Element;
     panel.style.setProperty("right", "10px");

@@ -27,6 +27,9 @@ export class FileEntry {
     var size: Int = 0;
 }
 
+/// A page of the published site and what a visit of it loads, in kilobytes; `shared` is what every page uses.
+export record PageWeight { name: String, html: Int, script: Int, style: Int }
+
 /// What publishing wrote: the site's folder and, when the project has flows, the server that runs them with what it needs.
 export class Shipped {
     var folder: String = "";
@@ -35,6 +38,7 @@ export class Shipped {
     var others: Int = 0;
     var server: String = "";
     var needs: List<String> = [];
+    var pages: List<PageWeight> = [];
     /// Why the server was not written, when a flow does not compile.
     var troubles: List<Problem> = [];
 }

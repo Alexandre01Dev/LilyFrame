@@ -1,0 +1,120 @@
+/// What can be said of a page before it is published, from its source alone: what a screen reader would not say, and
+/// the links that lead nowhere. Colours are not judged here: their contrast is measured on the canvas.
+import core.project.{Project, Definition, nodeName, folderOf, joined};
+import core.markup.{Screen, Mark, Attribute, Component};
+import core.scan.{slice, indexFrom};
+
+/// `code`: no-title, level, no-alt, no-picture, no-name, no-label, no-target or no-page.
+export record Finding { node: String, code: String, detail: String }
+
+class Reader {
+    var project: Project;
+    var page: String;
+    var found: List<Finding> = [];
+    /// The level of the last heading, 0 before the first.
+    var level: Int = 0;
+    var titles: Int = 0;
+    /// The ids some `<label for>` names.
+    var labelled: List<String> = [];
+
+    init(project: Project, page: String) {
+        this.project = project;
+        this.page = page;
+    }
+
+    fun say(path: String, mark: Mark, code: String, detail: String) {
+        this.found.add(Finding(node: nodeName(path, mark.id), code: code, detail: detail));
+    }
+
+    /// What a definition draws, `depth` definitions deep: one that draws itself stops there.
+    fun roots(path: String, component: Component, inLabel: Bool, depth: Int) {
+        if (depth > 12) { return; }
+        Screen screen = this.project.screen(path);
+        for (id in component.roots) { this.read(path, screen, screen.marks[id], inLabel, depth); }
+    }
+
+    fun read(path: String, screen: Screen, mark: Mark, inLabel: Bool, depth: Int) {
+        if (given(mark, "aria-hidden") == "true") { return; }
+        if (mark.kind == "component") {
+            Definition? there = this.project.definition(path, mark.name);
+            if (there != null) { this.roots((there as Definition).path, (there as Definition).component, inLabel, depth + 1); }
+        }
+        if (mark.kind == "element") { this.element(path, screen, mark, inLabel); }
+        for (id in mark.children) { this.read(path, screen, screen.marks[id], inLabel || mark.name == "label", depth); }
+    }
+
+    fun element(path: String, screen: Screen, mark: Mark, inLabel: Bool) {
+        String tag = mark.name;
+        if (["h1", "h2", "h3", "h4", "h5", "h6"].contains(tag)) {
+            var level = 1;
+            while ("h" + str(level) != tag) { level += 1; }
+            if (level == 1) { this.titles += 1; }
+            if (this.level > 0 && level > this.level + 1) { this.say(path, mark, "level", "h${this.level} → ${tag}"); }
+            this.level = level;
+        }
+        if (tag == "img") {
+            if (given(mark, "src") == "") { this.say(path, mark, "no-picture", ""); }
+            else if (mark.attribute("alt") == null) { this.say(path, mark, "no-alt", given(mark, "src")); }
+        }
+        if ((tag == "a" || tag == "button") && !named(mark) && !says(screen, mark)) { this.say(path, mark, "no-name", tag); }
+        if (tag == "a") { this.link(path, mark); }
+        if (["input", "select", "textarea"].contains(tag) && !["hidden", "submit", "button", "reset"].contains(given(mark, "type"))) {
+            Bool told = inLabel || named(mark) || given(mark, "placeholder") != "" || (given(mark, "id") != "" && this.labelled.contains(given(mark, "id")));
+            if (!told) { this.say(path, mark, "no-label", given(mark, "name")); }
+        }
+    }
+
+    fun link(path: String, mark: Mark) {
+        Attribute? href = mark.attribute("href");
+        if (href == null || (href as Attribute).kind != "text") {
+            if (href == null && !mark.attributes.any((a: Attribute) -> a.name == "onClick")) { this.say(path, mark, "no-target", ""); }
+            return;
+        }
+        String said = (href as Attribute).value.trim();
+        if (said == "" || said == "#") { this.say(path, mark, "no-target", said); return; }
+        var to = said;
+        for (stop in ["#", "?"]) { if (to.contains(stop)) { to = to.substring(0, to.indexOf(stop)); } }
+        if (to.contains(":") || to.startsWith("//") || !to.endsWith(".html")) { return; }
+        String from = if (to.startsWith("/")) this.project.sources else folderOf(this.page);
+        String file = joined(from, if (to.startsWith("/")) to.substring(1) else to);
+        if (!this.project.pages().contains(file.substring(0, file.length - 5) + ".fletx")) { this.say(path, mark, "no-page", to); }
+    }
+}
+
+/// What an attribute gives: its text, its code between braces when it is computed, "" when it is absent.
+fun given(mark: Mark, name: String): String {
+    Attribute? a = mark.attribute(name);
+    if (a == null) { return ""; }
+    Attribute found = a as Attribute;
+    return if (found.kind == "code") "{" + found.value + "}" else found.value.trim();
+}
+
+fun named(mark: Mark): Bool {
+    return given(mark, "aria-label") != "" || given(mark, "aria-labelledby") != "" || given(mark, "title") != "";
+}
+
+/// Whether an element holds words: a value or a component may, and is trusted to.
+fun says(screen: Screen, mark: Mark): Bool {
+    for (id in mark.children) {
+        Mark inner = screen.marks[id];
+        if (inner.kind == "text" && slice(screen.text, inner.start, inner.end).trim() != "") { return true; }
+        if (inner.kind == "value" || inner.kind == "component") { return true; }
+        if (inner.kind == "element" && (named(inner) || given(inner, "alt") != "")) { return true; }
+        if (inner.kind != "comment" && given(inner, "aria-hidden") != "true" && says(screen, inner)) { return true; }
+    }
+    return false;
+}
+
+export fun review(project: Project, page: String): List<Finding> {
+    Component? app = project.screen(page).component("App");
+    if (app == null) { return List<Finding>(); }
+    Reader reader = Reader(project, page);
+    for (path in project.screenPaths()) {
+        for (m in project.screen(path).marks) {
+            if (m.name == "label" && given(m, "for") != "") { reader.labelled.add(given(m, "for")); }
+        }
+    }
+    reader.roots(page, app as Component, false, 0);
+    if (reader.titles == 0) { reader.found.add(Finding(node: "", code: "no-title", detail: "")); }
+    return reader.found;
+}

@@ -710,5 +710,19 @@
  "error.refused-attribute": "Cet attribut n'est pas permis : {0}",
  "native.note-web": "La page comme une application sur cet ordinateur. Une image fixe : elle ne se modifie pas.",
  "publish.native": "Ce dossier est un site. Le Studio n'emballe pas encore d'application pour {0} : le moteur natif de LilyFrame ouvre ce dossier tel quel.",
- "publish.no-server": "Pas écrit : {0} ne se compile pas. {1} Les pages publiées n'auront pas de réponse de ce flux."
+ "publish.no-server": "Pas écrit : {0} ne se compile pas. {1} Les pages publiées n'auront pas de réponse de ce flux.",
+ "publish.page": "{0} : {1}",
+ "publish.weight": "{0} Ko à charger, dont {1} de programme",
+ "review.title": "À revoir avant de partager",
+ "review.good": "Rien à revoir dans les pages",
+ "review.more": "et {0} autres",
+ "review.contrast": "Vérifié dans le code : titres, images, liens, boutons et champs. Le contraste se lit dans les réglages de chaque élément.",
+ "review.no-title": "Page sans titre principal",
+ "review.level": "Un niveau de titre est sauté",
+ "review.no-alt": "Image sans description",
+ "review.no-picture": "Image encore vide",
+ "review.no-name": "Bouton ou lien sans nom",
+ "review.no-label": "Champ sans nom",
+ "review.no-target": "Lien sans destination",
+ "review.no-page": "Lien vers une page absente"
 }
