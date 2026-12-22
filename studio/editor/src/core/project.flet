@@ -1,0 +1,318 @@
+/// The open project: its source files as text, read into trees when they are asked for. Everything the editor shows
+/// comes from here, and every change goes through `change`, which keeps what undoes it.
+import core.scan.{slice, splitOn, startsAt, charAt, isBlank};
+import core.edits.{TextEdit, edit, applyEdits, inverseEdits, mapOffset};
+import core.markup.{parseMarkup, Screen, Mark, Component, Link, StyleUse, styleUse};
+import core.sheet.{parseSheet, Sheet, Block, Token};
+import core.registry.{Registry};
+
+/// A change of one file, with what undoes it. A created file has no `undo`, only its text.
+export record Part { path: String, edits: List<TextEdit>, undo: List<TextEdit>, created: Bool, removed: Bool, text: String }
+
+/// A place in a file that follows its changes: how a selection or a proposal keeps meaning the same node.
+export class Anchor {
+    var path: String = "";
+    var offset: Int = 0;
+
+    init(path: String, offset: Int) {
+        this.path = path;
+        this.offset = offset;
+    }
+
+    /// Moves the anchor through a change of its file; -1 once its node is gone.
+    fun follow(part: Part) {
+        if (part.path != this.path || this.offset < 0) { return; }
+        if (part.removed) {
+            this.offset = -1;
+            return;
+        }
+        this.offset = mapOffset(this.offset, part.edits);
+    }
+}
+
+/// A node by its file and its rank in that file: `src/home.fletx#12`.
+export record NodeRef { path: String, id: Int }
+
+export fun nodeName(path: String, id: Int): String {
+    return "${path}#${id}";
+}
+
+export fun nodeRef(name: String): NodeRef {
+    Int at = name.indexOf("#");
+    if (at <= 0) { throw Error("no-node", name); }
+    var id = 0;
+    String digits = name.substring(at + 1);
+    if (digits == "") { throw Error("no-node", name); }
+    for (i in 0..digits.length) {
+        Int d = "0123456789".indexOf(digits.substring(i, 1));
+        if (d < 0) { throw Error("no-node", name); }
+        id = id * 10 + d;
+    }
+    return NodeRef(path: name.substring(0, at), id: id);
+}
+
+/// The folder of a path, with its last slash, or "".
+export fun folderOf(path: String): String {
+    var last = 0;
+    for (i in 0..path.length) {
+        if (path.substring(i, 1) == "/") { last = i + 1; }
+    }
+    return path.substring(0, last);
+}
+
+export fun baseName(path: String): String {
+    String name = path.substring(folderOf(path).length);
+    Int dot = name.indexOf(".");
+    return if (dot < 0) name else name.substring(0, dot);
+}
+
+export class Project {
+    var files: Map<String, String> = {};
+    var screens: Map<String, Screen> = {};
+    var sheets: Map<String, Sheet> = {};
+    var registry: Registry;
+    /// The changes made since `start`, and the anchors that follow them.
+    var log: List<Part> = [];
+    var anchors: List<Anchor> = [];
+    /// The folder the project's modules are in, with its slash.
+    var sources: String = "src/";
+
+    init(registry: Registry) {
+        this.registry = registry;
+    }
+
+    /// A copy to try changes on: the trees already read are shared, they are never changed in place.
+    fun copy(): Project {
+        Project other = Project(this.registry);
+        for (path, text in this.files) { other.files[path] = text; }
+        for (path, screen in this.screens) { other.screens[path] = screen; }
+        for (path, sheet in this.sheets) { other.sheets[path] = sheet; }
+        other.sources = this.sources;
+        return other;
+    }
+
+    fun has(path: String): Bool {
+        return this.files.containsKey(path);
+    }
+
+    fun text(path: String): String {
+        String? found = this.files.get(path);
+        if (found == null) { throw Error("no-file", path); }
+        return found as String;
+    }
+
+    fun put(path: String, text: String) {
+        this.files[path] = text;
+        this.screens.remove(path);
+        this.sheets.remove(path);
+    }
+
+    fun screen(path: String): Screen {
+        Screen? kept = this.screens.get(path);
+        if (kept != null) { return kept as Screen; }
+        Screen made = parseMarkup(this.text(path));
+        this.screens[path] = made;
+        return made;
+    }
+
+    fun sheet(path: String): Sheet {
+        Sheet? kept = this.sheets.get(path);
+        if (kept != null) { return kept as Sheet; }
+        Sheet made = parseSheet(this.text(path));
+        this.sheets[path] = made;
+        return made;
+    }
+
+    fun mark(name: String): Mark {
+        NodeRef spot = nodeRef(name);
+        Screen screen = this.screen(spot.path);
+        if (spot.id >= screen.marks.length) { throw Error("no-node", name); }
+        return screen.marks[spot.id];
+    }
+
+    // ==== Changing ====
+
+    fun change(path: String, edits: List<TextEdit>) {
+        if (edits.length == 0) { return; }
+        String before = this.text(path);
+        Part part = Part(path: path, edits: edits, undo: inverseEdits(before, edits), created: false, removed: false, text: "");
+        this.put(path, applyEdits(before, edits));
+        this.done(part);
+    }
+
+    fun create(path: String, text: String) {
+        if (this.has(path)) { throw Error("file-exists", path); }
+        List<TextEdit> none = [];
+        this.put(path, text);
+        this.done(Part(path: path, edits: none, undo: none, created: true, removed: false, text: text));
+    }
+
+    fun erase(path: String) {
+        List<TextEdit> none = [];
+        String text = this.text(path);
+        this.files.remove(path);
+        this.screens.remove(path);
+        this.sheets.remove(path);
+        this.done(Part(path: path, edits: none, undo: none, created: false, removed: true, text: text));
+    }
+
+    fun done(part: Part) {
+        this.log.add(part);
+        for (a in this.anchors) { a.follow(part); }
+    }
+
+    /// Makes a change again, or its inverse when `back`.
+    fun replay(part: Part, back: Bool) {
+        if (part.created || part.removed) {
+            if (part.created != back) { this.create(part.path, part.text); } else { this.erase(part.path); }
+            return;
+        }
+        this.change(part.path, if (back) part.undo else part.edits);
+    }
+
+    fun anchor(path: String, offset: Int): Anchor {
+        Anchor made = Anchor(path, offset);
+        this.anchors.add(made);
+        return made;
+    }
+
+    // ==== Reading across files ====
+
+    fun screenPaths(): List<String> {
+        List<String> out = [];
+        for (path in this.files) {
+            if (path.endsWith(".fletx")) { out.add(path); }
+        }
+        out.sort();
+        return out;
+    }
+
+    fun sheetPaths(): List<String> {
+        List<String> out = [];
+        for (path in this.files) {
+            if (path.endsWith(".moss")) { out.add(path); }
+        }
+        out.sort();
+        return out;
+    }
+
+    /// The screens that are pages: those whose file gives the build an `App`.
+    fun pages(): List<String> {
+        List<String> out = [];
+        for (path in this.screenPaths()) {
+            if (this.screen(path).component("App") != null) { out.add(path); }
+        }
+        return out;
+    }
+
+    /// The sheet an alias means in a screen, by its path, or "".
+    fun sheetPath(screenPath: String, alias: String): String {
+        String target = this.screen(screenPath).sheetFile(alias);
+        if (target == "") { return ""; }
+        String path = joined(folderOf(screenPath), target);
+        return if (this.has(path)) path else "";
+    }
+
+    /// The first sheet a screen includes: its alias, then its path.
+    fun firstSheet(screenPath: String): Link? {
+        for (l in this.screen(screenPath).links) {
+            if (l.kind == "sheet" && this.has(joined(folderOf(screenPath), l.target))) { return l; }
+        }
+        return null;
+    }
+
+    /// The file and the function a component's tag names from a screen, or null.
+    fun definition(screenPath: String, tag: String): Definition? {
+        Screen screen = this.screen(screenPath);
+        Component? here = screen.component(tag);
+        if (here != null) { return Definition(screenPath, here as Component); }
+        Int dot = tag.indexOf(".");
+        for (l in screen.links) {
+            if (l.kind != "module") { continue; }
+            String wanted = if (dot > 0 && l.alias == tag.substring(0, dot)) tag.substring(dot + 1) else tag;
+            if (dot > 0 && l.alias != tag.substring(0, dot)) { continue; }
+            if (dot < 0 && l.names.length > 0 && !l.names.contains(tag)) { continue; }
+            String base = this.sources + l.target.replace(".", "/");
+            for (path in [base + ".fletx", base + ".flet"]) {
+                if (!this.has(path)) { continue; }
+                Component? there = this.screen(path).component(wanted);
+                if (there != null) { return Definition(path, there as Component); }
+            }
+        }
+        return null;
+    }
+
+    /// How many places of the project use a style: a change of the style shows in all of them.
+    fun styleUses(sheetPath: String, style: String): List<String> {
+        List<String> out = [];
+        for (path in this.screenPaths()) {
+            for (m in this.screen(path).marks) {
+                if (!m.isTag()) { continue; }
+                StyleUse? found = styleUse(m);
+                if (found == null) { continue; }
+                StyleUse named = found as StyleUse;
+                if (named.style == style && this.sheetPath(path, named.sheet) == sheetPath) { out.add(nodeName(path, m.id)); }
+            }
+        }
+        return out;
+    }
+
+    /// The sheet that holds the project's tokens: the one with the most of them.
+    fun themePath(): String {
+        var best = "";
+        var most = 0;
+        for (path in this.sheetPaths()) {
+            Int count = this.sheet(path).tokens().length;
+            if (count > most) {
+                best = path;
+                most = count;
+            }
+        }
+        return best;
+    }
+
+    /// A token as a sheet writes it: its name where it is declared, else the property the theme's sheet exports.
+    fun tokenIn(sheetPath: String, name: String): String {
+        return if (this.sheet(sheetPath).token(name, "") != null) name else "var(lf-${name.replace(".", "-")})";
+    }
+}
+
+export class Definition {
+    var path: String = "";
+    var component: Component;
+
+    init(path: String, component: Component) {
+        this.path = path;
+        this.component = component;
+    }
+}
+
+/// `../theme.moss` from `src/pages/` is `src/theme.moss`.
+export fun joined(folder: String, relative: String): String {
+    var at = folder;
+    var rest = relative;
+    while (true) {
+        if (rest.startsWith("./")) {
+            rest = rest.substring(2);
+        } else if (rest.startsWith("../")) {
+            rest = rest.substring(3);
+            at = if (at == "") "" else folderOf(at.substring(0, at.length - 1));
+        } else {
+            return at + rest;
+        }
+    }
+    return at + rest;
+}
+
+/// The span of a node with the braces that hold it alone: `{<b/>}` goes as a whole.
+export record Span { start: Int, end: Int }
+
+export fun outerSpan(screen: Screen, mark: Mark): Span {
+    if (mark.parent < 0 || !screen.marks[mark.parent].isTag()) { return Span(start: mark.start, end: mark.end); }
+    var a = mark.start;
+    while (a > 0 && isBlank(screen.text.substring(a - 1, 1))) { a -= 1; }
+    var b = mark.end;
+    while (b < screen.text.length && isBlank(screen.text.substring(b, 1))) { b += 1; }
+    if (charAt(screen.text, a - 1) == "{" && charAt(screen.text, b) == "}") { return Span(start: a - 1, end: b + 1); }
+    return Span(start: mark.start, end: mark.end);
+}

@@ -1,0 +1,940 @@
+/// The operations of the editor. The canvas, the panels, the code view and the assistant all change the project through
+/// these and nothing else: an operation is checked, becomes text edits, and is refused as a whole when it cannot be
+/// done. An operation never writes a file: it changes a copy of the project, whose log is what is applied and undone.
+import core.scan.{charAt, slice, startsAt, isWord, isLetter, isBlank, skipBlanks, wordEnd, skipBalanced, skipString, indentAt, startsLine, endsLine, lineStart, lineEnd, splitOn, splitLines, reindent, indexFrom, kebab, isUpper};
+import core.edits.{TextEdit, edit, difference};
+import core.markup.{Screen, Mark, Attribute, Component, Link, StyleUse, styleUse, markupText, parseMarkup};
+import core.sheet.{Sheet, Block, Declaration, Token, parseSheet, setDeclaration, addStyle, setToken, insertMember, tokenAt, tokenUses};
+import core.registry.{Registry, Property};
+import core.project.{Project, NodeRef, nodeRef, nodeName, Anchor, Span, outerSpan, Definition, folderOf, baseName, joined};
+
+export class Operation {
+    /// insert, remove, move, duplicate, wrap, unwrap, text, attribute, variant, style, new-style, own-style, token,
+    /// rename-token, extract, page, source.
+    var kind: String = "";
+    /// The node (or the nodes) it is about: `src/home.fletx#12`.
+    var node: String = "";
+    var nodes: List<String> = [];
+    /// Where an insertion or a move goes: the parent and the place among its children.
+    var parent: String = "";
+    var index: Int = 0;
+    /// The attribute, the property, the token, the style, the component or the page.
+    var name: String = "";
+    /// Null takes the thing away.
+    var value: String? = null;
+    /// `code` for an attribute whose value is an expression.
+    var code: Bool = false;
+    /// A sheet and one of its styles, when the operation is about a style and not about a node's.
+    var sheet: String = "";
+    var style: String = "";
+    /// The conditions a declaration is under: `@mobile`, `:hover`, `variant big`.
+    var path: List<String> = [];
+    /// `dark` or `light` for a token's value under a theme.
+    var theme: String = "";
+    var markup: String = "";
+    /// MOSS styles the inserted markup uses.
+    var moss: String = "";
+
+    init(kind: String) {
+        this.kind = kind;
+    }
+}
+
+/// The elements that hold nothing.
+fun isVoid(name: String): Bool {
+    return ["img", "br", "hr", "input", "source", "track", "wbr", "col", "area"].contains(name);
+}
+
+/// Applies an operation to `draft`; answers the nodes it leaves selected. An operation that cannot be done throws an
+/// Error whose code names the reason and whose message is what it is about.
+export fun perform(draft: Project, op: Operation): List<Anchor> {
+    List<Anchor> selected = [];
+    String kind = op.kind;
+    if (kind == "insert") { selected.add(insertNode(draft, op)); }
+    else if (kind == "remove") { removeNodes(draft, targets(op)); }
+    else if (kind == "move") { selected = moveNodes(draft, op); }
+    else if (kind == "duplicate") { selected = duplicateNodes(draft, targets(op)); }
+    else if (kind == "wrap") { selected.add(wrapNodes(draft, op)); }
+    else if (kind == "unwrap") { selected = unwrapNode(draft, op.node); }
+    else if (kind == "text") { selected = setText(draft, op); }
+    else if (kind == "attribute") { selected = setAttribute(draft, op); }
+    else if (kind == "variant") { selected = setVariant(draft, op); }
+    else if (kind == "style") { selected = setStyle(draft, op); }
+    else if (kind == "new-style") { newStyle(draft, op); }
+    else if (kind == "own-style") { selected = ownStyle(draft, op); }
+    else if (kind == "token") { changeToken(draft, op); }
+    else if (kind == "rename-token") { renameToken(draft, op); }
+    else if (kind == "extract") { selected.add(extractComponent(draft, op)); }
+    else if (kind == "page") { selected.add(newPage(draft, op)); }
+    else if (kind == "source") { draft.change(op.sheet, difference(draft.text(op.sheet), op.value ?? "")); }
+    else { throw Error("unknown", kind); }
+    return selected;
+}
+
+fun targets(op: Operation): List<String> {
+    if (op.nodes.length > 0) { return op.nodes; }
+    return [op.node];
+}
+
+fun anchorOf(draft: Project, name: String): Anchor {
+    NodeRef spot = nodeRef(name);
+    return draft.anchor(spot.path, draft.mark(name).start);
+}
+
+/// The node an anchor stands on now.
+export fun nodeAt(project: Project, anchor: Anchor): String? {
+    if (anchor.offset < 0 || !project.has(anchor.path)) { return null; }
+    Mark? found = project.screen(anchor.path).markAt(anchor.offset);
+    if (found == null) { return null; }
+    return nodeName(anchor.path, (found as Mark).id);
+}
+
+fun current(draft: Project, anchor: Anchor): Mark {
+    if (anchor.offset < 0) { throw Error("no-node", anchor.path); }
+    Mark? found = draft.screen(anchor.path).markAt(anchor.offset);
+    if (found == null) { throw Error("no-node", anchor.path); }
+    return found as Mark;
+}
+
+fun anchorsOf(draft: Project, names: List<String>): List<Anchor> {
+    List<Anchor> out = [];
+    for (name in names) { out.add(anchorOf(draft, name)); }
+    return out;
+}
+
+/// The nodes of a selection that are not inside another of its nodes, in the order of the source.
+fun outermost(draft: Project, names: List<String>): List<String> {
+    List<NodeRef> spots = [];
+    for (name in names) {
+        NodeRef spot = nodeRef(name);
+        var inside = false;
+        var at = draft.mark(name).parent;
+        while (at >= 0) {
+            if (names.contains(nodeName(spot.path, at))) { inside = true; }
+            at = draft.screen(spot.path).marks[at].parent;
+        }
+        if (!inside) { spots.add(spot); }
+    }
+    spots.sort((a: NodeRef, b: NodeRef) -> a.id - b.id);
+    List<String> out = [];
+    for (spot in spots) {
+        String name = nodeName(spot.path, spot.id);
+        if (!out.contains(name)) { out.add(name); }
+    }
+    return out;
+}
+
+// ==== Structure ====
+
+/// The edit that writes `snippet` as a child of `parent`, before its child `index`, and where the snippet then starts.
+class Placement {
+    var edit: TextEdit;
+    var offset: Int = 0;
+
+    init(made: TextEdit, offset: Int) {
+        this.edit = made;
+        this.offset = offset;
+    }
+}
+
+/// The children of a node a place can be counted among: comments and what sits in attributes are not.
+fun place(screen: Screen, parent: Mark, index: Int, snippet: String): Placement {
+    String text = screen.text;
+    if (parent.kind == "if" || parent.kind == "for" || parent.kind == "value") { throw Error("one-child", parent.kind); }
+    if (parent.kind == "text" || parent.kind == "comment" || isVoid(parent.name)) { throw Error("holds-nothing", parent.name); }
+    String own = indentAt(text, parent.start);
+    if (parent.selfClosed) {
+        var from = parent.end - 2;
+        while (from > parent.start && isBlank(text.substring(from - 1, 1))) { from -= 1; }
+        String inner = own + "    ";
+        String opening = ">\n" + inner;
+        return Placement(edit(from, parent.end - from, opening + reindent(snippet, "", inner) + "\n" + own + "</" + parent.name + ">"), from + opening.length);
+    }
+    if (parent.children.length == 0) {
+        String inner = own + "    ";
+        String opening = "\n" + inner;
+        return Placement(edit(parent.openEnd, parent.closeStart - parent.openEnd, opening + reindent(snippet, "", inner) + "\n" + own), parent.openEnd + opening.length);
+    }
+    if (index < parent.children.length) {
+        Span next = outerSpan(screen, screen.marks[parent.children[if (index < 0) 0 else index]]);
+        if (startsLine(text, next.start)) {
+            String indent = indentAt(text, next.start);
+            return Placement(edit(next.start, 0, reindent(snippet, "", indent) + "\n" + indent), next.start);
+        }
+        return Placement(edit(next.start, 0, snippet), next.start);
+    }
+    Mark last = screen.marks[parent.children.last];
+    Span before = outerSpan(screen, last);
+    if (startsLine(text, before.start)) {
+        String indent = indentAt(text, before.start);
+        return Placement(edit(before.end, 0, "\n" + indent + reindent(snippet, "", indent)), before.end + 1 + indent.length);
+    }
+    return Placement(edit(before.end, 0, snippet), before.end);
+}
+
+/// A piece of source with its own indentation taken off, ready to be written elsewhere.
+fun lifted(text: String, span: Span): String {
+    return reindent(slice(text, span.start, span.end), indentAt(text, span.start), "");
+}
+
+/// The markup an insertion brings, checked: one root, that the parser reads to its end.
+export fun checkedMarkup(markup: String): Screen {
+    String text = markup.trim();
+    Screen read = parseMarkup("fun it(): Node { return " + text + "; }");
+    if (read.problems.length > 0 || read.components.length != 1 || read.components[0].roots.length != 1) { throw Error("bad-markup", text); }
+    Mark root = read.marks[read.components[0].roots[0]];
+    if (root.start != 24 || root.end != 24 + text.length) { throw Error("bad-markup", text); }
+    for (m in read.marks) {
+        if (["script", "style", "iframe", "object", "embed", "base", "meta", "link", "template"].contains(m.name)) { throw Error("refused-element", m.name); }
+    }
+    return read;
+}
+
+fun insertNode(draft: Project, op: Operation): Anchor {
+    NodeRef at = nodeRef(op.parent);
+    draft.mark(op.parent);
+    String markup = op.markup.trim();
+    // A run of words is a text node; anything else is one element.
+    if (markup.startsWith("<")) { checkedMarkup(markup); } else { markup = markupText(markup); }
+    if (markup == "") { throw Error("bad-markup", ""); }
+    if (op.moss.trim() != "") { markup = bringStyles(draft, at.path, markup, op.moss); }
+    Screen screen = draft.screen(at.path);
+    // The styles may have moved the parent: an include added at the top of the file.
+    Mark parent = draft.mark(op.parent);
+    Placement placed = place(screen, parent, op.index, markup);
+    draft.change(at.path, [placed.edit]);
+    return draft.anchor(at.path, placed.offset);
+}
+
+/// Writes the styles an insertion brings in the first sheet of the screen (a new one when it has none) and answers the
+/// markup with their final names: `own.card` in it becomes `s.card`, or `s.card2` when the sheet has a `card`.
+fun bringStyles(draft: Project, screenPath: String, markup: String, moss: String): String {
+    Sheet brought = parseSheet(moss);
+    if (brought.problems.length > 0) { throw Error("bad-moss", brought.problems[0]); }
+    for (b in brought.blocks) {
+        if (b.parent < 0 && !b.header.startsWith("style ")) { throw Error("bad-moss", b.header); }
+    }
+    Link sheet = ensureSheet(draft, screenPath);
+    String path = draft.sheetPath(screenPath, sheet.alias);
+    var out = markup;
+    var text = moss.trim();
+    for (name in brought.styles()) {
+        String free = freeStyle(draft.sheet(path), name);
+        out = renameStyle(out, "own", name, sheet.alias, free);
+        out = renameStyle(out, sheet.alias, name, sheet.alias, free);
+        if (free != name) { text = text.replace("style ${name} ", "style ${free} "); }
+    }
+    String before = draft.text(path);
+    draft.change(path, [edit(before.length, 0, (if (before == "" || before.endsWith("\n")) "\n" else "\n\n") + text + "\n")]);
+    return out;
+}
+
+fun renameStyle(markup: String, alias: String, name: String, toAlias: String, to: String): String {
+    List<String> out = [];
+    String wanted = alias + "." + name;
+    var from = 0;
+    while (true) {
+        Int at = indexFrom(markup, wanted, from);
+        if (at < 0) {
+            out.add(slice(markup, from, markup.length));
+            return out.join("");
+        }
+        Bool whole = !isWord(charAt(markup, at + wanted.length)) && !isWord(charAt(markup, at - 1)) && charAt(markup, at - 1) != ".";
+        out.add(slice(markup, from, at) + (if (whole) toAlias + "." + to else wanted));
+        from = at + wanted.length;
+    }
+    return markup;
+}
+
+export fun freeStyle(sheet: Sheet, wanted: String): String {
+    if (sheet.style(wanted) == null) { return wanted; }
+    var n = 2;
+    while (sheet.style(wanted + str(n)) != null) { n += 1; }
+    return wanted + str(n);
+}
+
+/// The first sheet of a screen; a screen without one gets the project's theme sheet, or a sheet of its own.
+fun ensureSheet(draft: Project, screenPath: String): Link {
+    Link? found = draft.firstSheet(screenPath);
+    if (found != null) { return found as Link; }
+    String folder = folderOf(screenPath);
+    var target = "";
+    String theme = draft.themePath();
+    if (theme != "" && folderOf(theme) == folder) { target = theme.substring(folder.length); }
+    if (target == "") {
+        target = baseName(screenPath) + ".moss";
+        if (!draft.has(folder + target)) { draft.create(folder + target, "// The styles of ${baseName(screenPath)}.fletx.\n"); }
+    }
+    String line = "include \"${target}\" as s;\n";
+    List<Link> links = draft.screen(screenPath).links;
+    var at = 0;
+    if (links.length > 0) { at = lineEnd(draft.text(screenPath), links.last.end) + 1; }
+    if (at > draft.text(screenPath).length) { at = draft.text(screenPath).length; }
+    draft.change(screenPath, [edit(at, 0, line)]);
+    return draft.firstSheet(screenPath) ?? throw Error("no-sheet", screenPath);
+}
+
+fun removal(screen: Screen, mark: Mark): TextEdit {
+    Mark target = removable(screen, mark);
+    if (target.parent >= 0 && screen.marks[target.parent].kind == "if") {
+        return edit(target.start, target.end - target.start, "null");
+    }
+    Span span = outerSpan(screen, target);
+    if (startsLine(screen.text, span.start) && endsLine(screen.text, span.end)) {
+        Int from = lineStart(screen.text, span.start);
+        Int to = lineEnd(screen.text, span.end);
+        return edit(from, (if (to < screen.text.length) to + 1 else to) - from, "");
+    }
+    return edit(span.start, span.end - span.start, "");
+}
+
+/// What goes when a node does: a loop or a condition that shows nothing else goes with it.
+fun removable(screen: Screen, mark: Mark): Mark {
+    var at = mark;
+    while (true) {
+        if (at.parent < 0) { throw Error("root", at.name); }
+        Mark above = screen.marks[at.parent];
+        if (above.kind == "value") { throw Error("in-code", above.name); }
+        if (above.kind == "for" || (above.kind == "if" && above.children.length < 2)) {
+            at = above;
+            continue;
+        }
+        return at;
+    }
+    return at;
+}
+
+fun removeNodes(draft: Project, names: List<String>) {
+    List<Anchor> all = anchorsOf(draft, outermost(draft, names));
+    for (a in all) {
+        // A node already gone with its loop is done.
+        if (a.offset < 0) { continue; }
+        draft.change(a.path, [removal(draft.screen(a.path), current(draft, a))]);
+    }
+}
+
+/// The names a node's source reads that only exist where it is now: loop variables, parameters and local variables.
+export fun borrowed(screen: Screen, mark: Mark): List<Local> {
+    List<Local> out = [];
+    String source = slice(screen.text, mark.start, mark.end);
+    for (local in locals(screen, mark)) {
+        if (usesName(source, local.name)) { out.add(local); }
+    }
+    return out;
+}
+
+/// A name a node can read, its type when the source says it, and where it comes from: `loop`, `parameter`, `variable`.
+export record Local { name: String, type: String, source: String }
+
+fun locals(screen: Screen, mark: Mark): List<Local> {
+    List<Local> out = [];
+    var at = mark.parent;
+    while (at >= 0) {
+        Mark above = screen.marks[at];
+        if (above.kind == "for") {
+            Int middle = above.name.indexOf(" in ");
+            if (middle > 0) {
+                String items = above.name.substring(middle + 4).trim();
+                for (name in splitOn(above.name.substring(0, middle), ",")) { out.add(Local(name: name, type: itemType(screen, mark, items), source: "loop")); }
+            }
+        }
+        at = above.parent;
+    }
+    if (mark.component >= 0) {
+        Component component = screen.components[mark.component];
+        for (p in parametersOf(component.parameters)) { out.add(Local(name: p.name, type: p.type, source: "parameter")); }
+        for (v in variablesOf(slice(screen.text, component.bodyStart, component.end))) { out.add(v); }
+    }
+    return out;
+}
+
+/// The parameters of a function: `bread: Bread, onOpen: fun(String): Void = null`.
+export fun parametersOf(text: String): List<Local> {
+    List<Local> out = [];
+    var from = 0;
+    var i = 0;
+    var angle = 0;
+    while (i <= text.length) {
+        String c = charAt(text, i);
+        if (c == "(" || c == "[" || c == "{") {
+            i = skipBalanced(text, i);
+            continue;
+        }
+        if (c == "<") { angle += 1; }
+        if (c == ">") { angle -= 1; }
+        if (c == "" || (c == "," && angle == 0)) {
+            String one = slice(text, from, i).trim();
+            Int colon = one.indexOf(":");
+            if (colon > 0) {
+                String type = one.substring(colon + 1).trim();
+                Int equals = type.indexOf(" = ");
+                out.add(Local(name: one.substring(0, colon).trim(), type: if (equals < 0) type else type.substring(0, equals).trim(), source: if (equals < 0) "parameter" else "optional"));
+            }
+            from = i + 1;
+        }
+        i += 1;
+    }
+    return out;
+}
+
+/// The variables a body declares on lines of their own: `List<Bread> breads = …`, `var n: Int = 3`, `state open = false`.
+fun variablesOf(body: String): List<Local> {
+    List<Local> out = [];
+    for (raw in splitLines(body)) {
+        String line = raw.trim();
+        Int equals = line.indexOf(" = ");
+        if (equals < 0 || line.startsWith("//") || line.startsWith("<")) { continue; }
+        String left = line.substring(0, equals).trim();
+        for (word in ["var ", "state ", "derived ", "const "]) {
+            if (left.startsWith(word)) {
+                String rest = left.substring(word.length).trim();
+                Int colon = rest.indexOf(":");
+                out.add(Local(name: if (colon < 0) rest else rest.substring(0, colon).trim(), type: if (colon < 0) "" else rest.substring(colon + 1).trim(), source: "variable"));
+                left = "";
+                break;
+            }
+        }
+        if (left == "") { continue; }
+        // `Type name = value`: the name is the last word, and what is before it reads as a type.
+        var cut = left.length;
+        while (cut > 0 && isWord(left.substring(cut - 1, 1))) { cut -= 1; }
+        String type = slice(left, 0, cut).trim();
+        if (cut > 0 && type != "" && isUpper(charAt(type, 0))) { out.add(Local(name: left.substring(cut), type: type, source: "variable")); }
+    }
+    return out;
+}
+
+/// The type of the items of a list a loop goes through, when the file says it.
+fun itemType(screen: Screen, mark: Mark, items: String): String {
+    var name = items;
+    if (name.endsWith("()")) {
+        Component? made = screen.component(name.substring(0, name.length - 2));
+        return if (made == null) "" else listItem((made as Component).returns);
+    }
+    if (mark.component < 0) { return ""; }
+    Component component = screen.components[mark.component];
+    for (p in parametersOf(component.parameters)) {
+        if (p.name == name) { return listItem(p.type); }
+    }
+    for (v in variablesOf(slice(screen.text, component.bodyStart, component.end))) {
+        if (v.name == name) { return listItem(v.type); }
+    }
+    return "";
+}
+
+fun listItem(type: String): String {
+    return if (type.startsWith("List<") && type.endsWith(">")) type.substring(5, type.length - 6) else "";
+}
+
+/// Whether Froglet source names a variable as a whole word, not as a member (`a.name`) nor as an argument's or an
+/// attribute's own name (`name:`, `name=`).
+export fun usesName(source: String, name: String): Bool {
+    var from = 0;
+    while (true) {
+        Int at = indexFrom(source, name, from);
+        if (at < 0) { return false; }
+        String before = charAt(source, at - 1);
+        String after = charAt(source, at + name.length);
+        if (!isWord(before) && before != "." && before != "-" && !isWord(after) && after != "=" && after != "-" && after != ":" && inCode(source, at)) { return true; }
+        from = at + 1;
+    }
+    return false;
+}
+
+/// Whether an offset of markup is inside braces: the words of a text are not names.
+fun inCode(source: String, at: Int): Bool {
+    var i = 0;
+    while (i < at) {
+        if (source.substring(i, 1) == "{") {
+            Int end = skipBalanced(source, i);
+            if (at < end) { return true; }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fun moveNodes(draft: Project, op: Operation): List<Anchor> {
+    List<String> names = outermost(draft, targets(op));
+    List<Anchor> moving = anchorsOf(draft, names);
+    Anchor parent = anchorOf(draft, op.parent);
+    // The child the nodes go before is followed too: moving the first one changes the ranks.
+    Mark into = draft.mark(op.parent);
+    Screen screen = draft.screen(parent.path);
+    var index = op.index;
+    while (index < into.children.length && names.contains(nodeName(parent.path, into.children[index]))) { index += 1; }
+    Anchor? before = null;
+    if (index < into.children.length) { before = draft.anchor(parent.path, screen.marks[into.children[index]].start); }
+    List<Anchor> out = [];
+    for (a in moving) {
+        Screen from = draft.screen(a.path);
+        Mark mark = removable(from, current(draft, a));
+        var at = parent.offset;
+        if (a.path == parent.path) {
+            if (at >= mark.start && at < mark.end) { throw Error("inside-itself", mark.name); }
+        }
+        Mark target = current(draft, parent);
+        for (local in borrowed(from, mark)) {
+            if (!reads(draft.screen(parent.path), target, a.path == parent.path, local)) { throw Error("needs-name", local.name); }
+        }
+        if (a.path != parent.path) { checkAliases(draft, a.path, from, mark, parent.path); }
+        String snippet = lifted(from.text, outerSpan(from, mark));
+        draft.change(a.path, [removal(from, mark)]);
+        if (parent.offset < 0) { throw Error("inside-itself", mark.name); }
+        Screen now = draft.screen(parent.path);
+        Mark holder = current(draft, parent);
+        var rank = holder.children.length;
+        if (before != null) {
+            Mark next = current(draft, before as Anchor);
+            for (i in 0..holder.children.length) {
+                if (holder.children[i] == next.id) { rank = i; }
+            }
+        }
+        Placement placed = place(now, holder, rank, snippet);
+        // The anchor of the next sibling stays on it: what is written at its place goes in front.
+        draft.change(parent.path, [placed.edit]);
+        out.add(draft.anchor(parent.path, placed.offset));
+    }
+    return out;
+}
+
+/// Whether a name read where a node was is the same name where it goes.
+fun reads(screen: Screen, target: Mark, sameFile: Bool, local: Local): Bool {
+    if (!sameFile) { return false; }
+    for (l in locals(screen, target)) {
+        if (l.name == local.name && l.source == local.source) { return true; }
+    }
+    // The target may itself be the body of the loop that gives the name.
+    return false;
+}
+
+fun checkAliases(draft: Project, fromPath: String, from: Screen, mark: Mark, toPath: String) {
+    String source = slice(from.text, mark.start, mark.end);
+    for (l in from.links) {
+        if (l.alias == "" || !source.contains(l.alias + ".")) { continue; }
+        if (l.kind == "sheet" && draft.sheetPath(toPath, l.alias) != draft.sheetPath(fromPath, l.alias)) { throw Error("needs-sheet", l.alias); }
+    }
+}
+
+fun duplicateNodes(draft: Project, names: List<String>): List<Anchor> {
+    List<Anchor> out = [];
+    for (a in anchorsOf(draft, outermost(draft, names))) {
+        Screen screen = draft.screen(a.path);
+        Mark mark = removable(screen, current(draft, a));
+        if (screen.marks[mark.parent].kind == "if") { throw Error("one-child", "if"); }
+        Span span = outerSpan(screen, mark);
+        String copy = withoutIds(slice(screen.text, span.start, span.end));
+        String lead = if (startsLine(screen.text, span.start)) "\n" + indentAt(screen.text, span.start) else "";
+        draft.change(a.path, [edit(span.end, 0, lead + copy)]);
+        out.add(draft.anchor(a.path, span.end + lead.length));
+    }
+    return out;
+}
+
+/// A copy keeps no `id`: two elements of a page cannot have the same.
+fun withoutIds(source: String): String {
+    var text = source;
+    while (true) {
+        Int at = indexFrom(text, " id=\"", 0);
+        if (at < 0) { return text; }
+        Int end = indexFrom(text, "\"", at + 5);
+        if (end < 0) { return text; }
+        text = slice(text, 0, at) + slice(text, end + 1, text.length);
+    }
+    return text;
+}
+
+fun wrapNodes(draft: Project, op: Operation): Anchor {
+    List<String> names = outermost(draft, targets(op));
+    NodeRef first = nodeRef(names[0]);
+    Screen screen = draft.screen(first.path);
+    Mark start = screen.marks[first.id];
+    Mark last = start;
+    for (name in names) {
+        NodeRef spot = nodeRef(name);
+        Mark one = draft.mark(name);
+        if (spot.path != first.path || one.parent != start.parent) { throw Error("not-siblings", name); }
+        last = one;
+    }
+    if (start.parent >= 0 && screen.marks[start.parent].isTag()) {
+        // Everything between the first and the last goes in: a wrap cannot reorder the page.
+        List<Int> all = screen.marks[start.parent].children;
+        if (all.indexOf(last.id) - all.indexOf(start.id) + 1 != names.length) { throw Error("not-next", ""); }
+    }
+    String tag = if (op.name == "") "div" else op.name;
+    String indent = indentAt(screen.text, start.start);
+    Int from = outerSpan(screen, start).start;
+    Int to = outerSpan(screen, last).end;
+    String inner = slice(screen.text, from, to);
+    // The styles come last: they may add an include above, and the edit below is in the text as it is now.
+    var opening = "<${tag}>";
+    if (op.moss.trim() != "") { opening = "<${tag} class={own.${parseSheet(op.moss).styles()[0]}}>"; }
+    draft.change(first.path, [edit(from, to - from, opening + "\n" + indent + "    " + reindent(inner, indent, indent + "    ") + "\n" + indent + "</${tag}>")]);
+    Anchor made = draft.anchor(first.path, from);
+    if (op.moss.trim() != "") {
+        String renamed = bringStyles(draft, first.path, opening, op.moss);
+        draft.change(first.path, [edit(made.offset, opening.length, renamed)]);
+    }
+    return made;
+}
+
+fun unwrapNode(draft: Project, name: String): List<Anchor> {
+    NodeRef spot = nodeRef(name);
+    Screen screen = draft.screen(spot.path);
+    Mark mark = draft.mark(name);
+    if (!mark.isTag() || mark.selfClosed || mark.children.length == 0) { throw Error("holds-nothing", mark.name); }
+    if (mark.parent < 0 || !screen.marks[mark.parent].isTag()) {
+        if (mark.children.length != 1 || !screen.marks[mark.children[0]].isTag()) { throw Error("root", mark.name); }
+    }
+    Mark first = screen.marks[mark.children[0]];
+    Mark last = screen.marks[mark.children.last];
+    Int from = outerSpan(screen, first).start;
+    Int to = outerSpan(screen, last).end;
+    List<Anchor> out = [];
+    String inner = reindent(slice(screen.text, from, to), indentAt(screen.text, from), indentAt(screen.text, mark.start));
+    draft.change(spot.path, [edit(mark.start, mark.end - mark.start, inner)]);
+    out.add(draft.anchor(spot.path, mark.start));
+    return out;
+}
+
+// ==== Content ====
+
+/// The text of a node, when it has one that can be edited in place: a text, or an element that holds only a text.
+export fun textOf(screen: Screen, mark: Mark): Mark? {
+    if (mark.kind == "text") { return mark; }
+    if (mark.kind == "value" && mark.name.startsWith("\"") && skipString(mark.name, 0) == mark.name.length && !mark.name.contains("\${")) { return mark; }
+    if (mark.kind == "element" && mark.children.length == 1) { return if (screen.marks[mark.children[0]].isTag()) null else textOf(screen, screen.marks[mark.children[0]]); }
+    return null;
+}
+
+fun setText(draft: Project, op: Operation): List<Anchor> {
+    NodeRef spot = nodeRef(op.node);
+    Screen screen = draft.screen(spot.path);
+    Mark mark = draft.mark(op.node);
+    String words = op.value ?? "";
+    Anchor at = draft.anchor(spot.path, mark.start);
+    if (mark.isTag() && mark.children.length == 0 && !isVoid(mark.name)) {
+        if (mark.selfClosed) {
+            var from = mark.end - 2;
+            while (from > mark.start && isBlank(screen.text.substring(from - 1, 1))) { from -= 1; }
+            draft.change(spot.path, [edit(from, mark.end - from, ">" + markupText(words) + "</" + mark.name + ">")]);
+        } else {
+            draft.change(spot.path, [edit(mark.openEnd, mark.closeStart - mark.openEnd, markupText(words))]);
+        }
+        return [at];
+    }
+    Mark? found = textOf(screen, mark);
+    if (found == null) { throw Error("not-text", mark.name); }
+    Mark text = found as Mark;
+    if (text.kind == "value") {
+        Int from = indexFrom(screen.text, "\"", text.start);
+        draft.change(spot.path, [edit(from, skipString(screen.text, from) - from, quoted(words))]);
+        return [at];
+    }
+    if (words == "" && text.id == mark.id) { throw Error("empty-text", ""); }
+    draft.change(spot.path, [edit(text.start, text.end - text.start, markupText(words))]);
+    return [at];
+}
+
+export fun quoted(text: String): String {
+    return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$").replace("\n", "\\n") + "\"";
+}
+
+fun setAttribute(draft: Project, op: Operation): List<Anchor> {
+    NodeRef spot = nodeRef(op.node);
+    Mark mark = draft.mark(op.node);
+    if (!mark.isTag()) { throw Error("not-element", mark.kind); }
+    if (op.name == "") { throw Error("bad-name", ""); }
+    for (i in 0..op.name.length) {
+        String c = op.name.substring(i, 1);
+        if (!isWord(c) && c != "-" && c != ":") { throw Error("bad-name", op.name); }
+    }
+    Anchor at = draft.anchor(spot.path, mark.start);
+    Attribute? now = mark.attribute(op.name);
+    if (op.value == null) {
+        if (now != null) {
+            Attribute gone = now as Attribute;
+            var from = gone.start;
+            String text = draft.text(spot.path);
+            while (from > 0 && isBlank(text.substring(from - 1, 1))) { from -= 1; }
+            draft.change(spot.path, [edit(from, gone.end - from, "")]);
+        }
+        return [at];
+    }
+    String value = op.value ?? "";
+    if (op.code && skipBalanced("{" + value + "}", 0) != value.length + 2) { throw Error("bad-code", value); }
+    String written = op.name + "=" + (if (op.code) "{" + value + "}" else "\"" + value.replace("&", "&amp;").replace("\"", "&quot;") + "\"");
+    if (now != null) {
+        Attribute kept = now as Attribute;
+        draft.change(spot.path, [edit(kept.start, kept.end - kept.start, written)]);
+        return [at];
+    }
+    Int after = if (mark.attributes.length > 0) mark.attributes.last.end else mark.nameEnd;
+    draft.change(spot.path, [edit(after, 0, " " + written)]);
+    return [at];
+}
+
+/// Sets a variant where the node uses its style: `s.card` becomes `s.card(big: true)`.
+fun setVariant(draft: Project, op: Operation): List<Anchor> {
+    Mark mark = draft.mark(op.node);
+    StyleUse used = styleUse(mark) ?? throw Error("no-style", mark.name);
+    List<String> parts = [];
+    var done = false;
+    for (p in splitArguments(used.arguments)) {
+        if (p.substring(0, p.indexOf(":")).trim() == op.name) {
+            done = true;
+            if (op.value != null) { parts.add("${op.name}: ${op.value ?? ""}"); }
+        } else {
+            parts.add(p);
+        }
+    }
+    if (!done && op.value != null) { parts.add("${op.name}: ${op.value ?? ""}"); }
+    Operation change = Operation("attribute");
+    change.node = op.node;
+    change.name = "class";
+    change.code = true;
+    change.value = "${used.sheet}.${used.style}" + (if (parts.length == 0) "" else "(${parts.join(", ")})");
+    return setAttribute(draft, change);
+}
+
+export fun splitArguments(text: String): List<String> {
+    List<String> out = [];
+    var from = 0;
+    var i = 0;
+    while (i <= text.length) {
+        String c = charAt(text, i);
+        if (c == "(" || c == "[" || c == "{") {
+            i = skipBalanced(text, i);
+            continue;
+        }
+        if (c == "\"") {
+            i = skipString(text, i);
+            continue;
+        }
+        if (c == "" || c == ",") {
+            String one = slice(text, from, i).trim();
+            if (one.indexOf(":") > 0) { out.add(one); }
+            from = i + 1;
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// ==== Styles ====
+
+/// The sheet and the style an operation is about: its own, or its node's, which gets one when it has none.
+class StyleTarget {
+    var sheet: String = "";
+    var style: String = "";
+}
+
+fun styleTarget(draft: Project, op: Operation, at: Anchor?): StyleTarget {
+    StyleTarget out = StyleTarget();
+    if (op.sheet != "") {
+        out.sheet = op.sheet;
+        out.style = op.style;
+        return out;
+    }
+    Mark mark = draft.mark(op.node);
+    String path = nodeRef(op.node).path;
+    StyleUse? used = styleUse(mark);
+    if (used != null) {
+        StyleUse named = used as StyleUse;
+        out.sheet = draft.sheetPath(path, named.sheet);
+        out.style = named.style;
+        if (out.sheet == "") { throw Error("no-sheet", named.sheet); }
+        return out;
+    }
+    if (mark.kind != "element") { throw Error("not-element", mark.name); }
+    if (mark.attribute("class") != null) { throw Error("class-in-code", mark.name); }
+    Link sheet = ensureSheet(draft, path);
+    out.sheet = draft.sheetPath(path, sheet.alias);
+    out.style = freeStyle(draft.sheet(out.sheet), styleNameFor(mark.name));
+    List<String> none = [];
+    draft.change(out.sheet, addStyle(draft.sheet(out.sheet), out.style, "", none));
+    Anchor place = at ?? throw Error("no-node", op.node);
+    Mark moved = current(draft, place);
+    draft.change(path, [edit(moved.nameEnd, 0, " class={${sheet.alias}.${out.style}}")]);
+    return out;
+}
+
+fun styleNameFor(tag: String): String {
+    Map<String, String> names = {h1: "title", h2: "heading", h3: "subheading", p: "paragraph", a: "link", img: "picture", button: "button", ul: "items", li: "item", nav: "menu", header: "top", footer: "bottom", main: "page", section: "section"};
+    return names.get(tag, "box");
+}
+
+fun setStyle(draft: Project, op: Operation): List<Anchor> {
+    List<Anchor> selected = [];
+    Anchor? at = null;
+    if (op.node != "") {
+        at = anchorOf(draft, op.node);
+        selected.add(at as Anchor);
+    }
+    String property = kebab(op.name);
+    if (draft.registry.find(property) == null) { throw Error("no-property", op.name); }
+    if (op.value != null) { checkValue(op.value ?? ""); }
+    StyleTarget target = styleTarget(draft, op, at);
+    draft.change(target.sheet, setDeclaration(draft.sheet(target.sheet), target.style, op.path, property, op.value));
+    if (op.value != null) {
+        // The whole replaces its parts, or the parts of the same block would keep winning over it.
+        for (part in draft.registry.parts(property)) {
+            Block? block = draft.sheet(target.sheet).at(target.style, op.path);
+            if (block != null && (block as Block).declaration(part) != null) {
+                draft.change(target.sheet, setDeclaration(draft.sheet(target.sheet), target.style, op.path, part, null));
+            }
+        }
+    }
+    return selected;
+}
+
+/// A value stays a value: it cannot close its block nor start another declaration.
+fun checkValue(value: String) {
+    if (value.trim() == "") { throw Error("bad-value", value); }
+    var i = 0;
+    while (i < value.length) {
+        String c = value.substring(i, 1);
+        if (c == "\"") {
+            i = skipString(value, i);
+            continue;
+        }
+        if (c == "{" || c == "}" || c == ";" || c == "\n" || startsAt(value, i, "/*") || startsAt(value, i, "//")) { throw Error("bad-value", value); }
+        i += 1;
+    }
+}
+
+fun newStyle(draft: Project, op: Operation) {
+    List<String> none = [];
+    draft.change(op.sheet, addStyle(draft.sheet(op.sheet), op.name, op.style, none));
+}
+
+/// Gives a node a style of its own, which starts as the one it shares: changing it leaves the other places alone.
+fun ownStyle(draft: Project, op: Operation): List<Anchor> {
+    Mark mark = draft.mark(op.node);
+    String path = nodeRef(op.node).path;
+    StyleUse used = styleUse(mark) ?? throw Error("no-style", mark.name);
+    String sheet = draft.sheetPath(path, used.sheet);
+    if (sheet == "") { throw Error("no-sheet", used.sheet); }
+    String name = freeStyle(draft.sheet(sheet), if (op.name == "") used.style else op.name);
+    List<String> none = [];
+    draft.change(sheet, addStyle(draft.sheet(sheet), name, used.style, none));
+    Operation change = Operation("attribute");
+    change.node = op.node;
+    change.name = "class";
+    change.code = true;
+    change.value = "${used.sheet}.${name}" + (if (used.arguments == "") "" else "(${used.arguments})");
+    return setAttribute(draft, change);
+}
+
+fun changeToken(draft: Project, op: Operation) {
+    if (op.value != null) { checkValue(op.value ?? ""); }
+    if (op.name == "" || !isLetter(charAt(op.name, 0))) { throw Error("bad-name", op.name); }
+    String path = if (op.sheet == "") draft.themePath() else op.sheet;
+    if (path == "") { throw Error("no-sheet", op.name); }
+    Sheet sheet = draft.sheet(path);
+    if (op.value == null && op.theme == "") {
+        if (tokenUses(sheet, op.name).length > 0) { throw Error("token-used", op.name); }
+        for (other in draft.sheetPaths()) {
+            if (draft.text(other).contains("var(lf-${op.name.replace(".", "-")})")) { throw Error("token-used", op.name); }
+        }
+        for (theme in ["dark", "light"]) {
+            draft.change(path, setToken(draft.sheet(path), op.name, theme, null));
+        }
+    }
+    if (op.theme != "" && op.value != null && sheet.token(op.name, "") == null) { throw Error("no-token", op.name); }
+    draft.change(path, setToken(draft.sheet(path), op.name, op.theme, op.value));
+}
+
+fun renameToken(draft: Project, op: Operation) {
+    String to = op.value ?? "";
+    if (to == "" || !isLetter(charAt(to, 0))) { throw Error("bad-name", to); }
+    for (i in 0..to.length) {
+        if (!isWord(to.substring(i, 1)) && to.substring(i, 1) != ".") { throw Error("bad-name", to); }
+    }
+    String path = if (op.sheet == "") draft.themePath() else op.sheet;
+    Sheet sheet = draft.sheet(path);
+    if (sheet.token(op.name, "") == null) { throw Error("no-token", op.name); }
+    if (sheet.token(to, "") != null) { throw Error("token-exists", to); }
+    List<TextEdit> edits = [];
+    for (t in sheet.tokens()) {
+        if (t.name == op.name) { edits.add(edit(t.declaration.start, op.name.length, to)); }
+    }
+    for (d in tokenUses(sheet, op.name)) {
+        var from = 0;
+        while (true) {
+            Int at = tokenAt(d.value, op.name, from);
+            if (at < 0) { break; }
+            edits.add(edit(d.valueStart + at, op.name.length, to));
+            from = at + op.name.length;
+        }
+    }
+    draft.change(path, edits);
+    String old = "var(lf-${op.name.replace(".", "-")})";
+    for (other in draft.sheetPaths()) {
+        List<TextEdit> uses = [];
+        var from = 0;
+        while (true) {
+            Int at = indexFrom(draft.text(other), old, from);
+            if (at < 0) { break; }
+            uses.add(edit(at, old.length, "var(lf-${to.replace(".", "-")})"));
+            from = at + old.length;
+        }
+        draft.change(other, uses);
+    }
+}
+
+// ==== Components and pages ====
+
+/// Makes a node a component of its file: a function that returns it, called where the node was. What it read there
+/// (a loop's item, a parameter) becomes a parameter, whose type the source must say.
+fun extractComponent(draft: Project, op: Operation): Anchor {
+    NodeRef spot = nodeRef(op.node);
+    Screen screen = draft.screen(spot.path);
+    Mark mark = draft.mark(op.node);
+    if (!mark.isTag()) { throw Error("not-element", mark.kind); }
+    if (!isUpper(charAt(op.name, 0)) || wordEnd(op.name, 0) != op.name.length) { throw Error("bad-name", op.name); }
+    if (screen.component(op.name) != null || draft.definition(spot.path, op.name) != null) { throw Error("component-exists", op.name); }
+    if (mark.parent < 0) { throw Error("root", mark.name); }
+    List<String> parameters = [];
+    List<String> arguments = [];
+    for (local in borrowed(screen, mark)) {
+        if (local.type == "") { throw Error("type-of", local.name); }
+        parameters.add("${local.name}: ${local.type}");
+        arguments.add(" ${local.name}={${local.name}}");
+    }
+    String text = screen.text;
+    String body = reindent(slice(text, mark.start, mark.end), indentAt(text, mark.start), "    ");
+    Int at = screen.components[mark.component].start;
+    var from = lineStart(text, at);
+    // Above the function that shows it, and above that function's own comment.
+    while (from > 0 && slice(text, lineStart(text, from - 1), from).trim().startsWith("//")) { from = lineStart(text, from - 1); }
+    Anchor made = draft.anchor(spot.path, mark.start);
+    draft.change(spot.path, [
+        edit(from, 0, "fun ${op.name}(${parameters.join(", ")}): Node {\n    return ${body};\n}\n\n"),
+        edit(mark.start, mark.end - mark.start, "<${op.name}${arguments.join("")}/>")
+    ]);
+    return made;
+}
+
+/// A new page beside the first one, with its sheet and an empty main.
+fun newPage(draft: Project, op: Operation): Anchor {
+    String name = op.name;
+    if (name == "" || !isLetter(charAt(name, 0)) || wordEnd(name, 0) != name.length || isUpper(charAt(name, 0))) { throw Error("bad-name", name); }
+    List<String> pages = draft.pages();
+    String folder = if (pages.length > 0) folderOf(pages[0]) else draft.sources;
+    String path = folder + name + ".fletx";
+    if (draft.has(path)) { throw Error("file-exists", path); }
+    if (op.markup.trim() != "") { checkedMarkup(op.markup); }
+    Link? sheet = if (pages.length > 0) draft.firstSheet(pages[0]) else null;
+    String title = markupText(if ((op.value ?? "") == "") name else op.value ?? "");
+    String alias = if (sheet == null) "s" else (sheet as Link).alias;
+    String target = if (sheet == null) name + ".moss" else (sheet as Link).target;
+    if (sheet == null) { draft.create(folder + target, "style page {\n    padding: 40px\n}\n"); }
+    Sheet styles = draft.sheet(joined(folder, target));
+    String main = if (styles.style("page") == null) "<main>" else "<main class={${alias}.page}>";
+    String body = if (op.markup.trim() == "") "${main}\n        <h1>${title}</h1>\n    </main>" else reindent(op.markup.trim(), "", "    ");
+    draft.create(path, "include std.dom;\ninclude \"${target}\" as ${alias};\n\nexport fun App(): Node {\n    return ${body};\n}\n");
+    return draft.anchor(path, draft.screen(path).marks[0].start);
+}

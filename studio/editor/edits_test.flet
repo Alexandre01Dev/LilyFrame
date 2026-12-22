@@ -31,3 +31,9 @@ fun testOverlapIsRefused() {
     try { applyEdits("abcdef", [edit(0, 3, ""), edit(2, 2, "")]); } catch (e: Error) { refused = e.code == "overlap"; }
     if (!refused) { panic("overlapping edits must be refused"); }
 }
+
+// `frog test` runs the file, not its functions: a test that is not called here never runs.
+testApplyAndUndo();
+testOffsetsFollow();
+testDifference();
+testOverlapIsRefused();

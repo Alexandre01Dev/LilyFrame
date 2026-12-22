@@ -1,0 +1,144 @@
+/// What was done, by whom, and how to undo it. A step is one gesture of the user or one accepted proposal of the
+/// assistant: whatever it changed, in however many files, goes and comes back as a whole.
+import core.project.{Project, Part, Anchor};
+import core.operations.{Operation, perform, nodeAt};
+
+export class Step {
+    /// The words the history shows, a key of the locale file with its argument.
+    var label: String = "";
+    var detail: String = "";
+    /// `you`, or the name of the assistant.
+    var author: String = "you";
+    var parts: List<Part> = [];
+    var before: List<Anchor> = [];
+    var after: List<Anchor> = [];
+    /// Steps of one gesture (a value dragged) join into one while the key is the same.
+    var key: String = "";
+}
+
+export class History {
+    var project: Project;
+    var steps: List<Step> = [];
+    /// How many of the steps are done: the others were undone and can be done again.
+    var done: Int = 0;
+    var selection: List<Anchor> = [];
+
+    init(project: Project) {
+        this.project = project;
+    }
+
+    fun selected(): List<String> {
+        List<String> out = [];
+        for (a in this.selection) {
+            String? name = nodeAt(this.project, a);
+            if (name != null && !out.contains(name as String)) { out.add(name as String); }
+        }
+        return out;
+    }
+
+    fun select(anchors: List<Anchor>) {
+        this.project.anchors.retain((a: Anchor) -> !this.selection.contains(a));
+        this.selection = List<Anchor>();
+        for (a in anchors) { this.selection.add(this.project.anchor(a.path, a.offset)); }
+    }
+
+    /// Tries operations on a copy, in order; the project is left alone. An operation that cannot be done throws.
+    fun attempt(operations: List<Operation>): Draft {
+        Draft draft = Draft(this.project.copy());
+        for (op in operations) {
+            draft.selected = perform(draft.project, op);
+        }
+        return draft;
+    }
+
+    /// Makes what an attempt did part of the project, as one step. Answers whether anything changed.
+    fun accept(draft: Draft, label: String, detail: String, author: String, key: String): Bool {
+        if (draft.project.log.length == 0) {
+            if (draft.selected.length > 0) { this.select(draft.selected); }
+            return false;
+        }
+        List<Anchor> before = this.copied(this.selection);
+        while (this.steps.length > this.done) { this.steps.pop(); }
+        Step step = Step();
+        Bool joins = key != "" && this.steps.length > 0 && this.steps.last.key == key;
+        if (joins) { step = this.steps.last; }
+        for (part in draft.project.log) {
+            step.parts.add(part);
+            this.project.replay(part, false);
+        }
+        this.select(draft.selected);
+        step.after = this.copied(this.selection);
+        if (joins) { return true; }
+        step.label = label;
+        step.detail = detail;
+        step.author = author;
+        step.key = key;
+        step.before = before;
+        this.steps.add(step);
+        this.done = this.steps.length;
+        return true;
+    }
+
+    fun copied(anchors: List<Anchor>): List<Anchor> {
+        return anchors.map((a: Anchor) -> Anchor(a.path, a.offset));
+    }
+
+    /// Undoes the last step; answers the files it changed.
+    fun undo(): List<String> {
+        if (this.done == 0) { return List<String>(); }
+        this.done -= 1;
+        Step step = this.steps[this.done];
+        var i = step.parts.length - 1;
+        while (i >= 0) {
+            this.project.replay(step.parts[i], true);
+            i -= 1;
+        }
+        this.select(step.before);
+        return pathsOf(step);
+    }
+
+    fun redo(): List<String> {
+        if (this.done == this.steps.length) { return List<String>(); }
+        Step step = this.steps[this.done];
+        this.done += 1;
+        for (part in step.parts) { this.project.replay(part, false); }
+        this.select(step.after);
+        return pathsOf(step);
+    }
+
+    /// A gesture is over: the next one makes a step of its own.
+    fun settle() {
+        if (this.steps.length > 0) { this.steps.last.key = ""; }
+    }
+
+    /// The files changed outside the editor: what was done before does not apply to them any more.
+    fun forget() {
+        this.steps = List<Step>();
+        this.done = 0;
+    }
+}
+
+export class Draft {
+    var project: Project;
+    var selected: List<Anchor> = [];
+
+    init(project: Project) {
+        this.project = project;
+    }
+
+    fun paths(): List<String> {
+        List<String> out = [];
+        for (part in this.project.log) {
+            if (!out.contains(part.path)) { out.add(part.path); }
+        }
+        return out;
+    }
+}
+
+export fun pathsOf(step: Step): List<String> {
+    List<String> out = [];
+    for (part in step.parts) {
+        if (!out.contains(part.path)) { out.add(part.path); }
+    }
+    return out;
+}

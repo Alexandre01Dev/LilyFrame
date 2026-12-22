@@ -313,7 +313,8 @@ export fun insertMember(sheet: Sheet, block: Block, line: String, isBlock: Bool)
             return edit(block.bodyStart, block.bodyEnd - block.bodyStart, " ${line} ");
         }
         String glue = if (hasSemicolon || isBlock) " " else "; ";
-        String tail = if (ends && !isBlock) ";" else "";
+        // On one line the `;` separates: the last one is written only where the last one already was.
+        String tail = if (hasSemicolon && !isBlock) ";" else "";
         // Before the blocks of the line, a declaration is closed by its `;`.
         Bool followed = slice(text, after, block.bodyEnd).trim() != "";
         return edit(after, 0, (if (isBlock && !hasSemicolon) ";" else "") + glue + line + (if (followed && !isBlock) ";" else tail));
@@ -398,7 +399,7 @@ export fun setDeclaration(sheet: Sheet, style: String, path: List<String>, prope
 export fun addStyle(sheet: Sheet, name: String, above: String, declarations: List<String>): List<TextEdit> {
     if (sheet.style(name) != null) { throw Error("style-exists", name); }
     String head = if (above == "") "style ${name} {" else "style ${name} extends ${above} {";
-    String body = if (declarations.length == 0) " }" else "\n" + declarations.map((d: String) -> "    " + d + "\n").join("") + "}";
+    String body = if (declarations.length == 0) "\n}" else "\n" + declarations.map((d: String) -> "    " + d + "\n").join("") + "}";
     String gap = if (sheet.text.trim() == "") "" else (if (sheet.text.endsWith("\n")) "\n" else "\n\n");
     return [edit(sheet.text.length, 0, gap + head + body + "\n")];
 }

@@ -90,3 +90,11 @@ fun testRegistry() {
     want("count", str(r.all.length > 100), "true");
     want("parts", r.parts("border-top").join(","), "border-top-width");
 }
+
+// `frog test` runs the file, not its functions: a test that is not called here never runs.
+testReads();
+testChangesOnlyTheValue();
+testAdds();
+testRemoves();
+testTokensAndStyles();
+testRegistry();

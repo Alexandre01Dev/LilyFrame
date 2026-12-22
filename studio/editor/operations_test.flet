@@ -1,0 +1,299 @@
+// The operations: each one writes what a person would have written, touches nothing else, and is undone exactly.
+import core.project.{Project, nodeName};
+import core.registry.{Registry};
+import core.operations.{Operation, perform};
+import core.history.{History, Draft};
+import core.markup.{Screen, Mark};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) { panic("${label}:\n--- got\n${got}\n--- want\n${expected}"); }
+}
+
+fun home(): String {
+    return [
+        "include std.dom;",
+        "include \"site.moss\" as s;",
+        "",
+        "record Bread { name: String, price: String }",
+        "",
+        "fun breads(): List<Bread> { return [Bread(name: \"Rye\", price: \"4\")]; }",
+        "",
+        "/// The home page.",
+        "export fun App(): Node {",
+        "    return <main class={s.page}>",
+        "        <h1 class={s.title}>Ground on Tuesday</h1>",
+        "        <section id=\"list\" class={s.list}>",
+        "            <h2>Bread</h2>",
+        "            {for (b in breads()) key(b.name) <div class={s.row}>",
+        "                <strong>{b.name}</strong>",
+        "                <i>{b.price}</i>",
+        "            </div>}",
+        "        </section>",
+        "        <p>Mill Lane 4</p>",
+        "    </main>;",
+        "}",
+        ""].join("\n");
+}
+
+fun site(): String {
+    return [
+        "tokens {",
+        "    ink: #1c1b18",
+        "    paper: #ffffff",
+        "}",
+        "",
+        "style page { color: ink }",
+        "",
+        "style title {",
+        "    font-size: 40px",
+        "}",
+        "",
+        "style list {",
+        "    padding: 20px",
+        "    padding-top: 8px",
+        "}",
+        "",
+        "style row { display: flex }",
+        ""].join("\n");
+}
+
+String screen = "src/home.fletx";
+String sheet = "src/site.moss";
+
+fun open(): History {
+    Project p = Project(Registry());
+    p.put(screen, home());
+    p.put(sheet, site());
+    return History(p);
+}
+
+/// The id of the first node with this name.
+fun find(h: History, name: String): String {
+    for (m in h.project.screen(screen).marks) {
+        if (m.name == name) { return nodeName(screen, m.id); }
+    }
+    panic("no node ${name}");
+    return "";
+}
+
+fun run(h: History, op: Operation) {
+    h.accept(h.attempt([op]), op.kind, "", "you", "");
+}
+
+fun refused(h: History, op: Operation): String {
+    try { h.attempt([op]); } catch (e: Error) { return e.code; }
+    return "accepted";
+}
+
+/// Undo gives back the files byte for byte, and redo what the operation had made.
+fun undone(h: History) {
+    String markup = h.project.text(screen);
+    String styles = h.project.text(sheet);
+    h.undo();
+    want("undone markup", h.project.text(screen), home());
+    want("undone styles", h.project.text(sheet), site());
+    h.redo();
+    want("redone markup", h.project.text(screen), markup);
+    want("redone styles", h.project.text(sheet), styles);
+}
+
+fun testInsert() {
+    History h = open();
+    Operation op = Operation("insert");
+    op.parent = find(h, "section");
+    op.index = 1;
+    op.markup = "<p>New\n</p>";
+    run(h, op);
+    want("before a child", h.project.text(screen), home().replace("            {for", "            <p>New\n            </p>\n            {for"));
+    want("selected", h.selected().join(","), find(h, "p"));
+    undone(h);
+    op.index = 9;
+    op.markup = "Words & more";
+    run(h, op);
+    want("at the end", str(h.project.text(screen).contains("            Words &amp; more\n        </section>")), "true");
+}
+
+fun testInsertWithStyles() {
+    History h = open();
+    Operation op = Operation("insert");
+    op.parent = find(h, "main");
+    op.index = 1;
+    op.markup = "<div class={own.row}><b class={own.big}>4</b></div>";
+    op.moss = "style row { gap: 4px }\nstyle big { font-size: 60px }";
+    run(h, op);
+    want("renamed", str(h.project.text(screen).contains("<div class={s.row2}><b class={s.big}>4</b></div>")), "true");
+    want("written", str(h.project.text(sheet).endsWith("style row { display: flex }\n\nstyle row2 { gap: 4px }\nstyle big { font-size: 60px }\n")), "true");
+    undone(h);
+}
+
+fun testRemove() {
+    History h = open();
+    Operation op = Operation("remove");
+    op.node = find(h, "h2");
+    run(h, op);
+    want("a line", h.project.text(screen), home().replace("            <h2>Bread</h2>\n", ""));
+    undone(h);
+    op.node = find(h, "div");
+    run(h, op);
+    want("with its loop", str(h.project.text(screen).contains("for (b")), "false");
+    op.node = find(h, "main");
+    want("root", refused(h, op), "root");
+}
+
+fun testMove() {
+    History h = open();
+    Operation op = Operation("move");
+    op.node = find(h, "p");
+    op.parent = find(h, "section");
+    op.index = 0;
+    run(h, op);
+    want("moved in", h.project.text(screen), home().replace("        <p>Mill Lane 4</p>\n", "").replace("            <h2>", "            <p>Mill Lane 4</p>\n            <h2>"));
+    want("selected", h.selected().join(","), find(h, "p"));
+    undone(h);
+    History other = open();
+    op = Operation("move");
+    op.node = find(other, "strong");
+    op.parent = find(other, "main");
+    want("needs its loop", refused(other, op), "needs-name");
+    op.node = find(other, "section");
+    op.parent = find(other, "div");
+    want("inside itself", refused(other, op), "inside-itself");
+}
+
+fun testTextAndAttributes() {
+    History h = open();
+    Operation op = Operation("text");
+    op.node = find(h, "h1");
+    op.value = "Milled {today} & <baked>";
+    run(h, op);
+    want("text", str(h.project.text(screen).contains(">Milled {\"{\"}today{\"}\"} &amp; &lt;baked&gt;</h1>")), "true");
+    undone(h);
+    op = Operation("attribute");
+    op.node = find(h, "section");
+    op.name = "aria-label";
+    op.value = "The \"list\"";
+    run(h, op);
+    want("attribute", str(h.project.text(screen).contains("class={s.list} aria-label=\"The &quot;list&quot;\">")), "true");
+    op.name = "id";
+    op.value = null;
+    run(h, op);
+    want("gone", str(h.project.text(screen).contains("<section class={s.list}")), "true");
+    op.name = "on\"x";
+    want("bad name", refused(h, op), "bad-name");
+}
+
+fun testStyle() {
+    History h = open();
+    Operation op = Operation("style");
+    op.node = find(h, "section");
+    op.name = "padding";
+    op.value = "32px 20px";
+    run(h, op);
+    want("whole over part", h.project.text(sheet), site().replace("    padding: 20px\n    padding-top: 8px\n", "    padding: 32px 20px\n"));
+    undone(h);
+    op.node = find(h, "p");
+    op.name = "color";
+    op.value = "ink";
+    run(h, op);
+    want("a style for it", str(h.project.text(screen).contains("<p class={s.paragraph}>Mill")), "true");
+    want("written", str(h.project.text(sheet).endsWith("style paragraph {\n    color: ink\n}\n")), "true");
+    op.value = "red } style x {";
+    want("bad value", refused(h, op), "bad-value");
+    op.name = "colour";
+    want("no property", refused(h, op), "no-property");
+}
+
+fun testDragJoins() {
+    History h = open();
+    for (px in ["21px", "22px", "23px"]) {
+        Operation op = Operation("style");
+        op.node = find(h, "section");
+        op.name = "gap";
+        op.value = px;
+        h.accept(h.attempt([op]), "style", "gap", "you", "drag-1");
+    }
+    want("one step", str(h.steps.length), "1");
+    undone(h);
+}
+
+fun testTokens() {
+    History h = open();
+    Operation op = Operation("rename-token");
+    op.name = "ink";
+    op.value = "coal";
+    run(h, op);
+    want("renamed", h.project.text(sheet), site().replace("ink:", "coal:").replace("color: ink", "color: coal"));
+    undone(h);
+    op = Operation("token");
+    op.name = "coal";
+    want("used", refused(h, op), "token-used");
+}
+
+fun testExtract() {
+    History h = open();
+    Operation op = Operation("extract");
+    op.node = find(h, "div");
+    op.name = "BreadRow";
+    run(h, op);
+    String text = h.project.text(screen);
+    want("call", str(text.contains("key(b.name) <BreadRow b={b}/>}")), "true");
+    want("function", str(text.contains("fun BreadRow(b: Bread): Node {\n    return <div class={s.row}>\n        <strong>{b.name}</strong>\n        <i>{b.price}</i>\n    </div>;\n}\n\n/// The home page.\n")), "true");
+    want("read again", str(h.project.screen(screen).problems.length), "0");
+    undone(h);
+}
+
+fun testWrapAndUnwrap() {
+    History h = open();
+    Operation op = Operation("wrap");
+    op.nodes = [find(h, "h1"), find(h, "section")];
+    op.moss = "style group { gap: 1px }";
+    run(h, op);
+    want("wrapped", str(h.project.text(screen).contains("        <div class={s.group}>\n            <h1 class={s.title}>")), "true");
+    Operation back = Operation("unwrap");
+    back.node = h.selected()[0];
+    run(h, back);
+    want("unwrapped", h.project.text(screen), home());
+}
+
+fun testPageAndDuplicate() {
+    History h = open();
+    Operation op = Operation("page");
+    op.name = "visit";
+    op.value = "Visit";
+    run(h, op);
+    want("page", h.project.text("src/visit.fletx"), "include std.dom;\ninclude \"site.moss\" as s;\n\nexport fun App(): Node {\n    return <main class={s.page}>\n        <h1>Visit</h1>\n    </main>;\n}\n");
+    h.undo();
+    want("gone", str(h.project.has("src/visit.fletx")), "false");
+    op = Operation("duplicate");
+    op.node = find(h, "section");
+    run(h, op);
+    want("no second id", str(h.project.text(screen).contains("        <section class={s.list}>")), "true");
+    undone(h);
+}
+
+fun testABatchIsRefusedWhole() {
+    History h = open();
+    Operation good = Operation("text");
+    good.node = find(h, "h1");
+    good.value = "Yes";
+    Operation bad = Operation("remove");
+    bad.node = "src/home.fletx#99";
+    var code = "";
+    try { h.attempt([good, bad]); } catch (e: Error) { code = e.code; }
+    want("refused", code, "no-node");
+    want("untouched", h.project.text(screen), home());
+}
+
+// `frog test` runs the file, not its functions: a test that is not called here never runs.
+testInsert();
+testInsertWithStyles();
+testRemove();
+testMove();
+testTextAndAttributes();
+testStyle();
+testDragJoins();
+testTokens();
+testExtract();
+testWrapAndUnwrap();
+testPageAndDuplicate();
+testABatchIsRefusedWhole();

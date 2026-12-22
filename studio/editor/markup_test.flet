@@ -68,3 +68,9 @@ fun testText() {
     want("kebab", kebab("borderTopWidth"), "border-top-width");
     want("indent", reindent("<p>\n    a\n</p>", "", "    "), "<p>\n        a\n    </p>");
 }
+
+// `frog test` runs the file, not its functions: a test that is not called here never runs.
+testTree();
+testSpans();
+testBroken();
+testText();
