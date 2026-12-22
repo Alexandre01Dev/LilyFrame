@@ -3736,6 +3736,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut trimmed = false;
     // A frame since the trim (a page's timer, the heartbeat): what it built again is given back once it rests too.
     let mut built_since_trim = false;
+    // When the last frame drawn since then was (its targets and its surface made again).
+    let mut drawn_since_trim: Option<Instant> = None;
     // What a page that never rests gives back all the same.
     let mut moving_rest = moving_rest::MovingRest::new(Instant::now());
     // Whether its view was in no window at the last turn, and when a page out of sight last collected its scripts' heap.
@@ -4913,6 +4915,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 startup_spares = false;
                 trimmed = true;
                 built_since_trim = false;
+                drawn_since_trim = None;
                 // What the next frame rebuilds anyway: shadows, script startup sources, V8/QuickJS garbage, VBO/layer targets,
                 // Metal spare drawables/retired resources, and malloc free pages.
                 view.trim_idle(&mut host);
@@ -4945,10 +4948,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             // (A page whose timers wake it now and then never comes back to the trim above: the frame's list, vertices
             // and targets, some 20 MB on a long page, stayed for good after the first one.)
-            const REST_AGAIN: Duration = Duration::from_millis(1500);
-            let rest_again = (trimmed && built_since_trim).then(|| last_frame + REST_AGAIN);
+            let rest_again = (trimmed && built_since_trim).then(|| moving_rest::rest_again_at(last_frame, drawn_since_trim));
             if rest_again.is_some_and(|t| now >= t) {
                 built_since_trim = false;
+                drawn_since_trim = None;
                 #[cfg(target_os = "macos")]
                 if let (Some(r), Some(c)) = (window_rest.as_mut(), compositor.as_ref()) {
                     rest_window(e, window, r, c.uncovered_top(), &mut renderer, &list, (fb_w, win_w), list_scale);
@@ -5909,6 +5912,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             trace(&format!("frame {} drawn ({} quads)", view.frames, list.items.len()));
         }
         last_frame = Instant::now();
+        drawn_since_trim = trimmed.then_some(last_frame);
         drawn += 1;
         if args.stats && stats_at.elapsed() >= Duration::from_secs(1) {
             let (ws, private) = sys::memory();
