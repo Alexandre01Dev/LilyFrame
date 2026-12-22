@@ -101,6 +101,8 @@ pub struct World {
     /// (with the functions compiled meanwhile), or when the world ends.
     uncached: Vec<Uncached>,
     cache_hits: u32,
+    /// The trim under way, in steps (`lilyjs_trim_step`).
+    trimming: Option<Trimming>,
     /// When the last trim was, and the bytes used after it.
     trimmed: Option<(Instant, usize)>,
     isolate: v8::SharedIsolate,
@@ -119,12 +121,6 @@ enum UncachedCode {
     Module(v8::Global<v8::Module>),
     Script(v8::Global<v8::UnboundScript>),
 }
-
-/// How long after a compile its code cache is taken at the latest, at a host entry: a page's start runs (and V8
-/// compiles) most of what it will need in its first seconds; the cache then has those functions too, not only the
-/// outer ones. The host's first rest after the start takes them before (`lilyjs_trim`): taking one holds the thread
-/// (275 ms for VsCompiled's 18.9 MB workbench), which a page at rest does not feel, and a page still busy does.
-const CODE_CACHE_AFTER: Duration = Duration::from_secs(20);
 
 /// What callbacks find the world by.
 struct WorldSlot(*mut World);
@@ -2050,21 +2046,15 @@ fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
     Some(m)
 }
 
-/// Writes the code caches of what was compiled from its source `CODE_CACHE_AFTER` ago, or all of them with `all`. V8
-/// makes each on this thread; its file is written on a thread of its own (the page goes on), or before returning with
-/// `wait` (the world ends).
-fn write_code_caches(scope: &v8::PinScope, all: bool, wait: bool) {
+/// Writes the code caches of what was compiled from its source: at the page's first rest, or as the world ends for one
+/// that never rested. Its start ran (and V8 compiled) most of what it needs by then, and the cache has those functions
+/// too, not only the outer ones. V8 makes each on this thread, which only a page at rest does not feel (40 ms for
+/// YouTube's largest script, 275 ms for VsCompiled's workbench); its file is written on a thread of its own, or before
+/// returning with `wait` (the world ends).
+fn write_code_caches(scope: &v8::PinScope, wait: bool) {
     let w = world(scope);
-    if w.preload.as_ref().is_some_and(preload::Pending::expired) {
-        w.preload = None;
-    }
-    if w.uncached.is_empty() {
-        return;
-    }
     let now = Instant::now();
-    let due: Vec<Uncached>;
-    (due, w.uncached) = std::mem::take(&mut w.uncached).into_iter().partition(|u| all || now.duration_since(u.compiled) >= CODE_CACHE_AFTER);
-    for u in due {
+    for u in std::mem::take(&mut w.uncached) {
         let started = Instant::now();
         let data = match &u.code {
             UncachedCode::Module(m) => v8::Local::new(scope, m).get_unbound_module_script(scope).create_code_cache(),
@@ -3348,6 +3338,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     }
     let mut isolate = v8::Isolate::new(params);
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+    isolate.add_gc_epilogue_callback(marked, std::ptr::null_mut(), v8::GCType::kGCTypeMarkSweepCompact);
     isolate.set_host_initialize_import_meta_object_callback(import_meta);
     isolate.set_host_import_module_dynamically_callback(dynamic_import);
     isolate.set_promise_reject_callback(promise_reject);
@@ -3400,6 +3391,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         dom: std::ptr::null_mut(),
         uncached: Vec::new(),
         cache_hits: 0,
+        trimming: None,
         trimmed: None,
         isolate: shared,
     }));
@@ -3431,7 +3423,7 @@ pub unsafe fn lilyjs_free(js: *mut Lfjs) {
     // The code caches not written yet: now, before the world goes.
     if !unsafe { &*(js as *mut World) }.uncached.is_empty() {
         entry(js, |_, tc| {
-            write_code_caches(tc, true, true);
+            write_code_caches(tc, true);
             LFJS_OK
         });
     }
@@ -3500,6 +3492,126 @@ pub unsafe fn lilyjs_worth_trimming(js: *mut Lfjs) -> bool {
     worth_trimming(used, kept, at.elapsed())
 }
 
+thread_local! {
+    /// The full collections of this thread's isolate so far.
+    static MARKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+unsafe extern "C" fn marked(_: v8::UnsafeRawIsolatePtr, _: v8::GCType, _: v8::GCCallbackFlags, _: *mut c_void) {
+    MARKED.set(MARKED.get().wrapping_add(1));
+}
+
+/// A trim in steps: its collections, each marked on V8's threads and in the tasks V8 posts to this one.
+struct Trimming {
+    /// The collections still to come after this one, and when the next may.
+    left: u8,
+    next: Option<Instant>,
+    /// `MARKED` when this one was asked for.
+    marked: u32,
+    since: Instant,
+    /// For the trace: the heap before, the steps taken and the longest.
+    before: usize,
+    steps: u32,
+    longest: Duration,
+}
+
+/// Under this much used, the two collections of `lilyjs_trim` take a frame's time at most.
+const TRIMMED_AT_ONCE: usize = 6 << 20;
+/// Between two steps, and between two collections: V8 sweeps the first one's pages on its threads, and the next would wait
+/// for them on this one.
+const TRIM_STEPS_APART: Duration = Duration::from_millis(2);
+const TRIMS_APART: Duration = Duration::from_millis(500);
+/// Left to V8's threads once a collection is asked for: a task run at once ends the marking here, which waits for them all
+/// (64 ms for YouTube's heap).
+const MARKING: Duration = Duration::from_millis(50);
+/// A collection V8 has not ended by then is left to it.
+const TRIM_PATIENCE: Duration = Duration::from_secs(5);
+
+/// `lilyjs_trim`, about `milliseconds` of it: how long to wait for the next step, None when none is left. (Its two full collections stop the page 240 to
+/// 280 ms for YouTube's 230 MB, two seconds after its last frame, when it may well be scrolled again.)
+pub unsafe fn lilyjs_trim_step(js: *mut Lfjs, milliseconds: u32) -> Option<Duration> {
+    let w = unsafe { &mut *(js as *mut World) };
+    if w.dead || w.depth > 0 {
+        return None;
+    }
+    // (One script's cache a step: V8 makes each in one go.)
+    if w.trimming.is_none() && !w.uncached.is_empty() {
+        let others = w.uncached.split_off(1);
+        entry(js, |_, tc| {
+            write_code_caches(tc, false);
+            LFJS_OK
+        });
+        let w = unsafe { &mut *(js as *mut World) };
+        w.uncached.extend(others);
+        w.locker = None;
+        return Some(TRIM_STEPS_APART);
+    }
+    let begun = Instant::now();
+    let budget = Duration::from_millis(u64::from(milliseconds));
+    let mut t = match w.trimming.take() {
+        Some(t) => t,
+        None => {
+            if !unsafe { lilyjs_worth_trimming(js) } {
+                return None;
+            }
+            let used = isolate_of(w).get_heap_statistics().used_heap_size();
+            if used < TRIMMED_AT_ONCE {
+                unsafe { lilyjs_trim(js) };
+                return None;
+            }
+            trim_doms(w);
+            let isolate = isolate_of(w);
+            let before = isolate.get_heap_statistics().total_physical_size();
+            let t = Trimming { left: 1, next: None, marked: MARKED.get(), since: begun, before, steps: 0, longest: Duration::ZERO };
+            isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+            w.trimming = Some(t);
+            w.locker = None;
+            return Some(MARKING);
+        }
+    };
+    let w = unsafe { &mut *(js as *mut World) };
+    let isolate = isolate_of(w);
+    if let Some(platform) = PLATFORM.get() {
+        while begun.elapsed() < budget && v8::Platform::pump_message_loop(platform, isolate, false) {}
+    }
+    let mut asked = false;
+    if MARKED.get() != t.marked && t.left > 0 {
+        let next = *t.next.get_or_insert_with(|| Instant::now() + TRIMS_APART);
+        if Instant::now() >= next {
+            (t.left, t.next, t.marked, t.since) = (t.left - 1, None, MARKED.get(), Instant::now());
+            asked = true;
+            isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+        }
+    }
+    t.steps += 1;
+    t.longest = t.longest.max(begun.elapsed());
+    let more = if MARKED.get() == t.marked { t.since.elapsed() < TRIM_PATIENCE } else { t.left > 0 };
+    let wait = match t.next {
+        Some(next) => next.saturating_duration_since(Instant::now()),
+        None if asked => MARKING,
+        None => TRIM_STEPS_APART,
+    };
+    if !more && trace_heap() {
+        eprintln!("{}; trimmed in {} steps, the longest {:.1} ms", heap_report(isolate, js as usize, t.before), t.steps, t.longest.as_secs_f64() * 1000.0);
+    }
+    if !more {
+        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size()));
+    }
+    w.trimming = more.then_some(t);
+    w.locker = None;
+    more.then_some(wait)
+}
+
+/// What the page's DOM and its workers' realms' keep to be quicker, given back.
+fn trim_doms(w: &mut World) {
+    for dom in std::iter::once(w.dom).chain(w.realm_doms.iter().copied()) {
+        // SAFETY: the world's own and its workers' realms', live as long as it; no script of its is running.
+        if let Some(dom) = unsafe { dom.as_mut() } {
+            dom.trim();
+        }
+    }
+}
+
 pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
     if js.is_null() {
         return;
@@ -3511,17 +3623,13 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
     // The code caches not taken yet: now, the page at rest, rather than at a host entry of a busy one.
     if !w.uncached.is_empty() {
         entry(js, |_, tc| {
-            write_code_caches(tc, true, false);
+            write_code_caches(tc, false);
             LFJS_OK
         });
     }
     let w = unsafe { &mut *(js as *mut World) };
-    for dom in std::iter::once(w.dom).chain(w.realm_doms.iter().copied()) {
-        // SAFETY: the world's own and its workers' realms', live as long as it; no script of its is running.
-        if let Some(dom) = unsafe { dom.as_mut() } {
-            dom.trim();
-        }
-    }
+    w.trimming = None;
+    trim_doms(w);
     {
         let isolate = isolate_of(w);
         let before = trace_heap().then(|| isolate.get_heap_statistics().total_physical_size());
@@ -3664,9 +3772,9 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
         v8::tc_scope!(let tc, scope);
         let w = world(tc);
         let status = f(w, tc);
-        // (The host's own entry, not one made from inside it: the code caches due written.)
-        if world(tc).depth == 1 {
-            write_code_caches(tc, false, false);
+        let w = world(tc);
+        if w.depth == 1 && w.preload.as_ref().is_some_and(preload::Pending::expired) {
+            w.preload = None;
         }
         status
     };

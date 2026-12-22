@@ -108,6 +108,8 @@ pub struct Api {
     set_wake: Option<WakeSetter>,
     /// `lfjs_collect_soon`, optional: a collection that does not stop the page.
     collect_soon: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// `lfjs_trim_step`, optional: `lfjs_trim_if_worth` in steps of some milliseconds.
+    trim_step: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
     /// `lfjs_trim_if_worth`, optional: `lfjs_trim`, when there is garbage enough.
     trim_if_worth: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     /// `lfjs_trim`, optional idle memory compaction / GC hint.
@@ -308,6 +310,7 @@ fn open(path: &Path) -> Result<Api, String> {
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
         collect_soon: sym(b"lfjs_collect_soon\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
+        trim_step: sym(b"lfjs_trim_step\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, u32) -> i32>(p) }),
         trim_if_worth: sym(b"lfjs_trim_if_worth\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
         heap_used: sym(b"lfjs_heap_used\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
@@ -577,6 +580,19 @@ impl World {
         {
             // SAFETY: a live world on its owning thread, outside any host callback.
             unsafe { collect(self.js) };
+        }
+    }
+
+    /// `trim_if_worth` in steps of about `milliseconds`: how long to wait for the next, None when none is left. (Whole at
+    /// once under a bridge without them.)
+    pub fn trim_step(&mut self, milliseconds: u32) -> Option<std::time::Duration> {
+        match self.api.trim_step {
+            // SAFETY: a live world on its owning thread, outside any host callback.
+            Some(step) if !self.js.is_null() => u64::try_from(unsafe { step(self.js, milliseconds) }).ok().filter(|&ms| ms > 0).map(std::time::Duration::from_millis),
+            _ => {
+                self.trim_if_worth();
+                None
+            }
         }
     }
 

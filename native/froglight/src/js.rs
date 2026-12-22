@@ -351,6 +351,10 @@ impl JsBridge {
         }
     }
 
+    pub fn trim_step(&mut self, milliseconds: u32) -> Option<std::time::Duration> {
+        if let Inner::Js(w) = &mut self.0 { w.trim_step(milliseconds) } else { None }
+    }
+
     pub fn trim_if_worth(&mut self) {
         if let Inner::Js(w) = &mut self.0 {
             w.trim_if_worth();

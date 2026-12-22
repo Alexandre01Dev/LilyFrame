@@ -6181,6 +6181,34 @@ fn the_bridges_functions_read_as_native_code_and_the_pages_as_their_source() {
     assert_eq!(w.eval("[Function.prototype.toString.name, Function.prototype.toString.length, Object.prototype.propertyIsEnumerable.call(Function.prototype, 'toString')].join()"), "toString,0,false");
 }
 
+/// A trim in steps gives back what a script let go of, and other scripts run between two; a small heap's is whole at once,
+/// and none comes while there is little to collect.
+#[cfg(feature = "v8")]
+#[test]
+fn a_trim_in_steps_gives_back_the_garbage() {
+    let w = World::new();
+    assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "a new world's");
+    let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
+    assert_eq!((numbers("kept", 100), numbers("thrown", 400)), ("100".into(), "400".into()));
+    let used = || unsafe { lfjs_heap_used(w.js) } >> 20;
+    let before = used();
+    assert_eq!(w.eval("thrown = null; 'let go'"), "let go");
+    let mut steps = 0;
+    loop {
+        let wait = unsafe { lfjs_trim_step(w.js, 3) };
+        if wait == 0 {
+            break;
+        }
+        steps += 1;
+        assert_eq!(w.eval("String(kept[99][7])"), "99.5");
+        assert!(steps < 5000, "no end");
+        std::thread::sleep(std::time::Duration::from_millis(wait as u64));
+    }
+    assert!(steps > 1);
+    assert!(before - used() >= 35, "{before} MB, then {} MB in {steps} steps", used());
+    assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "nothing let go of since");
+}
+
 /// A world at rest is trimmed again once it let go of enough, not at each rest.
 #[cfg(feature = "v8")]
 #[test]

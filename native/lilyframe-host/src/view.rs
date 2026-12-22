@@ -3169,6 +3169,11 @@ impl View {
         format!("{on:?}; transitions {}", self.transitions.describe())
     }
 
+    /// Whether a film or a sound of the page plays (one that draws its own pictures asks for no frame: `animating`).
+    pub fn playing(&self) -> bool {
+        self.videos.values().any(crate::video::Video::playing)
+    }
+
     /// Whether the window has to be drawn again although nothing happened.
     pub fn animating(&self) -> bool {
         self.motion.running

@@ -3789,6 +3789,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut owed: Option<Instant> = None;
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
+    // The scripts' garbage of a page seen, given back in small steps: when the next one is, if some is left.
+    let mut trimming: Option<Instant> = None;
     // A frame since the trim (a page's timer, the heartbeat): what it built again is given back once it rests too.
     let mut built_since_trim = false;
     // When the last frame drawn since then was (its targets and its surface made again).
@@ -4978,7 +4980,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if let Some(s) = scripts.as_mut() {
                     s.trim_idle();
                 }
-                if let Some(w) = world.as_mut() {
+                trimming = (!unseen && !hidden_window || view.playing()).then_some(now);
+                if trimming.is_none() && let Some(w) = world.as_mut() {
                     w.trim_if_worth();
                 }
                 #[cfg(target_os = "macos")]
@@ -5014,7 +5017,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 renderer.release(e);
                 list = DrawList::new();
-                if unseen && now.duration_since(collected_unseen) >= Duration::from_secs(30) {
+                if unseen && !view.playing() && now.duration_since(collected_unseen) >= Duration::from_secs(30) {
                     collected_unseen = now;
                     if let Some(w) = world.as_mut() {
                         w.trim_if_worth();
@@ -5039,6 +5042,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if let Some(vo) = view_out.as_mut() {
                 vo.rest(now);
             }
+            // (One step a turn of the loop: an input, a frame wanted come before the next, and put the trim back.)
+            let still = |t: Instant| moving_rest::step_at(t, last_frame, view.playing(), now);
+            if trimmed && trimming.is_some_and(|t| now >= still(t)) {
+                trimming = world.as_mut().and_then(|w| w.trim_step(TRIM_STEP_MS)).map(|wait| Instant::now() + wait);
+                if trimming.is_none() {
+                    let _ = std::thread::Builder::new().name("lilyframe-give-back".into()).spawn(sys::trim);
+                }
+            }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
             // (A pass of the memory budget waiting its turn: the loop comes round for it.)
@@ -5046,7 +5057,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             #[cfg(target_os = "macos")]
             let views_wake = [views_wake, window_rest.as_ref().and_then(|r| r.wake_at())].into_iter().flatten().min();
             let wake = [view.wake_at(), script_wake, owed, step_wake, splash_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
-                startup_release.filter(|_| startup_spares), rest_again.filter(|_| built_since_trim)].into_iter().flatten().min();
+                startup_release.filter(|_| startup_spares), rest_again.filter(|_| built_since_trim), trimming.filter(|_| trimmed).map(still)]
+                .into_iter().flatten().min();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let wake = wake.into_iter().chain(android::fling_wake()).min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
@@ -6601,6 +6613,9 @@ fn steps_finished(steps_done: usize, steps: usize, now: Instant, wait_until: Ins
 /// A frame's scripts and view at least this long (ms) are work that puts the trim back (two seconds without such a
 /// frame): a caret's or a clock's frame takes a millisecond or two.
 const BUSY_FRAME_MS: f64 = 10.0;
+
+/// The scripts' garbage given back at rest: this much of it at a time.
+const TRIM_STEP_MS: u32 = 3;
 
 /// One part of what a page always moving gives back (`moving_rest`): nothing of it is made again by its next frame.
 fn give_back(

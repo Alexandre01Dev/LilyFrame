@@ -613,6 +613,11 @@ impl Video {
         self.player.as_ref().is_some_and(|p| !p.failed() && self.texture == 0 && (!self.audio || self.waiting(p.as_ref())) && self.opened_at.elapsed() < loading_wait())
     }
 
+    /// Whether it plays, its picture or its sound.
+    pub(crate) fn playing(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| !p.paused())
+    }
+
     /// Whether it keeps the window drawing: playing, or loading.
     pub(crate) fn animating(&self) -> bool {
         match &self.player {
