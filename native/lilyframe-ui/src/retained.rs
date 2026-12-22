@@ -1658,6 +1658,8 @@ pub struct UiDocument {
     layout_needed: bool,
     /// The next batches leave their layout to the first after them that does not (`Self::hold_layout`).
     held: bool,
+    /// The host reads boxes and paint, not the scene's updates: batches write none (`Self::want_scene`).
+    sceneless: bool,
     /// Committed batches were held: nodes have no box yet, or an older one.
     layout_owed: bool,
     placement: Vec<Placement>,
@@ -1767,6 +1769,7 @@ impl UiDocument {
             invalidated: Vec::new(),
             layout_needed: false,
             held: false,
+            sceneless: false,
             layout_owed: false,
             placement: Vec::new(),
             walk: Vec::new(),
@@ -1837,6 +1840,9 @@ impl UiDocument {
         self.engine
             .reserve(nodes)
             .map_err(|_| RetainedError::AllocationFailed)?;
+        if self.sceneless {
+            return Ok(());
+        }
         self.commands.try_reserve(nodes).map_err(failed)
     }
 
@@ -3350,6 +3356,16 @@ impl UiDocument {
         self.held = held;
     }
 
+    /// Whether a batch gives its scene commands (`Self::commands`); at first it does. A host that reads the boxes and the
+    /// paint has no use for them: they were a buffer to size, and a batch of more than it holds was made, and laid out,
+    /// twice.
+    pub fn want_scene(&mut self, wanted: bool) {
+        self.sceneless = !wanted;
+        if !wanted {
+            self.commands = Vec::new();
+        }
+    }
+
     /// Drop a staged batch: restore the touched staged slots from the committed arena. The
     /// committed document is unchanged and outputs are cleared.
     pub(crate) fn discard_staged(&mut self) {
@@ -3482,6 +3498,9 @@ impl UiDocument {
     }
 
     fn push_command(&mut self, command: SceneCommand) -> Result<(), RetainedError> {
+        if self.sceneless {
+            return Ok(());
+        }
         self.commands
             .try_reserve(1)
             .map_err(|_| RetainedError::AllocationFailed)?;
