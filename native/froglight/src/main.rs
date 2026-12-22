@@ -2706,6 +2706,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         _ => None,
     };
+    // (macOS: a page host shows no window of its own and a hidden one shows nothing: neither is an app the Dock has an icon
+    // for. GLFW makes one of any process that has no bundle, with its menu: said before the engine starts it.)
+    #[cfg(target_os = "macos")]
+    let unlisted = (view_out.is_some() || args.hidden) && window_motion::mac::use_app_menu();
     // The engine's thread mode, its API and the graphics device (made on a thread of the engine's: the driver's 0.7 s),
     // asked for before an Electron window's link is waited on, so that the device is being made while the main process
     // answers (the page compiled, its scripts loaded): the first window takes it.
@@ -2929,7 +2933,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let adopted = crate::hot::kept_numbers("run.window").filter(|v| v.len() == 2);
     if adopted.is_none() {
         #[cfg(target_os = "macos")]
-        let own_menu = application.is_some() && args.app && !args.hidden && args.capture.is_none()
+        let own_menu = !unlisted && application.is_some() && args.app && !args.hidden && args.capture.is_none()
             && std::env::var_os("FROGLIGHT_SERIAL_START").is_none()
             && std::env::var_os("FROGLIGHT_GLFW_MENU").is_none()
             && window_motion::mac::use_app_menu();
@@ -3525,6 +3529,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     if view_out.is_some() && !view_surface::gl_current() {
         eprintln!("froglight: --view-out: the renderer is not OpenGL: the view's page is left to its window");
         view_out = None;
+        // (Its window is shown after all.)
+        if unlisted && !args.hidden {
+            window_motion::mac::finish_app_init();
+        }
         lilyframe_host::electron::send_event("{\"ev\":\"view-out-failed\",\"why\":\"the renderer is not OpenGL\"}");
     }
     // An Electron window: its views' pages that run in page hosts shown over its page, from the surfaces they share with
