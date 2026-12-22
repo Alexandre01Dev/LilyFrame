@@ -1095,6 +1095,8 @@ struct RuleFont {
     hides: bool,
     /// The first sources of the rules a page that draws this one likely draws too (`beside`), asked with it.
     ahead: Vec<String>,
+    /// Its sources were asked for ahead (`ask_ahead`).
+    asked: std::sync::Once,
     /// Its file, and whether its weight varies.
     found: std::sync::OnceLock<Option<(String, bool)>>,
 }
@@ -1106,11 +1108,7 @@ impl RuleFont {
         }
         let find = || {
             let sources = std::mem::take(&mut *self.sources.lock().unwrap_or_else(|e| e.into_inner()));
-            for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
-                if !address.starts_with("local(") {
-                    crate::site::resolve_ahead(&self.root, &self.directory, address);
-                }
-            }
+            self.ask_ahead(&sources);
             // The first source the host reads (a WOFF 2.0 that does not decode gives way to the next).
             let file = sources.iter().find_map(|address| crate::site::font_source(&self.root, &self.directory, address))?;
             // Its own measures over its file's: another file, of the same glyphs (one that cannot be made stays as it is).
@@ -1121,15 +1119,21 @@ impl RuleFont {
         self.found.get_or_init(find).as_ref()
     }
 
+    /// Its first source asked for, and the ones a page set in it writes in too, once, before any is waited for.
+    fn ask_ahead(&self, sources: &[String]) {
+        self.asked.call_once(|| {
+            for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
+                if !address.starts_with("local(") {
+                    crate::site::resolve_ahead(&self.root, &self.directory, address);
+                }
+            }
+        });
+    }
+
     /// Whether it can be looked for now: not while the first source that may be there is to come (`site::font_there`).
     fn there(&self) -> bool {
         let sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
-        // (All of them asked before the first is waited for.)
-        for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
-            if !address.starts_with("local(") {
-                crate::site::resolve_ahead(&self.root, &self.directory, address);
-            }
-        }
+        self.ask_ahead(&sources);
         sources.iter().find_map(|address| crate::site::font_there(&self.root, &self.directory, address, self.hides)).unwrap_or(true)
     }
 }
@@ -1236,6 +1240,7 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade, ag
                     metrics: rule.metrics,
                     hides: rule.hides,
                     ahead: if crate::site::asks_ahead() { beside(rule, &cascade.font_faces) } else { Vec::new() },
+                    asked: std::sync::Once::new(),
                     found: std::sync::OnceLock::new(),
                 })
             });
