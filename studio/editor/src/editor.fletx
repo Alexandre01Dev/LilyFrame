@@ -20,6 +20,7 @@ import ui.code.{Files, Code, cursorAt, showSelection};
 import ui.assistant.{learnHelper, prepared, answered, tookPictures, proposalBuilt, failed, focusAssistant, checkStale};
 import ui.logic.{LogicList, LogicDesk, LogicSettings};
 import ui.wires.{zoomWires};
+import ui.brief.{BriefList, BriefDesk, BriefSettings};
 import ui.flowdesk.{learnFlows, learnRun, removeStepNow, repeatStep};
 import ui.server.{Server, learnServices, learnLines, learnOffer, wasReset, wasDeclared};
 import ui.others.{Tests, Preferences, HistoryMenu, Published};
@@ -294,11 +295,11 @@ export fun App(): Node {
         <nav class={s.nav} aria-label={t("nav.title")}>
             <SectionTab id="page" icon="layout"/><SectionTab id="theme" icon="theme"/><SectionTab id="library" icon="lib"/><SectionTab id="logic" icon="wire"/>
             <div class={s.gap16}></div>
-            <SectionTab id="code" icon="code"/><SectionTab id="server" icon="server"/><SectionTab id="tests" icon="test"/>
+            <SectionTab id="brief" icon="spec"/><SectionTab id="code" icon="code"/><SectionTab id="server" icon="server"/><SectionTab id="tests" icon="test"/>
             <div class={s.spring}></div>
             <SectionTab id="settings" icon="gear"/>
         </nav>
-        <main class={s.sheet(first: board.section() == "page", code: board.section() == "code", whole: !hasCanvas() && board.section() != "logic")}>
+        <main class={s.sheet(first: board.section() == "page", code: board.section() == "code", whole: !hasCanvas() && !["logic", "brief"].contains(board.section()))}>
             {if (board.section() == "page") <Outline/>}
             {if (board.section() == "theme") <ThemeList/>}
             {if (board.section() == "library") <Library/>}
@@ -310,6 +311,9 @@ export fun App(): Node {
             {if (board.section() == "logic") <LogicList/>}
             {if (board.section() == "logic") <LogicDesk/>}
             {if (board.section() == "logic") <LogicSettings/>}
+            {if (board.section() == "brief") <BriefList/>}
+            {if (board.section() == "brief") <BriefDesk/>}
+            {if (board.section() == "brief") <BriefSettings/>}
             {if (board.section() == "server") <Server/>}
             {if (board.section() == "tests") <Tests/>}
             {if (board.section() == "settings") <Preferences/>}

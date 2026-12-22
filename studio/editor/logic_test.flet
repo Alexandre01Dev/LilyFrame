@@ -154,6 +154,19 @@ fun testOperations() {
     want("new happening", str(p.text("src/home.fletx").contains("<p onClick={fun(e: Event) { count += 1; }}>it's")), "true");
     tap.value = "order();";
     perform(p, tap);
+    Project q = opened();
+    q.put("src/flows/pay.flet", "import flows.steps.{get};\n\nexport fun pay(input: String): String {\n    return \"\";\n}\n");
+    Operation read = Operation("step-add");
+    read.sheet = "src/flows/pay.flet";
+    read.parent = str((q.logic(read.sheet).routine("pay") as Routine).body);
+    read.value = "const key = secret(\"PAY_KEY\");";
+    perform(q, read);
+    want("a secret is declared", q.text("lily.connector.toml"), "[flow.pay]\nsecrets = [\"PAY_KEY\"]\n");
+    Operation drop = Operation("step-remove");
+    drop.sheet = read.sheet;
+    drop.step = 0;
+    perform(q, drop);
+    want("and no longer", q.text("lily.connector.toml"), "[flow.pay]\nsecrets = []\n");
     want("second step", str(p.text("src/home.fletx").contains("<p onClick={fun(e: Event) {\n        count += 1;\n        order();\n    }}>it's")), "true");
 }
 

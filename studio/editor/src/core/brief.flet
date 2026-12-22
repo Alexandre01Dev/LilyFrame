@@ -1,0 +1,341 @@
+/// The project's brief: the `spec/` folder of a Kassina project, read and changed as Markdown. The format and the rules
+/// are Kassina's own, with the names of its fields as it writes them; what the Studio does not know stays as it was.
+///
+/// `spec/*.md` hold the parts (`# … {#p-…}`) and what each one asks for (`## … {#e-…}`), `spec/plan.md` the tasks
+/// (`## … {#t-…}`, `###` for a smaller one) and `spec/ressources.md` what the project reads and changes (`## … {#r-…}`).
+import core.scan.{splitLines, splitOn};
+
+export const BRIEF = "spec/";
+export const PLAN = "spec/plan.md";
+export const RESOURCES = "spec/ressources.md";
+
+/// One heading of the brief with its lines. `kind` is part, demand, task or resource; `from` and `to` are its lines.
+export class Entry {
+    var kind: String = "";
+    var id: String = "";
+    var title: String = "";
+    var path: String = "";
+    var from: Int = 0;
+    var to: Int = 0;
+    var level: Int = 0;
+    /// The part of a demand, the bigger task of a smaller one.
+    var parent: String = "";
+    var words: List<String> = [];
+    var criteria: List<String> = [];
+    var state: String = "";
+    var reads: List<String> = [];
+    var changes: List<String> = [];
+    var needs: List<String> = [];
+    var makes: List<String> = [];
+
+    init(kind: String) { this.kind = kind; }
+}
+
+/// What a rule of Kassina says of the brief: the rule's name, the entry it is about, and the other one it names.
+export record Doubt { rule: String, id: String, other: String, path: String, line: Int }
+
+export class Brief {
+    var entries: List<Entry> = [];
+    var doubts: List<Doubt> = [];
+
+    fun of(kind: String): List<Entry> { return this.entries.filter((x: Entry) -> x.kind == kind).collect(); }
+
+    fun entry(id: String): Entry? {
+        for (x in this.entries) { if (x.id == id) { return x; } }
+        return null;
+    }
+
+    /// The tasks that make a demand real.
+    fun tasksOf(id: String): List<Entry> { return this.entries.filter((x: Entry) -> x.kind == "task" && x.makes.contains(id)).collect(); }
+
+    /// `done` when all its tasks are, `started` when one is, or `todo`.
+    fun progress(id: String): String {
+        List<Entry> tasks = this.tasksOf(id);
+        Int done = tasks.filter((x: Entry) -> x.state == "fait").collect().length;
+        if (tasks.length > 0 && done == tasks.length) { return "done"; }
+        return if (done > 0 || tasks.any((x: Entry) -> x.state != "" && x.state != "à faire")) "started" else "todo";
+    }
+}
+
+fun levelOf(line: String): Int {
+    var level = 0;
+    while (level < line.length && line.substring(level, 1) == "#") { level += 1; }
+    return if (level == 0 || level > 6 || level >= line.length || line.substring(level, 1) != " ") 0 else level;
+}
+
+/// The `{#id}` a heading ends with, or an empty text.
+fun idOf(line: String): String {
+    String trimmed = line.trim();
+    if (!trimmed.endsWith("}")) { return ""; }
+    var rest = trimmed;
+    if (!rest.contains("{#")) { return ""; }
+    while (rest.contains("{#")) { rest = rest.substring(rest.indexOf("{#") + 2); }
+    return rest.substring(0, rest.length - 1).trim();
+}
+
+fun titleOf(line: String, level: Int): String {
+    String title = line.substring(level + 1).trim();
+    Int at = title.indexOf(" {#");
+    return if (at < 0) title else title.substring(0, at).trim();
+}
+
+fun named(value: String): List<String> {
+    return splitOn(value, ",").map((x: String) -> x.trim()).filter((x: String) -> x != "").collect();
+}
+
+/// Reads one file of the brief into `out`.
+fun readFile(out: Brief, path: String, text: String): Void {
+    Entry? now = null;
+    var part = "";
+    var task = "";
+    List<String> lines = splitLines(text);
+    for (i, raw in lines.enumerate()) {
+        String line = raw.replace("\r", "");
+        Int level = levelOf(line);
+        if (level > 0) {
+            now = null;
+            String id = idOf(line);
+            if (id == "") { continue; }
+            var kind = "";
+            if (level == 1) { kind = if (path == PLAN || path == RESOURCES) "" else "part"; }
+            else if (path == PLAN) { kind = "task"; }
+            else if (level == 2) { kind = if (path == RESOURCES) "resource" else "demand"; }
+            if (kind == "") { continue; }
+            Entry made = Entry(kind);
+            made.id = id;
+            made.title = titleOf(line, level);
+            made.path = path;
+            made.from = i;
+            made.to = i + 1;
+            made.level = level;
+            if (kind == "part") { part = id; }
+            if (kind == "demand") { made.parent = part; }
+            if (kind == "task") {
+                if (level == 2) { task = id; } else { made.parent = task; }
+            }
+            out.entries.add(made);
+            now = made;
+            continue;
+        }
+        if (now == null) { continue; }
+        Entry entry = now as Entry;
+        if (line.trim() != "") { entry.to = i + 1; }
+        Int colon = line.indexOf(":");
+        String field = if (line.startsWith("- ") && colon > 2) line.substring(2, colon - 2).trim() else "";
+        String value = if (field == "") "" else line.substring(colon + 1).trim();
+        if (field == "critère") { entry.criteria.add(value); }
+        else if (field == "état") { entry.state = value; }
+        else if (field == "lit") { entry.reads = named(value); }
+        else if (field == "modifie") { entry.changes = named(value); }
+        else if (field == "dépend de") { entry.needs = named(value); }
+        else if (field == "réalise") { entry.makes = named(value); }
+        else if (field == "" && line.trim() != "") { entry.words.add(line.trim()); }
+    }
+}
+
+/// The brief of a project, from its files: `texts[i]` is the text of `paths[i]`.
+export fun readBrief(paths: List<String>, texts: List<String>): Brief {
+    Brief out = Brief();
+    for (i in 0..paths.length) {
+        if (paths[i].startsWith(BRIEF) && paths[i].endsWith(".md")) { readFile(out, paths[i], texts[i]); }
+    }
+    judge(out);
+    return out;
+}
+
+// ==== The rules ====
+
+fun prefixOf(kind: String): String {
+    return if (kind == "part") "p-" else if (kind == "demand") "e-" else if (kind == "task") "t-" else "r-";
+}
+
+/// The rules that stop a brief in Kassina, in its order.
+fun judge(brief: Brief): Void {
+    Map<String, Entry> known = Map<String, Entry>();
+    fun doubt(rule: String, about: Entry, other: String): Void {
+        brief.doubts.add(Doubt(rule: rule, id: about.id, other: other, path: about.path, line: about.from + 1));
+    }
+    for (x in brief.entries) {
+        if (known.containsKey(x.id)) { doubt("duplicate-id", x, known[x.id].path); } else { known[x.id] = x; }
+        if (!x.id.startsWith(prefixOf(x.kind))) { doubt("id-prefix", x, prefixOf(x.kind)); }
+    }
+    fun links(from: Entry, to: List<String>, kind: String, rule: String): Void {
+        for (id in to) {
+            if (!known.containsKey(id)) { doubt("unknown-ref", from, id); }
+            else if (known[id].kind != kind) { doubt(rule, from, id); }
+        }
+    }
+    for (x in brief.entries) {
+        if (x.kind == "task") {
+            if (x.makes.length == 0) { doubt("task-realizes-nothing", x, ""); }
+            links(x, x.makes, "demand", "realizes-not-element");
+            links(x, x.needs, "task", "task-depends-not-task");
+            if (x.level > 3) { doubt("subtask-depth", x, ""); }
+            if (brief.entries.filter((y: Entry) -> y.kind == "task" && y.parent == x.id).collect().length > 5) { doubt("too-many-subtasks", x, ""); }
+            if (waitsFor(known, x, x.id, brief.entries.length)) { doubt("task-cycle", x, ""); }
+        }
+        if (x.kind == "demand") {
+            if (brief.tasksOf(x.id).length == 0) { doubt("element-without-task", x, ""); }
+            links(x, x.reads, "resource", "reads-not-resource");
+            links(x, x.changes, "resource", "reads-not-resource");
+            links(x, x.needs, "demand", "element-depends-not-element");
+        }
+    }
+}
+
+/// Whether a task waits, through others, for `goal`.
+fun waitsFor(known: Map<String, Entry>, from: Entry, goal: String, steps: Int): Bool {
+    if (steps < 0) { return false; }
+    for (id in from.needs) {
+        if (id == goal) { return true; }
+        if (known.containsKey(id) && waitsFor(known, known[id], goal, steps - 1)) { return true; }
+    }
+    return false;
+}
+
+// ==== Changes ====
+
+/// `Prendre une commande` is `prendre-une-commande`, with a number when it is taken.
+export fun freshId(brief: Brief, kind: String, title: String): String {
+    List<String> letters = [];
+    for (i in 0..title.length) {
+        String c = title.substring(i, 1).toLower();
+        Int at = "àâäçéèêëîïôöùûü".indexOf(c);
+        String plain = if (at < 0) c else "aaaceeeeiioouuu".substring(at, 1);
+        if ("abcdefghijklmnopqrstuvwxyz0123456789".contains(plain)) { letters.add(plain); }
+        else if (letters.length > 0 && letters[letters.length - 1] != "-") { letters.add("-"); }
+    }
+    var name = letters.join("");
+    if (name.endsWith("-")) { name = name.substring(0, name.length - 1); }
+    if (name == "") { name = "1"; }
+    String base = prefixOf(kind) + name;
+    var id = base;
+    var n = 2;
+    while (brief.entry(id) != null) {
+        id = "${base}-${n}";
+        n += 1;
+    }
+    return id;
+}
+
+/// A title cannot close its own heading.
+export fun oneLine(words: String): String {
+    return words.replace("\r", "").replace("\n", " ").replace("{#", "(#").trim();
+}
+
+/// The text of a file with one line of an entry written: the field when it is there, else after its last line.
+export fun withField(text: String, entry: Entry, field: String, value: String): String {
+    List<String> lines = splitLines(text);
+    for (i in entry.from..entry.to) {
+        String line = lines[i];
+        Int colon = line.indexOf(":");
+        if (line.startsWith("- ") && colon > 2 && line.substring(2, colon - 2).trim() == field) {
+            lines[i] = line.substring(0, colon + 1) + " " + oneLine(value) + (if (line.endsWith("\r")) "\r" else "");
+            return lines.join("\n");
+        }
+    }
+    return withLine(text, entry, "- ${field}: ${oneLine(value)}");
+}
+
+/// The text with a line added at the end of an entry.
+export fun withLine(text: String, entry: Entry, line: String): String {
+    List<String> lines = splitLines(text);
+    Int last = entry.to - 1;
+    // Fields stand apart from the words above them.
+    lines[last] = lines[last] + (if (lines[last].startsWith("- ")) "\n" else "\n\n") + line;
+    return lines.join("\n");
+}
+
+fun withoutEnd(text: String): String {
+    var end = text.length;
+    while (end > 0 && " \t\r\n".contains(text.substring(end - 1, 1))) { end -= 1; }
+    return text.substring(0, end);
+}
+
+/// The text with a new entry at its end.
+export fun withEntry(text: String, level: Int, title: String, id: String, fields: List<String>): String {
+    String before = withoutEnd(text);
+    String heading = "#".repeat(level) + " " + oneLine(title) + " {#" + id + "}";
+    return (if (before == "") "" else before + "\n\n") + heading + "\n" + (if (fields.length == 0) "" else "\n" + fields.join("\n") + "\n");
+}
+
+/// The text with an entry's title changed; its id stays, others may name it.
+export fun withTitle(text: String, entry: Entry, title: String): String {
+    List<String> lines = splitLines(text);
+    String line = lines[entry.from];
+    Int at = line.indexOf(" {#");
+    if (at < 0 || oneLine(title) == "") { return text; }
+    lines[entry.from] = "#".repeat(entry.level) + " " + oneLine(title) + line.substring(at);
+    return lines.join("\n");
+}
+
+fun isField(line: String): Bool { return line.startsWith("- ") && line.indexOf(":") > 2; }
+
+/// The text with what an entry says in words, between its title and its fields. A line of these words cannot pass for a
+/// title or a field.
+export fun withWords(text: String, entry: Entry, words: String): String {
+    List<String> lines = splitLines(text);
+    var end = entry.from + 1;
+    while (end < entry.to && !isField(lines[end])) { end += 1; }
+    List<String> said = [];
+    for (raw in splitLines(words)) {
+        String line = raw.trim();
+        if (line != "") { said.add(if (levelOf(line) > 0 || isField(line)) "\\" + line else line); }
+    }
+    List<String> out = lines[:entry.from + 1];
+    if (said.length > 0) { out.add(""); }
+    for (x in said) { out.add(x); }
+    if (end < entry.to) { out.add(""); }
+    for (i in end..lines.length) { out.add(lines[i]); }
+    return out.join("\n");
+}
+
+/// The text without an entry.
+export fun withoutEntry(text: String, entry: Entry): String {
+    List<String> lines = splitLines(text);
+    var end = entry.to;
+    while (end < lines.length && lines[end].trim() == "") { end += 1; }
+    List<String> out = lines[:entry.from];
+    for (i in end..lines.length) { out.add(lines[i]); }
+    return (if (end >= lines.length) withoutEnd(out.join("\n")) + "\n" else out.join("\n"));
+}
+
+/// The plan once a demand is gone: a task that made only that goes too, the others no longer name it.
+export fun planWithout(plan: String, id: String): String {
+    var text = plan;
+    while (true) {
+        Entry? found = null;
+        for (x in readBrief([PLAN], [text]).entries) { if (x.makes.contains(id)) { found = x; break; } }
+        if (found == null) { return text; }
+        Entry task = found as Entry;
+        List<String> others = task.makes.filter((x: String) -> x != id).collect();
+        text = if (others.length == 0) withoutEntry(text, task) else withField(text, task, "réalise", others.join(", "));
+    }
+    return text;
+}
+
+// ==== What the code says it makes ====
+
+const MARK = "// spec: ";
+
+/// The demands a source says it makes, on a line `// spec: e-order, e-stock`.
+export fun madeBy(text: String): List<String> {
+    List<String> out = [];
+    for (line in splitLines(text)) {
+        if (!line.trim().startsWith(MARK)) { continue; }
+        for (id in named(line.trim().substring(MARK.length))) { out.add(id); }
+    }
+    return out;
+}
+
+/// The source with a demand it makes, on the line that is there or on a new first one.
+export fun withMade(text: String, id: String): String {
+    List<String> lines = splitLines(text);
+    for (i in 0..lines.length) {
+        if (lines[i].trim().startsWith(MARK)) {
+            lines[i] = withoutEnd(lines[i]) + ", " + id;
+            return lines.join("\n");
+        }
+    }
+    return MARK + id + "\n" + text;
+}

@@ -1,0 +1,88 @@
+// The brief read and judged as Kassina does: the cases of hyla's own tests, then the changes the Studio writes.
+import core.brief.{Brief, Entry, Doubt, readBrief, withField, withLine, withEntry, withTitle, withWords, withoutEntry, planWithout, freshId, madeBy, withMade, PLAN, RESOURCES};
+import core.declared.{secretsOf, withSecrets};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) { panic("${label}: got '${got}', want '${expected}'"); }
+}
+
+const KEPT = "# Resources {#ressources}\n\n## Files {#r-files}\n";
+
+fun brief(part: String, plan: String): Brief {
+    return readBrief(["spec/core.md", PLAN, RESOURCES, "src/home.fletx"], [part, plan, KEPT, "# not this {#p-no}"]);
+}
+
+fun rules(b: Brief): String { return b.doubts.map((d: Doubt) -> d.rule + " " + d.id + (if (d.other == "") "" else " " + d.other)).join(" | "); }
+
+fun one(b: Brief, id: String): Entry { return b.entry(id) ?? throw Error("missing", id); }
+
+const READ = "# N {#p-n}\n\nWhy it is there.\n\n## Read {#e-read}\n\nReads a file.\n\n- lit: r-files\n- critère: an empty file is read\n- critère: a missing one is told\n";
+const DOES = "# Plan {#plan}\n\n## A {#t-a}\n\n- réalise: e-read\n- état: à faire\n";
+
+fun testReads() {
+    Brief b = brief(READ, DOES);
+    want("no doubt", rules(b), "");
+    Entry e = one(b, "e-read");
+    want("demand", "${e.kind} ${e.title} in ${e.parent}: ${e.words.join(" ")} ${e.criteria.length} ${e.reads.join(",")}", "demand Read in p-n: Reads a file. 2 r-files");
+    want("todo", b.progress("e-read"), "todo");
+    want("done", brief(READ, DOES.replace("à faire", "fait")).progress("e-read"), "done");
+}
+
+fun testRules() {
+    want("without task", rules(brief("# N {#p-n}\n\n## Button {#e-button}\n\n## Read {#e-read}\n", DOES)), "element-without-task e-button");
+    want("makes nothing", rules(brief(READ, DOES + "\n## B {#t-b}\n\n- état: à faire\n")), "task-realizes-nothing t-b");
+    var plan = DOES;
+    for (i in 0..6) { plan = plan + "\n### S${i} {#t-s${i}}\n\n- réalise: e-read\n"; }
+    want("six", rules(brief(READ, plan)), "too-many-subtasks t-a");
+    want("reads a demand", rules(brief("# N {#p-n}\n\n## Read {#e-read}\n\n- lit: e-read\n", DOES)), "reads-not-resource e-read e-read");
+    want("missing", rules(brief("# N {#p-n}\n\n## Read {#e-read}\n\n- dépend de: e-ghost\n- modifie: r-ghost\n", DOES.replace("e-read", "e-read, e-none"))), "unknown-ref e-read r-ghost | unknown-ref e-read e-ghost | unknown-ref t-a e-none");
+    want("makes a resource", rules(brief(READ, DOES.replace("e-read", "e-read, r-files"))), "realizes-not-element t-a r-files");
+    want("twice", rules(brief(READ + "\n## Again {#e-read}\n", DOES)), "duplicate-id e-read spec/core.md");
+    want("prefix", rules(brief(READ + "\n## Bad {#x-bad}\n", DOES.replace("e-read", "e-read, x-bad"))), "id-prefix x-bad e-");
+    want("wait", rules(brief(READ, "## A {#t-a}\n- réalise: e-read\n- dépend de: t-b\n\n## B {#t-b}\n- réalise: e-read\n- dépend de: t-a\n")), "task-cycle t-a | task-cycle t-b");
+    want("deep", rules(brief(READ, DOES + "\n#### D {#t-d}\n- réalise: e-read\n")), "subtask-depth t-d");
+}
+
+fun testWrites() {
+    Brief b = brief(READ, DOES);
+    want("state", withField(DOES, one(b, "t-a"), "état", "fait"), DOES.replace("à faire", "fait"));
+    want("criterion", withLine(READ, one(b, "e-read"), "- critère: fast"), READ + "- critère: fast\n");
+    want("first field", withLine("## Read {#e-read}\n\nWords.\n\n## B {#e-b}\n", one(brief("## Read {#e-read}\n\nWords.\n\n## B {#e-b}\n", ""), "e-read"), "- critère: fast"), "## Read {#e-read}\n\nWords.\n\n- critère: fast\n\n## B {#e-b}\n");
+    want("new", withEntry(DOES, 2, "Take {#an order", "t-take", ["- réalise: e-take", "- état: à faire"]), DOES + "\n## Take (#an order {#t-take}\n\n- réalise: e-take\n- état: à faire\n");
+    want("id", freshId(b, "demand", "Réserver à l'avance !"), "e-reserver-a-l-avance");
+    want("taken id", freshId(b, "demand", "Read"), "e-read-2");
+}
+
+fun testRewrites() {
+    Entry e = one(brief(READ, DOES), "e-read");
+    want("title", withTitle(READ, e, "Read it"), READ.replace("## Read {", "## Read it {"));
+    want("words", withWords(READ, e, "One.\n## Two\n- a: b"), READ.replace("Reads a file.", "One.\n\\## Two\n\\- a: b"));
+    want("same words", withWords(READ, e, "Reads a file."), READ);
+    want("no words", withWords(READ, e, ""), READ.replace("\nReads a file.\n", ""));
+    want("first words", withWords("## A {#e-a}\n", one(brief("## A {#e-a}\n", ""), "e-a"), "Words."), "## A {#e-a}\n\nWords.\n");
+    want("gone", withoutEntry(READ, e), "# N {#p-n}\n\nWhy it is there.\n");
+    want("plan", planWithout(DOES + "\n## B {#t-b}\n\n- réalise: e-x, e-read\n", "e-read"), "# Plan {#plan}\n\n## B {#t-b}\n\n- réalise: e-x\n");
+}
+
+fun testMade() {
+    want("none", madeBy("export fun App(): Node {}").join(","), "");
+    want("first", withMade("fun a() {}\n", "e-a"), "// spec: e-a\nfun a() {}\n");
+    want("second", withMade("// spec: e-a\nfun a() {}\n", "e-b"), "// spec: e-a, e-b\nfun a() {}\n");
+    want("read", madeBy("// spec: e-a, e-b\nfun a() {}\n").join(","), "e-a,e-b");
+}
+
+fun testSecrets() {
+    want("empty", withSecrets("", "a", ["MAIL"]), "[flow.a]\nsecrets = [\"MAIL\"]\n");
+    want("after", withSecrets("[flow.a]\nwhen = \"page\"\n\n[flow.b]\nwhen = \"hand\"\n", "a", ["MAIL"]), "[flow.a]\nwhen = \"page\"\nsecrets = [\"MAIL\"]\n\n[flow.b]\nwhen = \"hand\"\n");
+    want("more", withSecrets("[flow.a]\nsecrets = [\"A\"]\nwhen = \"page\"\n", "a", ["A", "B"]), "[flow.a]\nsecrets = [\"A\", \"B\"]\nwhen = \"page\"\n");
+    want("same", withSecrets("[flow.a]\nsecrets = [\"A\"]\n", "a", ["A"]), "[flow.a]\nsecrets = [\"A\"]\n");
+    want("other flow", secretsOf("[flow.a]\nsecrets = [\"A\"]\n[flow.b]\n", "b").join(","), "");
+    want("read", secretsOf("[flow.a]\nsecrets = [\"A\", \"B\"]\n", "a").join(","), "A,B");
+}
+
+testReads();
+testRules();
+testWrites();
+testRewrites();
+testMade();
+testSecrets();

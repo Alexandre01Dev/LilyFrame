@@ -3,7 +3,8 @@
 /// done. An operation never writes a file: it changes a copy of the project, whose log is what is applied and undone.
 import core.scan.{charAt, slice, startsAt, isWord, isLetter, isBlank, skipBlanks, wordEnd, skipBalanced, skipString, indentAt, startsLine, endsLine, lineStart, lineEnd, splitOn, splitLines, reindent, indexFrom, kebab, isUpper, leadingInt};
 import core.edits.{TextEdit, edit, difference};
-import core.logic.{Logic, Routine, Body, addStep, removeStep, moveStep, setSlot, isWhole};
+import core.logic.{Logic, Routine, Body, Step, Slot, addStep, removeStep, moveStep, setSlot, isWhole, plainText};
+import core.declared.{DECLARED, withSecrets};
 import core.markup.{Screen, Mark, Attribute, Component, Link, StyleUse, styleUse, markupText, parseMarkup};
 import core.sheet.{Sheet, Block, Declaration, Token, parseSheet, setDeclaration, addStyle, setToken, insertMember, tokenAt, tokenUses};
 import core.registry.{Registry, Property};
@@ -72,12 +73,17 @@ export fun perform(draft: Project, op: Operation): List<Anchor> {
     else if (kind == "step-add") {
         draft.change(op.sheet, addStep(draft.logic(op.sheet), bodyNumber(op.parent), op.index, op.value ?? ""));
         bringModules(draft, op.sheet, op.value ?? "");
+        declareSecrets(draft, op.sheet);
     }
-    else if (kind == "step-remove") { draft.change(op.sheet, removeStep(draft.logic(op.sheet), op.step)); }
+    else if (kind == "step-remove") {
+        draft.change(op.sheet, removeStep(draft.logic(op.sheet), op.step));
+        declareSecrets(draft, op.sheet);
+    }
     else if (kind == "step-move") { draft.change(op.sheet, moveStep(draft.logic(op.sheet), op.step, bodyNumber(op.parent), op.index)); }
     else if (kind == "step-set") {
         draft.change(op.sheet, setSlot(draft.logic(op.sheet), op.step, op.name, op.value ?? ""));
         bringModules(draft, op.sheet, op.value ?? "");
+        declareSecrets(draft, op.sheet);
     }
     else if (kind == "happening") { selected = setHappening(draft, op); }
     else if (kind == "source") {
@@ -85,6 +91,26 @@ export fun perform(draft: Project, op: Operation): List<Anchor> {
     }
     else { throw Error("unknown", kind); }
     return selected;
+}
+
+/// The secrets a flow reads by name.
+export fun secretsRead(logic: Logic): List<String> {
+    List<String> out = [];
+    for (step in logic.steps) {
+        if (step.calls != "secret" || step.arguments().length == 0) { continue; }
+        String name = plainText(step.arguments()[0].text) ?? "";
+        if (name != "" && !out.contains(name)) { out.add(name); }
+    }
+    return out;
+}
+
+/// A flow reads only the secrets the project declares for it: the declaration follows its steps.
+fun declareSecrets(draft: Project, path: String): Void {
+    if (!folderOf(path).endsWith("flows/")) { return; }
+    String before = if (draft.has(DECLARED)) draft.text(DECLARED) else "";
+    String after = withSecrets(before, baseName(path), secretsRead(draft.logic(path)));
+    if (after == before) { return; }
+    if (draft.has(DECLARED)) { draft.change(DECLARED, difference(before, after)); } else { draft.create(DECLARED, after); }
 }
 
 fun bodyNumber(text: String): Int {

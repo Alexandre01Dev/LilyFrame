@@ -89,7 +89,7 @@ export class ProjectFiles {
         const stale = [];
         for (const c of changes) {
             if (!c || (c.text !== null && typeof c.text !== "string") || typeof c.revision !== "string") { fail(400, "bad-change"); }
-            if (!WRITTEN.has(extname(this.place(c.path)))) { fail(400, "not-written-here", c.path); }
+            if (!WRITTEN.has(extname(this.place(c.path))) && !/^spec\/[^/]+\.md$/.test(c.path)) { fail(400, "not-written-here", c.path); }
             if (c.text !== null && Buffer.byteLength(c.text) > LARGEST_TEXT) { fail(413, "too-large", c.path); }
             if (this.revision(c.path) !== c.revision) { stale.push(c.path); }
         }

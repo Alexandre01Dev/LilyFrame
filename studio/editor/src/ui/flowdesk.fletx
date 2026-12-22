@@ -3,7 +3,7 @@ include std.dom;
 include ui.board as board;
 import core.project.{Project, nodeRef, nodeName};
 import core.logic.{Logic, Routine, Body, Step, Slot, parseLogic, traced, namesAt, plainText};
-import core.operations.{Operation};
+import core.operations.{Operation, secretsRead};
 import core.scan.{splitOn, reindent, indentAt};
 import core.markup.{Mark, Link};
 import core.wire.{Wire};
@@ -605,15 +605,8 @@ fun addPaths(out: List<Leafy>, name: String, reader: String, paths: List<Leafy>,
 
 /// The secrets the open flow asks for by name.
 export fun secretsAsked(): List<String> {
-    List<String> out = [];
     Logic? logic = logicNow();
-    if (logic == null) { return out; }
-    for (step in (logic as Logic).steps) {
-        if (step.calls != "secret" || step.arguments().length == 0) { continue; }
-        String name = plainText(step.arguments()[0].text) ?? "";
-        if (name != "" && !out.contains(name)) { out.add(name); }
-    }
-    return out;
+    return if (logic == null) List<String>() else secretsRead(logic as Logic);
 }
 
 fun asNumber(text: String): Int {

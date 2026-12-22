@@ -61,6 +61,9 @@ store {
     logicAdd: String = ""
     logicInput: String = ""
     wireZoom: Int = 0
+    /// The brief: the part shown and the demand held.
+    briefPart: String = ""
+    briefItem: String = ""
     wireFit: Int = 100
     flows: Int = 0
     running: String = ""

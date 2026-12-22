@@ -1,5 +1,5 @@
 /// What lily.connector.toml says of the project's flows: when each one runs. The rest of the file is the launcher's.
-import core.scan.{splitLines};
+import core.scan.{splitLines, splitOn};
 
 export const DECLARED = "lily.connector.toml";
 
@@ -50,4 +50,54 @@ export fun withWhen(text: String, flow: String, when: String): String {
     }
     String before = text.trim();
     return (if (before == "") "" else before + "\n\n") + "[flow.${flow}]\nwhen = \"${when}\"\n";
+}
+
+/// The quoted texts of a line.
+fun quoted(line: String): List<String> {
+    List<String> out = [];
+    for (i, x in splitOn(line, "\"").enumerate()) { if (i % 2 == 1) { out.add(x); } }
+    return out;
+}
+
+fun isSecrets(line: String): Bool {
+    Int equal = line.indexOf("=");
+    return equal > 0 && line.substring(0, equal).trim() == "secrets";
+}
+
+/// The secrets a flow may read: names only, their values are in the computer's keychain.
+export fun secretsOf(text: String, flow: String): List<String> {
+    var here = false;
+    for (line in splitLines(text)) {
+        if (isSecrets(line)) { if (here) { return quoted(line.substring(line.indexOf("="))); }; continue; }
+        String section = sectionOf(line);
+        if (section != "") { here = section == "flow." + flow; }
+    }
+    return List<String>();
+}
+
+/// The file with the secrets a flow may read written, its other lines untouched.
+export fun withSecrets(text: String, flow: String, names: List<String>): String {
+    if (secretsOf(text, flow).join(",") == names.join(",")) { return text; }
+    String made = "secrets = [" + names.map((x: String) -> "\"${x}\"").join(", ") + "]";
+    List<String> lines = splitLines(text);
+    var start = -1;
+    for (i in 0..lines.length) {
+        if (start >= 0 && isSecrets(lines[i])) {
+            lines[i] = made;
+            return lines.join("\n");
+        }
+        String section = if (isSecrets(lines[i])) "" else sectionOf(lines[i]);
+        if (section != "") {
+            if (start >= 0) { break; }
+            if (section == "flow." + flow) { start = i; }
+        }
+    }
+    if (start < 0) { return (if (text.trim() == "") "" else text.trim() + "\n\n") + "[flow.${flow}]\n${made}\n"; }
+    var last = start;
+    for (i in start + 1..lines.length) {
+        if (sectionOf(lines[i]) != "" && !isSecrets(lines[i])) { break; }
+        if (lines[i].trim() != "") { last = i; }
+    }
+    lines[last] = lines[last] + "\n" + made;
+    return lines.join("\n");
 }

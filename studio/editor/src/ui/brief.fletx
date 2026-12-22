@@ -1,0 +1,279 @@
+/// The brief section: what the project must do, in Kassina's own files (`spec/`), beside the pages and flows that do it.
+include std.dom;
+include "look.moss" as s;
+include ui.board as board;
+import core.brief.{Brief, Entry, Doubt, BRIEF, PLAN, RESOURCES, readBrief, freshId, withField, withLine, withEntry, withTitle, withWords, withoutEntry, planWithout, madeBy, withMade};
+import core.operations.{Operation};
+import core.project.{Project, baseName, folderOf};
+import ui.words.{t, tt};
+import ui.kit.{Icon, Round, Quiet, Typed};
+import ui.desk.{host, run, project, followed, setPage};
+import ui.names.{spoken};
+import ui.flowdesk.{flowEntries, openLogic, flowTitle};
+
+// ==== Reading ====
+
+var readAt = -1;
+var kept: Brief = Brief();
+
+export fun briefNow(): Brief {
+    Project p = followed();
+    if (readAt == board.version() && kept.entries.length > 0) { return kept; }
+    List<String> paths = [];
+    List<String> texts = [];
+    for (path in p.files) {
+        if (path.startsWith(BRIEF) && path.endsWith(".md")) { paths.add(path); }
+    }
+    paths.sort();
+    for (path in paths) { texts.add(p.text(path)); }
+    kept = readBrief(paths, texts);
+    readAt = board.version();
+    return kept;
+}
+
+fun partNow(): Entry? {
+    Brief b = briefNow();
+    Entry? held = b.entry(board.briefPart());
+    if (held != null) { return held; }
+    List<Entry> parts = b.of("part");
+    return if (parts.length == 0) null else parts[0];
+}
+
+fun demandsOf(part: String): List<Entry> { return briefNow().of("demand").filter((x: Entry) -> x.parent == part).collect(); }
+
+fun demandsNow(): List<Entry> {
+    Entry? part = partNow();
+    return if (part == null) List<Entry>() else demandsOf((part as Entry).id);
+}
+
+fun itemNow(): Entry? {
+    Entry? found = briefNow().entry(board.briefItem());
+    return if (found != null && (found as Entry).kind == "demand") found else null;
+}
+
+fun advance(part: String): String {
+    Brief b = briefNow();
+    List<Entry> all = demandsOf(part);
+    return "${all.filter((x: Entry) -> b.progress(x.id) == "done").collect().length}/${all.length}";
+}
+
+/// The pages and flows that say they make a demand.
+fun makers(id: String): List<String> {
+    Project p = followed();
+    List<String> out = [];
+    for (path in sources()) {
+        if (madeBy(p.text(path)).contains(id)) { out.add(path); }
+    }
+    return out;
+}
+
+/// What a demand can be made in: a page or a flow.
+fun sources(): List<String> {
+    Project p = followed();
+    List<String> out = p.pages();
+    for (x in flowEntries()) { out.add(x.file); }
+    return out;
+}
+
+fun sourceName(path: String): String {
+    return if (path.endsWith(".fletx")) tt("logic.page", spoken(baseName(path)), "") else flowTitle(baseName(path));
+}
+
+fun openSource(path: String): Void {
+    if (path.endsWith(".fletx")) { setPage(path); board.setSection("page"); return; }
+    board.setSection("logic");
+    openLogic(path, "function " + baseName(path));
+}
+
+// ==== Changing ====
+
+fun textOf(path: String): String { return if (project().has(path)) project().text(path) else ""; }
+
+fun writing(path: String, text: String): Operation {
+    Operation op = Operation("source");
+    op.sheet = path;
+    op.value = text;
+    return op;
+}
+
+/// A new part is a file of its own; the plan and the resources come with the first one.
+fun newPart(title: String): Bool {
+    if (title.trim() == "") { return false; }
+    String id = freshId(briefNow(), "part", title);
+    var name = id.substring(2);
+    while (project().has("${BRIEF}${name}.md") || name == "plan" || name == "ressources") { name = name + "-2"; }
+    List<Operation> all = [writing("${BRIEF}${name}.md", withEntry("", 1, title, id, List<String>()))];
+    if (!project().has(PLAN)) { all.add(writing(PLAN, "# Plan {#plan}\n")); }
+    if (!project().has(RESOURCES)) { all.add(writing(RESOURCES, "# Ressources {#ressources}\n")); }
+    if (!run(all, "step.brief-part", title.trim())) { return false; }
+    board.setBriefPart(id);
+    board.setBriefItem("");
+    return true;
+}
+
+/// A demand comes with the task that makes it: Kassina refuses one that no task makes.
+fun newDemand(title: String): Bool {
+    Entry? part = partNow();
+    if (title.trim() == "" || part == null) { return false; }
+    Brief b = briefNow();
+    String id = freshId(b, "demand", title);
+    String task = freshId(b, "task", title);
+    String path = (part as Entry).path;
+    if (!run([
+        writing(path, withEntry(textOf(path), 2, title, id, List<String>())),
+        writing(PLAN, withEntry(if (project().has(PLAN)) textOf(PLAN) else "# Plan {#plan}\n", 2, title, task, ["- réalise: ${id}", "- état: à faire"]))
+    ], "step.brief-demand", title.trim())) { return false; }
+    board.setBriefItem(id);
+    return true;
+}
+
+fun rewrite(entry: Entry, text: String, detail: String): Void { run([writing(entry.path, text)], "step.brief-change", detail); }
+
+fun setState(task: Entry, state: String): Void { rewrite(task, withField(textOf(task.path), task, "état", state), task.title); }
+
+fun removeDemand(entry: Entry): Void {
+    board.setBriefItem("");
+    run([writing(entry.path, withoutEntry(textOf(entry.path), entry)), writing(PLAN, planWithout(textOf(PLAN), entry.id))], "step.brief-remove", entry.title);
+}
+
+fun linkTo(entry: Entry, path: String): Void {
+    if (path == "" || !project().has(path)) { return; }
+    run([writing(path, withMade(textOf(path), entry.id))], "step.brief-link", entry.title);
+}
+
+/// The demand as a request to the assistant, written in its field: the user reads it, completes it and sends it.
+fun askFor(entry: Entry): Void {
+    List<String> lines = [entry.title + "."];
+    if (entry.words.length > 0) { lines.add(entry.words.join(" ")); }
+    if (entry.criteria.length > 0) { lines.add(tt("brief.ask-criteria", entry.criteria.join(" ; "), "")); }
+    List<String> done = makers(entry.id).filter((x: String) -> x.endsWith(".fletx")).collect();
+    if (done.length > 0 && done[0] != board.page()) { setPage(done[0]); }
+    board.setSection("page");
+    setTimeout(fun() {
+        Element? field = document.getElementById("ask");
+        if (field == null) { return; }
+        (field as Element).value = lines.join(" ");
+        host("focus", ["ask", ""]);
+    }, 60);
+}
+
+// ==== The list ====
+
+export fun BriefList(): Node {
+    return <section class={s.side} aria-label={t("section.brief")}>
+        <div class={s.scroll}>
+            <div class={s.head}>{t("brief.parts")}<Round icon="plus" word="brief.new-part" small={true} onPress={fun(): Void { board.setMenu(if (board.menu() == "part") "" else "part"); host("focus", ["new-part", ""]); }}/></div>
+            {if (board.menu() == "part") <div class={s.row}><input id="new-part" class={s.input} placeholder={t("brief.part-name")} aria-label={t("brief.part-name")} spellcheck="false" onKeyDown={fun(e: Event) {
+                e.stopPropagation();
+                if (e.key == "Escape") { board.setMenu(""); }
+                if (e.key == "Enter" && newPart((e.currentTarget as Element).value)) { board.setMenu(""); }
+            }}/></div>}
+            {for (x in briefNow().of("part")) <button type="button" class={s.item(active: isPart(x.id))} aria-current={if (isPart(x.id)) "true" else null} onClick={fun(e: Event) { board.setBriefItem(""); board.setBriefPart(x.id); }}><Icon name="spec" size={15}/><span class={s.clipped}>{x.title}</span><span class={s.extra}>{advance(x.id)}</span></button>}
+            {if (briefNow().of("part").length == 0) <p class={s.aside}>{t("brief.none")}</p>}
+            {if (briefNow().doubts.length > 0) <div class={s.space}></div>}
+            {if (briefNow().doubts.length > 0) <div class={s.head}>{t("brief.doubts")}</div>}
+            {for (d in briefNow().doubts) <button type="button" class={s.doubt} title={"${d.path}:${d.line}"} onClick={fun(e: Event) { openDoubt(d); }}><Icon name="warn" size={14}/><span>{doubtWords(d)}</span></button>}
+        </div>
+        <p class={s.aside}>{t("brief.kassina")}</p>
+    </section>;
+}
+
+fun isPart(id: String): Bool { return partNow() != null && (partNow() as Entry).id == id; }
+
+fun doubtWords(d: Doubt): String {
+    Entry? about = briefNow().entry(d.id);
+    return tt("doubt." + d.rule, if (about == null) d.id else (about as Entry).title, d.other);
+}
+
+fun openDoubt(d: Doubt): Void {
+    Entry? about = briefNow().entry(d.id);
+    if (about != null && (about as Entry).kind == "demand") {
+        board.setBriefPart((about as Entry).parent);
+        board.setBriefItem(d.id);
+        return;
+    }
+    board.setCodeFile(d.path);
+    board.setSection("code");
+}
+
+// ==== The middle ====
+
+fun DemandCard(x: Entry): Node {
+    return <button type="button" class={s.demand(active: board.briefItem() == x.id)} aria-pressed={board.briefItem() == x.id} onClick={fun(e: Event) { board.setBriefItem(if (board.briefItem() == x.id) "" else x.id); }}>
+        <span class={s.gauge(way: gaugeOf(x.id))} aria-label={t("brief." + briefNow().progress(x.id))}>{if (briefNow().progress(x.id) == "done") <Icon name="check" size={12}/>}</span>
+        <span class={s.demandtext}><b class={s.demandtitle}>{x.title}</b>{if (x.words.length > 0) <span class={s.demandwords}>{x.words.join(" ")}</span>}
+            {for (c in x.criteria) <span class={s.criterion}><Icon name="check" size={13}/>{c}</span>}</span>
+        <span class={s.madein}>{makers(x.id).map((p: String) -> sourceName(p)).join(", ")}</span>
+    </button>;
+}
+
+fun gaugeOf(id: String): s.GaugeWay {
+    String way = briefNow().progress(id);
+    return if (way == "done") s.GaugeWay.done else if (way == "started") s.GaugeWay.started else s.GaugeWay.todo;
+}
+
+export fun BriefDesk(): Node {
+    return <section class={s.logic} aria-label={t("section.brief")}>
+        <div class={s.logichead}><h2 class={s.logictitle}>{if (partNow() == null) t("brief.title") else (partNow() as Entry).title}</h2>{if (partNow() != null) <span class={s.extra}>{advance((partNow() as Entry).id)}</span>}</div>
+        <div class={s.scroller}><div class={s.stack}>
+            {if (partNow() == null) <p class={s.lead}>{t("brief.lead")}</p>}
+            {if (partNow() == null) <div class={s.row}><input class={s.input} placeholder={t("brief.part-name")} aria-label={t("brief.part-name")} onKeyDown={fun(e: Event) { e.stopPropagation(); if (e.key == "Enter") { newPart((e.currentTarget as Element).value); } }}/></div>}
+            {if (partNow() != null && (partNow() as Entry).words.length > 0) <p class={s.lead}>{(partNow() as Entry).words.join(" ")}</p>}
+            {for (x in demandsNow()) key(x.id) <DemandCard x={x}/>}
+            {if (partNow() != null) <input id="new-demand" class={s.demandinput} placeholder={t("brief.new-demand")} aria-label={t("brief.new-demand")} onKeyDown={fun(e: Event) {
+                e.stopPropagation();
+                Element field = e.currentTarget as Element;
+                if (e.key == "Escape") { field.blur(); }
+                if (e.key == "Enter" && newDemand(field.value)) { field.value = ""; host("focus", ["new-demand", ""]); }
+            }}/>}
+        </div></div>
+    </section>;
+}
+
+// ==== The right side: one demand ====
+
+fun TaskLine(x: Entry): Node {
+    return <div class={s.taskline}><span class={s.clipped} title={x.title}>{x.title}</span><select class={s.pick} aria-label={tt("brief.state-of", x.title, "")} onChange={fun(e: Event) { setState(x, (e.currentTarget as Element).value); }}>
+        {for (state in ["à faire", "en cours", "fait"]) <option value={state} selected={x.state == state}>{t("brief.state." + (if (state == "fait") "done" else if (state == "en cours") "started" else "todo"))}</option>}
+    </select></div>;
+}
+
+fun DemandPanel(x: Entry): Node {
+    return <div>
+        <div class={s.group}>
+            <h3 class={s.heading}><span>{t("brief.demand")}</span><Round icon="trash" word="do.remove" small={true} onPress={fun(): Void { removeDemand(x); }}/></h3>
+            <div class={s.tallfield}><span class={s.small}>{t("brief.name")}</span><Typed value={fun(): String { return x.title; }} hint={fun(): String { return ""; }} label={t("brief.name")} take={fun(v: String): Void { rewrite(x, withTitle(textOf(x.path), x, v), v); }}/></div>
+            <div class={s.tallfield}><span class={s.small}>{t("brief.words")}</span><textarea class={s.input(tall: true)} rows="4" aria-label={t("brief.words")} value={x.words.join("\n")} onKeyDown={fun(e: Event) { e.stopPropagation(); }} onChange={fun(e: Event) { rewrite(x, withWords(textOf(x.path), x, (e.currentTarget as Element).value), x.title); }}></textarea></div>
+            <button type="button" class={s.quiet(boxed: true)} onClick={fun(e: Event) { askFor(x); }}><Icon name="send" size={14}/>{t("brief.ask")}</button>
+        </div>
+        <div class={s.group}>
+            <h3 class={s.heading}>{t("brief.criteria")}</h3>
+            {for (c in x.criteria) <p class={s.criterion}><Icon name="check" size={13}/>{c}</p>}
+            <input id="new-criterion" class={s.input} placeholder={t("brief.new-criterion")} aria-label={t("brief.new-criterion")} onKeyDown={fun(e: Event) {
+                e.stopPropagation();
+                String words = (e.currentTarget as Element).value.trim();
+                if (e.key == "Enter" && words != "") { rewrite(x, withLine(textOf(x.path), x, "- critère: " + words.replace("\n", " ")), x.title); host("focus", ["new-criterion", ""]); }
+            }}/>
+        </div>
+        <div class={s.group}>
+            <h3 class={s.heading}>{t("brief.tasks")}</h3>
+            {for (y in briefNow().tasksOf(x.id)) <TaskLine x={y}/>}
+        </div>
+        <div class={s.group}>
+            <h3 class={s.heading}>{t("brief.made-in")}</h3>
+            {for (p in makers(x.id)) <button type="button" class={s.line} onClick={fun(e: Event) { openSource(p); }}><Icon name={if (p.endsWith(".fletx")) "page" else "wire"} size={15}/><span class={s.clipped}>{sourceName(p)}</span><Icon name="right" size={13}/></button>}
+            <select class={s.pick} aria-label={t("brief.link")} onChange={fun(e: Event) { linkTo(x, (e.currentTarget as Element).value); }}>
+                <option value="" selected={true}>{t("brief.link")}</option>
+                {for (p in sources().filter((p: String) -> !makers(x.id).contains(p)).collect()) <option value={p}>{sourceName(p)}</option>}
+            </select>
+            <p class={s.note}>{t("brief.link-note")}</p>
+        </div>
+    </div>;
+}
+
+export fun BriefSettings(): Node {
+    return <aside class={s.settings} aria-label={t("settings.title")}>
+        {if (itemNow() != null) <DemandPanel x={itemNow() as Entry}/>}
+        {if (itemNow() == null) <p class={s.explain}>{t(if (partNow() == null) "brief.explain-empty" else "brief.explain")}</p>}
+    </aside>;
+}

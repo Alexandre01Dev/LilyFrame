@@ -271,7 +271,7 @@
         window(r) { const [build, page] = r.rest(); open(`${preview}/${build}/${page}`, "_blank", "noopener"); },
         remember(r) { const [name, value] = r.rest(); localStorage.setItem(`studio.${name}`, value); if (name === "theme") { theme(); } if (name === "language") { words(); } },
         copy(r) { navigator.clipboard.writeText(r.next()); },
-        focus(r) { const [id, all] = r.rest(); drawn(id, (e) => { e.focus(); if (all) { e.select?.(); } }); },
+        focus(r) { const [id, all] = r.rest(); drawn(id, (e) => { e.focus(); hold(e); if (all) { e.select?.(); } }); },
         reveal(r) { const [id] = r.rest(); drawn(id, (e) => e.scrollIntoView({ block: "nearest", inline: "nearest" })); },
         caret(r) {
             const [id, from, to] = r.rest(), area = document.getElementById(id);
@@ -308,6 +308,33 @@
             });
         },
     };
+
+    // A change draws a panel again: the field that was held is then another element with the same name. It takes the
+    // cursor and the words being typed, so that the keyboard goes on where it was.
+    let held = null;
+    const nameOf = (e) => e.id || e.getAttribute("aria-label") || e.textContent.trim().slice(0, 60);
+    const twins = (e) => [...document.querySelectorAll(e.tagName)].filter((x) => nameOf(x) === nameOf(e));
+    const dirty = (e) => "defaultValue" in e && e.type !== "password" && e.value !== held?.start;
+    const hold = (e) => { held = nameOf(e) === "" ? null : { element: e, place: twins(e).indexOf(e), start: e.value }; };
+    document.addEventListener("focusin", ({ target }) => hold(target));
+    // What was given is no longer being typed, and Enter or Escape leaves a field: what stays there asks for it.
+    document.addEventListener("change", ({ target }) => { if (target === held?.element) { held.start = target.value; } }, true);
+    document.addEventListener("keydown", (e) => { if (e.target.tagName === "INPUT" && (e.key === "Enter" || e.key === "Escape")) { held = null; } }, true);
+    // Taking an element away tells it before it goes: whether it was left or taken away is known just after.
+    document.addEventListener("focusout", () => {
+        const left = held;
+        const forget = () => { if (held === left) { held = null; } };
+        setTimeout(() => { if (left?.element.isConnected) { forget(); } else { setTimeout(forget, 600); } });
+    });
+    new MutationObserver(() => {
+        if (!held || held.element.isConnected) { return; }
+        const { element, place } = held, others = twins(element), next = others[place] ?? others.at(-1);
+        if (!next || document.activeElement !== document.body) { return; }
+        const words = dirty(element) ? element.value : null;
+        next.focus({ preventScroll: true });
+        if (words !== null) { next.value = words; }
+        try { if (element.selectionStart != null) { next.setSelectionRange(element.selectionStart, element.selectionEnd); } } catch { /* a field with no cursor */ }
+    }).observe(document.documentElement, { childList: true, subtree: true });
 
     // Where the cursor of the code is, for the node it stands in.
     document.addEventListener("selectionchange", () => {
