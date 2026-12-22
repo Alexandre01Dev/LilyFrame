@@ -220,7 +220,10 @@
   constants(KeyboardEvent, { DOM_KEY_LOCATION_STANDARD: 0, DOM_KEY_LOCATION_LEFT: 1, DOM_KEY_LOCATION_RIGHT: 2, DOM_KEY_LOCATION_NUMPAD: 3 });
   Object.defineProperty(KeyboardEvent.prototype, 'which', { get() { const s = state(this); return s.which || s.keyCode || s.charCode; }, enumerable: true, configurable: true });
   const FocusEvent = eventInterface('FocusEvent', UIEvent, { relatedTarget: null });
-  eventInterface('InputEvent', UIEvent, { data: null, isComposing: false, inputType: '', dataTransfer: null }, { getTargetRanges() { return []; } });
+  eventInterface('InputEvent', UIEvent, { data: null, isComposing: false, inputType: '', dataTransfer: null }, {
+    // (Those of the user's edit it asks about: 0897-editing.js.)
+    getTargetRanges() { return [...(targetRanges.get(this) || [])]; },
+  });
   eventInterface('CompositionEvent', UIEvent, { data: '' });
   eventInterface('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [], ...modifiers });
   const ErrorEvent = eventInterface('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: undefined });

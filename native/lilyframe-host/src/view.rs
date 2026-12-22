@@ -475,8 +475,8 @@ pub struct View {
     pub(crate) scroll_x: f32,
     pub(crate) content_width: f32,
     pub(crate) axis_lock: Option<u8>,
-    pub(crate) fixed: Option<HashSet<usize>>,
-    pub(crate) clipped: Option<HashSet<usize>>,
+    pub(crate) fixed: Option<NodeSet>,
+    pub(crate) clipped: Option<NodeSet>,
     outlined: Option<Vec<usize>>,
     pub(crate) hovered: Option<usize>,
     pub(crate) pressed: Option<usize>,
@@ -558,6 +558,12 @@ pub struct View {
     pub(crate) editing: Option<usize>,
     pub(crate) caret_shown: Instant,
     pub(crate) reveal_caret: bool,
+    // The page's editing (editing.rs): its caret, its host's node, whether the press was given it, and the selection's ends
+    // as the scripts know them (what the user selects since is told them).
+    pub(crate) edit_caret: Option<crate::editing::EditCaret>,
+    pub(crate) edit_host: Option<usize>,
+    pub(crate) press_edits: bool,
+    pub(crate) selection_told: (Option<crate::selection::Place>, Option<crate::selection::Place>),
     pub(crate) field_scroll: HashMap<usize, f32>,
     pub(crate) field_scroll_y: HashMap<usize, f32>,
     /// Scrolls waiting for layout. A missing axis keeps its current offset.
@@ -570,9 +576,7 @@ pub struct View {
     /// point is on top), and the thumb being dragged (box, sideways, the pointer's start, the box's scroll then).
     pub(crate) box_bars: HashMap<usize, (Scrollbar, Scrollbar)>,
     pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
-    /// Each scrolling box's step where its clip closes for the last time this frame (its bars drawn there, over all it
-    /// clips: `paint_order::last_clip_closes`), and the clip commands open while painting; kept from frame to frame.
-    bar_closes: HashMap<usize, usize>,
+    /// The clip commands open while painting; kept from frame to frame.
     clip_commands: Vec<usize>,
     /// The window's bars' look over a dark background (`ScrollbarStyle::on_dark`), vertical and sideways: made at its
     /// first use, again once the look changes (`bar_style`).
@@ -816,6 +820,34 @@ struct Plan {
     kinds: Vec<u8>,
     raw_kinds: Vec<u32>,
     steps: Vec<crate::paint_order::Step>,
+    /// Where each clip of `steps` closes (`paint_order::clip_steps`).
+    clip_steps: Vec<paint_order::ClipStep>,
+}
+
+/// Some of a page's nodes: a bit each. Asked about each node at each frame (`shift`), and made again whenever what is
+/// fixed or clips may have changed (a hover's restyle): hashing them was a tenth of a frame of a page of chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NodeSet {
+    bits: Vec<u64>,
+}
+
+impl NodeSet {
+    fn insert(&mut self, n: usize) {
+        let at = n / 64;
+        if at >= self.bits.len() {
+            self.bits.resize(at + 1, 0);
+        }
+        self.bits[at] |= 1 << (n % 64);
+    }
+
+    pub(crate) fn contains(&self, n: &usize) -> bool {
+        self.bits.get(n / 64).is_some_and(|word| word >> (n % 64) & 1 != 0)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        // (A word is only ever added with a node in it.)
+        self.bits.iter().all(|&word| word == 0)
+    }
 }
 
 /// A page compiled again (its scripts changed it): the previous page's animations, this page's nodes to the previous
@@ -1188,13 +1220,16 @@ impl View {
             editing: None,
             caret_shown: now,
             reveal_caret: false,
+            edit_caret: None,
+            edit_host: None,
+            press_edits: false,
+            selection_told: (None, None),
             field_scroll: HashMap::new(),
             field_scroll_y: HashMap::new(),
             script_box_scrolls: Vec::new(),
             scroll_latch: None,
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
-            bar_closes: HashMap::new(),
             clip_commands: Vec::new(),
             dark_bars: None,
             box_looks: Vec::new(),
@@ -2178,12 +2213,12 @@ impl View {
         None
     }
 
-    fn subtrees(&self, test: impl Fn(usize) -> bool) -> HashSet<usize> {
-        let mut out = HashSet::new();
+    fn subtrees(&self, test: impl Fn(usize) -> bool) -> NodeSet {
+        let mut out = NodeSet::default();
         for n in 0..self.page.nodes.len() {
             if test(n) {
                 let end = self.page.subtree_end(n);
-                out.extend(n..=end);
+                (n..=end).for_each(|n| out.insert(n));
             }
         }
         out
@@ -2191,9 +2226,9 @@ impl View {
 
     /// The nodes in a box that clips, other than the root: those it holds (an absolute box is held by its containing
     /// block and what is around that one, not by the boxes between them).
-    fn clipped_nodes(&self) -> HashSet<usize> {
+    fn clipped_nodes(&self) -> NodeSet {
         let root = self.page.root();
-        let mut out = HashSet::new();
+        let mut out = NodeSet::default();
         // Whether each node (they are in pre-order) clips or is clipped, and what the absolute boxes in it are.
         let mut holds: Vec<(bool, bool)> = Vec::with_capacity(self.page.nodes.len());
         for (n, node) in self.page.nodes.iter().enumerate() {
@@ -2871,7 +2906,16 @@ impl View {
         // (And the messages waiting for them or from them, with them.)
         self.renumber_frame_messages(&place);
         self.iframe_nodes = None;
+        // The selection stays on what it was on.
+        let ends = |(a, f): (Option<crate::selection::Place>, Option<crate::selection::Place>)| {
+            let moved = |p: Option<crate::selection::Place>| p.and_then(|p| place(p.leaf).map(|leaf| crate::selection::Place { leaf, ..p }));
+            moved(a).zip(moved(f)).unzip()
+        };
+        let (selected, told) = (ends((self.selection.anchor, self.selection.focus)), ends(self.selection_told));
         self.selection.reset();
+        ((self.selection.anchor, self.selection.focus), self.selection_told) = (selected, told);
+        self.edit_caret = self.edit_caret.and_then(|c| c.spot.moved(&place).map(|spot| crate::editing::EditCaret { spot, ..c }));
+        self.edit_host = self.edit_host.and_then(place);
         self.invalidate_plan();
         (self.fixed, self.clipped, self.outlined, self.height_for) = (None, None, None, None);
         self.subtrees_version += 1;
@@ -3579,7 +3623,7 @@ impl View {
         let commands = std::mem::take(&mut self.doc.paint);
         // The paint order, made again only when the display list changed (not while the page only scrolls).
         let (revision, order) = (self.doc.paint_read(), self.doc.order_revision());
-        let Plan { owners, kinds, raw_kinds, steps, .. } = match self.plan.take() {
+        let Plan { owners, kinds, raw_kinds, steps, clip_steps, .. } = match self.plan.take() {
             Some(plan) if plan.valid && plan.revision == revision => plan,
             // A list read again whose commands are the same boxes' and kinds' as the plan's, and no batch that may reorder
             // the page since (a transformation only turning, a hover's colour): the plan holds (the C# host's a0c04e7e:
@@ -3617,7 +3661,8 @@ impl View {
                 }
                 (self.plans, self.plans_ms) = (self.plans + 1, self.plans_ms + planning.elapsed().as_secs_f64() * 1000.0);
                 self.report_fonts(host, &commands, &owners);
-                Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps }
+                let clip_steps = paint_order::clip_steps(&steps, &raw_kinds, &owners);
+                Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps }
             }
         };
         // The image trace's account of each picture a node names (`trace_named`).
@@ -3627,7 +3672,9 @@ impl View {
         // text-overflow: ellipsis: each ellipsizing block's line ends, by baseline (the C# host's EllipsisCut, 6453d461).
         self.ellipsis_lines.clear();
         self.ellipsis_clips.clear();
-        if self.page.nodes.iter().any(|n| n.text_overflow) {
+        // (Such a block clips: only the clips' boxes are asked, not the page's nodes, each a miss of the cache.)
+        let ellipsizes = |k: usize| owners[k].is_some_and(|o| self.page.nodes.get(o).is_some_and(|n| n.text_overflow));
+        if (0..commands.len()).any(|k| raw_kinds[k] == core::PAINT_PUSH_CLIP && ellipsizes(k)) {
             for (k, c) in commands.iter().enumerate() {
                 // The block's clip, where it is painted: under a scale the core bakes in, its box is not (`ellipsis_cut`).
                 if c.kind == core::PAINT_PUSH_CLIP
@@ -3669,10 +3716,12 @@ impl View {
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
         self.box_geometry.clear();
         // Each scrolling box's bars where its clip closes for the last time: over the positioned boxes it clips too.
-        let (mut clip_commands, mut bar_closes) = (std::mem::take(&mut self.clip_commands), std::mem::take(&mut self.bar_closes));
-        paint_order::last_clip_closes(&steps, &raw_kinds, &owners, |n| self.user_scrolls(n), &mut clip_commands, &mut bar_closes);
+        let mut clip_commands = std::mem::take(&mut self.clip_commands);
         clip_commands.clear();
-        for (k, step) in steps.iter().copied().enumerate() {
+        let mut next = 0;
+        while let Some(&step) = steps.get(next) {
+            let k = next;
+            next += 1;
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
                 if step.layer_end {
@@ -3763,7 +3812,7 @@ impl View {
                     // A scrolling box's bars inside its own clip, before it closes (`bars_at_close`).
                     let (items_before, clips_before) = (list.items.len(), list.clips.len());
                     let closing = clip_commands.last().copied();
-                    if let Some(n) = self.bars_at_close(host, list, closing, k, &owners, &bar_closes, scale)
+                    if let Some(n) = self.bars_at_close(host, list, closing, clip_steps[k].last, &owners, scale)
                         && sideways != 0.0
                         && self.fixed.as_ref().is_some_and(|f| f.contains(&n))
                     {
@@ -3826,6 +3875,21 @@ impl View {
             let fixed_here = sideways != 0.0
                 && owner.is_none_or(|n| n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
             let (items_before, clips_before) = (list.items.len(), list.clips.len());
+            // A clip far from all that shows (a row of a list scrolled away, its picture's rounded corners): nothing it
+            // holds can be seen, all passed over to where it closes. (As `shown`, a margin kept for the pictures about
+            // to come in.)
+            if (step.clip || c.kind == core::PAINT_PUSH_CLIP)
+                && matrices == 0
+                && sideways == 0.0
+                && clip_steps[k].closed_at != paint_order::ClipStep::NONE
+                && !(shown(&rect) && list.reaches(rect, CULL_MARGIN))
+            {
+                if !step.clip && let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
+                    self.scrollports.insert(n, (rect, rect));
+                }
+                next = clip_steps[k].closed_at as usize + 1;
+                continue;
+            }
             if step.clip {
                 let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
                 clip_masks.push(masked);
@@ -3912,7 +3976,7 @@ impl View {
                     }
                 }
                 core::PAINT_POP_CLIP if clips > 0 => {
-                    self.bars_at_close(host, list, clip_commands.last().copied(), k, &owners, &bar_closes, scale);
+                    self.bars_at_close(host, list, clip_commands.last().copied(), clip_steps[k].last, &owners, scale);
                     close_clip(list, &mut clip_masks);
                     clips -= 1;
                     clip_commands.pop();
@@ -3926,7 +3990,7 @@ impl View {
         for _ in 0..clips {
             close_clip(list, &mut clip_masks);
         }
-        (self.clip_commands, self.bar_closes) = (clip_commands, bar_closes);
+        self.clip_commands = clip_commands;
         for _ in 0..matrices {
             list.pop_matrix();
         }
@@ -3935,7 +3999,7 @@ impl View {
         }
         list.close_masks();
         self.doc.paint = commands;
-        self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps });
+        self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
         list.mark_owner(None);
         self.paint_caret(list, scale);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
@@ -6198,8 +6262,8 @@ impl View {
         false
     }
 
-    /// The bars of the box whose clip command `closed` is closing, at step `k`, when that is where its clip closes for the
-    /// last time (`closes`, `paint_order::last_clip_closes`): over all it clips, and still inside that clip (its padding
+    /// The bars of the box whose clip command `closed` is closing, when that is where its clip closes for the last time
+    /// (`last`, `paint_order::last_clip_closes`): over all it clips, and still inside that clip (its padding
     /// box, rounded as its inner border), as Chromium clips a box's overflow controls; drawn after it, a track (one pixel
     /// longer at each end, for the window's edges) covered the box's border and its rounded corners. The box, when its
     /// bars were drawn.
@@ -6209,15 +6273,11 @@ impl View {
         host: &mut dyn Host,
         list: &mut DrawList,
         closed: Option<usize>,
-        k: usize,
+        last: bool,
         owners: &[Option<usize>],
-        closes: &HashMap<usize, usize>,
         scale: f32,
     ) -> Option<usize> {
-        let n = closed.and_then(|c| owners.get(c).copied().flatten())?;
-        if closes.get(&n) != Some(&k) {
-            return None;
-        }
+        let n = closed.filter(|_| last).and_then(|c| owners.get(c).copied().flatten()).filter(|&n| self.user_scrolls(n))?;
         let &(port, seen) = self.scrollports.get(&n)?;
         self.paint_box_bars(host, list, n, port, seen, scale);
         Some(n)
@@ -6753,24 +6813,28 @@ impl View {
         Some((x, line.baseline + dy - round(ascent.abs() as f32), line.baseline + dy + round(descent.abs() as f32)))
     }
 
+    /// Whether the caret is in the half of its blink where it shows; the view wakes for the other.
+    pub(crate) fn caret_shows(&mut self) -> bool {
+        let blink = self.options.caret_blink;
+        if blink == Duration::ZERO {
+            return true;
+        }
+        let elapsed = self.caret_shown.elapsed().as_secs_f64() * 1000.0;
+        let half = blink.as_secs_f64() * 1000.0;
+        self.wake = Some(Instant::now() + Duration::from_secs_f64((half - elapsed % half) / 1000.0) + Duration::from_millis(1));
+        (elapsed / half) as u64 % 2 == 0
+    }
+
     fn paint_caret(&mut self, list: &mut DrawList, scale: f32) {
-        let Some(n) = self.editing else { return };
+        let Some(n) = self.editing else { return self.paint_edit_caret(list, scale) };
         let Some(field) = self.fields.get(&n) else { return };
         if field.has_selection() && !field.shows_placeholder() || field.spec.read_only {
             return;
         }
         let rgba = field.spec.caret_rgba;
         let Some((x, top, bottom)) = self.caret_place(n) else { return };
-        let blink = self.options.caret_blink;
-        if blink > Duration::ZERO {
-            let elapsed = self.caret_shown.elapsed().as_secs_f64() * 1000.0;
-            let half = blink.as_secs_f64() * 1000.0;
-            let shown = (elapsed / half) as u64 % 2 == 0;
-            self.wake =
-                Some(Instant::now() + Duration::from_secs_f64((half - elapsed % half) / 1000.0) + Duration::from_millis(1));
-            if !shown {
-                return;
-            }
+        if !self.caret_shows() {
+            return;
         }
         let s = scale.max(1.0);
         let x = (x * s).floor() / s;

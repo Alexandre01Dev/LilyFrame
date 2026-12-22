@@ -519,6 +519,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
     // view, which uses the view and itself for nothing else meanwhile.
     let view = unsafe { &mut *view };
+    if op.starts_with("edit.") {
+        // Where the text's places are in the page (editing.rs), for the page's own editing and its ranges.
+        let data = data.borrow();
+        let places = crate::editing::Places { element_node: &data.element_node, node_element: &data.node_element };
+        return view.edit_question(unsafe { &*scripts }.live.as_ref()?, &places, op, arg);
+    }
     if op == "anim.values" {
         // `Animation.commitStyles`: a script animation's values at a local time, as its runner has them, in the order of
         // its keyframes' properties (`{"u": uid, "t": local time}`).
@@ -1470,6 +1476,8 @@ pub struct Scripts {
     /// Whether the world had news for the page at its last frame (`JsWorld::pending`: a fetch transport's answers
     /// waiting in it): not idle then, whatever its timers say.
     world_pending: bool,
+    /// The page's selection as the bridge last gave it, or as the user made it (`tell_selection`).
+    selection: Option<crate::editing::DomSelection>,
 }
 
 /// A page's Node programs end with it (its view destroyed, the page replaced): a back-end is its page's, as a renderer's
@@ -1681,6 +1689,7 @@ impl Scripts {
             compiles: 0,
             viewport: (viewport.0, viewport.1, view.device_pixel_ratio()),
             world_pending: false,
+            selection: None,
         };
         // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
         if trusted_bytecode {
@@ -1775,7 +1784,35 @@ impl Scripts {
         }
     }
 
+    /// What the user selected in the page's text since the bridge last heard, told it before anything else is.
+    fn tell_selection(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let now = (view.selection.anchor, view.selection.focus);
+        if view.selection_told == now || self.live.is_none() {
+            return;
+        }
+        self.sync_view_rebase(view);
+        view.selection_told = (view.selection.anchor, view.selection.focus);
+        let places = {
+            let data = self.data.borrow();
+            let nodes = crate::editing::Places { element_node: &data.element_node, node_element: &data.node_element };
+            self.live.as_ref().map(|live| view.told_places(live, &nodes)).unwrap_or_default()
+        };
+        self.selection = json::parse(&places).and_then(|m| crate::editing::DomSelection::between(&m));
+        self.call(world, view, "__lily_selection", &places);
+    }
+
+    /// The page's selection found again at the nodes its text has now.
+    fn place_selection(&self, view: &mut View) {
+        let Some(live) = self.live.as_ref() else { return };
+        let data = self.data.borrow();
+        let nodes = crate::editing::Places { element_node: &data.element_node, node_element: &data.node_element };
+        view.place_dom_selection(live, &nodes, self.selection.as_ref());
+    }
+
     fn call(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
+        if name != "__lily_selection" {
+            self.tell_selection(world, view);
+        }
         self.sync_view_rebase(view);
         let started = std::time::Instant::now();
         let me = self as *mut Scripts;
@@ -1864,7 +1901,12 @@ impl Scripts {
             view.recompile_wanted = false;
             self.recompile(view);
             self.reclaim(view);
+            self.sync_view_rebase(view);
+            if self.selection.is_some() {
+                self.place_selection(view);
+            }
         }
+        self.tell_selection(world, view);
         // What the page's shells wrote (or that one ended), what its Node programs gave, what its host plugins sent: to its
         // listeners first, as a task
         // of its own. The page's only: those queues are the process's, and an iframe's world (granted neither) took them
@@ -2272,11 +2314,13 @@ impl Scripts {
             delta.0,
             delta.1
         );
-        let prevented = self.call(world, view, "__lily_event", &event) == "prevented";
+        let answer = self.call(world, view, "__lily_event", &event);
         if button == 0 && matches!(kind, "up" | "down") {
             view.dom_release = kind == "up";
+            // (The caret placed in an editing host: the view selects nothing for this press.)
+            view.press_edits = answer == "editing";
         }
-        prevented
+        answer == "prevented"
     }
 
     /// A press in one of this page's iframes: the user's gesture for this page too (HTML's activation notification gives
@@ -2556,6 +2600,9 @@ impl Scripts {
         drop(data);
         self.remap_canvases(view);
         self.rebind_animations(view);
+        if self.selection.is_some() {
+            self.place_selection(view);
+        }
     }
 
     /// The scripts' animations' elements found at their nodes again (the page's tree changed, or it was compiled again).
@@ -2629,9 +2676,14 @@ impl Scripts {
     fn apply(&mut self, view: &mut View, records: &[Record]) {
         let mut fields: Vec<(i32, Option<String>, Option<(usize, usize)>)> = Vec::new();
         let mut animations: Vec<&Json> = Vec::new();
+        let mut selected = false;
         for m in records {
             match m {
                 Record::Other(m) if m.get("o").and_then(Json::str) == Some("anim") => animations.push(m),
+                Record::Other(m) if m.get("o").and_then(Json::str) == Some("dsel") => {
+                    self.selection = crate::editing::DomSelection::of(m);
+                    selected = true;
+                }
                 Record::Prop { i, n, v: crate::record::PropValue::Text(v) } if n == "value" => fields.push((*i, Some(v.clone()), None)),
                 &Record::Sel { i, s, e } => fields.push((i, None, Some((s.max(0) as usize, e.max(0) as usize)))),
                 _ => {}
@@ -2646,6 +2698,11 @@ impl Scripts {
             for m in animations {
                 self.animation_record(view, m, lead);
             }
+        }
+        // (Its text may have moved to other nodes, or in its own.)
+        if selected || self.selection.is_some() {
+            self.sync_view_rebase(view);
+            self.place_selection(view);
         }
         for (element, value, selection) in fields {
             let node = self.data.borrow().element_node.get(&element).copied();

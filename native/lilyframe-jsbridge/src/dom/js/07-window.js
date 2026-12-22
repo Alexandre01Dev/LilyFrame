@@ -72,6 +72,8 @@
       if (r === undefined) {
         // HTML's "cleanup Indexed Database transactions" (0866-indexeddb.js)
         idbCleanup();
+        // selectionchange, when a change of the tree moved the selection (0897-editing.js).
+        selectionSteps();
         return;
       }
       // (true: another realm's job threw, and that realm was given its exception: nothing of it is this realm's.)
@@ -2817,43 +2819,6 @@
     // (A second argument that does not start with a colon is ignored: the element's own, CSSOM §7.2.)
     pseudo = pseudo === undefined || pseudo === null ? '' : String(pseudo).trim();
     return computedStyle(id, pseudo[0] === ':' ? pseudo.replace(/^::?/, '').toLowerCase() || ':' : '');
-  }
-  class Selection {
-    constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); this._ranges = []; }
-    get anchorNode() { return this._ranges[0]?.startContainer ?? null; }
-    get anchorOffset() { return this._ranges[0]?.startOffset ?? 0; }
-    get focusNode() { return this._ranges[0]?.endContainer ?? null; }
-    get focusOffset() { return this._ranges[0]?.endOffset ?? 0; }
-    get isCollapsed() { return !this._ranges.length || this._ranges[0].collapsed; }
-    get rangeCount() { return this._ranges.length; }
-    get type() { return !this._ranges.length ? 'None' : this._ranges[0].collapsed ? 'Caret' : 'Range'; }
-    get direction() { return 'none'; }
-    getRangeAt(i) { if (i >= this._ranges.length || i < 0) throw fail('IndexSizeError', 'The index is out of range.'); return this._ranges[i]; }
-    addRange(r) { if (!this._ranges.length) this._ranges.push(r); }
-    removeRange(r) { this._ranges = this._ranges.filter((x) => x !== r); }
-    removeAllRanges() { this._ranges = []; }
-    empty() { this._ranges = []; }
-    collapse(node, offset = 0) {
-      if (node === null) { this._ranges = []; return; }
-      const r = makeRange(N.owner(idOf(node)) || N.main());
-      r.setStart(node, offset);
-      this._ranges = [r];
-    }
-    setPosition(node, offset) { this.collapse(node, offset); }
-    collapseToStart() { const r = this._ranges[0]; if (r) r.collapse(true); }
-    collapseToEnd() { const r = this._ranges[0]; if (r) r.collapse(false); }
-    extend(node, offset = 0) { const r = this._ranges[0]; if (r) r.setEnd(node, offset); }
-    setBaseAndExtent(a, ao, f, fo) { const r = makeRange(N.main()); r.setStart(a, ao); r.setEnd(f, fo); this._ranges = [r]; }
-    selectAllChildren(node) { const r = makeRange(N.main()); r.selectNodeContents(node); this._ranges = [r]; }
-    deleteFromDocument() { const r = this._ranges[0]; if (r) r.deleteContents(); }
-    containsNode(node, partial = false) { const r = this._ranges[0]; if (!r) return false; return partial ? r.intersectsNode(node) : r.comparePoint(node, 0) === 0; }
-    modify() {}
-    toString() { return this._ranges.map(String).join(''); }
-  }
-  let selection = null;
-  function getSelection() {
-    if (!selection) { allowConstruct++; try { selection = new Selection(); } finally { allowConstruct--; } }
-    return selection;
   }
   const CSS = {
     escape(value) {

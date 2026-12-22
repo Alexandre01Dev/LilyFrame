@@ -1051,6 +1051,11 @@ impl View {
     /// Selecting text as a browser does: a press outside buttons and links, Shift extends, double and triple presses.
     fn select_pointer(&mut self, e: &Pointer, local: (f32, f32), over: Option<usize>) -> bool {
         let p = (e.x, e.y);
+        // A press in an editing host placed the page's caret (`Scripts::pointer_input`): its drag is the page's too.
+        if e.kind == PointerKind::Down && std::mem::take(&mut self.press_edits) {
+            self.selecting = false;
+            return true;
+        }
         match e.kind {
             PointerKind::Down
                 if e.button == 0
@@ -1558,7 +1563,11 @@ impl View {
     /// A key, as GLFW reports it (key code, action, modifiers).
     pub fn key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32) {
         use keys::*;
-        self.measure_lines();
+        // An editing host of the page has the focus: the keys are its editor's, which had them first.
+        let edits = self.edit_host.is_some() && self.editing.is_none();
+        if !edits {
+            self.measure_lines();
+        }
         // Ctrl held or not (GLFW's left and right control keys), for a list box's Ctrl+click.
         self.ctrl = if matches!(key, 341 | 345) { action != RELEASE } else { mods & MOD_CONTROL != 0 };
         // An iframe with the focus: its page's keys.
@@ -1580,7 +1589,7 @@ impl View {
             }
             return;
         }
-        if self.date_picker_key(key, mods) {
+        if self.date_picker_key(key, mods) || edits && !matches!(key, PAGE_UP | PAGE_DOWN) {
             return;
         }
         self.sync_field_focus();

@@ -50,6 +50,12 @@
   function textRects(id, a, b) {
     const p = N.parent(id);
     if (!p || N.kind(p) !== 1) return null;
+    const t = N.hostId(id);
+    if (!numberIsNaN(t)) {
+      forceLayout();
+      const own = hostJson('edit.rects', JSON.stringify([t, a, b]));
+      if (Array.isArray(own)) return own.map(([x, y, w, hh]) => new DOMRect(x, y, w, hh));
+    }
     const h = N.hostId(p);
     if (numberIsNaN(h)) return null;
     let before = 0;
@@ -86,7 +92,8 @@
   // The text place at a point of the viewport (caretPositionFromPoint): { node, offset } in the text the host draws
   // there; null where none (or the host does not answer).
   function caretAt(x, y) {
-    forceLayout();
+    const at = placeAtPoint(x, y, 0);
+    if (at) return at;
     const r = hostJson('caret', `${+x || 0} ${+y || 0}`);
     if (!Array.isArray(r)) return null;
     const element = N.byHostId(r[0]);

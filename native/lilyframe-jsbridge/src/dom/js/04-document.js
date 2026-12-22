@@ -403,11 +403,12 @@
     }
     get designMode() { return documents.get(this[ID])?.designMode ? 'on' : 'off'; }
     set designMode(v) { const d = documents.get(this[ID]); if (d) d.designMode = asciiLower(String(v)) === 'on'; }
-    // The clipboard's commands (copy, cut, paste: their events and the host's clipboard, 09-host.js); no others.
+    // The clipboard's commands (copy, cut, paste: their events and the host's clipboard, 09-host.js) and those of a text
+    // being edited (a control's, an editing host's: 0897-editing.js); no others.
     execCommand(command, showUI, value) { void showUI; return execClipboard(asciiLower(String(command)), value); }
-    queryCommandEnabled(command) { return ['copy', 'cut', 'paste', 'selectall', 'inserttext', 'delete', 'forwarddelete'].includes(asciiLower(String(command))); }
+    queryCommandEnabled(command) { return this.queryCommandSupported(command); }
     queryCommandState() { return false; }
-    queryCommandSupported(command) { return ['copy', 'cut', 'paste', 'selectall', 'inserttext', 'delete', 'forwarddelete'].includes(asciiLower(String(command))); }
+    queryCommandSupported(command) { return ['copy', 'cut', 'paste', 'selectall', 'inserttext', 'delete', 'forwarddelete', 'insertparagraph', 'insertlinebreak', 'undo', 'redo'].includes(asciiLower(String(command))); }
     queryCommandValue() { return ''; }
     get visibilityState() { return pageHidden ? 'hidden' : 'visible'; }
     get hidden() { return pageHidden; }
@@ -446,7 +447,7 @@
       r.collapse(true);
       return r;
     }
-    getSelection() { return this[ID] === N.main() ? G.getSelection() : null; }
+    getSelection() { return this[ID] === N.main() ? getSelection() : null; }
     getAnimations() { return animationsOf(this[ID], false, true); }
     get timeline() { return documentTimeline(this[ID]); }
     startViewTransition(callbackOptions = undefined) { return startViewTransition(callbackOptions); }

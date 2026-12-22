@@ -378,7 +378,7 @@
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
     Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
     HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
-    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection,
+    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection, DataTransfer,
     DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
     Range, StaticRange, AbstractRange,
     MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver,
@@ -1769,6 +1769,7 @@
         coalescedMoves.set(ev, pointerEvent('pointermove', m));
         const ok = fireEvent(wrap(target), ev);
         if (ok && !input.suppressMouse) fireEvent(wrap(target), mouseEvent('mousemove', m));
+        if (input.buttons & 1) dragEditing();
         captureEvents(m);
         return ok ? '' : 'prevented';
       }
@@ -1785,16 +1786,20 @@
         // A cancelled pointerdown keeps the mouse events (not click) from the page until the button goes up.
         input.suppressMouse = !okPointer;
         const ok = okPointer && fireEvent(wrap(target), mouseEvent('mousedown', m, { button, detail: input.clicks }));
+        let editing = false;
         if (ok && button === 0) {
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
           focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
+          editing = pressEditing(target, input.clicks, !!i.shiftKey);
         }
         captureEvents(m);
-        return ok ? '' : 'prevented';
+        // ('editing': the caret is placed; the host selects nothing of its own.)
+        return !ok ? 'prevented' : editing ? 'editing' : '';
       }
       case 'up': {
         input.buttons &= ~(BUTTON_BITS[button] || 0);
+        if (button === 0) pressing = null;
         pressEnds(target, input.x, input.y);
         fireEvent(wrap(target), pointerEvent('pointerup', m, { button }));
         if (!input.suppressMouse) fireEvent(wrap(target), mouseEvent('mouseup', m, { button, detail: input.clicks }));
@@ -1881,7 +1886,7 @@
     const items = new Map();
     if (text !== null && text !== undefined) items.set('text/plain', text);
     const kind = (t) => { const k = String(t).toLowerCase(); return k === 'text' ? 'text/plain' : k; };
-    return {
+    return Object.setPrototypeOf({
       get types() { return Object.freeze([...items.keys()]); },
       getData(t) { return items.get(kind(t)) ?? ''; },
       setData(t, v) { items.set(kind(t), String(v)); },
@@ -1902,7 +1907,7 @@
       },
       files: [], dropEffect: 'none', effectAllowed: 'uninitialized',
       [Symbol.for('lily.items')]: items,
-    };
+    }, DataTransfer.prototype);
   }
   // copy or cut: the event, then the selected text to the host's clipboard (or what a handler set, if it cancelled).
   function clipboardAction(id, type, selected, after) {
@@ -1936,6 +1941,9 @@
   // document.execCommand's clipboard commands, as Monaco calls them.
   execClipboard = (command, value) => {
     const id = focused;
+    const inHost = editable(id) ? 0 : caretHost();
+    const edited = inHost ? editingCommand(command, value) : undefined;
+    if (edited !== undefined) return edited;
     // The editing commands a page calls on a text control (VS Code's Select All in an input box, a script's insertText).
     if (command === 'selectall') {
       if (!editable(id)) return false;
@@ -1952,7 +1960,7 @@
       if (s !== e) editText(id, s, e, '', command === 'delete' ? 'deleteContentBackward' : 'deleteContentForward');
       return true;
     }
-    if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : null);
+    if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : inHost ? pasteText : null);
     if (command !== 'copy' && command !== 'cut') return false;
     // (A script's copy: with `clipboard-write` during the user's gesture only, as browsers want an activation.)
     if (!clipboardWriteAllowed()) return false;
@@ -1962,6 +1970,9 @@
       const [s, e] = [el.selectionStart, el.selectionEnd];
       selected = el.value.slice(s, e);
       if (command === 'cut') after = () => editText(id, s, e, '', 'deleteByCut');
+    } else {
+      selected = selectedText();
+      if (command === 'cut') after = inHost ? cutText : null;
     }
     clipboardAction(id, command, selected, after);
     return true;
@@ -2039,6 +2050,8 @@
       if (key === 'Escape' && closeWatched()) return true;
       if (key === 'Tab' && modals.size && editable(id)) { focusNext(id, shift); return true; }
     }
+    const host = editable(id) ? 0 : caretHost();
+    if (host && editingKey(host, i)) return true;
     if (editable(id)) {
       const el = wrap(id);
       const v = el.value;
@@ -2125,7 +2138,7 @@
     }
     // (Into what has the focus now: keypress's handlers may have moved it.)
     const into = focused;
-    if (!editable(into)) return '';
+    if (!editable(into)) return typeText(data) ? 'handled' : '';
     const el = wrap(into);
     editText(into, el.selectionStart, el.selectionEnd, data, 'insertText', data);
     return 'handled';
@@ -2377,6 +2390,8 @@
       flushAnimationRecords();
       flushCanvases();
       if (hostRecords.length) layoutChanged();
+      // (After: where the caret is lays nothing out.)
+      flushSelection();
       const out = '[' + hostRecords.join(',') + ']';
       hostRecords.length = 0;
       reclaimNodes();
@@ -2394,6 +2409,8 @@
         if (id) boxScrolledTo(id, finite(x), finite(y));
       }
     },
+    // What the user selected in the page's text ([its two ends], null for nothing).
+    __lily_selection(text) { invalidateLayoutCache(); selectionFromHost(text); checkpoint(); return ''; },
     // The host laid the page out again (an image's size arrived, a transition or an animation moved a box): the
     // intersection and resize observers look again at the next frame, as a browser's do at each rendering.
     __lily_relaid() {

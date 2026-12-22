@@ -829,6 +829,7 @@
     getHTML() { return serializeChildren(this[ID]); }
     setHTMLUnsafe(html) { this.innerHTML = html; }
     get activeElement() { return retargetedActive(this[ID]); }
+    getSelection() { return shadowIncludingRoot(this[ID]) === N.main() ? getSelection() : null; }
     get adoptedStyleSheets() { return adoptedSheetsOf(this[ID], shadowRoots.get(this[ID])); }
     set adoptedStyleSheets(v) { adoptSheets(this[ID], shadowRoots.get(this[ID]), v); }
     get styleSheets() { return []; }

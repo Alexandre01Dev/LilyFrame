@@ -27,6 +27,7 @@ pub mod core;
 pub mod desktop;
 pub mod decode;
 mod date_picker;
+mod editing;
 mod dates;
 pub mod document;
 pub mod external;

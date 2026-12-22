@@ -117,30 +117,100 @@ fn hoist_host_of(page: &Page, n: usize, positioned: Option<usize>, real: Option<
     host.filter(|&h| h != root)
 }
 
-/// Precomputed flat node tables for `plan_into`: O(1) subtree checks and jump pointers over positioned / real contexts,
-/// with zero per-context hash tables.
+/// No node, in `Place`.
+const NONE: u32 = u32::MAX;
+
+fn node_at(n: u32) -> Option<usize> {
+    (n != NONE).then_some(n as usize)
+}
+
+fn at_node(n: Option<usize>) -> u32 {
+    n.map_or(NONE, |n| n as u32)
+}
+
+/// What `plan_into` finds of one node: its run, and its place among the contexts it is in.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    span: Option<Span>,
+    /// Its place in a walk of the tree, and that of the last box in it: whether a box is in another is two comparisons.
+    tin: u32,
+    tout: u32,
+    /// The nearest positioned or hoisted box, itself included, and above it.
+    interesting_self_or_parent: u32,
+    interesting_parent: u32,
+    /// The nearest stacking context, itself included, and above it.
+    real_self_or_parent: u32,
+    real_parent: u32,
+    /// The context a hoisted fixed box is painted from (`hoist_host_of`); `NONE` for the root.
+    hoist_host: u32,
+    seen: u32,
+    pos: bool,
+    real: bool,
+    hoisted: bool,
+}
+
+const NO_PLACE: Place = Place {
+    span: None,
+    tin: 0,
+    tout: 0,
+    interesting_self_or_parent: NONE,
+    interesting_parent: NONE,
+    real_self_or_parent: NONE,
+    real_parent: NONE,
+    hoist_host: NONE,
+    seen: 0,
+    pos: false,
+    real: false,
+    hoisted: false,
+};
+
+/// The places of the nodes that draw something, or hold one that does (`touched`), kept from a plan to the next: a page
+/// draws a few hundred boxes of its ten thousand, and a list that scrolls is planned again at each frame.
+#[derive(Default)]
 struct Tables {
-    spans: Vec<Option<Span>>,
-    is_pos: Vec<bool>,
-    is_real: Vec<bool>,
-    is_hoisted: Vec<bool>,
+    places: Vec<Place>,
+    touched: Vec<usize>,
     hoisted_list: Vec<usize>,
-    /// The context each hoisted fixed box is painted from (`hoist_host`), by box; `None` for the root.
-    hoist_host: Vec<Option<usize>>,
-    tin: Vec<u32>,
-    tout: Vec<u32>,
-    interesting_self_or_parent: Vec<Option<usize>>,
-    interesting_parent: Vec<Option<usize>>,
-    real_self_or_parent: Vec<Option<usize>>,
-    real_parent: Vec<Option<usize>>,
-    seen: Vec<u32>,
     stamp: u32,
 }
 
+thread_local! {
+    static TABLES: std::cell::RefCell<Tables> = std::cell::RefCell::default();
+}
+
 impl Tables {
+    /// Ready for a page of `node_count` nodes; what the last plan left is gone (`give_back`).
+    fn take(node_count: usize) -> Tables {
+        let mut tables = TABLES.with(|kept| kept.try_borrow_mut().map(|mut kept| std::mem::take(&mut *kept)).unwrap_or_default());
+        tables.places.resize(node_count, NO_PLACE);
+        tables
+    }
+
+    fn give_back(mut self) {
+        for &n in &self.touched {
+            self.places[n] = NO_PLACE;
+        }
+        self.touched.clear();
+        self.hoisted_list.clear();
+        self.stamp = 0;
+        if self.places.capacity() > 4096 && self.places.capacity() > 4 * self.places.len() {
+            self.places.shrink_to_fit();
+        }
+        TABLES.with(|kept| {
+            if let Ok(mut kept) = kept.try_borrow_mut() {
+                *kept = self;
+            }
+        });
+    }
+
+    fn span(&self, node: usize) -> Option<Span> {
+        self.places[node].span
+    }
+
     #[inline]
     fn inside(&self, node: usize, ctx: usize) -> bool {
-        self.tin[node] >= self.tin[ctx] && self.tin[node] <= self.tout[ctx]
+        let (node, ctx) = (&self.places[node], &self.places[ctx]);
+        node.tin >= ctx.tin && node.tin <= ctx.tout
     }
 
     /// The outermost stacking context below `ctx` that `owner` is in (itself included), when it is in `ctx`.
@@ -150,15 +220,16 @@ impl Tables {
         if !self.inside(o, ctx) {
             return None;
         }
-        let ctx_tin = self.tin[ctx];
+        let ctx_tin = self.places[ctx].tin;
         let mut outer = None;
-        let mut cur = self.real_self_or_parent[o];
+        let mut cur = node_at(self.places[o].real_self_or_parent);
         while let Some(n) = cur {
-            if self.tin[n] <= ctx_tin {
+            let place = &self.places[n];
+            if place.tin <= ctx_tin {
                 break;
             }
             outer = Some(n);
-            cur = self.real_parent[n];
+            cur = node_at(place.real_parent);
         }
         outer
     }
@@ -179,18 +250,18 @@ fn lift_from(
     stamp: u32,
     deferred: &mut Vec<(usize, Vec<usize>)>,
 ) {
-    let Some(Span { first, last, .. }) = tables.spans[p] else { return };
+    let Some(Span { first, last, .. }) = tables.span(p) else { return };
     let mut open: Vec<usize> = Vec::new();
     let mut j = first;
     while j <= last {
         if let Some(r) = tables.outer_real(owners[j], ctx)
             && r != p
             && belongs_outside(page, p, r)
-            && !tables.is_hoisted[r]
-            && let Some(span) = tables.spans[r]
+            && !tables.places[r].hoisted
+            && let Some(span) = tables.span(r)
         {
-            if tables.seen[r] != stamp {
-                tables.seen[r] = stamp;
+            if tables.places[r].seen != stamp {
+                tables.places[r].seen = stamp;
                 let mut clips = outer.to_vec();
                 clips.extend_from_slice(&open);
                 deferred.push((r, clips));
@@ -242,7 +313,7 @@ pub fn plan_into(
     if node_count == 0 || owners.is_empty() {
         return;
     }
-    let mut spans: Vec<Option<Span>> = vec![None; node_count];
+    let mut tables = Tables::take(node_count);
     // Coalesce consecutive commands of the same owner to avoid walking the same ancestor chain repeatedly.
     let mut idx = 0;
     while idx < owners.len() {
@@ -256,98 +327,79 @@ pub fn plan_into(
             let count = end - idx;
             let mut at = Some(start_node);
             while let Some(n) = at {
-                match &mut spans[n] {
+                match &mut tables.places[n].span {
                     Some(s) => {
                         s.first = s.first.min(idx);
                         s.last = s.last.max(last_idx);
                         s.own += count;
                     }
-                     slot @ None => *slot = Some(Span { first: idx, last: last_idx, own: count }),
+                    slot @ None => {
+                        *slot = Some(Span { first: idx, last: last_idx, own: count });
+                        tables.touched.push(n);
+                    }
                 }
                 at = page.nodes[n].parent;
             }
         }
         idx = end;
     }
-    let Some(Span { first, last, .. }) = spans[page.root()] else { return };
-
-    let mut is_pos = vec![false; node_count];
-    let mut is_real = vec![false; node_count];
-    let mut is_trans = vec![false; node_count];
-    for n in 0..node_count {
-        is_pos[n] = positioned_as(page, n, core_transformed);
-        is_real[n] = real_context(page, n, core_transformed);
-        is_trans[n] = core_transformed.get(&n).copied().unwrap_or_else(|| page.nodes[n].style.transformed());
+    let root = page.root();
+    if let Some(Span { first, last, .. }) = tables.span(root) {
+        place_nodes(page, core_transformed, &mut tables);
+        steps.reserve(owners.len().saturating_add(16).saturating_sub(steps.len()));
+        context(page, root, first, last, owners, kinds, &mut tables, steps);
     }
+    tables.give_back();
+}
 
-    // Iterative Euler tour (`tin`, `tout`) and jump pointers over `is_pos` / `is_hoisted` / `is_real` ancestors.
-    let mut tin = vec![0u32; node_count];
-    let mut tout = vec![0u32; node_count];
-    let mut interesting_self_or_parent = vec![None; node_count];
-    let mut interesting_parent = vec![None; node_count];
-    let mut real_self_or_parent = vec![None; node_count];
-    let mut real_parent = vec![None; node_count];
-    let mut is_hoisted = vec![false; node_count];
-    let mut hoisted_list = Vec::new();
-    let mut hoist_host = vec![None; node_count];
+/// The places of the nodes that have a run, among the contexts they are in: an iterative walk of the tree (`tin`, `tout`)
+/// and the jumps over the ancestors that are no context.
+fn place_nodes(page: &Page, core_transformed: &HashMap<usize, bool>, tables: &mut Tables) {
+    let root = page.root();
+    let places = &mut tables.places;
+    for &n in &tables.touched {
+        places[n].pos = positioned_as(page, n, core_transformed);
+        places[n].real = real_context(page, n, core_transformed);
+    }
     let mut timer = 0u32;
     let mut stack: Vec<(usize, bool, bool)> = Vec::new();
-    let root = page.root();
     // Visit `root` first, then any disconnected roots if present.
-    for start in std::iter::once(root).chain((0..node_count).filter(|&n| n != root && page.nodes[n].parent.is_none())) {
-        if tin[start] != 0 {
+    for start in std::iter::once(root).chain(tables.touched.iter().copied().filter(|&n| n != root && page.nodes[n].parent.is_none())) {
+        if places[start].tin != 0 {
             continue;
         }
         stack.push((start, false, false));
         while let Some((n, exiting, has_trans_anc)) = stack.pop() {
             if exiting {
-                tout[n] = timer;
+                places[n].tout = timer;
                 continue;
             }
             timer += 1;
-            tin[n] = timer;
-            let p = page.nodes[n].parent;
-            let ip = p.and_then(|par| interesting_self_or_parent[par]);
-            if spans[n].is_some() && n != root && page.nodes[n].fixed && !has_trans_anc {
-                is_hoisted[n] = true;
-                hoisted_list.push(n);
-                hoist_host[n] = hoist_host_of(page, n, ip, p.and_then(|par| real_self_or_parent[par]));
+            let above = page.nodes[n].parent.map(|p| places[p]);
+            let ip = above.and_then(|p| node_at(p.interesting_self_or_parent));
+            let rp = above.and_then(|p| node_at(p.real_self_or_parent));
+            let place = &mut places[n];
+            place.tin = timer;
+            if n != root && page.nodes[n].fixed && !has_trans_anc {
+                place.hoisted = true;
+                place.hoist_host = at_node(hoist_host_of(page, n, ip, rp));
+                tables.hoisted_list.push(n);
             }
-            interesting_parent[n] = ip;
-            interesting_self_or_parent[n] = if is_pos[n] || is_hoisted[n] { Some(n) } else { ip };
-
-            let rp = p.and_then(|par| real_self_or_parent[par]);
-            real_parent[n] = rp;
-            real_self_or_parent[n] = if is_pos[n] && is_real[n] { Some(n) } else { rp };
+            place.interesting_parent = at_node(ip);
+            place.interesting_self_or_parent = if place.pos || place.hoisted { n as u32 } else { at_node(ip) };
+            place.real_parent = at_node(rp);
+            place.real_self_or_parent = if place.pos && place.real { n as u32 } else { at_node(rp) };
 
             stack.push((n, true, has_trans_anc));
-            let next_trans = has_trans_anc || is_trans[n];
+            let next_trans =
+                has_trans_anc || core_transformed.get(&n).copied().unwrap_or_else(|| page.nodes[n].style.transformed());
             for &child in page.nodes[n].children.iter().rev() {
-                if tin[child] == 0 {
+                if places[child].span.is_some() && places[child].tin == 0 {
                     stack.push((child, false, next_trans));
                 }
             }
         }
     }
-
-    let mut tables = Tables {
-        spans,
-        is_pos,
-        is_real,
-        is_hoisted,
-        hoisted_list,
-        hoist_host,
-        tin,
-        tout,
-        interesting_self_or_parent,
-        interesting_parent,
-        real_self_or_parent,
-        real_parent,
-        seen: vec![0u32; node_count],
-        stamp: 0,
-    };
-    steps.reserve(owners.len().saturating_add(16).saturating_sub(steps.len()));
-    context(page, root, first, last, owners, kinds, &mut tables, steps);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -363,7 +415,9 @@ fn context(
 ) {
     tables.stamp = tables.stamp.wrapping_add(1);
     if tables.stamp == 0 {
-        tables.seen.fill(0);
+        for &n in &tables.touched {
+            tables.places[n].seen = 0;
+        }
         tables.stamp = 1;
     }
     let stamp = tables.stamp;
@@ -374,11 +428,11 @@ fn context(
         let host = if ctx == page.root() { None } else { Some(ctx) };
         for idx in 0..tables.hoisted_list.len() {
             let h = tables.hoisted_list[idx];
-            if tables.hoist_host[h] != host || (host.is_some() && !tables.inside(h, ctx)) {
+            if node_at(tables.places[h].hoist_host) != host || (host.is_some() && !tables.inside(h, ctx)) {
                 continue;
             }
-            if tables.spans[h].is_some_and(|s| s.first >= first && s.last <= last || host.is_some()) && tables.seen[h] != stamp {
-                tables.seen[h] = stamp;
+            if tables.span(h).is_some_and(|s| s.first >= first && s.last <= last || host.is_some()) && tables.places[h].seen != stamp {
+                tables.places[h].seen = stamp;
                 deferred.push((h, Vec::new()));
             }
         }
@@ -387,8 +441,8 @@ fn context(
     let mut open: Vec<usize> = Vec::new();
     // A positioned box with z-index auto: the contexts in it that the context it is in paints (`belongs_outside`,
     // `lift_from`) are not painted here.
-    let pseudo = ctx != page.root() && !tables.is_real[ctx];
-    let ctx_tin = tables.tin[ctx];
+    let pseudo = ctx != page.root() && !tables.places[ctx].real;
+    let ctx_tin = tables.places[ctx].tin;
     let mut i = first;
     while i <= last {
         // A command in the context's run whose node is not inside it (the list is not always in tree order there) is
@@ -401,18 +455,18 @@ fn context(
         {
             inside = true;
             if o != ctx {
-                let mut cur = tables.interesting_self_or_parent[o];
+                let mut cur = node_at(tables.places[o].interesting_self_or_parent);
                 while let Some(n) = cur {
-                    if tables.tin[n] <= ctx_tin {
+                    if tables.places[n].tin <= ctx_tin {
                         break;
                     }
-                    if tables.is_pos[n] {
+                    if tables.places[n].pos {
                         layer = Some(n);
                     }
-                    if tables.is_hoisted[n] {
+                    if tables.places[n].hoisted {
                         lifted = Some(n);
                     }
-                    cur = tables.interesting_parent[n];
+                    cur = node_at(tables.places[n].interesting_parent);
                 }
             }
         }
@@ -430,8 +484,8 @@ fn context(
         // box inside this context may draw nothing itself (empty, transparent): deferred below all the same, or nothing
         // would paint what is hoisted to it.
         if let Some(h) = lifted
-            && !tables.hoist_host[h].is_some_and(|host| host != ctx && tables.inside(host, ctx))
-            && let Some(span) = tables.spans[h]
+            && !node_at(tables.places[h].hoist_host).is_some_and(|host| host != ctx && tables.inside(host, ctx))
+            && let Some(span) = tables.span(h)
             && span.last >= i
         {
             i = if span.whole() { span.last + 1 } else { i + 1 };
@@ -442,22 +496,22 @@ fn context(
             && inside
             && let Some(r) = tables.outer_real(owners[i], ctx)
             && belongs_outside(page, ctx, r)
-            && let Some(span) = tables.spans[r]
+            && let Some(span) = tables.span(r)
             && span.last >= i
         {
             i = if span.whole() { span.last + 1 } else { i + 1 };
             continue;
         }
         if let Some(l) = layer
-            && let Some(span) = tables.spans[l]
+            && let Some(span) = tables.span(l)
             && span.last >= i
         {
             // The clips open around it here (its own are pushed and popped inside its run).
-            if tables.seen[l] != stamp {
-                tables.seen[l] = stamp;
+            if tables.places[l].seen != stamp {
+                tables.places[l].seen = stamp;
                 deferred.push((l, open.clone()));
                 // Positioned with z-index auto: the contexts in it that are this context's, deferred here too.
-                if !tables.is_real[l] && !pseudo {
+                if !tables.places[l].real && !pseudo {
                     lift_from(page, ctx, l, &open, owners, kinds, tables, stamp, &mut deferred);
                 }
             }
@@ -474,7 +528,7 @@ fn context(
         i += 1;
     }
     // Layers of the same z-index in tree order (a hoisted fixed box among them).
-    deferred.sort_by_key(|d| tables.spans[d.0].map_or(usize::MAX, |s| s.first));
+    deferred.sort_by_key(|d| tables.span(d.0).map_or(usize::MAX, |s| s.first));
     // A transformed context's transformation (document ABI 37): pushed before everything of it, its own box included, and
     // popped after its layers.
     let mut pop_transform = None;
@@ -549,7 +603,7 @@ fn layer(
     for &c in clips {
         steps.push(Step { command: c, clip: true, pop: false, layer: None, layer_end: false });
     }
-    let Span { first, last, .. } = tables.spans[node].unwrap();
+    let Span { first, last, .. } = tables.span(node).unwrap();
     context(page, node, first, last, owners, kinds, tables, steps);
     for _ in clips {
         steps.push(Step { command: usize::MAX, clip: false, pop: true, layer: None, layer_end: false });
@@ -592,9 +646,77 @@ pub(crate) fn last_clip_closes(
     }
 }
 
+/// For each step, what a frame needs to know of its clip without walking the steps again (they change with the plan
+/// only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClipStep {
+    /// Of a step that opens a clip: the step that closes it, when the two are in the same layer and transformation (all
+    /// between them can then be passed over at once). `NONE` for any other step.
+    pub closed_at: u32,
+    /// Of a step that closes a clip: whether its box's clip closes there for the last time (`last_clip_closes`).
+    pub last: bool,
+}
+
+impl ClipStep {
+    pub(crate) const NONE: u32 = u32::MAX;
+}
+
+pub(crate) fn clip_steps(steps: &[Step], kinds: &[u32], owners: &[Option<usize>]) -> Vec<ClipStep> {
+    let mut out = vec![ClipStep { closed_at: ClipStep::NONE, last: false }; steps.len()];
+    let (mut stack, mut closes) = (Vec::new(), HashMap::new());
+    last_clip_closes(steps, kinds, owners, |_| true, &mut stack, &mut closes);
+    for &k in closes.values() {
+        out[k].last = true;
+    }
+    // Each clip open: its step, and how many layers and transformations were.
+    let mut open: Vec<(usize, i32, i32)> = Vec::new();
+    let (mut layers, mut matrices) = (0i32, 0i32);
+    for (k, step) in steps.iter().enumerate() {
+        if step.layer.is_some() {
+            layers += if step.layer_end { -1 } else { 1 };
+            continue;
+        }
+        let kind = if step.pop { core::PAINT_POP_CLIP } else if step.clip { core::PAINT_PUSH_CLIP } else { kinds[step.command] };
+        match kind {
+            core::PAINT_PUSH_CLIP => open.push((k, layers, matrices)),
+            core::PAINT_POP_CLIP => {
+                if let Some((from, l, m)) = open.pop()
+                    && (l, m) == (layers, matrices)
+                {
+                    out[from].closed_at = u32::try_from(k).unwrap_or(ClipStep::NONE);
+                }
+            }
+            core::PAINT_PUSH_TRANSFORM => matrices += 1,
+            core::PAINT_POP_TRANSFORM => matrices -= 1,
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clip_knows_the_step_that_closes_it() {
+        use crate::core::{PAINT_FILL, PAINT_POP_CLIP, PAINT_POP_TRANSFORM, PAINT_PUSH_CLIP, PAINT_PUSH_TRANSFORM};
+        // Box 0's clip holds box 1's, which holds a turned box with a clip of its own; box 1's clip is pushed again
+        // after, with a layer opened in it and closed out of it.
+        let kinds = [
+            PAINT_PUSH_CLIP, PAINT_PUSH_CLIP, PAINT_PUSH_TRANSFORM, PAINT_PUSH_CLIP, PAINT_FILL, PAINT_POP_CLIP,
+            PAINT_POP_TRANSFORM, PAINT_POP_CLIP, PAINT_POP_CLIP,
+        ];
+        let owners = [0, 1, 2, 2, 3, 2, 2, 1, 0].map(Some);
+        let mut steps: Vec<Step> = (0..8).map(Step::draw).collect();
+        steps.extend([clip_again(1), Step::layer(4, false), pop(), Step::layer(4, true), Step::draw(8)]);
+        let found = clip_steps(&steps, &kinds, &owners);
+        let closed: Vec<Option<u32>> = found.iter().map(|c| (c.closed_at != ClipStep::NONE).then_some(c.closed_at)).collect();
+        assert_eq!(closed[..8], [Some(12), Some(7), None, Some(5), None, None, None, None]);
+        assert_eq!(closed[8..], [None; 5], "a layer open across the end of a clip: walked, not passed over");
+        let last: Vec<usize> = found.iter().enumerate().filter(|(_, c)| c.last).map(|(k, _)| k).collect();
+        assert_eq!(last, [5, 10, 12], "box 1's clip closes for the last time where it was pushed again");
+    }
 
     fn clip_again(command: usize) -> Step {
         Step { command, clip: true, pop: false, layer: None, layer_end: false }

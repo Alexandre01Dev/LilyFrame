@@ -698,13 +698,7 @@
     click() { clickElement(this, false); }
     focus(options) { focusElement(this[ID], options); }
     blur() { if (focused === this[ID]) focusElement(0); }
-    get isContentEditable() {
-      for (let e = this[ID]; e && N.kind(e) === 1; e = N.parent(e)) {
-        const v = getA(e, 'contenteditable');
-        if (v !== null) return v === '' || asciiLower(v) === 'true' || asciiLower(v) === 'plaintext-only';
-      }
-      return false;
-    }
+    get isContentEditable() { return editMode(this[ID]) !== ''; }
     get contentEditable() {
       const v = getA(this[ID], 'contenteditable');
       if (v === null) return 'inherit';
@@ -920,6 +914,7 @@
       if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
+      selectionFollowsFocus(id, by);
     }
   }
   // The text control the user types in and its value before the first edit (09-host.js's editText). Left, or its form sent

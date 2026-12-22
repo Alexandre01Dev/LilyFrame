@@ -723,6 +723,15 @@ impl DrawList {
         self.current = self.clips.len() as i32 - 1;
     }
 
+    /// Whether a rectangle, `margin` larger on each side, comes within the clip in force: when not, nothing in it can
+    /// show.
+    pub(crate) fn reaches(&self, rect: Rect, margin: f32) -> bool {
+        let Some(clip) = usize::try_from(self.current).ok().and_then(|at| self.clips.get(at)) else { return true };
+        let rect = self.on_screen(rect);
+        // (Anything not a number: drawn.)
+        !(rect.right() + margin < clip.x || rect.x - margin > clip.right() || rect.bottom() + margin < clip.y || rect.y - margin > clip.bottom())
+    }
+
     pub fn pop_clip(&mut self) {
         if let Some(previous) = self.stack.pop() {
             self.current = previous;

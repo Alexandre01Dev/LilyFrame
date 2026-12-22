@@ -3,6 +3,7 @@
 //! between two places, words, a whole text, everything, and the copied text with its line breaks as innerText puts them.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::core;
 use crate::document::Document;
@@ -136,6 +137,12 @@ impl TextSelection {
         self.measure_filtered(page, document, origin, shift, None);
     }
 
+    /// Reads only the lines of the leaves among `nodes` (an editing host's), for a question asked once.
+    pub(crate) fn measure_nodes(&mut self, page: &Page, document: &mut Document, origin: (f32, f32), shift: &dyn Fn(usize) -> f32, nodes: Range<usize>) {
+        (self.measured, self.measured_leaf) = (None, None);
+        self.measure_filtered(page, document, origin, shift, Some(nodes));
+    }
+
     /// Reads only the lines of `target_leaf` (for an active input/textarea caret when no page text selection is active).
     pub fn measure_leaf(&mut self, page: &Page, document: &mut Document, origin: (f32, f32), target_leaf: usize, dy: f32) {
         let rev = document.paint_read();
@@ -150,7 +157,7 @@ impl TextSelection {
         }
         self.measured = None;
         self.measured_leaf = Some((rev, origin, target_leaf));
-        self.measure_filtered(page, document, origin, &|_| dy, Some(target_leaf));
+        self.measure_filtered(page, document, origin, &|_| dy, Some(target_leaf..target_leaf + 1));
     }
 
     fn measure_filtered(
@@ -159,9 +166,9 @@ impl TextSelection {
         document: &mut Document,
         origin: (f32, f32),
         shift: &dyn Fn(usize) -> f32,
-        only_leaf: Option<usize>,
+        only: Option<Range<usize>>,
     ) {
-        if only_leaf.is_none() && self.order.is_none() {
+        if only.is_none() && self.order.is_none() {
             let mut order = HashMap::new();
             for (i, n) in (0..page.nodes.len()).filter(|&n| page.nodes[n].text.is_some()).enumerate() {
                 order.insert(n, i);
@@ -178,7 +185,7 @@ impl TextSelection {
                 continue;
             }
             let Some(leaf) = document.node_of(command.node) else { continue };
-            if only_leaf.is_some_and(|target| leaf != target) {
+            if only.as_ref().is_some_and(|nodes| !nodes.contains(&leaf)) {
                 continue;
             }
             let Some(full) = page.nodes[leaf].text.as_ref() else { continue };
