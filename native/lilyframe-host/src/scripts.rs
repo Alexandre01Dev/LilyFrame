@@ -569,6 +569,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // (Asks nothing of the page: any realm, any view, or none.)
         return css_supports(arg).map(|yes| yes.to_string());
     }
+    if op == "css.refused" {
+        // Whether a browser throws away a value a script sets, or reads in a style attribute: `property\nvalue`.
+        let (property, value) = arg.split_once('\n')?;
+        return Some(lilyframe_compiler::cascade::refused_declaration(property, value).to_string());
+    }
     let (data, view, scripts) = HOST.with(|h| h.borrow().clone())?;
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
     // view, which uses the view and itself for nothing else meanwhile.
@@ -3569,6 +3574,21 @@ mod tests {
         }
         assert_eq!(asked("not json"), None);
         assert_eq!(asked(r#"{"property":"top"}"#), None);
+    }
+
+    #[test]
+    fn css_refused_says_which_values_a_script_sets_for_nothing() {
+        let asked = |arg: &str| super::host_op("css.refused", arg);
+        for (arg, answer) in [
+            ("left\nNaNpx", "true"),
+            ("bottom\ncalc(100% + )", "true"),
+            ("left\n1px", "false"),
+            ("--x\nNaNpx", "false"),
+            ("not-a-property\nNaNpx", "false"),
+        ] {
+            assert_eq!(asked(arg).as_deref(), Some(answer), "{arg}");
+        }
+        assert_eq!(asked("left"), None);
     }
 
     #[test]

@@ -4006,6 +4006,17 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
     crate::supported::declaration(&property.to_ascii_lowercase(), &crate::css_parser::separated(value.trim()).lower_invariant())
 }
 
+/// Whether a browser throws `property: value` away when a script sets it (`accepted`): Chromium's answer, but for a value
+/// this engine takes and Chromium does not know.
+pub fn refused_declaration(property: &str, value: &str) -> bool {
+    if property.starts_with("--") {
+        return false;
+    }
+    let property = property.to_ascii_lowercase();
+    let value = crate::css_parser::separated(value.trim()).lower_invariant();
+    crate::accepted::refused(&property, &value) && !supports_declaration(&property, &value)
+}
+
 /// A feature query `nesting` conditions inside the outer one. Every part is read, as Blink reads the whole condition
 /// before it answers: one too deep anywhere makes the whole query false.
 fn supports_at(condition: &str, nesting: usize) -> Result<bool, TooDeep> {
