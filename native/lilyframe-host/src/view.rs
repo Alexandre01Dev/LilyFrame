@@ -791,6 +791,11 @@ pub struct View {
     /// observers with the implicit root see the top page's viewport through it (`Scripts`' `frame`); None for the top
     /// page.
     pub frame_place: Option<FramePlace>,
+    /// What the window shows of the page around it all, for an iframe's page, in the same coordinates as `bounds`, and
+    /// whether a lazy iframe in it is loaded at a distance from that (`frames::LAZY_DISTANCE`): in the window's own origin's
+    /// pages, as the margin of an IntersectionObserver's root holds; another's once it is in view. None for the window's
+    /// own page (its `bounds`).
+    pub(crate) top_view: Option<(Rect, bool)>,
     /// An iframe's page told nothing of the page around it (its scripts' `frame` is `[]`, no place): an iframe with a
     /// `sandbox` attribute, one whose host cannot read its attributes (a page opened from a bundle), and every iframe
     /// within such a one. An opaque origin learns nothing of the page that embeds it.
@@ -1536,6 +1541,7 @@ impl View {
             cursor_key: None,
             cursor_generation: 0,
             frame_place: None,
+            top_view: None,
             frame_withheld: false,
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),

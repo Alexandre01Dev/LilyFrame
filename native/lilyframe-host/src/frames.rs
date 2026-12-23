@@ -611,10 +611,7 @@ impl View {
         };
         // (None for one told nothing of the page around it: `withholds`.)
         let place = (!self.withholds(&f)).then_some(place);
-        if let Some(v) = f.view.as_mut() {
-            v.frame_place = place;
-        }
-        f.place = place;
+        self.place_frame(&mut f, place);
         // Out of the view (scrolled away), or empty: not drawn.
         let seen = content.intersect(&self.bounds);
         f.drawn = content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0;
@@ -625,17 +622,11 @@ impl View {
             self.exchange_messages(n, &mut f);
             self.draw_frame(host, list, n, &mut f, scale);
             self.exchange_messages(n, &mut f);
-        } else if f.started || content.w <= 0.0 || content.h <= 0.0 {
-            // Just out of the view (within the paint's margin, so not undrawn either): its scripts go on as an undrawn
-            // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of no size
-            // (0 by 0: a frame that only does work), it loads and runs as an undrawn one does, nothing of it shown.
-            if f.to_start() {
-                self.start_or_wait(n, &mut f);
-            }
-            self.exchange_messages(n, &mut f);
-            f.beat_as(self.frame_step);
-            f.pump();
-            self.exchange_messages(n, &mut f);
+        } else if f.started || content.w <= 0.0 || content.h <= 0.0 || !self.waits_to_be_near(&f.iframe, true, content) {
+            // Just out of the view (within the paint's margin, so not undrawn either): it loads, and its scripts go on, as
+            // an undrawn frame does (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of
+            // no size (0 by 0: a frame that only does work) too, nothing of it shown.
+            self.run_undrawn(n, &mut f, scale);
         }
         self.iframes.insert(n, f);
     }
@@ -847,6 +838,7 @@ impl View {
                 view.outer = self.siblings.iter().chain(&self.outer).cloned().collect();
                 view.frame_place = f.place;
                 view.frame_withheld = self.withholds(f);
+                view.top_view = Some(self.top_view_for(!view.frame_withheld, &view.origin));
                 // Its shadows' textures are given back by this page's frame, never in the middle of one.
                 view.shadow_textures.share_returns(&self.shadow_textures);
                 view.doc.fonts.share_loaded(&self.doc.fonts);
@@ -931,11 +923,7 @@ impl View {
     /// After a frame is painted: the iframes not drawn in it loaded as Edge loads them (at once, a lazy one once near the
     /// view), the C# host's `IframeLoading.Browser`.
     pub(crate) fn load_undrawn_frames(&mut self, scale: f32) {
-        if self.iframe_nodes.is_none() {
-            self.iframe_nodes = Some((0..self.page.nodes.len()).filter(|&n| self.native_frame(n)).collect());
-        }
-        let nodes = self.iframe_nodes.clone().unwrap_or_default();
-        for n in nodes {
+        for n in self.frame_nodes().to_vec() {
             if self.iframes.get(&n).is_some_and(|f| f.painted_in == self.frames) {
                 continue;
             }
@@ -956,12 +944,8 @@ impl View {
                 Some(f) => f,
                 None => {
                     let Some(iframe) = self.page.nodes[n].iframe.as_deref() else { continue };
-                    // A lazy one waits until it is near the view (above or below it, or beside it): never, without a box.
-                    let v = self.bounds;
-                    let distance = (v.y - (content.y + content.h))
-                        .max(content.y - (v.y + v.h))
-                        .max((v.x - (content.x + content.w)).max(content.x - (v.x + v.w)));
-                    if iframe.lazy && (boxed.is_none() || distance > LAZY_DISTANCE) {
+                    // (The scene has an item for one of `display: none`, at the page's corner: its boxes tell.)
+                    if iframe.lazy && self.waits_to_be_near(iframe, self.doc.read_box(n).is_some(), content) {
                         continue;
                     }
                     Frame::new(iframe.clone(), self.sandboxed)
@@ -973,22 +957,87 @@ impl View {
             // viewport not taken for the top one's; none for one told nothing (`withholds`).
             let place = crate::view::FramePlace { origin: (content.x, content.y), visible: None, top: self.frame_place.map_or(self.screen_bounds, |p| p.top) };
             let place = (!self.withholds(&f)).then_some(place);
-            if let Some(v) = f.view.as_mut() {
-                v.frame_place = place;
-            }
-            f.place = place;
-            if f.to_start() {
-                self.start_or_wait(n, &mut f);
-            }
-            // Its scripts go on while it is not drawn (their timers, what they change compiled), its messages with them.
-            self.exchange_messages(n, &mut f);
-            f.beat_as(self.frame_step);
-            f.pump();
-            self.exchange_messages(n, &mut f);
+            self.place_frame(&mut f, place);
+            self.run_undrawn(n, &mut f, scale);
             self.iframes.insert(n, f);
         }
         // (Every iframe the page has took its own: what is left is for none, or for a lazy one still far.)
         self.frames_ahead.get_mut().clear();
+    }
+
+    /// Whether a lazy iframe waits still: until its box (`content`) is near the window's view, above, below or beside it;
+    /// always without one (`boxed`).
+    fn waits_to_be_near(&self, iframe: &Iframe, boxed: bool, content: Rect) -> bool {
+        if !iframe.lazy {
+            return false;
+        }
+        let (v, margin) = self.top_view.unwrap_or((self.bounds, true));
+        let distance = (v.y - content.bottom()).max(content.y - v.bottom()).max(v.x - content.right()).max(content.x - v.right());
+        !boxed || distance > if margin { LAZY_DISTANCE } else { 0.0 }
+    }
+
+    /// Where frame `f` is now, for its page's scripts (`place`) and for the lazy iframes in it (`View::top_view`).
+    fn place_frame(&self, f: &mut Frame, place: Option<crate::view::FramePlace>) {
+        f.place = place;
+        let told = !self.withholds(f);
+        if let Some(v) = f.view.as_mut() {
+            v.frame_place = place;
+            v.top_view = Some(self.top_view_for(told, &v.origin));
+        }
+    }
+
+    /// `View::top_view` of an iframe's page of this origin, `told` where it is or not (`withholds`).
+    fn top_view_for(&self, told: bool, origin: &str) -> (Rect, bool) {
+        let (view, margin) = self.top_view.unwrap_or((self.bounds, true));
+        (view, margin && told && origin == self.origin)
+    }
+
+    /// The turn of a frame that is not drawn: it loads, its scripts go on (their timers, what they change compiled), its
+    /// messages with them, and so do the iframes of its page.
+    fn run_undrawn(&mut self, n: usize, f: &mut Frame, scale: f32) {
+        if f.to_start() {
+            self.start_or_wait(n, f);
+        }
+        self.exchange_messages(n, f);
+        f.beat_as(self.frame_step);
+        f.pump();
+        self.exchange_messages(n, f);
+        let content = f.content;
+        if let Some(v) = f.view.as_mut() {
+            let asker = v.asker.clone();
+            if crate::electron::asked_by(&asker, || v.run_frames_undrawn(content, scale)) {
+                self.wake_now();
+            }
+        }
+    }
+
+    /// The turn of the iframes of a page drawn in no frame, an iframe's own out of the window or not shown, `content` its
+    /// box: a browser loads and runs them all the same (its picture's and theirs were asked for once it was scrolled to,
+    /// or never). The page is laid out for its box first, which they have theirs from; one without iframes is not. Whether
+    /// one of them asks for another turn (`wake_now`): what a view waits for is not read while it is not drawn.
+    fn run_frames_undrawn(&mut self, content: Rect, scale: f32) -> bool {
+        if self.frame_nodes().is_empty() {
+            return false;
+        }
+        self.prepare_viewport(content.w as f64, content.h as f64);
+        (self.bounds.x, self.bounds.y) = (content.x, content.y);
+        self.ensure_viewport_layout();
+        if self.doc.owes_layout() {
+            self.reflow();
+        }
+        let waited = self.wake.take();
+        self.load_undrawn_frames(scale);
+        let again = self.wake.is_some();
+        self.wake = waited;
+        again
+    }
+
+    /// The page's iframes that show pages of ours.
+    fn frame_nodes(&mut self) -> &[usize] {
+        if self.iframe_nodes.is_none() {
+            self.iframe_nodes = Some((0..self.page.nodes.len()).filter(|&n| self.native_frame(n)).collect());
+        }
+        self.iframe_nodes.as_deref().unwrap_or_default()
     }
 
     /// The pointer over an iframe, or pressed in one until it is released: its page's; true when an iframe took it.
@@ -1251,8 +1300,9 @@ impl View {
     /// its workers or of its page's world through a port they share (`JsWorld::pending`: now). One that is not drawn wants
     /// no frame: only its own frame clears what its view waits for, so a canvas drawn in a hidden iframe (YouTube has one)
     /// stayed due for good, and its page went round some four thousand times a second, a core of the machine busy.
+    /// (The iframes of its page have their turns with it, drawn or not: theirs count.)
     pub(crate) fn frames_wake_at(&self) -> Option<Instant> {
-        let views = self.iframes.values().filter(|f| f.drawn).filter_map(|f| f.view.as_ref().and_then(|v| v.wake_at()));
+        let views = self.iframes.values().filter_map(|f| f.view.as_ref().and_then(|v| if f.drawn { v.wake_at() } else { v.frames_wake_at() }));
         let timers = self.iframes.values().filter_map(|f| f.scripts.as_ref().and_then(|s| s.scripts.next_wake()));
         let news = self
             .iframes

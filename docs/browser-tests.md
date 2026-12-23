@@ -210,6 +210,21 @@ Before (one run with each engine), nothing asked in one of the four events arriv
 V8's page sent some for one of the six ways that have such a script and nothing for the others, QuickJS's some or all for
 the six.
 
+### Which iframes load
+
+`frames-below.test.cjs`: 17 places in a page 21,000 pixels tall seen through a window of 400 by 300. Each iframe's page has a
+script, a picture, an iframe and a lazy one; what counts is all the server was asked for.
+
+| Where the iframe is | Before | Now |
+|---|---|---|
+| in view; lazy, in view; lazy, far below | as Chromium | as Chromium |
+| just below the window's edge: of its own site, of another, `srcdoc`, added by a script, lazy (5 places) | nothing, ever | as Chromium |
+| below, far below, above, beside, not shown; far below of another site, `srcdoc`, added by a script (8 places) | itself, nothing of the iframes in it | as Chromium |
+| lazy, not shown | loaded | as Chromium: not loaded |
+| **The same as Chromium** | **3 of 17** | **17 of 17** |
+
+"Before" is one run with V8, "now" one with each engine.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:
