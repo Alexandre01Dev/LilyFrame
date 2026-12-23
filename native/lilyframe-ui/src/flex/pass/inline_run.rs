@@ -1813,7 +1813,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         let shape = floats.map(|(left, top)| super::float::RecordingShape {
             inner: super::float::FloatShape {
-                exclusions: &ws.exclusions[base..],
+                exclusions: ws.exclusions.from(base),
                 shapes: &ws.shapes,
                 left,
                 top,

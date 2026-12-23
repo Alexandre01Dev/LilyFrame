@@ -53,6 +53,125 @@ pub(super) struct Exclusion {
     pub shape: u32,
 }
 
+/// How many floats a [`Block`] tells of.
+const BLOCK: usize = 64;
+
+/// What is known of [`BLOCK`] floats that follow each other, without looking at each.
+#[derive(Clone, Copy, Debug)]
+struct Block {
+    /// Their highest `top` and `bottom` (a float may end above its top).
+    top: f64,
+    bottom: f64,
+    /// The highest `bottom` on the left and on the right side, letters left out.
+    ends: [f64; 2],
+    /// The least and the most of what is `pinned`.
+    pinned: [f64; 2],
+    letters: bool,
+}
+
+impl Block {
+    fn of(floats: &[Exclusion]) -> Block {
+        let most = f64::NEG_INFINITY;
+        let mut block = Block { top: most, bottom: most, ends: [most; 2], pinned: [f64::INFINITY, most], letters: false };
+        for float in floats {
+            block.top = block.top.max(float.top);
+            block.bottom = block.bottom.max(float.bottom);
+            block.letters |= float.letter;
+            if !float.letter {
+                let end = &mut block.ends[usize::from(float.right_side)];
+                *end = end.max(float.bottom);
+            }
+            // (NaN is neither the least nor the most.)
+            block.pinned = [block.pinned[0].min(float.pinned), block.pinned[1].max(float.pinned)];
+        }
+        block
+    }
+}
+
+/// The floats of the block formatting contexts being laid out, nested ones above. Each line and each float asks which are
+/// beside it: a page of 40,000 floats would look at each of them 40,000 times over, so the full blocks of them say at once
+/// that none of theirs is.
+#[derive(Default, Debug)]
+pub(super) struct Exclusions {
+    all: Vec<Exclusion>,
+    /// Those of the full blocks but the one the last float is in, which may still change (`last_mut`).
+    blocks: Vec<Block>,
+}
+
+impl Exclusions {
+    pub(super) fn push(&mut self, float: Exclusion) -> Result<(), PassError> {
+        let len = self.all.len();
+        if len > 0 && len.is_multiple_of(BLOCK) && self.blocks.len() < len / BLOCK {
+            let block = Block::of(&self.all[len - BLOCK..]);
+            push(&mut self.blocks, block)?;
+        }
+        push(&mut self.all, float)
+    }
+
+    pub(super) fn last_mut(&mut self) -> Option<&mut Exclusion> {
+        self.all.last_mut()
+    }
+
+    fn truncate(&mut self, count: usize) {
+        self.all.truncate(count);
+        self.blocks.truncate(self.all.len().saturating_sub(1) / BLOCK);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.truncate(0);
+    }
+
+    /// Those of a context, whose floats start at `base`.
+    pub(super) fn from(&self, base: usize) -> Floats<'_> {
+        Floats { all: &self.all, blocks: &self.blocks, base: base.min(self.all.len()) }
+    }
+}
+
+impl std::ops::Deref for Exclusions {
+    type Target = [Exclusion];
+    fn deref(&self) -> &[Exclusion] {
+        &self.all
+    }
+}
+
+/// A context's floats.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Floats<'a> {
+    all: &'a [Exclusion],
+    blocks: &'a [Block],
+    base: usize,
+}
+
+impl<'a> Floats<'a> {
+    pub(super) fn len(self) -> usize {
+        self.all.len() - self.base
+    }
+
+    /// The context's floats in order, but those of the blocks `holds` says no of.
+    fn those(self, holds: impl Fn(&Block) -> bool) -> impl Iterator<Item = &'a Exclusion> {
+        let first = self.base.next_multiple_of(BLOCK).min(self.all.len());
+        let blocks = first / BLOCK..self.blocks.len().max(first / BLOCK);
+        let rest = first.max(blocks.end * BLOCK).min(self.all.len());
+        let (all, of) = (self.all, self.blocks);
+        all[self.base..first]
+            .iter()
+            .chain(blocks.filter(move |&at| holds(&of[at])).flat_map(move |at| &all[at * BLOCK..][..BLOCK]))
+            .chain(&all[rest..])
+    }
+
+    /// The most of what `one` gives of each and `block` of a block; None when all are nothing (minus infinity).
+    fn most(self, block: impl Fn(&Block) -> f64, one: impl Fn(&Exclusion) -> f64) -> Option<f64> {
+        let known = std::cell::Cell::new(f64::NEG_INFINITY);
+        let most = self
+            .those(|of| {
+                known.set(known.get().max(block(of)));
+                false
+            })
+            .fold(f64::NEG_INFINITY, |most, float| most.max(one(float)));
+        Some(most.max(known.get())).filter(|&most| most > f64::NEG_INFINITY)
+    }
+}
+
 /// Among them, a block in an inline box that is laid out among the container's floats: this bit or-ed with its node.
 pub(super) const LINE_BLOCK: u32 = 1 << 30;
 
@@ -99,8 +218,8 @@ pub(super) struct Above {
 /// The floats a band of a context's height overlaps: the room they leave of `left..right`, and the highest of their
 /// bottoms (where the room changes), `None` when no float overlaps the band. With `shapes`, the room of a line, which
 /// comes up to a float's shape: it may change at every height beside one.
-fn opening(
-    exclusions: &[Exclusion],
+fn opening<'a>(
+    exclusions: impl Iterator<Item = &'a Exclusion>,
     shapes: Option<&super::shape::Shapes>,
     top: f64,
     height: f64,
@@ -273,7 +392,7 @@ impl crate::inline::Shape for ReplayShape<'_> {
 /// The lines' room in a run beside a context's floats: the run's top and content box's left and width, in the
 /// context.
 pub(super) struct FloatShape<'a> {
-    pub exclusions: &'a [Exclusion],
+    pub exclusions: Floats<'a>,
     pub shapes: &'a super::shape::Shapes,
     pub left: f64,
     pub top: f64,
@@ -284,7 +403,7 @@ impl crate::inline::Shape for FloatShape<'_> {
     fn room(&self, top: f64, height: f64) -> (f64, f64, Option<f64>) {
         let at = self.top + top;
         let (from, to, next) = opening(
-            self.exclusions,
+            self.exclusions.those(|block| block.bottom > at + EPSILON),
             Some(self.shapes),
             at,
             height,
@@ -294,7 +413,7 @@ impl crate::inline::Shape for FloatShape<'_> {
         // The line a float went on beside its content does not go lower: no change below it to go to.
         let pinned = self
             .exclusions
-            .iter()
+            .those(|block| block.pinned[0] <= at + 2.0 * EPSILON && block.pinned[1] >= at - 2.0 * EPSILON)
             .any(|exclusion| (exclusion.pinned - at).abs() <= EPSILON);
         (
             from - self.left,
@@ -309,12 +428,12 @@ impl crate::inline::Shape for FloatShape<'_> {
         let near = |float: &&Exclusion| {
             float.bottom >= float.top && float.bottom > at + EPSILON && if float.right_side { float.left < right } else { float.right > left }
         };
-        let floats: Vec<Exclusion> = self.exclusions.iter().filter(near).copied().collect();
+        let floats: Vec<Exclusion> = self.exclusions.those(|block| block.bottom > at + EPSILON).filter(near).copied().collect();
         let near = || floats.iter();
         if near().any(|float| float.shape != NO_SHAPE) {
             return None;
         }
-        let (from, to, next) = opening(&floats, None, at, height, left, right);
+        let (from, to, next) = opening(floats.iter(), None, at, height, left, right);
         let beside = (to - from).max(0.0);
         // Whether a float under a first line at `line` takes room of `from..to` above `end`: the room changes there.
         let lower = |line: f64, end: f64| {
@@ -348,7 +467,7 @@ impl crate::inline::Shape for FloatShape<'_> {
             if !end.is_finite() || lower(line, end) {
                 return None;
             }
-            let (start, stop, next) = opening(&floats, None, end, height, left, right);
+            let (start, stop, next) = opening(floats.iter(), None, end, height, left, right);
             if (start - from).abs() > EPSILON || (stop - to).abs() > EPSILON {
                 let after = near().any(|float| float.top >= end + height - EPSILON && float.top > end + EPSILON);
                 return (next.is_none() && !after).then(|| Steps { beside, end: end - at, under: (stop - start).max(0.0) });
@@ -359,27 +478,43 @@ impl crate::inline::Shape for FloatShape<'_> {
     }
 
     fn clearance(&self, top: f64, clear: Clear, from: bool) -> f64 {
-        let mut lefts = f64::NEG_INFINITY;
-        let mut rights = f64::NEG_INFINITY;
-        // The floats before the break: those after it start at its line's bottom or lower.
-        for exclusion in self
-            .exclusions
-            .iter()
-            .filter(|exclusion| !exclusion.letter && (exclusion.top < self.top + top || from && exclusion.top <= self.top + top))
-        {
-            if exclusion.right_side {
-                rights = rights.max(exclusion.bottom);
-            } else {
-                lefts = lefts.max(exclusion.bottom);
-            }
+        if clear == Clear::None {
+            return top;
         }
-        let below = match clear {
-            Clear::None => f64::NEG_INFINITY,
-            Clear::Left => lefts,
-            Clear::Right => rights,
-            Clear::Both => lefts.max(rights),
-        };
+        // The floats before the break: those after it start at its line's bottom or lower.
+        let before = |highest: f64| highest < self.top + top || from && highest <= self.top + top;
+        let known = std::cell::Cell::new(f64::NEG_INFINITY);
+        let below = self
+            .exclusions
+            .those(|block| {
+                let whole = before(block.top);
+                if whole {
+                    known.set(known.get().max(cleared(clear, block.ends)));
+                }
+                !whole
+            })
+            .filter(|exclusion| before(exclusion.top))
+            .fold(f64::NEG_INFINITY, |below, exclusion| below.max(exclusion.clears(clear)));
+        let below = below.max(known.get());
         top.max(below - self.top)
+    }
+}
+
+/// The lowest of what `clear` names of the two sides' `ends`.
+fn cleared(clear: Clear, [left, right]: [f64; 2]) -> f64 {
+    match clear {
+        Clear::None => f64::NEG_INFINITY,
+        Clear::Left => left,
+        Clear::Right => right,
+        Clear::Both => left.max(right),
+    }
+}
+
+impl Exclusion {
+    /// Its bottom, when `clear` names its side; a letter's is no float's.
+    fn clears(&self, clear: Clear) -> f64 {
+        let named = !self.letter && matches!((clear, self.right_side), (Clear::Both, _) | (Clear::Left, false) | (Clear::Right, true));
+        if named { self.bottom } else { f64::NEG_INFINITY }
     }
 }
 
@@ -402,8 +537,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// The current context's floats.
-    pub(super) fn exclusions(&self) -> &[Exclusion] {
-        &self.ws.exclusions[self.floats.base..]
+    pub(super) fn exclusions(&self) -> Floats<'_> {
+        self.ws.exclusions.from(self.floats.base)
     }
 
     /// Whether the current context holds floats.
@@ -419,7 +554,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         left: f64,
         right: f64,
     ) -> (f64, f64, Option<f64>) {
-        opening(self.exclusions(), None, top, height, left, right)
+        opening(self.exclusions().those(|block| block.bottom > top + EPSILON), None, top, height, left, right)
     }
 
     /// Forget the floats from the `count`th of `Workspace::exclusions` on, and their shapes.
@@ -437,17 +572,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// The bottom of the current context's floats `clear` names, `None` without any.
     pub(super) fn clearance_line(&self, clear: Clear) -> Option<f64> {
-        let (left, right) = match clear {
-            Clear::None => return None,
-            Clear::Left => (true, false),
-            Clear::Right => (false, true),
-            Clear::Both => (true, true),
-        };
-        self.exclusions()
-            .iter()
-            .filter(|exclusion| !exclusion.letter && if exclusion.right_side { right } else { left })
-            .map(|exclusion| exclusion.bottom)
-            .reduce(f64::max)
+        if clear == Clear::None {
+            return None;
+        }
+        self.exclusions().most(|block| cleared(clear, block.ends), |exclusion| exclusion.clears(clear))
     }
 
     /// The bottom of the current context's initial letters, `None` without any; for a float (its side and top), of those of
@@ -455,7 +583,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// after it, the line's text where it has it.)
     pub(super) fn letters_bottom(&self, float: Option<(bool, f64)>) -> Option<f64> {
         self.exclusions()
-            .iter()
+            .those(|block| block.letters)
             .filter(|exclusion| exclusion.letter && float.is_none_or(|(right_side, top)| right_side == exclusion.right_side && exclusion.top < top - EPSILON))
             .map(|exclusion| exclusion.bottom)
             .reduce(f64::max)
@@ -463,10 +591,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// The lowest bottom of the current context's floats, `None` without any.
     pub(super) fn floats_bottom(&self) -> Option<f64> {
-        self.exclusions()
-            .iter()
-            .map(|exclusion| exclusion.bottom)
-            .reduce(f64::max)
+        self.exclusions().most(|block| block.bottom, |exclusion| exclusion.bottom)
     }
 
     /// Place a float's margin box (`width` × `height`) at `top` or lower, within `left..right` (context
@@ -490,7 +615,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut top = if letter {
             top
         } else {
-            self.exclusions().iter().map(|exclusion| exclusion.top).fold(top, f64::max)
+            self.exclusions().most(|block| block.top, |exclusion| exclusion.top).map_or(top, |highest| top.max(highest))
         };
         for line in [self.clearance_line(clear), self.letters_bottom((!letter).then_some((right_side, top)))].into_iter().flatten() {
             top = top.max(line);
@@ -502,19 +627,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 _ => break if right_side { to - width } else { from },
             }
         };
-        push(
-            &mut self.ws.exclusions,
-            Exclusion {
-                left: x,
-                right: x + width.max(0.0),
-                top,
-                bottom: top + height,
-                right_side,
-                letter,
-                pinned: f64::NAN,
-                shape: NO_SHAPE,
-            },
-        )?;
+        self.ws.exclusions.push(Exclusion {
+            left: x,
+            right: x + width.max(0.0),
+            top,
+            bottom: top + height,
+            right_side,
+            letter,
+            pinned: f64::NAN,
+            shape: NO_SHAPE,
+        })?;
         Ok((x, top))
     }
 
@@ -610,7 +732,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return false;
         }
         let from = self.floats.y + top;
-        self.exclusions().iter().any(|exclusion| exclusion.bottom > from + EPSILON)
+        self.exclusions().those(|block| block.bottom > from + EPSILON).any(|exclusion| exclusion.bottom > from + EPSILON)
             || (first..end).any(|index| self.floating(self.ws.children[base + index]))
             || (start..self.ws.inline_entries.len()).any(|at| self.flows_floats(at))
     }
@@ -762,5 +884,92 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             Some(inner_width),
             inner_height,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the blocks tell is what each float says: every question a line or a float asks, of contexts that start anywhere,
+    /// answered as by looking at them all, after floats added, changed last and dropped.
+    #[test]
+    fn blocks_of_floats_answer_as_each_float_does() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = |most: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % most
+        };
+        let mut floats = Exclusions::default();
+        let mut asked = 0;
+        for step in 0..6_000 {
+            if random(400) == 0 {
+                let count = random(floats.len() as u64 + 1) as usize;
+                floats.truncate(count);
+            }
+            let top = (step / 4) as f64 + random(30) as f64 - 10.0;
+            let left = random(80) as f64;
+            floats
+                .push(Exclusion {
+                    left,
+                    right: left + random(30) as f64,
+                    top,
+                    bottom: top + random(if step % 97 == 0 { 900 } else { 12 }) as f64 - 1.0,
+                    right_side: random(2) == 0,
+                    letter: random(70) == 0,
+                    pinned: f64::NAN,
+                    shape: NO_SHAPE,
+                })
+                .unwrap();
+            if random(3) == 0 {
+                let last = floats.last_mut().unwrap();
+                last.pinned = last.top;
+                last.bottom += random(3) as f64;
+            }
+            assert_eq!(floats.blocks.len(), (floats.len() - 1) / BLOCK);
+            if step % 7 != 0 {
+                continue;
+            }
+            let base = random(floats.len() as u64 + 1) as usize;
+            let (context, each) = (floats.from(base), &floats[base..]);
+            assert_eq!(context.len(), each.len());
+            assert!(context.those(|_| true).map(|float| std::ptr::from_ref(float)).eq(each.iter().map(|float| std::ptr::from_ref(float))));
+            let at = (step / 4) as f64 + random(60) as f64 - 40.0;
+            let shapes = super::super::shape::Shapes::default();
+            let shape = FloatShape { exclusions: context, shapes: &shapes, left: 10.0, top: 3.0, width: 70.0 };
+            let (from, to, next) = opening(each.iter(), None, at + 3.0, 5.0, 10.0, 80.0);
+            let pinned = each.iter().any(|float| (float.pinned - at - 3.0).abs() <= EPSILON);
+            use crate::inline::Shape;
+            assert_eq!(shape.room(at, 5.0), (from - 10.0, (to - from).max(0.0), next.filter(|_| !pinned).map(|next| next - 3.0)));
+            for clear in [Clear::None, Clear::Left, Clear::Right, Clear::Both] {
+                let most = |floats: &mut dyn Iterator<Item = &Exclusion>| floats.map(|float| float.clears(clear)).fold(f64::NEG_INFINITY, f64::max);
+                for from in [false, true] {
+                    let mut before = each.iter().filter(|float| float.top < at + 3.0 || from && float.top <= at + 3.0);
+                    assert_eq!(shape.clearance(at, clear, from), at.max(most(&mut before) - 3.0), "{clear:?}");
+                }
+                let all = context.most(|block| cleared(clear, block.ends), |float| float.clears(clear));
+                assert_eq!(all.unwrap_or(f64::NEG_INFINITY), most(&mut each.iter()), "{clear:?}");
+            }
+            assert_eq!(context.most(|block| block.bottom, |float| float.bottom), each.iter().map(|float| float.bottom).reduce(f64::max));
+            assert!(context.those(|block| block.letters).filter(|float| float.letter).count() == each.iter().filter(|float| float.letter).count());
+            asked += 1;
+        }
+        assert!(asked > 800);
+    }
+
+    /// Lines at the bottom of 40,000 floats look at those near them, not at all.
+    #[test]
+    fn a_line_looks_at_the_floats_near_it() {
+        let mut floats = Exclusions::default();
+        for row in 0..40_000 {
+            let top = f64::from(row / 100);
+            let float = Exclusion { left: 0.0, right: 5.0, top, bottom: top + 1.0, right_side: false, letter: false, pinned: top, shape: NO_SHAPE };
+            floats.push(float).unwrap();
+        }
+        let near = |at: f64| floats.from(0).those(|block| block.bottom > at + EPSILON).count();
+        assert!(near(399.0) <= 3 * BLOCK, "{}", near(399.0));
+        assert_eq!(near(-1.0), 40_000);
     }
 }

@@ -859,7 +859,7 @@ pub(crate) struct Workspace {
     grid_carried_scratch: Vec<grid::GridCarried>,
     /// The floats of the block formatting contexts being laid out (`float.rs`), nested ones above, and a run's
     /// floats (by child index) with their placed records until its lines are laid out.
-    exclusions: Vec<float::Exclusion>,
+    exclusions: float::Exclusions,
     /// The shapes of those of them that have one (`shape-outside`).
     shapes: shape::Shapes,
     float_children: Vec<(u32, u32)>,
