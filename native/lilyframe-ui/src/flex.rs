@@ -259,7 +259,8 @@ impl FlexTree {
         Ok(())
     }
 
-    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation).
+    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation other
+    /// than a translation).
     pub fn set_unbreakable(&mut self, node: NodeId) -> Result<(), FlexError> {
         let node = self
             .nodes

@@ -173,6 +173,11 @@ impl Transform {
         fh: 0.0,
     };
 
+    /// It only moves the box, by lengths (no percentage of its size): the same map for any border box, its fragments'.
+    pub fn translates(&self) -> bool {
+        (self.a, self.b, self.c, self.d) == (1.0, 0.0, 0.0, 1.0) && (self.ew, self.fw, self.eh, self.fh) == (0.0, 0.0, 0.0, 0.0)
+    }
+
     /// It only moves the box and scales it along the axes, without flipping it: what the display list carries in its
     /// rectangles (`Map`); any other is not drawn transformed yet.
     pub fn axis_aligned(&self) -> bool {
@@ -1524,9 +1529,10 @@ impl StagedTree<'_> {
 /// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
 /// A box that paints something the display list draws once, not in each fragment (an outline, a transformation):
 /// columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 steps 2a and 2c). Its background and border
-/// are drawn in each fragment (`Workspace::box_fragments`).
+/// are drawn in each fragment (`Workspace::box_fragments`). A translation moves each fragment as it moves the whole
+/// box, so the columns split a translated box, as Blink splits any transformed one (WPT css-break `transform-000`).
 fn paints_itself(style: &Style) -> bool {
-    style.outline || style.transform.is_some()
+    style.outline || style.transform.is_some_and(|transform| !transform.translates())
 }
 
 /// A multi-column container (document ABI 44).
