@@ -167,12 +167,22 @@ pub(super) fn legacy_box(c: &mut Computed) {
 /// Display, position, borders, overflow: what decides the core's style.
 pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
     legacy_box(c);
-    // (Its children's own `-webkit-box-*`, in place of `flex-grow`, `flex-shrink` and `order`: those do nothing there.)
+    // (Its children's own `-webkit-box-*`, in place of `flex-grow`, `flex-shrink` and `order`: those do nothing there, nor
+    // does `align-self`: Edge 159, probed; WPT css-flexbox `flexbox-safe-overflow-position-006`.)
     if parent.legacy_box.as_ref().is_some_and(|l| l.display.is_some() && !l.clamps()) {
         let (flex, group) = c.legacy_box.as_ref().map_or((0.0, 1), |l| (l.flex, l.group));
         c.style.grow = flex;
         c.style.shrink = flex;
         c.style.order = group;
+        // (But for an absolute box between its two insets, which aligns itself in its containing block.)
+        let inset = c.style.inset;
+        let between = inset.top != UiLength::Auto && inset.bottom != UiLength::Auto;
+        if !(between && matches!(c.position.as_ref() as &str, "absolute" | "fixed")) {
+            c.style.align_self = UiAlign::Auto;
+            c.safe &= !(crate::computed::SAFE_SELF | crate::computed::UNSAFE_SELF);
+            c.set_logical(LOGICAL_SELF, false);
+            c.set_side(ALIGN_SELF_SIDE, false);
+        }
     }
     // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test. The
     // bits of document ABI 48 that this function adds are taken off first (it may finish a style twice).
