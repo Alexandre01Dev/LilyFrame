@@ -1672,7 +1672,7 @@ impl View {
             self.doc.refresh_scene()?;
             self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed));
             self.clipped = Some(self.clipped_nodes());
-            if self.scrolls() {
+            if self.holds_scroll() {
                 (self.content_width, self.content_height) = self.content_extent();
             }
             self.snap();
@@ -2131,12 +2131,12 @@ impl View {
     /// The room a classic sideways bar takes at the bottom of the window, so that what is under it can still be
     /// scrolled to; none for an overlay bar or a page that fits sideways.
     fn bottom_gutter(&self) -> f32 {
-        if self.hbar.style.gutter > 0.0 && self.max_scroll_x() > 0.0 { self.hbar.style.gutter / self.bar_zoom() } else { 0.0 }
+        if self.hbar.style.gutter > 0.0 && self.scrolls() && self.max_scroll_x() > 0.0 { self.hbar.style.gutter / self.bar_zoom() } else { 0.0 }
     }
 
     /// How thick the sideways bar is where it is shown (0 without it).
     fn sideways_thickness(&self) -> f32 {
-        if self.max_scroll_x() <= 0.0 {
+        if !self.scrolls() || self.max_scroll_x() <= 0.0 {
             0.0
         } else if self.hbar.style.gutter > 0.0 {
             self.hbar.style.gutter
@@ -2145,8 +2145,15 @@ impl View {
         }
     }
 
+    /// Whether the user scrolls the window (its wheel, its keys, its bars).
     pub(crate) fn scrolls(&self) -> bool {
         self.page.nodes[self.page.root()].style.user_scrolls()
+    }
+
+    /// Whether the window has a scroll position: with `overflow: hidden` too, where only scripts, links and snapping move
+    /// it (CSS Overflow 3 §3.1), and where a page that stops its scrolls under a dialog stays.
+    pub(crate) fn holds_scroll(&self) -> bool {
+        self.scrolls() || self.page.nodes[self.page.root()].style.overflow_y() == crate::style::OVERFLOW_HIDDEN
     }
 
     /// A precise scroll (a trackpad, a Magic Mouse) as macOS gives it (the engine's window_scroll_event): `dy` pixels,
@@ -2415,7 +2422,7 @@ impl View {
     /// How far a node's commands move up: the scroll, unless it is the window's own box or placed in the window.
     pub(crate) fn shift(&self, n: Option<usize>) -> f32 {
         match n {
-            Some(n) if self.scrolls() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => {
+            Some(n) if self.holds_scroll() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => {
                 // A sticky box, and what is under it, held where its inset keeps it (place_sticky).
                 if !self.sticky_of.is_empty()
                     && let Some(box_node) = self.sticky_of.get(&n)
@@ -2607,7 +2614,7 @@ impl View {
     pub fn max_scroll_x(&self) -> f32 {
         // Snapped to whole pixels, as the height (`max_scroll_y`).
         let room = (self.content_width + 0.5).floor() - (self.bounds.w - self.vertical_gutter());
-        if self.scrolls() && room >= 1.0 { room } else { 0.0 }
+        if self.holds_scroll() && room >= 1.0 { room } else { 0.0 }
     }
 
     /// The window as a scroller, in CSS pixels: what it shows of the page (less its classic bars), and the page's content
@@ -2624,7 +2631,7 @@ impl View {
     /// C# host's 49435a85).
     fn vertical_gutter(&self) -> f32 {
         let root = &self.page.nodes[self.page.root()].style;
-        if root.overflow_y() == crate::style::OVERFLOW_SCROLL || self.content_height > self.bounds.h {
+        if root.overflow_y() == crate::style::OVERFLOW_SCROLL || self.scrolls() && self.content_height > self.bounds.h {
             root.scrollbar_width() as f32
         } else {
             0.0
@@ -3573,6 +3580,7 @@ impl View {
             || self.selecting
             || self.field_selecting
             || (self.bar.style.hide_after > 0.0
+                && self.scrolls()
                 && (self.max_scroll_y() > 0.0 && self.bar.visibility() > 0.0
                     || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
@@ -3611,12 +3619,14 @@ impl View {
     fn bars_changing(&self) -> bool {
         let changing = Scrollbar::fading;
         self.bar.style.hide_after > 0.0
+            && self.scrolls()
             && (self.max_scroll_y() > 0.0 && changing(&self.bar) || self.max_scroll_x() > 0.0 && changing(&self.hbar))
     }
 
     /// When the overlay scroll bars shown at rest start to fade.
     fn bars_held_until(&self) -> Option<Instant> {
-        let held = |bar: &Scrollbar, scrolls: bool| if scrolls { bar.held_until() } else { None };
+        let user = self.scrolls();
+        let held = |bar: &Scrollbar, scrolls: bool| if user && scrolls { bar.held_until() } else { None };
         [held(&self.bar, self.max_scroll_y() > 0.0), held(&self.hbar, self.max_scroll_x() > 0.0)].into_iter().flatten().min()
     }
 
@@ -4271,7 +4281,7 @@ impl View {
         }
         // The content's height: walked again only when boxes may have moved or what is fixed and clipped changed.
         let height_key = (self.doc.geometry_revision(), self.subtrees_version);
-        if !self.scrolls() {
+        if !self.holds_scroll() {
             (self.content_width, self.content_height) = (0.0, 0.0);
             self.height_for = None;
         } else if self.height_for != Some(height_key) {
@@ -4476,7 +4486,7 @@ impl View {
         let first_matrix = list.matrices.len();
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
         // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
-        let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+        let sideways = if self.holds_scroll() { round(self.scroll_x * scale) / scale } else { 0.0 };
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
         self.box_geometry.clear();
@@ -6129,7 +6139,7 @@ impl View {
         // The root element's background images (its own, or the body's the compiler moved to it) are the canvas's: painted
         // over all of it that is seen, the window's area where the page has scrolled to (the C# host's d3979b61).
         let canvas = (self.page.nodes[self.page.root()].children.first() == Some(&n)).then(|| {
-            let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+            let sideways = if self.holds_scroll() { round(self.scroll_x * scale) / scale } else { 0.0 };
             Rect::new(self.bounds.x + sideways, self.bounds.y, self.bounds.w, self.bounds.h)
         });
         // As they were drawn in the last frame, when nothing they come from changed (not the canvas's, which are the
@@ -8976,6 +8986,40 @@ mod anchor_tests {
         assert!(view.doc.scroll(sc, 0.0, 40.0).is_some());
         view.lay_out_as_shown(400.0, 300.0).unwrap();
         assert_eq!((at(view, p1), at(view, p2)), ((30.0, 40.0), (250.0, 120.0)));
+    }
+
+    /// A page whose overflow is hidden stays where it is scrolled, and scripts scroll it (Chromium 152); the wheel does
+    /// not, nor has it bars.
+    #[test]
+    fn a_window_of_hidden_overflow_keeps_its_scroll() {
+        use crate::input::{Pointer, PointerKind};
+        let page = "<!doctype html><html><head><style>body { margin: 0; height: 3000px; width: 900px } .lock { overflow: hidden }</style></head><body class=LOCK id=b></body></html>";
+        let mut at = Vec::new();
+        for class in ["lock", "free"] {
+            let dir = std::env::temp_dir().join(format!("lf-locked-{class}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page.replace("LOCK", class)).unwrap();
+            let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+            let view = &mut opened.view;
+            view.options.behavior.smooth_wheel = false;
+            let mut host = crate::test_host::FakeHost;
+            let bounds = super::Rect::new(0.0, 0.0, 400.0, 300.0);
+            let mut frame = |view: &mut super::View| {
+                view.frame(&mut host, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+                (view.scroll_x(), view.scroll_y())
+            };
+            frame(view);
+            view.set_scroll_x(70.0);
+            view.set_scroll_y(500.0);
+            let scripted = frame(view);
+            let body = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("b")).unwrap();
+            assert_eq!(view.box_shown(body).map(|b| (b[0], b[1])), Some((-70.0, -500.0)), "drawn there");
+            view.pointer(&mut crate::test_host::FakeHost, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: -1.0, shift: false });
+            let wheeled = frame(view);
+            at.push((scripted, wheeled != scripted));
+        }
+        assert_eq!(at, [((70.0, 500.0), false), ((70.0, 500.0), true)]);
     }
 
     /// A page laid out as shown (`lay_out_as_shown`, what the WPT runner reads): its anchored box against its anchor
