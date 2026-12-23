@@ -245,6 +245,8 @@ pub struct ComputedMotion {
     pub offset: Option<Box<crate::compiler::motion_path::ComputedOffset>>,
     /// What the box is to the depth of those it holds, and its back, once one of them is not initial.
     pub depth: Option<Box<ComputedDepth>>,
+    /// The scroll-snap-*, scroll-margin and scroll-padding properties, once one of them is not initial.
+    pub snap: Option<Box<crate::node::ScrollSnap>>,
     pub animations: Option<crate::motion::AnimationLists>,
     pub transition_properties: Option<Vec<String>>,
     pub transition_durations: Option<Vec<String>>,
@@ -849,6 +851,14 @@ impl Computed {
             c.column_height *= r;
         }
         c.shape_margin.px *= r;
+        if c.motion.as_ref().is_some_and(|m| m.snap.is_some()) {
+            c.with_motion(|m| {
+                if let Some(snap) = m.snap.as_deref_mut() {
+                    snap.margin = snap.margin.map(|v| v * r);
+                    snap.padding.iter_mut().for_each(|p| p[0] *= r);
+                }
+            });
+        }
         if let Some(outside) = &c.shape_outside
             && let Some(shape) = &outside.shape
         {

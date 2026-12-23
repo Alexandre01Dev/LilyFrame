@@ -98,6 +98,11 @@ pub mod prop {
     /// (i32) and for each key its offset, its easing and its value (none: the element's own) (format 14 too: an older
     /// reader skips it, the custom properties then not animated).
     pub const ANIMATION_CUSTOM: u16 = 70;
+    /// How a box snaps what it scrolls, or is snapped to (`node::ScrollSnap`, CSS Scroll Snap 1): a byte (1 along x, 2
+    /// along y, 4 mandatory, 8 scroll-snap-stop: always), its alignments along the block and the inline axis (a byte
+    /// each: 0 none, 1 start, 2 end, 3 center), its scroll-padding (pixels and a percentage a side: left, top,
+    /// right, bottom) and its scroll-margin (a side each), all doubles. An older reader skips it: nothing snaps.
+    pub const SCROLL_SNAP: u16 = 71;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
@@ -477,6 +482,16 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
                 for v in [eye, d.origin.0.points, d.origin.0.fraction, d.origin.1.points, d.origin.1.fraction] {
                     b.f64(v);
                 }
+            }
+        });
+    }
+    if let Some(s) = n.snap.as_deref() {
+        add(prop::SCROLL_SNAP, &|b| {
+            b.u8(s.axes[0] as u8 | (s.axes[1] as u8) << 1 | (s.mandatory as u8) << 2 | (s.always as u8) << 3);
+            b.u8(s.align[0] as u8);
+            b.u8(s.align[1] as u8);
+            for v in s.padding.into_iter().flatten().chain(s.margin) {
+                b.f64(v);
             }
         });
     }

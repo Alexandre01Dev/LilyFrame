@@ -430,6 +430,8 @@ pub struct Rare {
     pub factors: Option<Box<lilyframe_compiler::compiler::transform::Factors>>,
     /// What it is to the depth of those it holds, and its back (DEPTH).
     pub depth: Option<Box<lilyframe_compiler::node::Depth>>,
+    /// How it snaps what it scrolls, or is snapped to (SCROLL_SNAP).
+    pub snap: Option<Box<lilyframe_compiler::node::ScrollSnap>>,
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
     /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
     pub group_opacity: Option<f64>,
@@ -522,6 +524,7 @@ impl Rare {
         transform_source: None,
         factors: None,
         depth: None,
+        snap: None,
         group_opacity: None,
         filter: None,
         mask: None,
@@ -1183,6 +1186,24 @@ impl Node {
                     }
                 }
             }
+            prop::SCROLL_SNAP => {
+                use lilyframe_compiler::node::{ScrollSnap, SnapAlign};
+                let flags = r.u8()?;
+                let mut snap = ScrollSnap { axes: [flags & 1 != 0, flags & 2 != 0], mandatory: flags & 4 != 0, always: flags & 8 != 0, ..ScrollSnap::default() };
+                for align in &mut snap.align {
+                    *align = match r.u8()? {
+                        0 => SnapAlign::None,
+                        1 => SnapAlign::Start,
+                        2 => SnapAlign::End,
+                        3 => SnapAlign::Center,
+                        _ => return None,
+                    };
+                }
+                for v in snap.padding.iter_mut().flatten().chain(&mut snap.margin) {
+                    *v = r.f64().filter(|v| v.is_finite())?;
+                }
+                self.snap = Some(Box::new(snap));
+            }
             prop::ANIMATION_CUSTOM => {
                 let all = animation_custom(&mut r)?;
                 if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
@@ -1534,6 +1555,7 @@ impl Node {
             }
             prop::TRANSFORM_SOURCE => (self.transform_source, self.factors) = (from.transform_source.clone(), from.factors.clone()),
             prop::DEPTH => self.depth = from.depth.clone(),
+            prop::SCROLL_SNAP => self.snap = from.snap.clone(),
             prop::VISIBILITY => self.visibility = from.visibility,
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
@@ -1606,6 +1628,7 @@ impl Node {
         check(prop::TRANSITIONS, self.motion == other.motion);
         check(prop::TRANSFORM_SOURCE, self.transform_source == other.transform_source);
         check(prop::DEPTH, self.depth == other.depth);
+        check(prop::SCROLL_SNAP, self.snap == other.snap);
         check(prop::VISIBILITY, self.visibility == other.visibility);
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);

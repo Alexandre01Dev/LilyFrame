@@ -112,6 +112,13 @@ const OTHER_PROPERTIES: &[&str] = &[
     "font-synthesis",
     // CSS Anchor Positioning 1 (RECORD prop ANCHOR, resolved by the host).
     "anchor-name", "position-anchor", "position-try-fallbacks", "position-try",
+    // CSS Scroll Snap 1 (RECORD prop SCROLL_SNAP, their values read by `compiler/snap.rs`).
+    "scroll-snap-type", "scroll-snap-align", "scroll-snap-stop", "scroll-margin", "scroll-margin-left",
+    "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-inline",
+    "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block", "scroll-margin-block-start",
+    "scroll-margin-block-end", "scroll-padding", "scroll-padding-left", "scroll-padding-top",
+    "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-inline", "scroll-padding-inline-start",
+    "scroll-padding-inline-end", "scroll-padding-block", "scroll-padding-block-start", "scroll-padding-block-end",
 ];
 
 /// The properties whose value is colours, with how many each takes (`border-color` one to four, as a box's sides). The

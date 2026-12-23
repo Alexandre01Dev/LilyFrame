@@ -816,12 +816,14 @@ pub struct View {
     /// page's zoom, as a browser's `devicePixelRatio`). 1 until the first frame.
     pub(crate) pixel_ratio: f32,
     pub frames: u64,
-    wake: Option<Instant>,
+    pub(crate) wake: Option<Instant>,
+    /// The page's snap containers (`snap`).
+    pub(crate) snapping: crate::snap::Snapping,
     fonts_for_faces: HashMap<String, String>,
     /// What the content's height was walked for (the boxes' revision, what is fixed and clipped).
     height_for: Option<(u64, u64)>,
     /// Bumped each time what is fixed and clipped is looked for again.
-    subtrees_version: u64,
+    pub(crate) subtrees_version: u64,
     /// The nodes whose places are by anchors (`resolve_anchors`), as found at that `subtrees_version`; with those that
     /// are anchors, all the nodes with an anchor spec.
     anchored: Option<(u64, Vec<usize>)>,
@@ -1525,6 +1527,7 @@ impl View {
             pixel_ratio: 1.0,
             frames: 0,
             wake: None,
+            snapping: Default::default(),
             fonts_for_faces: HashMap::new(),
             height_for: None,
             subtrees_version: 0,
@@ -1663,7 +1666,27 @@ impl View {
         if self.advance_motion() {
             self.lay_out_as_shown(viewport_w, viewport_h)?;
         }
+        // Its scroll containers where they rest (`snap`), the window's too.
+        if self.snaps() {
+            self.bounds = Rect::new(0.0, 0.0, viewport_w as f32, viewport_h as f32);
+            self.doc.refresh_scene()?;
+            self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed));
+            self.clipped = Some(self.clipped_nodes());
+            if self.scrolls() {
+                (self.content_width, self.content_height) = self.content_extent();
+            }
+            self.snap();
+        }
         Ok(())
+    }
+
+    /// A node's box where the window shows it, through the transformations and the scrolls (its left, top, width and
+    /// height); None without one.
+    pub fn box_shown(&self, n: usize) -> Option<[f64; 4]> {
+        let (b, _) = self.doc.read_box(n)?;
+        let up = self.shift(Some(n)) as f64;
+        let left = if self.scroll_x == 0.0 || self.fixed.as_ref().is_some_and(|f| f.contains(&n)) { 0.0 } else { self.scroll_x as f64 };
+        Some([b.drawn_x - left, b.drawn_y + up, b.drawn_width, b.drawn_height])
     }
 
     /// The page's animations started with its first frame, then the animated nodes and those transitions move given their
@@ -2187,6 +2210,7 @@ impl View {
     /// the momentum, up to an end, where the page bounces. A root with `overscroll-behavior-y: none` has no band: the
     /// page stops at its ends.
     pub(crate) fn scroll_pixels(&mut self, delta: f32) {
+        self.snapping.directed = false;
         self.motion.stop();
         let max = self.max_scroll_y();
         // The system buttons stay in the window. Keep the page's draggable title
@@ -2354,6 +2378,7 @@ impl View {
 
     /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.
     pub(crate) fn scroll_by(&mut self, delta: f64, wheel: bool) {
+        self.snapping.directed = true;
         let from = if self.motion.running { self.motion.target() } else { self.scroll_y as f64 };
         let target = (from + delta).clamp(0.0, self.max_scroll_y() as f64);
         let smooth = if wheel { self.options.behavior.smooth_wheel } else { self.options.behavior.smooth_keyboard };
@@ -2853,7 +2878,7 @@ impl View {
 
     /// Whether a node is the containing block of the absolute boxes in it, as the core has it (`contains_absolute` in
     /// lilyframe-ui): the boxes between such a box and its containing block neither clip nor scroll it (CSS 2 §11.1.1).
-    fn contains_absolute(&self, n: usize) -> bool {
+    pub(crate) fn contains_absolute(&self, n: usize) -> bool {
         n == self.page.root() || self.page.nodes[n].style.contains_absolute()
     }
 
@@ -3104,6 +3129,7 @@ impl View {
 
     /// Scrolls the page to the node named `id`, or to the top for `#` or `#top`.
     pub fn scroll_to_id(&mut self, id: &str) {
+        self.snapping.at_once = true;
         if id.is_empty() || id.eq_ignore_ascii_case("top") {
             self.set_scroll_y(0.0);
             return;
@@ -4264,6 +4290,7 @@ impl View {
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+        self.snapping.at_once |= !self.script_box_scrolls.is_empty();
         // Initial scrolls report the clamped offsets. Single-axis writes
         // behave like the bridge's scroll operation without an echo event.
         for (n, x, y) in self.script_box_scrolls.drain(..) {
@@ -4274,6 +4301,7 @@ impl View {
                 self.doc.scrolled.retain(|&m| m != n);
             }
         }
+        self.snap();
         self.place_sticky();
         self.select_step();
 

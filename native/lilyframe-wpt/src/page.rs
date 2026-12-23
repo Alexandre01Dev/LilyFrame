@@ -160,8 +160,7 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
             Some(places) => *places.get(&e)?,
             None => usize::try_from(*node_of.get(&live.js_id(e)?)?).ok()?,
         };
-        let (b, _) = opened.view.doc.read_box(node)?;
-        Some([b.drawn_x, b.drawn_y, b.drawn_width, b.drawn_height])
+        opened.view.box_shown(node)
     };
     let origin = box_of(body);
     for (i, &(e, parent)) in order.iter().enumerate() {

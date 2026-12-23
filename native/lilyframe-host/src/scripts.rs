@@ -1636,6 +1636,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 return None;
             }
             if v.first()?.is_null() {
+                view.snapping.at_once = true;
                 view.set_scroll_x(x as f32);
                 view.set_scroll_y((y as f32).clamp(0.0, view.max_scroll_y()));
                 data.window_scroll = (view.scroll_x as f64, view.scroll_y as f64);
@@ -1647,6 +1648,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 view.script_box_scrolls.push((node, Some(x), Some(y)));
                 return None;
             }
+            view.snapping.at_once = true;
             let Some(state) = view.doc.scroll(node, x, y) else { return Some("[0,0]".into()) };
             view.doc.scrolled.retain(|&m| m != node);
             Some(format!("[{},{}]", state.x, state.y))
