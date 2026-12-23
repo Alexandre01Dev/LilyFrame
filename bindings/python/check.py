@@ -217,6 +217,46 @@ def bound_page(threaded):
         check(page.describe() is None, "it has no types")
 
 
+def shared_menu():
+    """The menu every adapter shows, used by a person: ../examples/menu.html."""
+    print("the shared menu, in HTML")
+    said = []
+    with Page.open(OWN / "menu.html", 300, 260) as menu:
+        menu.define("save", lambda: said.append("save"))
+        menu.on_change("volume", said.append)
+        menu.on_change("name", said.append)
+        menu.set("name", "Zo")
+        menu.set("volume", 10)
+        menu.wait(PATIENCE)
+        click(menu, 189, 118)  # "-"
+        click(menu, 160, 74)
+        menu.text("é")
+        menu.wait(PATIENCE)
+        check(said == [0, "Zoé"] and menu.get("muted") is True, f"its button and its field change its values: {said}")
+        click(menu, 249, 191)  # "Save", one line lower: "The sound is off." is shown
+        menu.wait(PATIENCE)
+        check(said[2:] == ["save"], f"its button calls the program: {said[2:]}")
+        check(menu.call("change", 30) == 30 and menu.get("volume") == 30, "its function is called")
+
+
+def examples():
+    """The examples without a window, run as their README says, on copies of the shared pages."""
+    print("the examples")
+    here = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        shutil.copytree(OWN, folder / "examples", ignore=shutil.ignore_patterns(".lily", "hud.html"))
+        shutil.copytree(here / "examples", folder / "python" / "examples")
+        for name, words in {"bag.py": ["the player uses: Sword", "heal gives 75 and health is 75"], "rules.py": ["level 3 strikes:"]}.items():
+            run = subprocess.run(
+                [sys.executable, folder / "python" / "examples" / name],
+                cwd=folder, env={**os.environ, "PYTHONPATH": str(here)}, capture_output=True, text=True, timeout=PATIENCE * 4,
+            )
+            check(run.returncode == 0 and all(w in run.stdout for w in words), f"{name}: {run.stdout}{run.stderr}")
+        picture = folder / "bag.png"
+        check(picture.is_file() and picture.read_bytes()[16:24] == (584).to_bytes(4, "big") + (340).to_bytes(4, "big"), "bag.py's picture")
+
+
 @dataclass
 class Item:
     name: str
@@ -239,6 +279,7 @@ def froglet():
         froglet_page(Path(folder))
         froglet_script(Path(folder))
         froglet_saved(Path(folder))
+    examples()
 
 
 def froglet_page(folder):
@@ -532,6 +573,7 @@ if __name__ == "__main__":
     page_used(True)
     bound_page(False)
     bound_page(True)
+    shared_menu()
     froglet()
     errors()
     command()
