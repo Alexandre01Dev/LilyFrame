@@ -6057,3 +6057,20 @@ fn a_minimum_keeps_its_length_beside_an_unknown_percentage() {
         equal(expected, layout.node(inner).bounds.height);
     }
 }
+
+/// A box whose height its ratio gives drops its last child's bottom margin, neither in it nor after it (Edge 159, WPT
+/// css-sizing `aspect-ratio/block-aspect-ratio-with-margin-collapsing-003` and `-004`); padding keeps it inside.
+#[test]
+fn a_ratio_height_drops_the_last_childs_margin() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (ratio, child, bottom, expected) in [(2.0, 25.0, 0.0, 50.0), (4.0, 50.0, 0.0, 50.0), (4.0, 50.0, 10.0, 160.0)] {
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let padding = EdgeLengths { bottom: p(bottom), ..EdgeLengths::all(p(0.0)) };
+        let boxed = tree.add(NodeId::ROOT, Style { width: p(100.0), aspect_ratio: Some(ratio), padding, ..block }).unwrap();
+        let margin = EdgeLengths { bottom: p(100.0), ..EdgeLengths::all(p(0.0)) };
+        tree.add(boxed, Style { height: p(child), margin, ..block }).unwrap();
+        let next = tree.add(NodeId::ROOT, Style { height: p(50.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!((bounds(&layout, boxed).height, bounds(&layout, next).y), (expected, expected), "{ratio} {child} {bottom}");
+    }
+}

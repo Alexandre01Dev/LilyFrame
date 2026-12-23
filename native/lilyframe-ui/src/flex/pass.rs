@@ -8501,16 +8501,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let height = match height {
             // The automatic minimum height of a box whose height comes from its ratio is its content's height,
             // within its maximum.
-            Some(height) if ratio_height => f64::max(
-                height,
-                clamp_dimension(
-                    content_end(trailing.resolve()),
-                    &style,
-                    false,
-                    cb_height,
-                    extra_height,
-                ),
-            ),
+            Some(height) if ratio_height => {
+                // Its last child's bottom margin, which would have adjoined its own, neither counts in it nor goes after
+                // it: the ratio gives it another height than its content (LayoutNG drops the end margin strut; Edge
+                // 159, WPT css-sizing `aspect-ratio/block-aspect-ratio-with-margin-collapsing-003` and `-004`).
+                dropped = own && !after_clearance && padding.bottom == 0.0 && style.border.bottom == 0.0;
+                let offset = if dropped { 0.0 } else { trailing.resolve() };
+                f64::max(height, clamp_dimension(content_end(offset), &style, false, cb_height, extra_height))
+            }
             Some(height) => height,
             // Clamped: its content ends after the last line the clamp lets in, its margins kept inside.
             None if clamp_end.is_some() => {
