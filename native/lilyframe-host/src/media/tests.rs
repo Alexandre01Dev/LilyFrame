@@ -417,6 +417,8 @@ struct Log {
     decoded: Vec<Ticks>,
     heard: Vec<Ticks>,
     outputs: usize,
+    /// How many of them, the first ones, gave up.
+    broken: usize,
 }
 #[derive(Default)]
 struct Fake(Arc<Mutex<Log>>);
@@ -440,7 +442,7 @@ impl Clock for FakeClock {
         c.1 + from_seconds(c.0.elapsed().as_secs_f64() * c.2)
     }
 }
-struct FakeOutput(Arc<FakeClock>, Arc<Mutex<Log>>);
+struct FakeOutput(Arc<FakeClock>, Arc<Mutex<Log>>, usize);
 impl Output for FakeOutput {
     fn clock(&self) -> Arc<dyn Clock> {
         self.0.clone()
@@ -458,7 +460,7 @@ impl Output for FakeOutput {
     }
     fn flush(&mut self) {}
     fn failed(&self) -> Option<String> {
-        None
+        (self.2 <= self.1.lock().unwrap().broken).then(|| "it gave up".into())
     }
 }
 
@@ -470,8 +472,9 @@ impl Platform for Fake {
         Ok(Box::new(FakeDecoder(sink, self.0.clone())))
     }
     fn output(&self) -> Result<Box<dyn Output>, String> {
-        self.0.lock().unwrap().outputs += 1;
-        Ok(Box::new(FakeOutput(Arc::new(FakeClock(Mutex::new((Instant::now(), 0, 0.0)))), self.0.clone())))
+        let mut log = self.0.lock().unwrap();
+        log.outputs += 1;
+        Ok(Box::new(FakeOutput(Arc::new(FakeClock(Mutex::new((Instant::now(), 0, 0.0)))), self.0.clone(), log.outputs)))
     }
 }
 
@@ -495,6 +498,22 @@ fn wait(what: &str, p: &Player, done: impl Fn(&State) -> bool) {
         }
         std::thread::sleep(Duration::from_millis(3));
     }
+}
+
+/// The system's output gives up (its device goes away): the one that takes its place has again what the first was given
+/// and had not played. It was lost, a second of it: a shorter sound ended at once, unheard.
+#[test]
+fn what_an_output_that_gave_up_had_is_given_to_the_next() {
+    let (p, log) = player(From::Disk(fixture("tone.wav")));
+    wait("its sound", &p, |s| s.ready == 4 && log.lock().unwrap().heard.len() == 50);
+    let first = log.lock().unwrap().heard.clone();
+    log.lock().unwrap().broken = 1;
+    p.play();
+    wait("its end", &p, |s| s.ended);
+    assert_eq!(p.state().duration, Some(SECOND));
+    let log = log.lock().unwrap();
+    assert_eq!(log.outputs, 2);
+    assert!(log.heard[..50] == first && log.heard[50..] == first, "{:?}", log.heard);
 }
 
 #[test]
