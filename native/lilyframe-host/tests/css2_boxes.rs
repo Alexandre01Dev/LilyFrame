@@ -977,3 +977,41 @@ fn an_empty_marker_holds_the_line_of_an_empty_item() {
         ],
     );
 }
+
+/// A float in a right-to-left line is on it when it fits beside what is before it, wherever that is on the line.
+#[test]
+fn a_float_fits_beside_what_is_before_it_right_to_left() {
+    check(
+        "turned-floats",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:200px;border-top:1px solid;direction:rtl}f{float:left;height:20px}s{text-decoration:none}.p{padding:0 5px}i{display:inline-block;width:20px;height:9px}",
+        &[
+        ("<section>aaa bbb ccc ddd eee <f id=a style='width:5px'></f>fff ggg</section>", &[[0.0, 1.0, 5.0, 20.0]]),
+        ("<section>aaa bbb ccc ddd eee <f id=a style='width:40px'></f>fff ggg</section>", &[[0.0, 1.0, 40.0, 20.0]]),
+        ("<section>aaa bbb ccc <f id=a style='width:60px'></f>fff ggg</section>", &[[0.0, 1.0, 60.0, 20.0]]),
+        ("<section>aaa bbb ccc <f id=a style='width:80px'></f>fff ggg</section>", &[[0.0, 1.0, 80.0, 20.0]]),
+        ("<section>aaa bbb ccc <f id=a style='width:110px'></f>fff ggg</section>", &[[0.0, 1.0, 110.0, 20.0]]),
+        ("<section>aaa bbb ccc <f id=a style='width:120px'></f>fff ggg</section>", &[[0.0, 21.0, 120.0, 20.0]]),
+        ("<section>אאא בבב <f id=a style='width:60px'></f>fff ggg</section>", &[[0.0, 1.0, 60.0, 20.0]]),
+        ("<section>אאא בבב <f id=a style='width:140px'></f>fff ggg</section>", &[[0.0, 1.0, 140.0, 20.0]]),
+        ("<section>אאא בבב <f id=a style='width:150px'></f>fff ggg</section>", &[[0.0, 21.0, 150.0, 20.0]]),
+        ("<section>aaa. <f id=a style='width:150px'></f>fff ggg</section>", &[[0.0, 1.0, 150.0, 20.0]]),
+        ("<section>aaa. <f id=a style='width:165px'></f>fff ggg</section>", &[[0.0, 1.0, 165.0, 20.0]]),
+        ("<section>aaa. <f id=a style='width:170px'></f>fff ggg</section>", &[[0.0, 21.0, 170.0, 20.0]]),
+        ("<section>aaa bbb <s id=a>ccc <f id=b style='width:110px'></f>fff</s> ggg</section>", &[[156.094, 2.0, 43.906, 37.0], [0.0, 1.0, 110.0, 20.0]]),
+        ("<section>aaa bbb <s id=a>ccc <f id=b style='width:112px'></f>fff</s> ggg</section>", &[[156.094, 2.0, 43.906, 37.0], [0.0, 1.0, 112.0, 20.0]]),
+        ("<section>אאא <s id=a class=p>בבב <f id=b style='width:60px'></f>fff</s> ggg</section>", &[[84.156, 2.0, 84.375, 17.0], [0.0, 1.0, 60.0, 20.0]]),
+        ("<section>אאא <s id=a class=p>בבב <f id=b style='width:120px'></f>fff</s> ggg</section>", &[[137.516, 2.0, 31.344, 37.0], [0.0, 1.0, 120.0, 20.0]]),
+        ("<section>אאא <s id=a class=p>בבב <f id=b style='width:140px'></f>fff</s> ggg</section>", &[[84.156, 2.0, 84.375, 17.0], [0.0, 21.0, 140.0, 20.0]]),
+        ("<section>אאא <s id=a class=p>בבב</s> <f id=b style='width:120px'></f>fff ggg</section>", &[[132.516, 2.0, 36.016, 17.0], [0.0, 1.0, 120.0, 20.0]]),
+        ("<section>אאא <s id=a class=p>בבב</s> <f id=b style='width:130px'></f>fff ggg</section>", &[[132.516, 2.0, 36.016, 17.0], [0.0, 1.0, 130.0, 20.0]]),
+        ("<section><s id=a class=p><f id=b style='width:180px'></f>fff</s> ggg</section>", &[[177.234, 2.0, 22.766, 17.0], [0.0, 1.0, 180.0, 20.0]]),
+        ("<section><s id=a class=p><f id=b style='width:192px'></f>fff</s> ggg</section>", &[[177.234, 2.0, 22.766, 17.0], [0.0, 1.0, 192.0, 20.0]]),
+        ("<section style='text-align:center'>aaa bbb ccc <f id=a style='width:80px'></f>fff ggg</section>", &[[0.0, 1.0, 80.0, 20.0]]),
+        ("<section style='text-align:left'>aaa bbb ccc <f id=a style='width:80px'></f>fff ggg</section>", &[[0.0, 1.0, 80.0, 20.0]]),
+        ("<section style='direction:ltr'>אאא בבב <f id=a style='width:100px'></f>fff ggg</section>", &[[0.0, 1.0, 100.0, 20.0]]),
+        ("<section>aaa <i id=a></i><f id=b style='width:140px'></f>fff ggg</section>", &[[180.0, 7.0, 20.0, 9.0], [0.0, 1.0, 140.0, 20.0]]),
+        ("<section>aaa bbb ccc <f id=a style='width:80px;float:right'></f>fff ggg</section>", &[[120.0, 1.0, 80.0, 20.0]]),
+        ("<section>aaa bbb ccc ddd eee fff <f id=a style='width:20px'></f>ggg hhh iii</section>", &[[0.0, 1.0, 20.0, 20.0]]),
+        ],
+    );
+}

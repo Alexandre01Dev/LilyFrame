@@ -208,8 +208,9 @@ pub(super) struct InlineExtent {
     first: f64,
     low: f64,
     high: f64,
-    /// The last line it is on, and where it ends there (for the floats after it: `float.rs`).
+    /// The last line it is on, and from where to where there (for the floats after it: `float.rs`).
     line: u32,
+    line_from: f64,
     line_end: f64,
     /// The first line it is on (an inline box's: where it opens).
     first_line: u32,
@@ -248,6 +249,7 @@ impl InlineExtent {
         low: INFINITY,
         high: -INFINITY,
         line: NONE,
+        line_from: 0.0,
         line_end: 0.0,
         first_line: NONE,
         solid_first: NONE,
@@ -289,16 +291,34 @@ impl InlineExtent {
         (first, low, high, from, to)
     }
 
-    /// On line `line`, it reaches `end`.
-    fn reach(&mut self, line: u32, end: f64) {
+    /// On line `line`, it is from `from` to `end`.
+    fn reach(&mut self, line: u32, from: f64, end: f64) {
         if self.first_line == NONE {
             self.first_line = line;
         }
         if self.line != line {
-            self.line = line;
-            self.line_end = end;
+            (self.line, self.line_from, self.line_end) = (line, from, end);
         } else {
-            self.line_end = self.line_end.max(end);
+            (self.line_from, self.line_end) = (self.line_from.min(from), self.line_end.max(end));
+        }
+    }
+}
+
+/// The content before a float on the last line it is on, from where to where.
+#[derive(Clone, Copy)]
+struct Reached {
+    line: u32,
+    from: f64,
+    to: f64,
+}
+
+impl Reached {
+    /// With what is on `line` from `from` to `to`.
+    fn with(before: Option<Reached>, line: u32, from: f64, to: f64) -> Option<Reached> {
+        match before {
+            Some(before) if before.line > line => Some(before),
+            Some(before) if before.line == line => Some(Reached { line, from: before.from.min(from), to: before.to.max(to) }),
+            _ => Some(Reached { line, from, to }),
         }
     }
 }
@@ -756,7 +776,7 @@ impl RunSink<'_> {
             extent.right = extent.right.max(side);
             extent.low = extent.low.min(baseline - over);
             extent.high = extent.high.max(baseline + under);
-            extent.reach(line, side);
+            extent.reach(line, side, side);
         }
     }
 
@@ -804,7 +824,7 @@ impl RunSink<'_> {
             extent.right = extent.right.max(right);
             extent.low = extent.low.min(baseline - entry.width);
             extent.high = extent.high.max(baseline + entry.height);
-            extent.reach(line, right);
+            extent.reach(line, x, right);
         }
     }
 
@@ -833,7 +853,7 @@ impl RunSink<'_> {
         self.line_start = self.line_start.min(side);
         let line = self.line;
         if let Some(extent) = self.extent(node) {
-            extent.reach(line, side);
+            extent.reach(line, side, side);
         }
     }
 
@@ -952,7 +972,7 @@ impl inline::Sink for RunSink<'_> {
             extent.right = extent.right.max(x + width);
             extent.low = extent.low.min(baseline - over);
             extent.high = extent.high.max(baseline + under);
-            extent.reach(line, x + width);
+            extent.reach(line, x, x + width);
         }
         if let Some(&entry) = self.entry(node)
             && entry.parent != NONE
@@ -980,7 +1000,7 @@ impl inline::Sink for RunSink<'_> {
             extent.placed = true;
             extent.left = x;
             extent.first = top;
-            extent.reach(line, x + width);
+            extent.reach(line, x, x + width);
         }
         if width > 0.0
             && let Some(parent) = self.entry(node).map(|entry| entry.parent)
@@ -2385,9 +2405,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // content before it ends: that line's top and bottom and how far its content reaches (none before any).
         let (base, first, end) = children;
         let mut entry = start;
-        let mut anchor: Option<(u32, f64)> = None;
+        let mut anchor: Option<Reached> = None;
         // The same, of text and atomic inlines only (for the floats inside inline boxes).
-        let mut leaves: Option<(u32, f64)> = None;
+        let mut leaves: Option<Reached> = None;
+        let turned = self.style(container).text_direction == crate::flex::Direction::Rtl;
         // The line a forced break ended, and what it clears: a float after it goes on the next line.
         let mut broken: Option<(u32, crate::flex::Clear)> = None;
         for index in first..end {
@@ -2398,10 +2419,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         Some((line, clear)) => (self.under_break(line, clear, trimmed), clear),
                         // The content before it on that line, however the line is aligned.
                         None => (
-                            anchor.and_then(|(line, reach)| {
-                                let [top, height, start] = *self.ws.run_lines.get(line as usize)?;
-                                Some([top, top + height, (reach - start.min(reach)).max(0.0)])
-                            }),
+                            anchor.and_then(|before| self.beside(before, turned)),
                             crate::flex::Clear::None,
                         ),
                     };
@@ -2427,8 +2445,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         // (Under the last line less what is `trimmed` of it, as a float.)
                         (Some((at, _)), _) if line(at + 1).is_none() => (bottom(at).map(|y| y - trimmed), 0.0),
                         (Some((at, _)), _) => (bottom(at), if block_level { 0.0 } else { next_start(at) }),
-                        (None, Some((at, _))) if block_level => (bottom(at), 0.0),
-                        (None, Some((at, reach))) => (line(at).map(|[top, ..]| top), reach),
+                        (None, Some(before)) if block_level => (bottom(before.line), 0.0),
+                        (None, Some(before)) => (line(before.line).map(|[top, ..]| top), before.to),
                         // No content before it: at the start of the first line, or of an empty one beside
                         // the floats when the run has none (its white space gone; WPT css-position
                         // `static-position/inline-level-absolute-in-block-level-context-001`: after a 50 wide
@@ -2453,7 +2471,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let placed = if block_level { None } else { self.on_a_line(child) };
                     let height = match (broken, anchor) {
                         (Some((at, _)), _) => high(at + 1),
-                        (None, Some((at, _))) => high(at),
+                        (None, Some(before)) => high(before.line),
                         (None, None) => line(0).map_or(f64::NAN, |[_, height, _]| height),
                     };
                     let (y, x) = match placed {
@@ -2500,16 +2518,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         .filter(|extent| extent.placed)
                         .map(|extent| extent.first_line);
                     let at_anchor = match (leaves, opened) {
-                        (Some((line, _)), Some(opened)) if opened != NONE && opened > line => {
+                        (Some(Reached { line, .. }), Some(opened)) if opened != NONE && opened > line => {
                             self.ws
                                 .run_lines
                                 .get(opened as usize)
                                 .map(|&[top, height, _]| [top, top + height, 0.0])
                         }
-                        _ => leaves.and_then(|(line, reach)| {
-                            let [top, height, start] = *self.ws.run_lines.get(line as usize)?;
-                            Some([top, top + height, (reach - start.min(reach)).max(0.0)])
-                        }),
+                        _ => leaves.and_then(|before| self.beside(before, turned)),
                     };
                     push(
                         &mut self.ws.float_anchors,
@@ -2533,40 +2548,35 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 if inner.kind != InlineKind::Box
                     && extent.placed
                     && extent.line != NONE
-                    && leaves
-                        .is_none_or(|(line, reach)| (extent.line, extent.line_end) > (line, reach))
                 {
-                    leaves = Some((extent.line, extent.line_end));
+                    leaves = Reached::with(leaves, extent.line, extent.line_from, extent.line_end);
                 }
                 // An inline box's edge that takes room is before a float too, as a word is (Chromium 152, WPT CSS2
                 // `floats-149`: of two floats of half the line in a box with a margin of 40, the second is under the line).
-                if inner.kind == InlineKind::Box && extent.placed && !extent.open.is_nan() && inner.margins.left + inner.inset.left > 0.0 {
-                    let opened = (extent.first_line, extent.open + inner.inset.left);
-                    leaves = Some(leaves.filter(|&before| before > opened).unwrap_or(opened));
+                let room = if turned { inner.margins.right + inner.inset.right } else { inner.margins.left + inner.inset.left };
+                if inner.kind == InlineKind::Box && extent.placed && !extent.open.is_nan() && room > 0.0 {
+                    let (from, to) = if turned { (extent.open - inner.inset.right, extent.open) } else { (extent.open, extent.open + inner.inset.left) };
+                    leaves = Reached::with(leaves, extent.first_line, from, to);
                 }
                 let mut closed = at;
                 while closed != entry && self.ws.inline_entries[closed].end as usize == at + 1 {
                     let (of, extent) = (self.ws.inline_entries[closed], self.ws.inline_extents[closed]);
-                    if of.kind == InlineKind::Box && extent.placed && !extent.close.is_nan() && of.margins.right + of.inset.right > 0.0 {
-                        let end = (extent.line, extent.line_end);
-                        leaves = Some(leaves.filter(|&before| before > end).unwrap_or(end));
+                    let room = if turned { of.margins.left + of.inset.left } else { of.margins.right + of.inset.right };
+                    if of.kind == InlineKind::Box && extent.placed && !extent.close.is_nan() && room > 0.0 {
+                        leaves = Reached::with(leaves, extent.line, extent.line_from, extent.line_end);
                     }
                     closed = of.parent as usize;
                 }
             }
             for extent in &self.ws.inline_extents[entry..stop] {
                 on_a_line |= extent.placed && extent.line != NONE;
-                if extent.placed
-                    && extent.line != NONE
-                    && anchor
-                        .is_none_or(|(line, reach)| (extent.line, extent.line_end) > (line, reach))
-                {
-                    anchor = Some((extent.line, extent.line_end));
+                if extent.placed && extent.line != NONE {
+                    anchor = Reached::with(anchor, extent.line, extent.line_from, extent.line_end);
                 }
             }
             // Collapsed spaces after the break keep it the last thing on its line.
             broken = match (forced, anchor) {
-                (true, Some((line, _))) => Some((line, self.style(child).clear)),
+                (true, Some(Reached { line, .. })) => Some((line, self.style(child).clear)),
                 _ if breaks => broken_in,
                 _ if on_a_line => None,
                 _ => broken,
@@ -2577,6 +2587,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.note_block_margins(start, lines.count, floats);
         self.end_run(start);
         Ok(lines)
+    }
+
+    /// The line of the content `before` a float: its top and bottom, and how much of it that content takes. (`turned`: the lines
+    /// go right to left, that content is not at their left.)
+    fn beside(&self, before: Reached, turned: bool) -> Option<[f64; 3]> {
+        let [top, height, start] = *self.ws.run_lines.get(before.line as usize)?;
+        let from = if turned { before.from } else { start.min(before.to) };
+        Some([top, top + height, (before.to - from).max(0.0)])
     }
 
     /// Where a float after the forced break that ends line `line` goes: the next line's top, bottom and start, or under the
