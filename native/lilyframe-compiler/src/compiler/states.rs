@@ -1310,6 +1310,8 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.style.wrap == b.style.wrap
         && a.style.direction == b.style.direction
         && of_items(a) == of_items(b)
+        // (the blocks a `<center>` places, unless its `justify-items` does)
+        && a.style.justify_items == b.style.justify_items
 }
 
 /// What an item's own alignment takes from its container's `align-items` and `justify-items`: their self-start and

@@ -342,8 +342,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // `<center>` and the align attribute (`text-align: -webkit-center`) place the blocks too, not their lines alone: a
     // child without margins on the line goes as if they were auto (Blink's ComputeMarginsForInlineDirection). One with
     // margins of its own keeps them (Blink centres its margin box; a cell no wider than it, Hacker News' vote arrows,
-    // shows the same). A table takes none of it into its cells (StyleAdjuster).
+    // shows the same). A table takes none of it into its cells (StyleAdjuster). One that is justified, by itself or by
+    // its container's `justify-items`, goes there (WPT css-align `blocks/justify-self-text-align-2`).
+    let justified = if s.justify_self == UiJustify::Auto { parent.style.justify_items } else { s.justify_self };
     if !blockify
+        && matches!(justified, UiJustify::Auto | UiJustify::Normal)
         && matches!(s.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Flex | UiDisplay::Grid | UiDisplay::Table)
         && [s.margin.left, s.margin.right].iter().all(|m| *m == UiLength::Zero || *m == UiLength::Points(0.0))
     {
