@@ -1148,6 +1148,40 @@ static void saves(const char *scratch) {
     CHECK(p && p[(uint64_t)f.stride * 300 + 2] == 200 && p[(uint64_t)f.stride * 300 + 1900 + 1] == 255);
     free(p);
     IS(lfe_view_destroy(view), LFE_OK);
+    /* Values that the page's own script starts anew: what the program gave is still what both have, and no news. */
+    static const char *const STARTS = "<b data-value=name>?</b><script>lilyframe.values.name ?\?= ''; lilyframe.values.volume = 50;"
+                                      "lilyframe.provide({ both: () => [lilyframe.values.name, lilyframe.values.volume] })</script>";
+    view = view_of(LFE_VIEW_WATCH);
+    write_file(scratch, "starts.html", STARTS);
+    snprintf(path, sizeof path, "%s/starts.html", scratch);
+    IS(lfe_view_open(view, path), LFE_OK);
+    IS(lfe_view_set_text(view, "name", "Ada", 3), LFE_OK);
+    IS(lfe_view_set_int(view, "volume", 7), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    while (next(view, LFE_EVENT_LOADED, &e, text, sizeof text)) {}
+    for (int i = 0; i < 5; i++) {
+        snprintf(path, sizeof path, "%s<p>%d", STARTS, i);
+        write_file(scratch, "starts.html", path);
+        again = 0;
+        for (double end = now() + 5; !again && now() < end; usleep(1000)) {
+            lfe_view_update(view, NULL);
+            uint32_t status;
+            while (!again && (status = lfe_view_poll(view, &e, text, sizeof text)) != LFE_NOTHING) {
+                CHECK(status == LFE_OK && e.kind != LFE_EVENT_VALUE);
+                again = e.kind == LFE_EVENT_LOADED;
+            }
+        }
+        CHECK(again);
+        IS(lfe_view_get(view, "name", json, sizeof json, NULL), LFE_OK);
+        CHECK(strcmp(json, "\"Ada\"") == 0);
+        IS(lfe_view_get(view, "volume", json, sizeof json, NULL), LFE_OK);
+        CHECK(strcmp(json, "7") == 0);
+        uint32_t call = 0;
+        IS(lfe_view_call(view, "both", "[]", 2, &call), LFE_OK);
+        IS(lfe_view_result(view, call, 20000, json, sizeof json, NULL), LFE_OK);
+        CHECK(strcmp(json, "[\"Ada\",7]") == 0);
+    }
+    IS(lfe_view_destroy(view), LFE_OK);
     if (seen != 4 * SAVES) printf("  %d saves of %d were seen\n", seen, 4 * SAVES);
     CHECK(seen == 4 * SAVES);
 }

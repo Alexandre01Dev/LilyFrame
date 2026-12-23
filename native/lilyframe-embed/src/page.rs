@@ -564,6 +564,12 @@ impl Post {
     fn set(name: &str, value: &str) -> Post {
         Post::Bound("lf:set", format!("[{},{value}]", crate::json::quote(name)))
     }
+
+    /// Whether it gives the value that `said`, a line of the page's, tells of.
+    fn sets_again(&self, said: &str) -> bool {
+        let name = |payload: &str| crate::json::items(payload).and_then(|i| i.first().and_then(|n| crate::json::string(n)));
+        matches!(self, Post::Bound("lf:set", payload) if name(payload) == name(said))
+    }
 }
 
 /// A build under way.
@@ -776,6 +782,8 @@ impl Runner {
         if edited {
             self.edited(shared);
         }
+        // (A page loaded again has its values back before it is drawn.)
+        self.deliver(shared);
         while let Some(command) = commands.pop_front() {
             if let Command::Load { source, epoch } = command {
                 // (What the page there was asked before is done, and what it says is heard.)
@@ -1288,6 +1296,8 @@ impl Runner {
             for line in said.lines() {
                 // (What a page makes of the prelude's functions is only text: what is no JSON is not passed on.)
                 match line.split_once(' ').filter(|(channel, _)| channel.starts_with("lf:")) {
+                    // (What the page has now is about to be replaced: the application is not told of it.)
+                    Some(("lf:value", payload)) if self.posts.iter().any(|p| p.sets_again(payload)) => {}
                     Some((channel, payload)) => shared.spoken(self.epoch, channel, payload),
                     None if line.is_empty() => {}
                     None if lilyframe_host::json::parse_limited(line, 128).is_some() => {
