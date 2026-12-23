@@ -473,6 +473,26 @@ The next batch (`7d5c550b`: pages without a doctype, absolute boxes among lines)
 the same nine pages, 3 rounds, 07:22 the same day, laying out within 1 % on eight of them and 1 to 15 % less on GitHub and
 react.dev, opening within 1 % but for the first opening of Frog (+3 %) and GitHub (-2 %).
 
+The three batches after it brought the WPT from 92.5 to 94.6 %. The same comparison before each push, 2026-12-23, on a busy
+Mac (load average 30 to 139), M instructions, laying out the page again once open:
+
+| Page | `7d5c550b` to `8634659c` | `8634659c` to `14be8ef3` | `14be8ef3` to `55eb1441` |
+|---|---|---|---|
+| fr.wikipedia.org/wiki/France | 3,490 to 3,497 | 3,496 to 3,570 | 3,569 to 3,565 |
+| en.wikipedia.org/wiki/Frog | 1,128 to 1,133 | 1,131 to 1,154 | 1,155 to 1,153 |
+| react.dev | 917 to 976 | 912 to 994 | 925 to 966 |
+| www.lemonde.fr | 355 to 356 | 355 to 360 | 360 to 360 |
+| github.com/facebook/react | 245 to 246 | 247 to 247 | 247 to 248 |
+| developer.mozilla.org | 209 to 211 | 210 to 211 | 210 to 211 |
+| news.ycombinator.com | 108 to 109 | 108 to 110 | 110 to 110 |
+| www.apple.com | 85 to 86 | 86 to 86 | 87 to 86 |
+
+react.dev varies by 5 to 9 % from one run to the next with the same program: its scripts do not do the same work each time.
+**The middle batch is about 2 % dearer on the long pages.** Built apart, one tree after the other with the same drawing
+library, its columns and anchors account for 0.4 % (France) to 0.6 % (Frog), spread over them with no single cause;
+the rest comes with the batch's other changes and was not separated. It was kept for the 334 pages of the WPT it won.
+Opening a page took about 1 % more instructions with the first of the three, and the same as before with the other two.
+
 The core alone (`cargo test --release --lib perf_tests -- --ignored`, one core, no window), 1,000 blocks of prose with
 links: first layout 49.3 to 23.2 ms, a whole relayout 44.8 to 19.5 ms, 97.0 to 47.2 G instructions. Plain text: 69.0 to
 44.7 ms, 0.86 to 1.00 ms, 12.9 to 10.7 G.
