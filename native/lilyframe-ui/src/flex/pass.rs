@@ -2914,7 +2914,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     ));
                     // (An `auto` in a `calc-size()` is the content's height the box is measured for.)
                     let automatic = style.min_height.is_auto() || self.measuring == node && style.min_height.basis() == Some(Length::Auto);
-                    ratio_height = automatic && !scroll_container(&style);
+                    // (Size containment leaves no content to give it a minimum: Edge 159, WPT css-contain `contain-size-014`.)
+                    ratio_height = automatic && !scroll_container(&style) && style.contain & contain::BLOCK_SIZE == 0;
                 }
                 (None, Some(value)) => {
                     let mut ratio_width = transfer(
@@ -3071,7 +3072,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 0.0
             };
-            let (top, bottom) = self.stretch_margins(node, margin);
+            let (top, bottom) = self.stretch_margins(node, margin, false);
             Some(cb - insets - top - bottom)
         });
         if let Some(room) = room_height {
@@ -3107,9 +3108,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             (0.0, 0.0)
         };
+        let stretched = stretches(style.width) || stretches(style.min_width) || stretches(style.max_width);
+        let margins = if stretched && self.basis.is_some_and(|(root, _)| root == node) {
+            let (start, end) = self.stretch_margins(node, margin, true);
+            start + end
+        } else {
+            margin.horizontal()
+        };
         let room = cb_width.map(|cb| {
             let left = cb - insets.0;
-            ((if style.position.out_of_flow() { left.max(0.0) } else { left }) - margin.horizontal()).max(0.0)
+            ((if style.position.out_of_flow() { left.max(0.0) } else { left }) - margins).max(0.0)
         });
         let room = room_width.or(room);
         if width.is_none() && style.width.is_keyword() {
@@ -4070,15 +4078,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             0.0
         };
-        let (top, bottom) = self.stretch_margins(node, style.margin.resolve(basis));
+        let (top, bottom) = self.stretch_margins(node, style.margin.resolve(basis), false);
         cb_height.map(|cb| (cb - insets - top - bottom).max(extra))
     }
 
-    fn stretch_margins(&self, node: u32, margin: Edges) -> (f64, f64) {
+    /// The margins a box's `stretch` size leaves room for in its container's block axis: along its own block axis, or along
+    /// its inline axis (`inline`) when its writing mode crosses its container's.
+    fn stretch_margins(&self, node: u32, margin: Edges, inline: bool) -> (f64, f64) {
+        let (start, end) = if inline { (margin.left, margin.right) } else { (margin.top, margin.bottom) };
+        // A box laid out across its container's frame (`across`) has its container's block axis along its lines (Edge 159,
+        // WPT css-sizing `stretch/block-height-007`).
+        if self.basis.is_some_and(|(root, _)| root == node) != inline {
+            return (start, end);
+        }
         let source = self.source;
         let own = self.style(self.source_of(node));
-        let Some(parent_node) = source.parent(self.source_of(node)) else {
-            return (margin.top, margin.bottom);
+        // A block in an inline box is in the block container the inline is in, whose borders alone part the margins (Edge
+        // 159, WPT css-sizing `stretch/block-height-011`).
+        let mut parent_node = source.parent(self.source_of(node));
+        while let Some(inline) = parent_node.filter(|&parent| self.inline_box(parent)) {
+            parent_node = source.parent(inline);
+        }
+        let Some(parent_node) = parent_node else {
+            return (start, end);
         };
         let parent = self.style(parent_node);
         // Margins collapse through the parent only for a box in its flow, in a block of its parent's formatting
@@ -4096,21 +4118,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             || source.parent(parent_node).is_none()
             || item
         {
-            return (margin.top, margin.bottom);
+            return (start, end);
         }
         let separated = |border: f64, padding: Length| border != 0.0 || padding.value() != 0.0;
-        (
-            if separated(parent.border.top, parent.padding.top) {
-                margin.top
-            } else {
-                0.0
-            },
-            if separated(parent.border.bottom, parent.padding.bottom) {
-                margin.bottom
-            } else {
-                0.0
-            },
-        )
+        let (before, after) = if inline {
+            (separated(parent.border.left, parent.padding.left), separated(parent.border.right, parent.padding.right))
+        } else {
+            (separated(parent.border.top, parent.padding.top), separated(parent.border.bottom, parent.padding.bottom))
+        };
+        (if before { start } else { 0.0 }, if after { end } else { 0.0 })
     }
 
     /// The border-box height of a box whose `height` is a `calc-size()`, from the one its ratio or its container
@@ -7592,8 +7608,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let inner_width = (width - extra_width - gutter_width).max(0.0);
         // Children resolve their percentages against it, unless it is indefinite for them (§9.8).
         let passed = passes_height(&style) && (height.is_none() || indefinite_height);
+        // (A cell's height goes to its own children alone: Edge 159, WPT css-tables
+        // `percentages-grandchildren-quirks-mode-001`.)
+        let from_cell = !style.anonymous
+            && passed
+            && self.source.parent(self.source_of(node)).is_some_and(|parent| self.own_style(parent).display == Display::TableCell);
         let inner_height = if style.anonymous || passed && style.margin_trim & margin_trim::FILLS == 0 {
-            cb_height
+            cb_height.filter(|_| !from_cell)
         } else if passed {
             fill_room.map(|room| {
                 (room - style.margin.resolve(self.edge_basis(node, cb_width)).vertical() - extra_height - gutter_height)
@@ -8582,16 +8603,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let height = match height {
             // The automatic minimum height of a box whose height comes from its ratio is its content's height,
             // within its maximum.
-            Some(height) if ratio_height => f64::max(
-                height,
-                clamp_dimension(
-                    content_end(trailing.resolve()),
-                    &style,
-                    false,
-                    cb_height,
-                    extra_height,
-                ),
-            ),
+            Some(height) if ratio_height => {
+                // Its last child's bottom margin, which would have adjoined its own, neither counts in it nor goes after
+                // it: the ratio gives it another height than its content (LayoutNG drops the end margin strut; Edge
+                // 159, WPT css-sizing `aspect-ratio/block-aspect-ratio-with-margin-collapsing-003` and `-004`).
+                dropped = own && !after_clearance && padding.bottom == 0.0 && style.border.bottom == 0.0;
+                let offset = if dropped { 0.0 } else { trailing.resolve() };
+                f64::max(height, clamp_dimension(content_end(offset), &style, false, cb_height, extra_height))
+            }
             Some(height) => height,
             // Clamped: its content ends after the last line the clamp lets in, its margins kept inside.
             None if clamp_end.is_some() => {
