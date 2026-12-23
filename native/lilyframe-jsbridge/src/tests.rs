@@ -43,6 +43,8 @@ mod id_index;
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;
+#[cfg(test)]
+mod until_found;
 
 /// The DOM's files share one function scope, where a second function of a name takes the first one's place without a word:
 /// document.fonts' parseFont was the canvas's too, whose text was lost.

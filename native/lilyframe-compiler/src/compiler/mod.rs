@@ -727,7 +727,8 @@ pub struct Compilation {
     pub(crate) around: Vec<u32>,
     pub(crate) around_mark: u32,
     /// The faces `face_of` found, by family list, then language, weight and slant; for the site's faces and the
-    /// installed families as they were counted (both only grow: once either has, the memo starts again).
+    /// installed families as they were counted (both only grow: once either has, the memo starts again); with each, the
+    /// place of its @font-face rule in the cascade's when that has settings of its own (`face_settings`).
     pub(crate) face_memo: FaceMemo,
     /// Whether a text's list began with a family without the space, passed over for its first font (`family_of`).
     pub(crate) spaceless: std::cell::Cell<bool>,
@@ -740,8 +741,11 @@ pub struct Compilation {
     pub(crate) live_nodes: Option<usize>,
 }
 
+/// A text's face, and the place in the cascade of the @font-face rule it came of when that has settings of its own.
+pub(crate) type FoundFace = (String, Option<usize>);
+
 /// `Compilation::face_memo`.
-pub(crate) type FaceMemo = RefCell<((usize, usize), HashMap<String, Vec<(Option<String>, i32, (bool, bool, bool), String)>>)>;
+pub(crate) type FaceMemo = RefCell<((usize, usize), HashMap<String, Vec<(Option<String>, i32, (bool, bool, bool), FoundFace)>>)>;
 
 /// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
 pub(crate) const KEPT_CASCADES: usize = 4;
