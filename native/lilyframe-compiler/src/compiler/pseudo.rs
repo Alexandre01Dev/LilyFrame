@@ -311,8 +311,12 @@ impl Compilation {
     }
 
     /// A generated box's content: its `text` with its `images` where they are in it, each a box of its size on the baseline
-    /// (Chromium's anonymous image; the C# host's 72060ac9).
+    /// (Chromium's anonymous image; the C# host's 72060ac9). Those images are in its lines, never items of a flex or a grid
+    /// box's: there, with the text beside them, they are one item, a block of lines (Chromium 152, probed: a 32 px icon in
+    /// `::before { display: flex; content: url(…) }` makes it 37 high in Arial 16/20, as it makes a line).
     pub(super) fn add_generated_content(&mut self, node: NodeId, text: &str, images: &[(usize, ContentPicture)], which: &str, p: &Computed, sink: &mut HashSet<String>) {
+        let of = node;
+        let node = if !images.is_empty() && matches!(self.tree[of].style.display, UiDisplay::Flex | UiDisplay::Grid) { self.generated_lines(of, p) } else { of };
         let mut from = 0;
         for (at, source) in images {
             self.add_generated_text(node, &text[from..*at], p, sink);
@@ -328,6 +332,23 @@ impl Compilation {
         }
         self.add_generated_text(node, &text[from..], p, sink);
         self.generated_table_content(node);
+    }
+
+    /// An anonymous block in the generated box `of`, for lines of its font.
+    fn generated_lines(&mut self, of: NodeId, p: &Computed) -> NodeId {
+        let style = &self.tree[of].style;
+        let mut lines = Node::new(UiStyle {
+            display: UiDisplay::Block,
+            text_align: style.text_align,
+            text_direction: style.text_direction,
+            writing_mode: style.writing_mode,
+            ..UiStyle::initial()
+        });
+        self.own_line(&mut lines, p);
+        lines.selectable = false;
+        let lines = self.tree.add_node(lines);
+        self.tree.add(of, &[lines]);
+        lines
     }
 
     /// The size of a picture of a `content` in a box of these values, None for a file not found. (An image that gives none is

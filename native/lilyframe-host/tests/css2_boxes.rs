@@ -183,6 +183,45 @@ fn a_generated_table_ending_in_a_quote_holds_its_text() {
     );
 }
 
+/// A generated picture is on a line, also in a flex or a grid box: with the text beside it, one item.
+#[test]
+fn a_generated_picture_is_on_a_line_in_any_box() {
+    check(
+        "pictures",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}.t:before{display:table;content:'ab'}.t:after{display:table;content:'cd'}.u:before{display:table;content:'ab' 'ef'}.v:before{display:table;content:counter(c) 'ef'}.w:before{display:table;content:url(sq.svg) 'ef'}.x:before{display:table;content:'a' url(sq.svg) 'ef'}.y:before{display:table;content:open-quote 'ef' attr(class)}.z:before{display:table-row;content:'a' url(sq.svg) 'ef'}.f:before{display:flex;content:'a' url(sq.svg) 'ef'}.g:before{display:grid;content:'a' url(sq.svg) 'ef'}.k:before{display:table;content:'a' url(sq.svg) 'ef' attr(class);white-space:normal}.i:before{display:table-cell;content:'a' url(sq.svg) 'ef' attr(class)}",
+        &[
+            ("<section><div id=a class=t>Inner</div></section>", &[[100.0, 1.0, 400.0, 60.0]]),
+            ("<section><div id=a class=u>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=v>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=w>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=x>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=y>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=z>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=f>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=g>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=k>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=i>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+        ],
+    );
+    check(
+        "pictures1",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}.a:before{display:flex;content:url(sq.svg)}.b:before{display:inline-flex;content:url(sq.svg)}.c:before{display:grid;content:url(sq.svg)}.d:before{display:flex;content:url(sq.svg) 'ab'}.e:before{display:flex;flex-direction:column;content:'ab' url(sq.svg)}.f:before{display:flex;height:60px;align-items:center;content:url(sq.svg);vertical-align:top}.g:before{display:flex;justify-content:space-between;content:'ab' url(sq.svg) 'cd'}.h:before{display:flex;line-height:0;content:url(sq.svg)}.i:before{display:inline-grid;content:'ab' url(sq.svg)}.j:before{display:flex;content:'ab' 'cd';gap:20px;float:left}.k:before{display:flex;content:'ab' url(sq.svg) 'cd';gap:20px;float:left}",
+        &[
+            ("<section><div id=a class=a>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=b>Inner</div></section>", &[[100.0, 1.0, 400.0, 37.0]]),
+            ("<section><div id=a class=c>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=d>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=e>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=f>Inner</div></section>", &[[100.0, 1.0, 400.0, 80.0]]),
+            ("<section><div id=a class=g>Inner</div></section>", &[[100.0, 1.0, 400.0, 57.0]]),
+            ("<section><div id=a class=h>Inner</div></section>", &[[100.0, 1.0, 400.0, 52.0]]),
+            ("<section><div id=a class=i>Inner</div></section>", &[[100.0, 1.0, 400.0, 37.0]]),
+            ("<section><div id=a class=j><b id=b>Inner</b></div></section>", &[[100.0, 1.0, 400.0, 20.0], [134.703, 2.0, 39.125, 17.0]]),
+            ("<section><div id=a class=k><b id=b>Inner</b></div></section>", &[[100.0, 1.0, 400.0, 20.0], [166.703, 2.0, 39.125, 17.0]]),
+        ],
+    );
+}
+
 /// A relative size of an absolute one is absolute: `monospace` alone does not make it smaller.
 #[test]
 fn a_relative_size_of_a_told_one_is_told() {
