@@ -1021,11 +1021,13 @@ async function respondOnce(url, init = {}, redirects = 0) {
     // image: only the JS bridge's img asks so, never a page's fetch) keeps its bytes for the bridge's decoder, as Blink's
     // renderer decodes another origin's image; the page reads nothing of it, and a canvas it is drawn into is tainted.)
     // (A media element's too: its bytes go to the player.)
-    const image = (destination === 'image' || media) && Buffer.isBuffer(answer.bytes) ? answer.bytes : Buffer.alloc(0);
+    // (Whole, or as they come (`stream`): both are given, or an img's script would read a picture of 0 x 0.)
+    const decoded = destination === 'image' || media;
+    const bytes = decoded && Buffer.isBuffer(answer.bytes) ? answer.bytes : Buffer.alloc(0);
     // (A fetch's is read to its end and dropped.)
     const { stream, length, keep } = answer;
-    if (stream && !media) readOver(answer);
-    answer = { status: 0, statusText: '', headers: {}, bytes: image, opaque: true, ...behind, ...(stream && media ? { stream, length, keep } : {}) };
+    if (stream && !decoded) readOver(answer);
+    answer = { status: 0, statusText: '', headers: {}, bytes, opaque: true, ...behind, ...(stream && decoded ? { stream, length, keep } : {}) };
   }
   web._notify('responseStarted', done);
   // (A page's body that comes as it is read: over once it is, or its failure said (`ended`).)
