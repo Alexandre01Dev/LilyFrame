@@ -60,6 +60,18 @@ impl CssTransform {
         UiTransform::new(self.a, self.b, self.c, self.d, self.e, self.f, self.ew, self.fw, self.eh, self.fh)
     }
 
+    /// The same within what the core is told: it refuses a whole batch, and so the page, for an infinity
+    /// (`scale(1e200) scale(1e200)`), which times 0 is no number either.
+    fn told(self) -> CssTransform {
+        const FARTHEST: f64 = 1e30;
+        let CssTransform { a, b, c, d, e, f, ew, fw, eh, fh } = self;
+        if [a, b, c, d, e, f, ew, fw, eh, fh].iter().all(|n| n.abs() <= FARTHEST) {
+            return self;
+        }
+        let to = |n: f64| if n.is_nan() { 0.0 } else { n.clamp(-FARTHEST, FARTHEST) };
+        CssTransform { a: to(a), b: to(b), c: to(c), d: to(d), e: to(e), f: to(f), ew: to(ew), fw: to(fw), eh: to(eh), fh: to(fh) }
+    }
+
     /// self ∘ next: `next` applied first, then self (CSS's left-to-right list order).
     pub fn then(&self, n: &CssTransform) -> CssTransform {
         CssTransform {
@@ -74,6 +86,7 @@ impl CssTransform {
             eh: self.a * n.eh + self.c * n.fh + self.eh,
             fh: self.b * n.eh + self.d * n.fh + self.fh,
         }
+        .told()
     }
 }
 
@@ -982,6 +995,18 @@ mod tests {
     fn near(a: &CssTransform, b: &CssTransform) -> bool {
         let (x, y) = ([a.a, a.b, a.c, a.d, a.e, a.f, a.ew, a.fw, a.eh, a.fh], [b.a, b.b, b.c, b.d, b.e, b.f, b.ew, b.fw, b.eh, b.fh]);
         x.iter().zip(y).all(|(p, q)| (p - q).abs() < 1e-9)
+    }
+
+    /// Numbers past what a double holds are told as large ones, never as an infinity.
+    #[test]
+    fn a_transformation_without_end_is_told_with_one() {
+        for far in ["scale(1e200) scale(1e200)", "scale(1e200) scale(-1e200) translate(1px)", "translate(1e300px) scale(0) scale(1e200) scale(1e200)"] {
+            let m = TransformSource::of(Some(far), None, None, None, None, &compiled_length).unwrap().matrix().unwrap();
+            assert!([m.a, m.b, m.c, m.d, m.e, m.f, m.ew, m.fw, m.eh, m.fh].iter().all(|n| n.abs() <= 1e30), "{far}: {m:?}");
+        }
+        // What follows such a one leaves it large.
+        let m = TransformSource::of(Some("scale(1e200) scale(1e200) translate(1px)"), None, None, None, None, &compiled_length).unwrap().matrix().unwrap();
+        assert_eq!((m.a, m.b, m.d), (1e30, 0.0, 1e30));
     }
 
     #[test]
