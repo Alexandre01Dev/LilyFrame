@@ -136,6 +136,44 @@ compares the two pictures (`ssim`, a likeness from 0 to 1) and the place of each
 - stackoverflow.com, npmjs.com, bbc.com, reddit.com and chatgpt.com asked for a human check, or refused: not measured.
   The tests never try to pass such a check.
 
+## A zoomed page, against Edge
+
+Measured on Windows on 2026-12-23, against Edge 159 with the page's own zoom (its profile's), in a window of 1,276 x 808
+pixels. FrogLight's page is drawn in a window, or in a view (a tab): seven pages of nine drawn both ways are the same to
+one level in 255 at 90, 110 and 150 %.
+
+Lines of text off by a pixel or more, in 50 blocks of ten fonts at five fractional places:
+
+| Zoom | 90 % | 100 % | 110 % | 125 % | 150 % | 200 % |
+|---|---|---|---|---|---|---|
+| Lines rounded to the screen alone (`1c6ecd77`) | 44 | 0 | 45 | 40 | 42 | 49 |
+| to the screen and the zoom (`16723dd9`) | 12 | 0 | 5 | 8 | 4 | 0 |
+| borders too | 11 | 0 | 5 | 6 | 0 | 0 |
+
+Drawn pixels that differ by more than 48 in 255 on a channel, in the test pages of the fidelity tool:
+
+| Page | 110 %: before, lines, borders and fields | 125 % | 150 % |
+|---|---|---|---|
+| components | 55.6, 50.2, 50.2 % | 53.9, 42.1, 42.1 % | 42.5, 38.9, 38.9 % |
+| layout | 3.4, 2.7, 0.4 % | 7.5, 6.3, 1.0 % | 19.3, 18.5, 0.4 % |
+| legacy | 19.9, **23.1**, 23.0 % | 36.1, 31.2, 27.0 % | 44.2, 18.8, 16.4 % |
+| tables | 27.6, 21.5, 1.0 % | 30.3, 27.5, 18.0 % | 37.5, 32.7, 0.7 % |
+| forms | 48.8, 23.8, 19.5 % | 40.9, **45.5**, 9.3 % | 39.6, 28.4, 10.5 % |
+
+- **forms at 125 %** was worse with the lines alone because of its borders and its fields' widths.
+- **legacy at 110 %** is not: its boxes are up to 0.22 px taller than Edge's, borders the same. Edge keeps its lengths in
+  64ths of a zoomed pixel, we in 64ths of a CSS one.
+- **Lines** (a border, an outline and its offset, a rule between columns) are whole pixels of the screen, rounded down and
+  never under one, on a screen of 125 or 150 % as at that zoom (`tests/line_widths.rs`). An underline's thickness is not.
+
+Left to do:
+
+- lengths in 64ths of a zoomed pixel;
+- a text area's width (153 px where Edge has 168, at 100 % too), a drop-down list's height (up to 2 px at 90 %);
+- `visualViewport`'s size, rounded where Edge's is not, and `outerWidth`, the page's where Edge has the window's;
+- list markers, ruby and emphasis marks are now rounded at the zoom as the rest, but were not measured one by one;
+- a real screen of 125 or 150 %: only its rule was measured, in Edge. FrogLight was not run on one.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:
