@@ -3977,6 +3977,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(record);
         }
         let mut held = BoxRecord { height, ..laid };
+        // A minimum or a maximum that changes the contained height drops the margins at its end, as in a box its content
+        // sizes (`block`; Edge 159, WPT css-contain `contain-size-min-height-margin-001`).
+        if height != content + extra && held.collapse != NONE && self.ws.collapses[held.collapse as usize].adjoins_end {
+            let collapse = Collapse {
+                bottom: MarginSet::of(laid.margins.bottom),
+                adjoins_end: false,
+                ..self.ws.collapses[held.collapse as usize]
+            };
+            let index = self.ws.collapses.len();
+            if index >= NONE as usize {
+                return Err(allocation_failed());
+            }
+            self.ws.collapses.push(collapse)?;
+            held.collapse = index as u32;
+        }
         // A box the containment gives a height no longer has its margins collapse through it: its parent counts it
         // (Edge 158, WPT css-sizing `contain-intrinsic-size-001`: a 222 high size-contained block makes its parent
         // 222 high, not 0 as an empty block would).

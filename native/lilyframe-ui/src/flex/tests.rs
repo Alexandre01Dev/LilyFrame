@@ -6208,3 +6208,16 @@ fn a_baseline_past_its_items_end_leaves_the_line_its_size() {
     let layout = compute_layout(&tree, Constraints::default(), Some(&mut Baselined)).unwrap();
     assert_eq!((bounds(&layout, NodeId::ROOT).height, bounds(&layout, item).y), (100.0, 0.0));
 }
+
+/// A minimum height that makes a size-contained block higher drops its last child's bottom margin (Edge 159, WPT
+/// css-contain `contain-size-min-height-margin-001`).
+#[test]
+fn a_contained_blocks_minimum_height_drops_the_margin_at_its_end() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+    let boxed = tree.add(NodeId::ROOT, Style { contain: contain::BLOCK_SIZE, min_height: p(50.0), ..block }).unwrap();
+    tree.add(boxed, Style { height: p(60.0), margin: EdgeLengths { bottom: p(100.0), ..EdgeLengths::all(p(0.0)) }, ..block }).unwrap();
+    let next = tree.add(NodeId::ROOT, Style { height: p(50.0), ..block }).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!((bounds(&layout, boxed).height, bounds(&layout, next).y), (50.0, 50.0));
+}
