@@ -153,7 +153,8 @@ it. Now the value is judged first (`css.refused`, answered by the compiler).
 - `@supports` and `CSS.supports` still say no to 1,930 pairs Chromium takes: long lists of fonts, some shorthands, old
   `-webkit-` names.
 
-Not followed yet: in quirks mode, Chromium matches classes and ids whatever their case (`.Foo` and `class=foo`); we do not.
+In quirks mode classes and ids match whatever their case (`.Foo` and `class=foo`), in style sheets and in scripts, as in
+Chromium (`any_case_names.html`: 28 elements, both modes).
 
 Known differences left on purpose, because they are faults of Chromium itself or of its version: a table's columns in a
 direction of their own (`table-progression`, 5 pages), an empty relative inline box counted twice, `justify-self: left` at
@@ -162,27 +163,55 @@ a right-to-left static position (Chromium 152 fails that test).
 ## Fidelity to Chromium on known sites
 
 `tests/fidelity` in unbound-web opens each address in our engine and in Chromium 152, same size, same language, and
-compares the two pictures (`ssim`, a likeness from 0 to 1) and the place of each word. 24 sites, version 0.3.10:
+compares the two pictures (`ssim`, a likeness from 0 to 1) and the place of each word. 28 sites on 23 December 2026,
+18:04 to 18:17, one page at a time, one run each, with the engine of version 0.3.15 (commit `ab7d54bc`; the one mend after
+it changes nothing drawn) on a MacBook Pro M1 Pro with macOS 27:
 
-| Site | First screen | Whole page | | Site | First screen | Whole page |
-|---|---|---|---|---|---|---|
-| vuejs.org | 1.000 | | | duckduckgo.com | 1.000 | 0.974 |
-| Hacker News | 1.000 | 0.976 | | wikipedia.org (short page) | 0.999 | 0.972 |
-| youtube.com | 0.998 | | | rust-lang.org | 0.996 | 0.996 |
-| nextjs.org | 0.995 | 0.993 | | curl.se | 0.995 | 0.977 |
-| github.com | 0.990 | 0.988 | | dreamnetwork.cloud | 0.988 | 0.950 |
-| apple.com | 0.983 | 0.987 | | nodejs.org | 0.982 | 0.977 |
-| example.com | 0.977 | | | google.com | 0.975 | |
-| getbootstrap.com | 0.973 | 0.972 | | tailwindcss.com | 0.971 | 0.919 |
-| archlinux.org | 0.969 | 0.960 | | stripe.com | 0.967 | 0.843 |
-| vercel.com | 0.966 | 0.966 | | sqlite.org | 0.959 | |
-| lemonde.fr | 0.956 | 0.564 | | python.org | 0.956 | 0.916 |
-| developer.mozilla.org | 0.939 | 0.928 | | gitlab.com | 0.916 | 0.887 |
+| Site | First screen | Whole page | Height, Chromium / ours |
+|---|---|---|---|
+| Hacker News | 1.000 | 1.000 | 1267 / 1267 |
+| react.dev | 1.000 | 0.975 | 8886 / 9096 |
+| vuejs.org | 1.000 | 1.000 | 2431 / 2431 |
+| wikipedia.org (short page) | 1.000 | 0.972 | 3114 / 3114 |
+| duckduckgo.com | 0.999 | 0.989 | 11242 / 11242 |
+| google.com | 0.998 |  |  |
+| svelte.dev | 0.998 | 0.979 | 3343 / 3344 |
+| youtube.com | 0.998 |  |  |
+| wikipedia.org | 0.997 | 0.964 | 34436 / 34437 |
+| rust-lang.org | 0.996 | 0.996 | 3490 / 3490 |
+| curl.se | 0.995 | 0.977 | 1901 / 1901 |
+| nextjs.org | 0.995 | 0.993 | 6242 / 6243 |
+| lobste.rs | 0.994 | 0.993 | 1783 / 1783 |
+| getbootstrap.com | 0.992 | 0.990 | 1025 / 1025 |
+| developer.mozilla.org | 0.992 | 0.966 | 5400 / 5401 |
+| github.com | 0.991 | 0.988 | 3599 / 3599 |
+| dreamnetwork.cloud | 0.989 | 0.963 | 5939 / 5939 |
+| nodejs.org | 0.982 | 0.977 | 977 / 978 |
+| example.com | 0.977 |  |  |
+| apple.com | 0.976 | 0.984 | 6080 / 6080 |
+| tailwindcss.com | 0.971 | 0.919 | 10272 / 10271 |
+| archlinux.org | 0.968 | 0.961 | 1695 / 1694 |
+| vercel.com | 0.966 | 0.972 | 5126 / 5670 |
+| stripe.com | 0.964 | 0.929 | 15150 / 14510 |
+| lemonde.fr | 0.963 | 0.954 | 11378 / 11390 |
+| sqlite.org | 0.958 |  |  |
+| python.org | 0.894 | 0.854 | 2867 / 2843 |
+| about.gitlab.com | 0.868 | 0.882 | 9540 / 9547 |
 
-- 22 of these 24 first screens are at 0.95 or more, and 13 of the 19 whole pages measured.
-- svelte.dev is not in the table: its whole page is at 0.981 and its first screen was not kept.
-- Le Monde's whole page is low because ours is 800 px too tall: everything under it is compared with something else.
-- Pages that change by the minute (news, advertisements, animations) lower a figure without a fault of ours.
+- 26 of these 28 first screens are at 0.95 or more, and 20 of the 24 whole pages measured. The others are single screens.
+- python.org shows another picture of its carousel at each load. Le Monde changes at each load too: pages that change by
+  the minute lower a figure without a fault of ours.
+- What was found under the low figures, and is mended after that version: a quote's lines 1 px too high and its text not
+  balanced beside its picture (GitLab), scripts that asked for `document.currentScript` in a promise (Tailwind's
+  animations). Still there: letters a font changes by their neighbours (Vercel's « AI », 3.5 px), what a box left for later
+  (`content-visibility: auto`) keeps as its height (Vercel's 5670 for 5126), a part of Stripe's page (14510 for 15150).
+- Where a page of a site was measured before with version 0.3.10: Stripe's whole page 0.843, Le
+  Monde's 0.564, GitLab's 0.887.
+- **A fault of versions 0.3.11 to 0.3.13**: files named by a style sheet of another folder were looked for in the wrong
+  place, so sites lost pictures, fonts and imported sheets (from 22 December, 23:20, commit `06c43213`, mended in
+  `429413ad`). The page tests above and the suites did not see it; this comparison did. First screens before and after the
+  mend: archlinux.org 0.567 and 0.968, tailwindcss.com 0.780 and 0.971, svelte.dev 0.910 and 0.998, nodejs.org 0.914 and
+  0.982, nextjs.org 0.924 and 0.995, getbootstrap.com 0.950 and 0.969. Since then it is run before each version.
 - stackoverflow.com, npmjs.com, bbc.com, reddit.com and chatgpt.com asked for a human check, or refused: not measured.
   The tests never try to pass such a check.
 
@@ -390,6 +419,25 @@ These have tests that must fail if the protection goes:
 - A page process has only the network rights of the page it is given, and leaves when its browser does.
 - `flet://` pages never run native code, never reach files, the environment or other programs.
 - A script cannot read the clipboard without the user's own paste.
+
+### Faults of safety found and mended
+
+Each is written down with the versions that had it, how it was proven and the test that holds it.
+
+- **An iframe that asked as the window's own page** (grave; versions 0.3.13 and 0.3.14, and `main` from 23 December, 11:34,
+  commit `810788db`, to the mend `7d09b5a4`; not 0.3.10, tried). When the page of an iframe was compiled again, which it
+  can bring about itself by changing its root or its body's background, it was no longer known who it was: what it asked
+  next went with the origin and the cookies of the page around it. Another site's iframe could so read that page's site as
+  its signed-in user. Found by reading the code the same day, proven on this machine with two servers of our own, mended
+  in 0.3.15. Tests: `test/frame-again.test.cjs` (fails with 0.3.14's engine, passes with 0.3.15's, both
+  JavaScript engines), and in the host `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`. So that it does
+  not come back in another form, `View::replace_page` now names each of a page's 211 fields: one added later does not
+  compile until it is said whether it goes on.
+- **A page that ended its own process** (V8 only, every version up to 0.3.15): it took an iframe out and changed its
+  body's background, asking for its layout after each. Its window alone was lost. Test: `test/frame-again.test.cjs` with the
+  fixture `frame-gone`.
+- **Collections shared by the windows of a page** (QuickJS, a fault of quickjs-ng 0.18.0): a page's `Map` lost its keys to an
+  iframe's methods. Of 27,780 checks, 13,284 were wrong before and none now (`vendor/quickjs-ng/LILYFRAME.md`).
 
 Not protected yet: a page's own Content-Security-Policy is not enforced, and page processes are not in a system sandbox.
 **This must be said wherever the browser is presented.**
