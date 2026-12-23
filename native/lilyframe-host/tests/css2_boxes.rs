@@ -508,3 +508,58 @@ fn an_absolute_box_is_where_it_is_among_the_words() {
         ],
     );
 }
+
+/// White space goes at a line's end though inline boxes with edges come after it there, and so do the empty boxes after the
+/// space a line breaks at: a box that opens there is on the next line only if it holds something.
+#[test]
+fn empty_inline_boxes_end_the_line_they_are_on() {
+    check(
+        "trailing",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:100px;margin-left:100px;border-top:1px solid}p{margin:0}s{text-decoration:none;padding:0 5px}i{display:inline-block;width:40px;height:10px}",
+        &[
+            ("<section>abc <s id=a></s></section>", &[[125.797, 2.0, 10.0, 17.0]]),
+            ("<section>abc <s id=a></s><br>x</section>", &[[125.797, 2.0, 10.0, 17.0]]),
+            ("<section>abc <s id=a></s><p id=b>x</p></section>", &[[125.797, 2.0, 10.0, 17.0], [100.0, 21.0, 100.0, 20.0]]),
+            ("<section><b id=a>abc <s id=b></s><p id=c>x</p></b></section>", &[[100.0, 2.0, 100.0, 39.0], [127.578, 2.0, 10.0, 17.0], [100.0, 21.0, 100.0, 20.0]]),
+            ("<section><b id=a>abc <s id=b></s><p id=c>x</p> <s id=d></s></b></section>", &[[100.0, 2.0, 100.0, 57.0], [127.578, 2.0, 10.0, 17.0], [100.0, 21.0, 100.0, 20.0], [100.0, 42.0, 10.0, 17.0]]),
+            ("<section>abc <s id=a> </s></section>", &[[125.797, 2.0, 10.0, 17.0]]),
+            ("<section>abc <s id=a></s> <s id=b></s></section>", &[[125.797, 2.0, 10.0, 17.0], [135.797, 2.0, 10.0, 17.0]]),
+            ("<section>abc <s id=a></s> <s id=b></s>d</section>", &[[130.25, 2.0, 10.0, 17.0], [140.25, 2.0, 10.0, 17.0]]),
+            ("<section>abc<s id=a></s> <s id=b></s></section>", &[[125.797, 2.0, 10.0, 17.0], [135.797, 2.0, 10.0, 17.0]]),
+            ("<section>abc<s id=a> </s></section>", &[[125.797, 2.0, 10.0, 17.0]]),
+            ("<section>abc<s id=a> </s><br>x</section>", &[[125.797, 2.0, 10.0, 17.0]]),
+            ("<section>abc<s id=a> </s><p id=b>x</p></section>", &[[125.797, 2.0, 10.0, 17.0], [100.0, 21.0, 100.0, 20.0]]),
+            ("<section><b id=a>abc<s id=b> </s><p id=c>x</p></b></section>", &[[100.0, 2.0, 100.0, 39.0], [127.578, 2.0, 10.0, 17.0], [100.0, 21.0, 100.0, 20.0]]),
+            ("<section style=text-align:center>abc <s id=a></s></section>", &[[157.891, 2.0, 10.0, 17.0]]),
+            ("<section style=text-align:right>abc <s id=a></s></section>", &[[190.0, 2.0, 10.0, 17.0]]),
+            ("<section style=text-align:right>abc<s id=a> </s></section>", &[[190.0, 2.0, 10.0, 17.0]]),
+            ("<section style=text-align:right>abc<s id=a> </s><br>x</section>", &[[190.0, 2.0, 10.0, 17.0]]),
+            ("<section>abc <s id=a></s>defghijkl mnopq</section>", &[[130.25, 2.0, 10.0, 17.0]]),
+            ("<section>abc <s id=a></s> defghijkl mnopq</section>", &[[130.25, 2.0, 10.0, 17.0]]),
+            ("<section>abc defghi <s id=a></s>jkl</section>", &[[173.844, 2.0, 10.0, 17.0]]),
+            ("<section>abc defghi <s id=a></s> jkl</section>", &[[173.844, 2.0, 10.0, 17.0]]),
+            ("<section>abc defghi <s id=a> jkl</s></section>", &[[100.0, 22.0, 25.109, 17.0]]),
+            ("<section>abc defghi<s id=a> </s>jkl</section>", &[[173.844, 2.0, 10.0, 17.0]]),
+            ("<section>abc defghi<s id=a> </s> jkl</section>", &[[173.844, 2.0, 10.0, 17.0]]),
+            ("<section><i id=a></i> <s id=b></s></section>", &[[100.0, 6.0, 40.0, 10.0], [140.0, 2.0, 10.0, 17.0]]),
+            ("<section><i id=a></i> <s id=b></s><br>x</section>", &[[100.0, 6.0, 40.0, 10.0], [140.0, 2.0, 10.0, 17.0]]),
+            ("<section><i id=a></i> <i id=b></i> <s id=c></s> <i id=d></i></section>", &[[100.0, 6.0, 40.0, 10.0], [144.453, 6.0, 40.0, 10.0], [184.453, 2.0, 10.0, 17.0], [100.0, 26.0, 40.0, 10.0]]),
+            ("<section><i id=a></i> <i id=b></i> <s id=c></s><i id=d></i></section>", &[[100.0, 6.0, 40.0, 10.0], [144.453, 6.0, 40.0, 10.0], [184.453, 2.0, 10.0, 17.0], [100.0, 26.0, 40.0, 10.0]]),
+            ("<section><i id=a></i> <i id=b></i> <s id=c> <i id=d></i></s></section>", &[[100.0, 6.0, 40.0, 10.0], [144.453, 6.0, 40.0, 10.0], [100.0, 22.0, 50.0, 17.0], [105.0, 26.0, 40.0, 10.0]]),
+            ("<section><i id=a></i> <i id=b></i> <s id=c><i id=d></i></s></section>", &[[100.0, 6.0, 40.0, 10.0], [144.453, 6.0, 40.0, 10.0], [100.0, 22.0, 50.0, 17.0], [105.0, 26.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc <i id=b style=float:left></i></b></section>", &[[140.0, 2.0, 27.578, 17.0], [100.0, 1.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc <i id=b style=float:left></i> </b></section>", &[[140.0, 2.0, 27.578, 17.0], [100.0, 1.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc <i id=b style=float:left></i> </b> <br>x</section>", &[[140.0, 2.0, 27.578, 17.0], [100.0, 1.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc <i id=b style=float:left></i> </b> <p id=c>x</p></section>", &[[140.0, 2.0, 27.578, 17.0], [100.0, 1.0, 40.0, 10.0], [100.0, 21.0, 100.0, 20.0]]),
+            ("<section><b id=a>abc <i id=b style=float:left></i> </b> <i id=c></i></section>", &[[140.0, 2.0, 27.578, 17.0], [100.0, 1.0, 40.0, 10.0], [100.0, 26.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc </b> <i id=b></i><i id=c></i></section>", &[[100.0, 2.0, 32.016, 17.0], [132.016, 6.0, 40.0, 10.0], [100.0, 26.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc </b> <i id=b></i> <i id=c></i></section>", &[[100.0, 2.0, 32.016, 17.0], [132.016, 6.0, 40.0, 10.0], [100.0, 26.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc </b><i id=b style=float:left></i></section>", &[[140.0, 2.0, 27.578, 17.0], [100.0, 1.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc </b> <i id=b style=float:left></i></section>", &[[140.0, 2.0, 27.578, 17.0], [100.0, 1.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc </b> <i id=b style=float:left></i><br>x</section>", &[[140.0, 2.0, 27.578, 17.0], [100.0, 1.0, 40.0, 10.0]]),
+            ("<section><b id=a>abc </b> <i id=b style=float:left></i><p id=c>x</p></section>", &[[140.0, 2.0, 27.578, 17.0], [100.0, 1.0, 40.0, 10.0], [100.0, 21.0, 100.0, 20.0]]),
+            ("<section><b id=a>abc <p id=b>x</p></b></section>", &[[100.0, 2.0, 100.0, 39.0], [100.0, 21.0, 100.0, 20.0]]),
+            ("<section><b id=a>abc <i id=b style=float:left></i><p id=c>x</p></b></section>", &[[100.0, 2.0, 100.0, 39.0], [100.0, 1.0, 40.0, 10.0], [100.0, 21.0, 100.0, 20.0]]),
+        ],
+    );
+}

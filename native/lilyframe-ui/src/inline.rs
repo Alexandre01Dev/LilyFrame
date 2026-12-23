@@ -4089,11 +4089,11 @@ impl<'s, S: Source> Breaker<'s, S> {
                                 }
                             }
                         }
-                        if pending.is_some() {
+                        if !away {
                             // The end edges right after the space the line breaks at end it, past its width if need
                             // be: the space goes at the line's end, the edges are glued to the content before it (as
-                            // Edge 158 breaks `<span>ab </span><span>cd`).
-                            let (closes, edges, edges_extent, after) = self.closes(&from);
+                            // Edge 158 breaks `<span>ab </span><span>cd`). So do the empty boxes there.
+                            let (closes, edges, edges_extent, after) = self.trails(&from);
                             if closes > 0 {
                                 if let Some((sink, offset, share, line)) = place.as_mut() {
                                     let x = *offset + width + hang + *share * spaces as f64;
@@ -4388,7 +4388,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
-    /// Whether only the edges of inline boxes and collapsible white space come from `from` to the end of the run or a forced break.
+    /// Whether only the edges of inline boxes and collapsible white space come from `from` to the end of the run, a forced
+    /// break or a block.
     fn closes_the_run(&self, from: &Cursor<'s, S>) -> bool {
         let mut cursor = from.clone();
         let mut closes = false;
@@ -4396,7 +4397,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             match cursor.next() {
                 Some(Piece::Open { .. } | Piece::Close { .. }) => closes = true,
                 Some(Piece::Space { kept: false, .. } | Piece::Opportunity { .. }) => {}
-                None | Some(Piece::Break { .. }) => return closes,
+                None | Some(Piece::Break { .. } | Piece::Block { .. }) => return closes,
                 _ => return false,
             }
         }
@@ -4470,6 +4471,45 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     return (count, width, extent, cursor);
                 }
+            }
+        }
+    }
+
+    /// What ends a line that breaks at `from`: the edges up to the last end edge before anything else, whatever their room.
+    /// A box that opens there and holds something goes with it (Blink's `LineBreaker::Rewind`, then the tags as items that
+    /// trail, less the last open ones, `RewindTrailingOpenTags`; Chromium 152, probed). As `closes`.
+    fn trails(&self, from: &Cursor<'s, S>) -> (usize, f64, Extent, Cursor<'s, S>) {
+        let (count, width, extent, cursor) = self.closes(from);
+        if !matches!(cursor.queued[0], Some(Piece::Open { mark: false, .. })) {
+            return (count, width, extent, cursor);
+        }
+        self.trailing_boxes(count, width, extent, cursor)
+    }
+
+    /// `trails`, past the first box that opens there.
+    #[inline(never)]
+    fn trailing_boxes(&self, count: usize, width: f64, extent: Extent, cursor: Cursor<'s, S>) -> (usize, f64, Extent, Cursor<'s, S>) {
+        let mut ended = (count, width, extent, cursor.clone());
+        let (mut count, mut width, mut extent, mut cursor) = (count, width, extent, cursor);
+        loop {
+            let piece = cursor.next();
+            count += 1;
+            match piece {
+                Some(Piece::Open { width: edge, ascent, descent, place, mark: false, .. }) => {
+                    width += edge;
+                    extent = extent.join(Extent::NONE.with(ascent, descent, place));
+                }
+                Some(Piece::Close { width: edge, ascent, descent, place, .. }) => {
+                    width += edge;
+                    extent = extent.join(Extent::NONE.with(ascent, descent, place));
+                    let mark = cursor.mark();
+                    if let Some(piece) = cursor.next() {
+                        cursor.unread(piece, mark);
+                    }
+                    ended = (count, width, extent, cursor.clone());
+                }
+                Some(Piece::Space { width: 0.0, .. } | Piece::Opportunity { .. }) => {}
+                _ => return ended,
             }
         }
     }
