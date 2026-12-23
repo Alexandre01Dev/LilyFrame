@@ -599,6 +599,30 @@ stops and the processor, **no** for the memory (5 % of one page).
 A tab behind another gives back its whole surface (`83a30c5d`, 2026-12-22): 15 MB, then 0, for react.dev. Quote: **with
 its date** (one page).
 
+## What each site's own files cost
+
+Each site has its own entries in the caches of compiled scripts and decoded fonts, and in the HTTP cache an iframe of
+another site has its own as well ([electron-compat.md](electron-compat.md), "The caches all pages share" and "The HTTP
+cache"), so that none can time what another loaded. The price of the first: three sites (a local server under three
+names) that use the same script of 3 MB, one after the other, 2026-12-23, commit `aa612cd1`, four rounds in turn in one
+build (a switch of the measure puts all of them under one site), the time until the page has loaded, ms, median [range]:
+
+| | One entry for all | One a site |
+|---|---|---|
+| The second site's first visit | 238 [227 to 364] | 285 [272 to 317] |
+| The third site's | 236 [228 to 646] | 284 [277 to 312] |
+| The second site's second visit | 232 [224 to 276] | 232 [230 to 240] |
+| On the disk, after the three | 5.5 MB | 15.1 MB |
+
+So a site pays about 47 ms once, and 4.8 MB, for a library as large as that, though another site has it already (the
+ranges overlap: the first round of the shared one was slow). That is the price of keeping one site from timing another's
+scripts, and it stays. Fonts: no difference seen.
+
+The price of the second is a file asked again by an iframe of another site than its page's. Four pages of the web,
+visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr asked for 35, 308,
+492 and 288 files, and none twice. A limit of that count: the consent these sites ask for was not given, and most of
+their iframes come after it.
+
 ## Scripts, WebGL, films, network
 
 | What | Ours | Others | When | Quote |
