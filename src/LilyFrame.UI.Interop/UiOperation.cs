@@ -112,7 +112,7 @@ public enum UiSemanticFields : uint
 }
 
 /// <summary>
-/// One mutation of a batch (<c>lf_ui_op</c>, 1176 bytes since document ABI 52). Build values with the factory methods,
+/// One mutation of a batch (<c>lf_ui_op</c>, 1184 bytes since document ABI 52). Build values with the factory methods,
 /// which zero every member the kind does not use; Rust validates every raw field and rejects anything malformed.
 /// Style values are validated against the batch's final tree.
 /// </summary>
@@ -143,6 +143,10 @@ public readonly struct UiOperation
     public readonly uint ShapeOffset;
     /// <summary>The shape's length in bytes.</summary>
     public readonly uint ShapeLength;
+    /// <summary>Where what the node is to depth starts in the batch's text, with <see cref="UiExtras.Depth"/> (document ABI 52); zero otherwise.</summary>
+    public readonly uint DepthOffset;
+    /// <summary>Its length in bytes.</summary>
+    public readonly uint DepthLength;
 
     private UiOperation(UiOperationKind kind, UiStyleFields fields, UiNodeRef target, UiNodeRef parent,
         UiNodeRef before, in UiStyle style, UiSemanticFields semantics = UiSemanticFields.None,
@@ -160,6 +164,8 @@ public readonly struct UiOperation
         Multicol = (extras & UiExtras.Multicol) != 0 ? multicol : default;
         ShapeOffset = 0;
         ShapeLength = 0;
+        DepthOffset = 0;
+        DepthLength = 0;
     }
 
     /// <summary>

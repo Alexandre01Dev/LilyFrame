@@ -1212,6 +1212,16 @@ typedef struct lf_ui_style {
 /* ABI 52: a float's shape-outside, its shape_offset and shape_length: only with LF_UI_FIELD_DISPLAY, a display set
  * without it having none. */
 #define LF_UI_EXTRA_SHAPE 4u
+/* ABI 52: what the node is to depth (CSS Transforms 2), its depth_offset and depth_length (empty: a flat box): numbers
+ * apart by one space, finite. First flags: 1 it keeps the depth of the boxes in it (transform-style: preserve-3d as used),
+ * 2 it shows nothing of itself seen from behind (backface-visibility: hidden), 4 it has a perspective, 8 no element made
+ * it (1 and 4 of the box it is in reach the boxes in it). With 4, the perspective's length (from 0, taken as 1 below it)
+ * and its origin: points and a fraction of the border box's width, then points and a fraction of its height. Then its
+ * transformation when it leaves the box's plane, 22 numbers for each map of a product (at most 256), the last applied
+ * first: sixteen of a 4 by 4 map of points about the border box's corner, row by row, and what each unit of the border
+ * box's width, then of its height, adds to its translation (x, y, z). The style's transform then says where the box lies
+ * alone: that map, flattened. */
+#define LF_UI_EXTRA_DEPTH 8u
 #define LF_UI_EXTRA_MULTICOL 2u      /* ABI 44: the operation's lf_ui_multicol */
 #define LF_UI_MATH_ROW 1u
 #define LF_UI_MATH_TOKEN 2u
@@ -1294,7 +1304,9 @@ typedef struct lf_ui_op {
     lf_ui_multicol multicol; /* offset 1128: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
     uint32_t shape_offset;  /* offset 1168: with LF_UI_EXTRA_SHAPE, in the batch's text, else zero (document ABI 52) */
     uint32_t shape_length;  /* offset 1172 */
-} lf_ui_op;                 /* size 1176 (document ABI 52: a shape; 1168 before) */
+    uint32_t depth_offset;  /* offset 1176: with LF_UI_EXTRA_DEPTH, in the batch's text, else zero (document ABI 52) */
+    uint32_t depth_length;  /* offset 1180 */
+} lf_ui_op;                 /* size 1184 (document ABI 52: a shape and a depth; 1168 before) */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

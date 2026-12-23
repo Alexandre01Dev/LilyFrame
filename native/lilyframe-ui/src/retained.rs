@@ -738,7 +738,10 @@ pub mod extras {
     /// A float's `shape-outside` (document ABI 52, [`super::grid_part::SHAPE`]): it comes with the display, as the grid's
     /// strings do, and a display set without it has none.
     pub const SHAPE: u32 = 1 << 2;
-    pub const ALL: u32 = MATH | MULTICOL | SHAPE;
+    /// What it is to depth (document ABI 52, `super::space`): beside the mutation, by its place in the batch
+    /// ([`super::Depths`]).
+    pub const DEPTH: u32 = 1 << 3;
+    pub const ALL: u32 = MATH | MULTICOL | SHAPE | DEPTH;
 }
 
 impl StylePatch {
@@ -947,6 +950,10 @@ pub enum Mutation {
         target: NodeRef,
     },
 }
+
+/// What a batch says of boxes seen in depth ([`space`]), beside its mutations: the place of an insertion or a patch in the
+/// batch, in order, and where its string is in the batch's text (empty: nothing any more).
+pub(crate) type Depths = [(u32, Label)];
 
 /// Errors are returned before any committed model, IDs, revisions, or output are changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1353,6 +1360,7 @@ impl UiDocument {
             ("texts", self.texts.heap_bytes()),
             ("labels", self.labels.heap_bytes()),
             ("grids", self.grids.heap_bytes()),
+            ("depths", self.depths.heap_bytes()),
             (
                 "marks",
                 vec(&self.marks) + vec(&self.touched) + vec(&self.restyled),
@@ -1661,6 +1669,9 @@ pub struct UiDocument {
     labels: strings::SlotStrings,
     /// Each slot's grid strings (`Style::grid`), joined by NULs.
     grids: strings::SlotStrings,
+    /// What the host says of the boxes seen in depth (`space`), and the planes that makes, found once a batch.
+    depths: strings::SlotStrings,
+    space: OnceCell<Option<Box<space::Space>>>,
     /// Room to join a node's grid strings and check its template areas in, kept between batches.
     grid_scratch: (String, crate::grid::AreaScratch),
     /// The fonts text leaves are set in, numbered from 1 (`None`: removed, its number in `free_fonts`).
@@ -1787,6 +1798,8 @@ impl UiDocument {
             texts: strings::SlotStrings::default(),
             labels: strings::SlotStrings::default(),
             grids: strings::SlotStrings::default(),
+            depths: strings::SlotStrings::default(),
+            space: OnceCell::new(),
             grid_scratch: (String::new(), crate::grid::AreaScratch::default()),
             fonts: Vec::new(),
             marked_fonts: false,
@@ -1860,6 +1873,7 @@ impl UiDocument {
         self.texts.reserve(nodes).map_err(failed)?;
         self.labels.reserve(nodes).map_err(failed)?;
         self.grids.reserve(nodes).map_err(failed)?;
+        self.depths.reserve(nodes).map_err(failed)?;
         self.restyled.try_reserve(nodes).map_err(failed)?;
         self.free.try_reserve(nodes).map_err(failed)?;
         self.staged_free.try_reserve(nodes).map_err(failed)?;
@@ -2060,7 +2074,7 @@ impl UiDocument {
                 .try_reserve_exact(insert_count)
                 .map_err(|_| RetainedError::AllocationFailed)?;
         }
-        self.stage_batch_text(expected_revision, operations, text, measurer)
+        self.stage_batch_text(expected_revision, operations, text, &[], measurer)
             .map_err(|failure| failure.error)?;
         let summary = self.commit_staged();
         inserted_ids.extend_from_slice(&self.inserted);
@@ -2096,15 +2110,16 @@ impl UiDocument {
         operations: &[Mutation],
         measurer: Option<&mut dyn Measurer>,
     ) -> Result<Staged, Failure> {
-        self.stage_batch_text(expected_revision, operations, "", measurer)
+        self.stage_batch_text(expected_revision, operations, "", &[], measurer)
     }
 
-    /// [`Self::stage_batch`] with the batch's text, where text leaves' strings are.
+    /// [`Self::stage_batch`] with the batch's text, where text leaves' strings are, and what it says of depth.
     pub(crate) fn stage_batch_text(
         &mut self,
         expected_revision: u64,
         operations: &[Mutation],
         text: &str,
+        depths: &Depths,
         measurer: Option<&mut dyn Measurer>,
     ) -> Result<Staged, Failure> {
         self.discard_staged();
@@ -2134,7 +2149,7 @@ impl UiDocument {
                 commands: 0,
             });
         }
-        let result = self.stage_operations(operations, text, measurer);
+        let result = self.stage_operations(operations, text, depths, measurer);
         if result.is_err() {
             self.discard_staged();
         }
@@ -2145,6 +2160,7 @@ impl UiDocument {
         &mut self,
         operations: &[Mutation],
         text: &str,
+        depths: &Depths,
         measurer: Option<&mut dyn Measurer>,
     ) -> Result<Staged, Failure> {
         let insert_count = operations
@@ -2171,8 +2187,11 @@ impl UiDocument {
 
         self.begin_staging().map_err(Failure::of)?;
         let mut work = 0usize;
+        let mut depths = depths.iter().peekable();
         for (operation_index, operation) in operations.iter().enumerate() {
+            let depth = depths.next_if(|(at, _)| *at as usize == operation_index).map(|(_, range)| *range);
             self.stage_operation(operation_index, *operation, text, &mut work)
+                .and_then(|()| depth.map_or(Ok(()), |range| self.stage_depth(operation_index, operation, range, text)))
                 .map_err(|error| Failure {
                     error,
                     operation: Some(operation_index),
@@ -2527,6 +2546,7 @@ impl UiDocument {
         self.texts.trim();
         self.labels.trim();
         self.grids.trim();
+        self.depths.trim();
         self.free.shrink_to(self.free.len());
         self.staged_free.shrink_to(self.free.len());
         self.touched.shrink_to(64);
@@ -2674,6 +2694,42 @@ impl UiDocument {
             .map_err(|_| RetainedError::AllocationFailed)
     }
 
+    /// Set what the operation at `index` says of its node's depth: paint, but for hit-testing, which prunes by where boxes
+    /// are laid out.
+    fn stage_depth(&mut self, index: usize, operation: &Mutation, range: Label, text: &str) -> Result<(), RetainedError> {
+        let slot = match operation {
+            Mutation::Insert { .. } => self.inserted_by_op[index].ok_or(RetainedError::InvalidReference)?.slot,
+            Mutation::Patch { target, .. } => self.resolve_staged(*target, index)?,
+            _ => return Err(RetainedError::InvalidReference),
+        };
+        let source = text
+            .get(range.start as usize..(range.start as usize).saturating_add(range.length as usize))
+            .ok_or(RetainedError::InvalidText)?;
+        if !source.is_empty() && !space::valid(source) {
+            return Err(RetainedError::InvalidStyle);
+        }
+        if self.depths[slot as usize] == *source {
+            return Ok(());
+        }
+        self.touch(slot)?;
+        self.depths.set(slot, source).map_err(|_| RetainedError::AllocationFailed)?;
+        self.moves_out(slot)
+    }
+
+    /// `slot` may be drawn away from where its ancestors' bounds hold it: `Node::fixed_inside` until they are placed again.
+    fn moves_out(&mut self, slot: u32) -> Result<(), RetainedError> {
+        let mut at = self.slots[slot as usize].node.as_ref().and_then(|node| node.parent);
+        while let Some(slot) = at {
+            let node = self.slots[slot as usize].node.as_ref().ok_or(RetainedError::InvalidTree)?;
+            if node.fixed_inside {
+                break;
+            }
+            at = node.parent;
+            self.node_mut(slot)?.fixed_inside = true;
+        }
+        Ok(())
+    }
+
     /// Forget the layout results cached for `slot`, once per batch, and remember it: a rollback
     /// forgets again whatever the staged pass computed for it.
     fn invalidate(&mut self, slot: u32) -> Result<(), RetainedError> {
@@ -2808,7 +2864,7 @@ impl UiDocument {
                         .is_some_and(|old_slot| old_slot.generation == staged.generation)
                         && old.same_links(&new) =>
                 {
-                    model |= !same_style(self.committed_style(slot), &self.styles[slot as usize]);
+                    model |= !same_style(self.committed_style(slot), &self.styles[slot as usize]) || self.depths.journaled(slot);
                 }
                 _ => return (true, true),
             }
@@ -3111,7 +3167,7 @@ impl UiDocument {
     /// that prune by bounds (hit-testing) go into the subtrees that hold one whatever the point.
     fn staged_fixed(&self, slot: u32) -> bool {
         let style = &self.styles[slot as usize];
-        style.layout.position == flex::Position::Fixed || style.transform.is_some()
+        style.layout.position == flex::Position::Fixed || style.transform.is_some() || !self.depths[slot as usize].is_empty()
     }
 
     /// What a node tells its parent's `Node::absolute_inside`: it is an absolute box, or it holds one that it is not the
@@ -3250,6 +3306,7 @@ impl UiDocument {
                 .and_then(|old| old.node);
             let unchanged = old.is_some_and(|old| {
                 same_paint(self.committed_style(slot), &self.styles[slot as usize])
+                    && !self.depths.journaled(slot)
                     && old.rect.is_some_and(|old| old.same_bits(rect))
             });
             if !unchanged {
@@ -3357,18 +3414,21 @@ impl UiDocument {
                 self.texts.commit();
                 self.labels.commit();
                 self.grids.commit();
+                self.depths.commit();
                 // The strings of the slots the batch took out given back.
                 for at in self.free_low_water..self.staged_free.len() {
                     let index = self.staged_free[at] as usize;
                     self.texts.release_slot(index);
                     self.labels.release_slot(index);
                     self.grids.release_slot(index);
+                    self.depths.release_slot(index);
                 }
                 self.free.truncate(self.free_low_water);
                 self.free
                     .extend_from_slice(&self.staged_free[self.free_low_water..]);
                 self.root = self.staged_root;
                 self.live_count = self.staged_live_count;
+                self.space = OnceCell::new();
             }
             if pending.scene_changed {
                 self.snapshot_cache = OnceCell::new();
@@ -3454,6 +3514,7 @@ impl UiDocument {
         self.texts.discard(committed_len);
         self.labels.discard(committed_len);
         self.grids.discard(committed_len);
+        self.depths.discard(committed_len);
         self.slots.truncate(committed_len);
         self.styles.truncate(committed_len);
         self.styles.settle();
@@ -3640,6 +3701,9 @@ impl UiDocument {
                 .push_slot()
                 .map_err(|_| RetainedError::AllocationFailed)?;
             self.grids
+                .push_slot()
+                .map_err(|_| RetainedError::AllocationFailed)?;
+            self.depths
                 .push_slot()
                 .map_err(|_| RetainedError::AllocationFailed)?;
             self.slots.push(Slot {
@@ -3900,6 +3964,7 @@ impl UiDocument {
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());
         self.grids.verify(self.slots.len());
+        self.depths.verify(self.slots.len());
         assert!(self.restyled.is_empty());
         for (index, slot) in self.slots.iter().enumerate() {
             match (slot.node, slot.node) {
@@ -4667,6 +4732,8 @@ mod perf_tests;
 #[cfg(feature = "taffy")]
 mod taffy_layout;
 pub use paint::{CommandBudget, DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
+
+mod space;
 
 mod strings;
 

@@ -1123,7 +1123,8 @@ fn abi44_hostile_multicol_records_are_refused_and_commit_nothing() {
     let mut stray = insert_under(root_id, raw_style(&child));
     stray.multicol = good;
     cases.push(stray);
-    for bit in 2..32 {
+    // (Bit 2, a shape, comes with a display alone; bit 3, a depth, with none.)
+    for bit in (2..32).filter(|&bit| bit != 3) {
         let mut unknown = raw_patch(child_id, 0, RawStyle::default());
         unknown.extras = 1 << bit;
         cases.push(unknown);

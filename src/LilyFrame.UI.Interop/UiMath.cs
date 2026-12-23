@@ -70,6 +70,8 @@ public enum UiExtras : uint
     Multicol = 2,
     /// <summary>A float's shape, <see cref="UiOperation.ShapeOffset"/> (document ABI 52); this binding sends none.</summary>
     Shape = 4,
+    /// <summary>What the node is to depth, <see cref="UiOperation.DepthOffset"/> (document ABI 52); this binding sends none.</summary>
+    Depth = 8,
 }
 
 /// <summary>

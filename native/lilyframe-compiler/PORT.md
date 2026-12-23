@@ -353,7 +353,9 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   `perspective` and `perspective-origin`. A box with none of them has none: `translateZ(0)`, `translate3d(x, y, 0)` and
   `will-change: transform` record nothing.
 - `getComputedStyle` answers `matrix3d()` and the origin's z.
-- Tests: `tests/depth.rs`.
+- The host sends the core what each box is to depth (`Node::depth_text`, `LF_UI_EXTRA_DEPTH`) once a box of the page leaves
+  its plane (`Document::is_deep`), and nothing before; the core finds the planes (`retained::space`).
+- Tests: `tests/depth.rs`; the host's `tests/planes.rs`; the core's `retained::space`.
 
 ## Transformations interpolated as Chromium does (written here first: the C# runners still mix matrices)
 

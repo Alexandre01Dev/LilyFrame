@@ -2747,11 +2747,12 @@ impl UiDocument {
             return Layer::Flow;
         }
         // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI
-        // 37), a sticky one (CSS Positioned Layout 3 §3.4, as Chromium), and one the host marks (document ABI 45:
-        // `Style::stacking_context`).
+        // 37), a sticky one (CSS Positioned Layout 3 §3.4, as Chromium), one the host marks (document ABI 45:
+        // `Style::stacking_context`), and one on a plane of its own (`space`).
         if matches!(style.layout.position, Position::Fixed | Position::Sticky)
             || style.transform.is_some()
             || style.stacking_context
+            || self.space().is_some_and(|space| space.plane(slot).is_some())
         {
             return Layer::Context(style.z_index.unwrap_or(0));
         }

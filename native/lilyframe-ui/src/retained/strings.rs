@@ -48,6 +48,21 @@ impl Index<usize> for SlotStrings {
 }
 
 impl SlotStrings {
+    /// No slot has a string (between batches: one being staged may leave one unused).
+    pub(super) fn is_empty(&self) -> bool {
+        self.held.len() == self.free.len()
+    }
+
+    /// The slots that have one, from the first.
+    pub(super) fn slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.at.iter().enumerate().filter(|(_, place)| **place & !JOURNALED != 0).map(|(slot, _)| slot as u32)
+    }
+
+    /// The batch being staged set `slot`'s.
+    pub(super) fn journaled(&self, slot: u32) -> bool {
+        self.at[slot as usize] & JOURNALED != 0
+    }
+
     pub(super) fn reserve(&mut self, nodes: usize) -> Result<(), TryReserveError> {
         self.at.try_reserve(nodes)
     }

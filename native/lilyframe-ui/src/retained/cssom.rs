@@ -118,6 +118,16 @@ impl std::hash::Hasher for SlotHasher {
     }
 }
 
+/// The bounds of four corners.
+fn around(corners: [(f64, f64); 4]) -> crate::flex::Rect {
+    let (mut left, mut top) = corners[0];
+    let (mut right, mut bottom) = corners[0];
+    for &(x, y) in &corners[1..] {
+        (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x), bottom.max(y));
+    }
+    crate::flex::Rect { x: left, y: top, width: right - left, height: bottom - top }
+}
+
 impl UiDocument {
     /// Where a live node's box is, as `node_boxes` gives it; `None` for an identifier naming no live node of this
     /// document. `ways`: what the nodes read before it, the document unchanged since, walked.
@@ -162,7 +172,7 @@ impl UiDocument {
             way = WayUp {
                 none: way.none || style.layout.display == Display::None,
                 fixed: way.fixed,
-                transformed: way.transformed || style.transform.is_some(),
+                transformed: way.transformed || self.is_moved(child),
                 scrolled: (way.scrolled.0 + dx, way.scrolled.1 + dy),
             };
             known.insert(child, way);
@@ -173,7 +183,7 @@ impl UiDocument {
 
     /// The way up from `slot`, walked for it alone.
     fn way_walked(&self, slot: u32) -> WayUp {
-        let mut transformed = self.styles[slot as usize].transform.is_some();
+        let mut transformed = self.is_moved(slot);
         let (mut current, mut out) = (slot, false);
         for _ in 0..MAX_DEPTH {
             // (As `drawn_box` goes.)
@@ -187,7 +197,7 @@ impl UiDocument {
                 break;
             };
             out = !fixed && self.passes_by(current, parent, out);
-            transformed = !out && self.styles[parent as usize].transform.is_some();
+            transformed = !out && self.is_moved(parent);
             current = parent;
         }
         WayUp {
@@ -196,6 +206,11 @@ impl UiDocument {
             transformed,
             scrolled: self.scrolled_by(slot),
         }
+    }
+
+    /// It is drawn through a transformation, or on a plane of its own.
+    fn is_moved(&self, slot: u32) -> bool {
+        self.styles[slot as usize].transform.is_some() || self.space().is_some_and(|space| space.plane(slot).is_some())
     }
 
     /// The place of the box of `slot`, laid out at `rect` with the scrollbars of `scroller`.
@@ -298,6 +313,9 @@ impl UiDocument {
     /// border box less the offsets alone) when nothing on the way transforms it. Each step is kept within
     /// ±[`DRAWN_LIMIT`], NaN as 0: finite transformations still compose to infinities (audit of 2026-11-25, F5).
     fn drawn_box(&self, slot: u32, rect: Rect, scrolled: crate::flex::Rect) -> crate::flex::Rect {
+        if let Some(corners) = self.drawn_in_depth(slot, rect) {
+            return around(corners.map(|(x, y)| (drawn(x), drawn(y))));
+        }
         let mut corners = [
             (rect.x, rect.y),
             (rect.x + rect.width, rect.y),
@@ -345,17 +363,7 @@ impl UiDocument {
         if !transformed {
             return scrolled;
         }
-        let (mut left, mut top) = corners[0];
-        let (mut right, mut bottom) = corners[0];
-        for &(x, y) in &corners[1..] {
-            (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x), bottom.max(y));
-        }
-        crate::flex::Rect {
-            x: left,
-            y: top,
-            width: right - left,
-            height: bottom - top,
-        }
+        around(corners)
     }
 
     fn committed_boxes(&self) -> Boxes<'_> {

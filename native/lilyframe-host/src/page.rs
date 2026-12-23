@@ -415,6 +415,9 @@ pub struct Rare {
     pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
     /// Its transformation's functions (TRANSFORM_SOURCE), when it draws one: what a transition of it interpolates.
     pub transform_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
+    /// Its transformation as it is drawn now, when it leaves the box's plane: its functions' map, or a moment's of its
+    /// animation.
+    pub factors: Option<Box<lilyframe_compiler::compiler::transform::Factors>>,
     /// What it is to the depth of those it holds, and its back (DEPTH).
     pub depth: Option<Box<lilyframe_compiler::node::Depth>>,
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
@@ -507,6 +510,7 @@ impl Rare {
         form: None,
         motion: None,
         transform_source: None,
+        factors: None,
         depth: None,
         group_opacity: None,
         filter: None,
@@ -1016,6 +1020,7 @@ impl Node {
                     numbers.push(r.f64()?);
                 }
                 let source = lilyframe_compiler::compiler::transform::TransformSource::decode(&numbers)?;
+                self.factors = source.factors().map(Box::new);
                 self.transform_source = Some(Box::new(source));
             }
             prop::ANIMATION_TRANSFORMS => {
@@ -1485,7 +1490,7 @@ impl Node {
             prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS => {
                 self.motion = from.motion.clone()
             }
-            prop::TRANSFORM_SOURCE => self.transform_source = from.transform_source.clone(),
+            prop::TRANSFORM_SOURCE => (self.transform_source, self.factors) = (from.transform_source.clone(), from.factors.clone()),
             prop::DEPTH => self.depth = from.depth.clone(),
             prop::VISIBILITY => self.visibility = from.visibility,
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
@@ -1663,6 +1668,34 @@ impl Node {
             }
         }
         [r[0] * f, r[1] * f, r[2] * f, r[3] * f]
+    }
+
+    /// Its transformation takes it out of the plane it is laid out in.
+    pub fn leaves_plane(&self) -> bool {
+        self.factors.is_some()
+    }
+
+    /// What it is to depth, as the core reads it (`LF_UI_EXTRA_DEPTH`): empty for a flat box.
+    pub fn depth_text(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let depth = self.depth.as_deref();
+        let eye = depth.and_then(|d| Some((d.perspective?, d.origin)));
+        // (A box no element made, named so: what is in it is still its parent element's.)
+        let through = self.text.is_none() && !self.children.is_empty() && self.name.as_deref().is_some_and(|name| name.starts_with('#'));
+        let flags = depth.map_or(0, |d| u32::from(d.preserves) | u32::from(d.hides_back) << 1) | u32::from(eye.is_some()) << 2 | u32::from(through) << 3;
+        if flags == 0 && self.factors.is_none() {
+            return out;
+        }
+        // (Writing to a string does not fail.)
+        let _ = write!(out, "{flags}");
+        if let Some((distance, (x, y))) = eye {
+            let _ = write!(out, " {distance} {} {} {} {}", x.points, x.fraction, y.points, y.fraction);
+        }
+        for number in self.factors.iter().flat_map(|f| f.0.iter()).flat_map(|f| f.numbers()) {
+            let _ = write!(out, " {number}");
+        }
+        out
     }
 
     /// Whether it is on an offset path of its containing block's box, which no animation of its own moves it along.
@@ -2408,6 +2441,10 @@ impl Page {
             }
             if grid {
                 fields |= field::DISPLAY;
+            }
+            // (What it is to depth goes with its transformation.)
+            if differing.contains(&prop::DEPTH) || current.factors != value.factors {
+                fields |= field::POSITION;
             }
             let children = std::mem::take(&mut self.nodes[n].children);
             let parent = self.nodes[n].parent;

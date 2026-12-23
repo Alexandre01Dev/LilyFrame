@@ -438,6 +438,8 @@ pub struct Document {
     pending_index: HashMap<usize, usize>,
     /// The core was given batches it did not lay out (`hold_layout`): the next `layout` sends one, empty if need be.
     layout_owed: bool,
+    /// Some box of the page leaves its plane (`Node::leaves_plane`): the core is told what each is to depth.
+    deep: bool,
     text: Vec<u8>,
     revision: u64,
     built: bool,
@@ -594,6 +596,7 @@ impl Document {
             pending: Vec::new(),
             pending_index: HashMap::new(),
             layout_owed: false,
+            deep: false,
             text: Vec::new(),
             revision: 0,
             built: false,
@@ -863,6 +866,30 @@ impl Document {
         (offset, s.len() as u32)
     }
 
+    /// What node `n` is to depth, in the batch's text as the core reads it (`LF_UI_EXTRA_DEPTH`): empty for a flat box, None
+    /// while no box of the page leaves its plane.
+    fn append_depth(&mut self, page: &Page, n: usize) -> Option<(u32, u32)> {
+        self.deep.then(|| {
+            let text = page.nodes[n].depth_text();
+            self.append_text(&text)
+        })
+    }
+
+    /// Whether some box of the page has left its plane since the document was built.
+    pub fn is_deep(&self) -> bool {
+        self.deep
+    }
+
+    /// A box of the page leaves its plane from now on: what each box is to depth sent at the next layout.
+    fn look_deep(&mut self, page: &Page) {
+        self.deep = true;
+        for n in 0..page.nodes.len() {
+            if !page.nodes[n].depth_text().is_empty() {
+                self.pending_for(n).fields |= field::POSITION;
+            }
+        }
+    }
+
     fn cursor_image_id(&mut self, cursor: &crate::page::Cursor) -> u32 {
         if let Some(i) = self.cursor_images.iter().position(|c| c == cursor) {
             return i as u32 + 1;
@@ -1116,6 +1143,7 @@ impl Document {
         // The first layout may happen after the opening scope. Release the
         // archive here and never look up new text or zoom sizes on disk.
         self.fonts.archive = None;
+        self.deep = page.nodes.iter().any(|n| n.leaves_plane());
         // The tree in preorder, in batches of at most the core's LF_UI_MAX_OPERATIONS (a page of more nodes, up to the
         // document's 2^20, is built in several applies): a parent in an earlier batch is named by its id.
         self.text.clear();
@@ -1135,6 +1163,7 @@ impl Document {
             let mut style = self.style_of(page, n);
             // (A float's shape, document ABI 52: in the batch's text, as the grid's strings.)
             let shape = self.append_text(page.nodes[n].shape.as_deref().unwrap_or_default());
+            let depth = self.append_depth(page, n).filter(|depth| depth.1 > 0);
             if n == page.root() {
                 style.set_width(Length::Points(width));
                 style.set_height(Length::Points(height));
@@ -1163,7 +1192,9 @@ impl Document {
                 multicol: page.nodes[n].multicol.as_deref().copied().unwrap_or_default(),
                 shape_offset: 0,
                 shape_length: 0,
-            }.shaped(shape));
+                depth_offset: 0,
+                depth_length: 0,
+            }.shaped(shape).seen(depth));
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
         self.layout_owed = false;
@@ -1446,6 +1477,8 @@ impl Document {
                 multicol: core::Multicol::default(),
                 shape_offset: 0,
                 shape_length: 0,
+                depth_offset: 0,
+                depth_length: 0,
             });
         }
         // The ids by place, spliced (the new ones given by the core as they are inserted), and the places by id numbered
@@ -1486,6 +1519,9 @@ impl Document {
             // (A face the page did not use yet gets its file in `create_font`.)
             let _ = self.create_font(&key, chars.into_iter());
         }
+        if !self.deep && change.inserted().any(|p| page.nodes[p].leaves_plane()) {
+            self.look_deep(page);
+        }
         // The new nodes in pre-order, a batch at most LF_UI_MAX_OPERATIONS long (a parent in an earlier batch is named by
         // its id).
         self.text.clear();
@@ -1513,12 +1549,13 @@ impl Document {
             };
             let style = self.style_of(page, p);
             let shape = self.append_text(page.nodes[p].shape.as_deref().unwrap_or_default());
+            let depth = self.append_depth(page, p).filter(|depth| depth.1 > 0);
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
             let math = page.nodes[p].math.as_deref().copied().unwrap_or_default();
             let multicol = page.nodes[p].multicol.as_deref().copied();
             let extras = Op::extras_of(&math) | core::Multicol::extras_of(multicol.as_ref());
-            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras, math, multicol: multicol.unwrap_or_default(), shape_offset: 0, shape_length: 0 }.shaped(shape));
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras, math, multicol: multicol.unwrap_or_default(), shape_offset: 0, shape_length: 0, depth_offset: 0, depth_length: 0 }.shaped(shape).seen(depth));
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
@@ -1586,6 +1623,10 @@ impl Document {
 
     fn apply_pending(&mut self, page: &Page) -> Result<(), CoreError> {
         self.text.clear();
+        // Its first box to leave its plane: what the others are to depth was not told.
+        if !self.deep && self.pending.iter().any(|(n, _)| page.nodes[*n].leaves_plane()) {
+            self.look_deep(page);
+        }
         let mut pending = std::mem::take(&mut self.pending);
         self.pending_index.clear();
         const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
@@ -1657,6 +1698,8 @@ impl Document {
             let style = self.pending_style(page, n, &p);
             // (And its float's shape, document ABI 52: in the batch's text, as the grid's strings.)
             let shape = if p.fields & field::DISPLAY != 0 { self.append_text(page.nodes[n].shape.as_deref().unwrap_or_default()) } else { (0, 0) };
+            // What it is to depth goes with its position and transformation.
+            let depth = if p.fields & field::POSITION != 0 { self.append_depth(page, n) } else { None };
             ops.push(Op {
                 kind: core::OP_PATCH,
                 fields: p.fields,
@@ -1671,7 +1714,9 @@ impl Document {
                 multicol: if p.fields & field::DISPLAY != 0 { page.nodes[n].multicol.as_deref().copied().unwrap_or_default() } else { core::Multicol::default() },
                 shape_offset: 0,
                 shape_length: 0,
-            }.shaped(shape));
+                depth_offset: 0,
+                depth_length: 0,
+            }.shaped(shape).seen(depth));
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).unwrap_or(usize::MAX)).collect();
         self.apply_batch_moving(&ops, &mut [], reorders, moves).map_err(|e| {

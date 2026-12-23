@@ -28,6 +28,7 @@
 //! event or path buffer is too small, no pointer state changes.
 
 use super::paint::{Layer, clamped, inner};
+use super::space::{Point, Space};
 use super::{NodeId, Radii, Rect, UiDocument, committed_node};
 #[cfg(test)]
 use crate::flex::Overflow;
@@ -340,6 +341,7 @@ impl UiDocument {
         };
         let mut hit = Hit {
             document: self,
+            space: self.space(),
             layers: self.z_indexed > 0,
             origin: (x, y),
             root_clipped: false,
@@ -734,15 +736,14 @@ impl UiDocument {
 /// as it is in its containing block (`Spot::held`).
 struct Hit<'d> {
     document: &'d UiDocument,
+    /// Its boxes on planes of their own, when it has any.
+    space: Option<&'d Space>,
     /// The document holds a `z-index`: layers other than 0 can exist.
     layers: bool,
     /// The point, and whether the root's clip cuts it off (for fixed boxes).
     origin: Point,
     root_clipped: bool,
 }
-
-/// A point, in some boxes' layout coordinates.
-type Point = (f64, f64);
 
 /// Where a walk stands: the point in the coordinates of the boxes it looks at, and whether a clip on the way cuts them
 /// off (then only the boxes below that are out of it can be hit).
@@ -839,6 +840,22 @@ impl Hit<'_> {
             }
             _ => spot,
         };
+        // On a plane of its own, the point goes back to it. One of a 3D rendering context is looked at with the others of
+        // its context, by the box the context starts with (`planes`), which keeps the point as it is.
+        let plane = self.space.and_then(|space| Some((space, space.plane(slot)?)));
+        if let Some((space, seen)) = plane {
+            if seen.inside() {
+                return None;
+            }
+            if seen.starts() {
+                return Some(spot);
+            }
+            let spot = self.on_plane(space, slot, spot)?.0;
+            return (node.fixed_inside
+                || (!spot.clipped && node.bounds.contains(spot.at.0, spot.at.1))
+                || self.holds_out(slot, spot))
+            .then_some(spot);
+        }
         // A transformed box (document ABI 37) is drawn through its transformation: the point goes back through it, into
         // the box's space as laid out, for the box and everything inside it (as the display list draws them).
         let spot = match (style.transform, node.rect) {
@@ -862,6 +879,38 @@ impl Hit<'_> {
             return Some(spot);
         }
         ((!spot.clipped && node.bounds.contains(spot.at.0, spot.at.1)) || self.holds_out(slot, spot)).then_some(spot)
+    }
+
+    /// Where the walk stands on the plane `slot`, and how near it is there: `spot` among the boxes its context starts among.
+    /// None when it is seen from its edge or, its back hidden, from behind.
+    fn on_plane(&self, space: &Space, slot: u32, spot: Spot) -> Option<(Spot, f64)> {
+        let rect = self.node(slot)?.rect?;
+        let map = self.document.plane_map(space, slot, rect);
+        if self.document.turned_away(space, slot, rect, &map) {
+            return None;
+        }
+        let (at, near) = map.drawn_at(spot.at)?;
+        // (It contains what is placed in it, or lies on the plane of the box that does, and as that one.)
+        let held = Held { at, clipped: spot.clipped, hidden: spot.hidden };
+        Some((Spot { at, clipped: spot.clipped, hidden: spot.hidden, held, pinned: Some(held) }, near))
+    }
+
+    /// The planes of the 3D rendering context `first` starts, the nearest at the point first and, on one plane, the last
+    /// painted: each a stacking context without the others.
+    fn planes(&self, space: &Space, first: u32, depth: usize, spot: Spot) -> Option<u32> {
+        let mut planes: Vec<(i64, usize, Spot, u32)> = Vec::new();
+        for (order, &slot) in space.context(first).iter().enumerate() {
+            if let Some((at, near)) = self.on_plane(space, slot, spot)
+                && let Some(node) = self.node(slot)
+                && (node.fixed_inside || node.bounds.contains(at.at.0, at.at.1))
+                && planes.try_reserve(1).is_ok()
+            {
+                // (To a thousandth: two boxes on one plane come out of their maps apart by a rounding.)
+                planes.push(((near * 1000.0).round() as i64, order, at, slot));
+            }
+        }
+        planes.sort_unstable_by_key(|&(near, order, ..)| std::cmp::Reverse((near, order)));
+        planes.iter().find_map(|&(_, _, at, slot)| self.content(slot, depth, at))
     }
 
     /// Whether an absolute box below `slot`, out of its clip and its scroll, can hold the point.
@@ -982,8 +1031,16 @@ impl Hit<'_> {
         self.node(slot).and_then(|node| node.previous_sibling)
     }
 
-    /// A stacking context (`spot` where the walk stands at it): its layers from the top, then its own box.
+    /// A stacking context (`spot` where the walk stands at it).
     fn context(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
+        match self.space {
+            Some(space) if space.plane(slot).is_some_and(|seen| seen.starts()) => self.planes(space, slot, depth, spot),
+            _ => self.content(slot, depth, spot),
+        }
+    }
+
+    /// Its layers from the top, then its own box.
+    fn content(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
         if let Some(within) = self.within(slot, spot) {
             if self.layers
                 && let Some(found) = self.layers_of(slot, depth, Sign::Positive, within)

@@ -1426,7 +1426,7 @@ The compiler reports what the three units do not hold: `clamp()` with both bound
 and a comparison of two percentages which the container's size decides (`min(90%, 100% - 20px)`). No structure changes.
 Document ABIs 1 to 50 are refused.
 
-## Document ABI 52: calc-size() and baseline-source
+## Document ABI 52: calc-size(), depth and baseline-source
 
 `LF_UI_LENGTH_SIZE` (11), for `width`, `height` and their limits only, is a `calc-size()` of a size keyword. The unit's
 bits 8 to 11 name the keyword (0 `auto`, 1 `min-content`, 2 `max-content`, 3 `fit-content`, 4 `stretch`), its bits 12 to
@@ -1436,6 +1436,17 @@ keyword gives the box (its content box's, or its border box's under `box-sizing:
 `size * times + px + p%`, `min(size * times + px, p)` or `max(size * times + px, p)`, never below 0; a percentage of an
 indefinite reference is 0. The compiler sends a `calc-size()` of a length as the `calc()` it is, and reports the
 calculations this does not hold.
+
+`lf_ui_op` ends with `depth_offset` and `depth_length` (1176 and 1180, 1184 bytes in all), a string of the batch's text
+under `LF_UI_EXTRA_DEPTH` (8), zero otherwise: what an inserted or patched node is to depth (CSS Transforms 2), empty for a
+flat box. It is numbers apart by one space: flags (1 `transform-style: preserve-3d` as used, 2 `backface-visibility:
+hidden`, 4 a perspective, 8 a box no element made), with 4 the perspective's length and its origin (points and a fraction
+of the border box's width, then of its height), then 22 numbers for each map its transformation is a product of, when it
+leaves the box's plane: a 4 by 4 map about the border box's corner, row by row, and what each unit of the box's width, then
+of its height, adds to its translation. `drawn_*` of `lf_ui_box` and hit tests go through them: the depth of a box adds up
+through the boxes that keep it, a perspective reaches the boxes of its element's children, the nearest box of a 3D
+rendering context takes the pointer, and one whose back is hidden takes none seen from behind. A document no box of which
+leaves its plane is laid out, drawn and asked as before.
 
 `baseline_flags` takes `LF_UI_BASELINE_SOURCE_FIRST` (8) or `LF_UI_BASELINE_SOURCE_LAST` (16): the line of an
 inline-level box its baseline is read from, whatever its overflow; neither, its display's own.

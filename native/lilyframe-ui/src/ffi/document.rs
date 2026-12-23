@@ -173,7 +173,9 @@ pub use pointer::{
 /// 1168, `lf_ui_op` 1176), set by an INSERT or a PATCH of the display with `LF_UI_EXTRA_SHAPE` (zero otherwise): the shape
 /// the lines beside a float keep to, as `flex::pass::shape` reads it. And `text-box-trim` and `text-box-edge`
 /// (`LF_UI_TEXT_BOX_*`, in `margin_trim`), with text ABI 4 (the fonts' cap height). And, in `contain`, the containing
-/// blocks a style makes for a reason the core does not see, and layout containment's lack of a baseline.
+/// blocks a style makes for a reason the core does not see, and layout containment's lack of a baseline. And boxes seen in
+/// depth: `lf_ui_op` ends with a second string (`depth_offset` and `depth_length` at 1176, `lf_ui_op` 1184), set by an
+/// INSERT or a PATCH with `LF_UI_EXTRA_DEPTH` (zero otherwise; empty: a flat box), as `retained::space` reads it.
 pub(crate) const DOCUMENT_ABI_VERSION: u32 = 52;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
@@ -913,6 +915,9 @@ pub struct RawOperation {
     /// A float's shape in the batch's text, with `LF_UI_EXTRA_SHAPE` (document ABI 52).
     pub shape_offset: u32,
     pub shape_length: u32,
+    /// What the node is to depth, in the batch's text, with `LF_UI_EXTRA_DEPTH` (document ABI 52).
+    pub depth_offset: u32,
+    pub depth_length: u32,
 }
 
 /// `lf_ui_scene_command`: one display-list edit; unused fields are zero.
@@ -1002,8 +1007,9 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 1176);
+    assert!(size_of::<RawOperation>() == 1184);
     assert!(std::mem::offset_of!(RawOperation, shape_offset) == 1168);
+    assert!(std::mem::offset_of!(RawOperation, depth_offset) == 1176);
     assert!(std::mem::offset_of!(RawOperation, multicol) == 1128);
     assert!(size_of::<RawMulticol>() == 40);
     assert!(std::mem::offset_of!(RawMulticol, column_width) == 8);
@@ -1065,6 +1071,8 @@ pub(crate) struct DocumentState {
     pub(crate) document: UiDocument,
     /// Decoded operations, reused across batches.
     operations: Vec<Mutation>,
+    /// What the batch says of depth, beside its operations (`retained::Depths`).
+    depths: Vec<(u32, Label)>,
     /// Decoded pointer inputs, reused across batches.
     pointer_inputs: Vec<PointerInput>,
     /// Decoded key inputs, reused across batches.
@@ -1152,6 +1160,7 @@ pub unsafe extern "C" fn lf_ui_document_create(
             state: UnsafeCell::new(DocumentState {
                 document,
                 operations: Vec::new(),
+                depths: Vec::new(),
                 pointer_inputs: Vec::new(),
                 key_inputs: Vec::new(),
                 poisoned: false,
@@ -1923,6 +1932,7 @@ fn apply_checked(
     report: &mut Report,
 ) -> u32 {
     handle.operations.clear();
+    handle.depths.clear();
     if handle.operations.try_reserve(input.len()).is_err() {
         return ALLOCATION_FAILED;
     }
@@ -1933,11 +1943,17 @@ fn apply_checked(
             return MALFORMED_OPERATION;
         };
         handle.operations.push(operation);
+        if raw.extras & extras::DEPTH != 0 {
+            if handle.depths.try_reserve(1).is_err() {
+                return ALLOCATION_FAILED;
+            }
+            handle.depths.push((index as u32, Label { start: raw.depth_offset, length: raw.depth_length }));
+        }
     }
 
     let document = &mut handle.document;
     let staged =
-        match document.stage_batch_text(expected_revision, &handle.operations, text, measurer) {
+        match document.stage_batch_text(expected_revision, &handle.operations, text, &handle.depths, measurer) {
             Ok(staged) => staged,
             Err(failure) => {
                 record_failure(report, failure);
@@ -1998,6 +2014,10 @@ fn decode_shape(raw: &RawOperation, style: &mut Style) -> bool {
 /// unused fields are malformed. Numeric style validity (signs, finiteness, `align-items: auto`) is
 /// checked later, against the final staged tree, as `flex::compute_layout` checks it.
 fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
+    // (Its depth is kept beside it, `apply_checked`.)
+    if raw.extras & extras::DEPTH == 0 && (raw.depth_offset != 0 || raw.depth_length != 0) {
+        return None;
+    }
     match raw.kind {
         OP_INSERT => {
             if raw.fields != fields::ALL

@@ -96,7 +96,8 @@ _Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, 
 _Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
 _Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
 _Static_assert(sizeof(lf_ui_size) == 16, "size layout");
-_Static_assert(sizeof(lf_ui_op) == 1176 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(sizeof(lf_ui_op) == 1184 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, shape_offset) == 1168 && LF_UI_EXTRA_SHAPE == 4u && offsetof(lf_ui_op, depth_offset) == 1176 && offsetof(lf_ui_op, depth_length) == 1180 && LF_UI_EXTRA_DEPTH == 8u, "op strings (document ABI 52)");
 _Static_assert(offsetof(lf_ui_op, multicol) == 1128 && sizeof(lf_ui_multicol) == 40 && offsetof(lf_ui_multicol, column_height) == 32 && LF_UI_MULTICOL_WRAP_WRAP == 64u && offsetof(lf_ui_multicol, column_width) == 8 && offsetof(lf_ui_multicol, rule_style) == 28 && LF_UI_EXTRA_MULTICOL == 2u && LF_UI_PAINT_COLUMN_RULE == 10u && LF_UI_RULE_OUTSET == 9u && LF_UI_MULTICOL_BREAK_AFTER == 16u, "columns (document ABI 44)");
 _Static_assert(offsetof(lf_ui_op, extras) == 1060 && offsetof(lf_ui_op, math) == 1064 && sizeof(lf_ui_math) == 64, "op math (document ABI 42; 45 moved it)");
 _Static_assert(offsetof(lf_ui_op, semantics) == 1056, "op semantics");
