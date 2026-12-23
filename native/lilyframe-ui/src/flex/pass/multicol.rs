@@ -2651,9 +2651,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// The room of the columns around a multi-column container nested in another one's: the nearest multi-column
-    /// ancestor's column height, or its definite height in points (its content box's); none when it is not known
-    /// before its columns are (an automatic height: they are as high as their content). The room left there below the
-    /// nested container's start is not counted.
+    /// ancestor's column height, or its definite height in points (its content box's); through ancestors of an
+    /// automatic height filled in turn, whose columns are as high as the room around them, the nearest one's above
+    /// them (Chromium 152, probed: wptfix/probe/oof/a5.html, a6.html F: an absolute box 150 high two and three containers
+    /// down columns 100 high is 100 and 50 high in their columns); none when it is not known before its columns are (a
+    /// balanced ancestor of an automatic height balances them with its own content: a6.html B). The room left there
+    /// below the nested container's start is not counted.
     fn outer_column_room(&self, node: u32) -> Option<f64> {
         let mut at = self.source.parent(self.source_of(node));
         for _ in 0..MAX_FLEX_DEPTH {
@@ -2664,7 +2667,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 let style = self.source.style(parent);
                 let Length::Points(height) = style.height else {
-                    return None;
+                    if !multicol.fills_sequentially() || !matches!(style.max_height, Length::Auto) {
+                        return None;
+                    }
+                    at = self.source.parent(parent);
+                    continue;
                 };
                 return Some(match style.box_sizing {
                     BoxSizing::ContentBox => height,

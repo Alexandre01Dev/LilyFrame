@@ -20334,6 +20334,40 @@ fn nested_columns_filled_in_turn_are_no_higher_for_their_absolute_boxes() {
     assert_eq!(lay_out(false, 0.0, 150.0)[0], (0.0, 0.0, 100.0, 150.0));
 }
 
+/// The absolute boxes in columns nested two or three containers down, of automatic heights and filled in turn, are broken
+/// in the innermost one's columns, as high as the outer columns' room, the containers no higher for them, as Chromium 152
+/// lays them out (probed 2026-12-24: wptfix/probe/oof/a5.html, a6.html F; WPT css-break `out-of-flow-in-multicolumn-028`,
+/// `-081`). In two columns 200 wide in all, 100 high, no gap, filled in turn, columns of their own one in another, each
+/// two in its width, around a relative block of no height whose absolute box 5 wide is 150 high: 100 in the innermost's
+/// first column, 50 in its second. Rects from the outer container's origin: the nested containers, the relative block,
+/// the absolute box (the union of its fragments).
+#[test]
+fn absolute_boxes_two_containers_down_in_nested_columns_are_broken_in_the_innermost() {
+    use crate::flex::Position;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut relative = column_block(Some(0.0));
+    relative.layout.position = Position::Relative;
+    let mut absolute = sized(5.0, 150.0);
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.inset.top = Length::Points(0.0);
+    let lay_out = |depth: usize| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(200.0, Some(100.0), true))];
+        for level in 0..depth {
+            operations.push(insert(Some(level + 1), nest_columns(0.0, None, true)));
+        }
+        operations.extend([insert(Some(depth + 1), relative.clone()), insert(Some(depth + 2), absolute.clone())]);
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[2..].to_vec()
+    };
+    let two = [(0.0, 0.0, 100.0, 0.0), (0.0, 0.0, 50.0, 0.0), (0.0, 0.0, 25.0, 0.0), (0.0, 0.0, 30.0, 100.0)];
+    assert_eq!(lay_out(2), two, "two containers down");
+    let three = [(0.0, 0.0, 100.0, 0.0), (0.0, 0.0, 50.0, 0.0), (0.0, 0.0, 25.0, 0.0), (0.0, 0.0, 12.5, 0.0), (0.0, 0.0, 17.5, 100.0)];
+    assert_eq!(lay_out(3), three, "three");
+}
+
 /// An absolute box whose top is past the columns its container's content fills starts in the column it is on, at the
 /// start of one on its start, as Chromium 152 counts those columns past the last (probed 2026-12-23:
 /// wptfix/probe/oof/a4.html; WPT css-break `out-of-flow-in-multicolumn-025`). In two columns 100 wide in all, 100 high,
