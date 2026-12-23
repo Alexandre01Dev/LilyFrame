@@ -3313,7 +3313,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         // Size containment: an automatic block size is the contained content's.
         let record = if style.contain & contain::BLOCK_SIZE != 0 && height.is_none() {
-            self.contain_height(node, record, &style, cb_height, extra_height + gutters.1)?
+            self.contain_height(node, record, &style, cb_height, extra_height + gutters.1, margin.bottom)?
         } else {
             record
         };
@@ -3944,8 +3944,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         opens || !joins
     }
 
-    /// The margins a `stretch` height leaves out: both, but in a block one at an edge of the block with no border or
-    /// padding (it collapses through that edge).
     /// A size-contained box's record with its automatic block size from `contain-intrinsic-size` (else nothing) and its
     /// padding, border and scrollbar: its children are laid out in it all the same. Apart from `compute_core`, whose
     /// frame every tree level holds.
@@ -3957,6 +3955,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         style: &Style,
         cb_height: Option<f64>,
         extra: f64,
+        margin_bottom: f64,
     ) -> Result<u32, PassError> {
         if self.is_measured(node) {
             return Ok(record);
@@ -3964,27 +3963,32 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let laid = self.ws.records[record as usize];
         let content = contained(style, false).unwrap_or(0.0);
         let height = clamp_dimension(content + extra, style, false, cb_height, extra);
-        if height == laid.height {
+        // A minimum or maximum that changes the height parts its last child's bottom margin from its own, as without
+        // containment (WPT css-contain `contain-size-min-height-margin-001`).
+        let apart = height != content + extra && laid.collapse != NONE && self.ws.collapses[laid.collapse as usize].adjoins_end;
+        if height == laid.height && !apart {
             return Ok(record);
         }
         let mut held = BoxRecord { height, ..laid };
         // A box the containment gives a height no longer has its margins collapse through it: its parent counts it
         // (Edge 158, WPT css-sizing `contain-intrinsic-size-001`: a 222 high size-contained block makes its parent
         // 222 high, not 0 as an empty block would).
-        if height > 0.0 {
+        let filled = height > 0.0;
+        if filled {
             held.flags &= !THROUGH;
-            if held.collapse != NONE && self.ws.collapses[held.collapse as usize].through {
-                let collapse = Collapse {
-                    through: false,
-                    ..self.ws.collapses[held.collapse as usize]
-                };
-                let index = self.ws.collapses.len();
-                if index >= NONE as usize {
-                    return Err(allocation_failed());
-                }
-                self.ws.collapses.push(collapse)?;
-                held.collapse = index as u32;
+        }
+        if held.collapse != NONE && (apart || filled && self.ws.collapses[held.collapse as usize].through) {
+            let mut collapse = self.ws.collapses[held.collapse as usize];
+            collapse.through &= !filled;
+            if apart {
+                (collapse.bottom, collapse.adjoins_end) = (MarginSet::of(margin_bottom), false);
             }
+            let index = self.ws.collapses.len();
+            if index >= NONE as usize {
+                return Err(allocation_failed());
+            }
+            self.ws.collapses.push(collapse)?;
+            held.collapse = index as u32;
         }
         self.push_record(held)
     }
@@ -4015,6 +4019,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb_height.map(|cb| (cb - insets - top - bottom).max(extra))
     }
 
+    /// The margins a `stretch` height leaves out: both, but in a block one at an edge of the block with no border or
+    /// padding (it collapses through that edge).
     fn stretch_margins(&self, node: u32, margin: Edges) -> (f64, f64) {
         let source = self.source;
         let own = self.style(self.source_of(node));
