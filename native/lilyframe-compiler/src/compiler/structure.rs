@@ -99,8 +99,9 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
             // An image's picture, its size and its text: its own, and a rule sees them by an attribute selector only.
             "src" | "srcset" | "sizes" | "width" | "height" | "alt" | "loading" | "decoding" | "fetchpriority" if element.tag == "img" => {}
-            // A picture of its own come: nothing a rule can name.
-            PICTURE => continue,
+            // A picture or a font of its own come: noted as what no rule names, the rules it matched kept. (With nothing
+            // noted it was taken for an element a changed style sheet may reach, and matched against every rule again.)
+            PICTURE => {}
             // A textarea's value is its text: what `:empty` says of it.
             TEXTAREA_VALUE if element.tag == "textarea" => {
                 features.extend(["empty", "placeholder-shown", "valid", "invalid"].map(|p| (4, p.to_string())));

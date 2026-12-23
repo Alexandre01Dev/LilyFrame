@@ -206,6 +206,26 @@ fn a_page_is_built_before_its_pictures_and_then_with_them() {
     assert!(!page.awaits_pictures(), "none is waited for any more");
 }
 
+/// The elements whose pictures came keep the rules they matched. (Before, each was matched against all of them again.)
+#[test]
+fn what_has_come_is_brought_in_without_matching_the_rules_again() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_site, options) = site("rules");
+    let rules: String = (0..200).map(|i| format!("div.r{i} > img {{ margin-left: {i}px }}")).collect();
+    let cards: String = (0..60).map(|i| format!("<div class=r{i}><img src='plain.gif?{i}'></div>")).collect();
+    let page = format!("<!doctype html><html><head><style>p:hover {{ color: red }} {rules}</style></head><body>{cards}</body></html>");
+    let compiled = || compile_dom(html::parse_with(&page, false, true), options.clone());
+    let mut page = compiled();
+    for i in 0..60 {
+        answer(&format!("https://app.test/plain.gif?{i}"));
+    }
+    let before = page.match_steps_this_minute();
+    assert_eq!(bring_in(&mut page), 60);
+    let steps = page.match_steps_this_minute() - before;
+    assert!(steps <= 4 * 60, "{steps} steps");
+    assert!(records(&page) == records(&compiled()), "in place differs from compiled whole");
+}
+
 #[test]
 fn a_picture_to_come_shows_nothing_broken_and_only_its_own_size() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
