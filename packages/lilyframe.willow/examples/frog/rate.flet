@@ -1,0 +1,39 @@
+// The scene of page.flet, and how often the browser asks it for a picture: open the address of this file, its console
+// says a line every five seconds.
+include std.dom;
+import std.webgl.{requestAnimationFrame};
+import main.{App};
+
+export class Rate {
+    var pictures = 0;
+    var first = 0.0;
+    var last = 0.0;
+    var longest = 0.0;
+
+    init() { }
+
+    fun count(time: Float) {
+        if (this.first == 0.0) {
+            this.first = time;
+        } else {
+            this.pictures += 1;
+            this.longest = max(this.longest, time - this.last);
+        }
+        this.last = time;
+        if (time - this.first >= 5000.0) {
+            const rate = Float(this.pictures) * 1000.0 / (time - this.first);
+            console.log("${rate.toFixed(1)} pictures a second, the longest wait ${this.longest.toFixed(1)} ms");
+            this.pictures = 0;
+            this.first = time;
+            this.longest = 0.0;
+        }
+        requestAnimationFrame(fun(next: Float) { this.count(next); });
+    }
+}
+
+const rate = Rate();
+
+export fun start() {
+    document.body.append(App());
+    requestAnimationFrame(fun(time: Float) { rate.count(time); });
+}

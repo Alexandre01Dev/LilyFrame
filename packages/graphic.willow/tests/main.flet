@@ -233,6 +233,85 @@ check("a crowd is in order", sorted.length > 200 && badly == 0 && crowd.programs
 crowd.root.at = Vec3(sqrt(-1.0), 0.0, 0.0);
 check("a place that is not a number is not drawn", crowd.frame(800, 800).draws.length == 0);
 
+// What did not change since the last frame is not worked out again, and what did is: after each change, a scene gives
+// what a new one gives.
+class Counted extends Maths {
+    var calls: Int = 0;
+
+    init() { super(); }
+
+    override fun get(numbers: Any, index: Int): Float {
+        this.calls += 1;
+        return super.get(numbers, index);
+    }
+}
+
+class Place {
+    var scene: Scene;
+    var maths: Counted;
+    var stone: Mesh;
+    var sun: Light;
+
+    init() {
+        this.maths = Counted();
+        this.scene = Scene(this.maths);
+        this.scene.map = Texture();
+        this.stone = Mesh(box(), Paint(), at: Vec3(0.5, 0.0, 0.0));
+        this.sun = Light(at: Vec3(1.0, 4.0, 2.0), shadow: 5.0);
+        this.scene.root.add(this.stone);
+        this.scene.root.add(Mesh(ball(), Paint(), at: Vec3(-1.0, 0.0, 1.0)));
+        this.scene.root.add(this.sun);
+        this.scene.root.add(Light(isSun: false, at: Vec3(0.0, 3.0, 0.0)));
+    }
+
+    /// The first `count` changes, one after the other.
+    fun change(count: Int) {
+        const camera = this.scene.camera;
+        if (count > 0) { camera.at = Vec3(3.0, 1.0, 4.0); }
+        if (count > 1) { camera.at.y = 2.0; }
+        if (count > 2) { camera.look.x = 0.4; }
+        if (count > 3) { camera.angle = 1.1; }
+        if (count > 4) { camera.near = 0.2; }
+        if (count > 5) { camera.far = 50.0; }
+        if (count > 6) { camera.up = Vec3(0.1, 1.0, 0.0); }
+        if (count > 7) { this.sun.at.x = -2.0; }
+        if (count > 8) { this.sun.shadow = 3.0; }
+        if (count > 9) { this.stone.at.z = -1.5; }
+        if (count > 10) { this.scene.camera = Camera(at: Vec3(0.0, 5.0, 0.1)); }
+        if (count > 11) { this.sun.shadow = 0.0; }
+        if (count > 12) { this.sun.shadow = 3.0; }
+    }
+
+    fun said(width: Int): String {
+        const frame = this.scene.frame(width, 400);
+        const shade = frame.shade;
+        List<String> out = ["${frame.camera} ${frame.eye.x} ${frame.eye.y} ${shade.isOn} ${this.scene.canSee}"];
+        for (draw in frame.draws) { out.add("${draw.writesDepth} ${draw.far} ${draw.model}"); }
+        if (shade.isOn) {
+            out.add("${shade.camera} ${shade.grain} ${shade.draws.length}");
+            for (side in shade.sides) { out.add("${side.x} ${side.y} ${side.z} ${side.w}"); }
+        }
+        return out.join(" | ");
+    }
+}
+
+const kept = Place();
+kept.said(800);
+var apart = 0;
+for (count in 0..14) {
+    for (width in [800, 600]) {
+        const other = Place();
+        kept.change(count);
+        other.change(count);
+        if (kept.said(width) != other.said(width)) { apart += 1; }
+    }
+}
+check("a scene used again gives what a new one gives", apart == 0, apart);
+kept.scene.frame(600, 400);
+kept.maths.calls = 0;
+kept.scene.frame(600, 400);
+check("nothing that stands still is worked out again", kept.maths.calls < 16, kept.maths.calls);
+
 // A class named through its module is that class, on a page too: lilyframe.willow copies the things of a model by it.
 fun isMesh(thing: core.Thing): Bool {
     return thing is core.Mesh;

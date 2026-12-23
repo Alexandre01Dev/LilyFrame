@@ -254,13 +254,16 @@ export fun Scene(children: List<Node>, label: String = "", className: String = "
 
 /// The buffers of a form on the card, and the version of the numbers they hold.
 class Loaded {
+    var card: Graphic;
     var form: Form;
     var geometry: Geometry;
     var version: Int;
+    var isFree: Bool = false;
     /// The last reading of the tags that found the form in the scene.
     var reading: Int = 0;
 
-    init(form: Form, geometry: Geometry, version: Int) {
+    init(card: Graphic, form: Form, geometry: Geometry, version: Int) {
+        this.card = card;
         this.form = form;
         this.geometry = geometry;
         this.version = version;
@@ -418,6 +421,7 @@ class Stage {
                 still.add(loaded);
             } else {
                 loaded.geometry.free();
+                loaded.isFree = true;
             }
         }
         this.loaded = still;
@@ -449,6 +453,7 @@ class Stage {
     fun rest() {
         for (loaded in this.loaded) {
             loaded.geometry.free();
+            loaded.isFree = true;
         }
         this.loaded = List<Loaded>();
         for (picture in this.pictures) {
@@ -538,6 +543,23 @@ class Stage {
         const gl = this.gl;
         const frame = this.scene.frame(gl.width, gl.height);
         const hasEffects = this.effects.length > 0;
+        gl.together(fun() { this.show(frame, hasEffects); });
+        const extra = this.onDraw;
+        if (extra != null) {
+            const call = extra as fun(Graphic): Void;
+            call(gl);
+        }
+        if (hasEffects) {
+            this.finish();
+        }
+        if (this.hears) {
+            this.point();
+        }
+    }
+
+    /// The draws of the scene, with the shadows first.
+    fun show(frame: Frame, hasEffects: Bool) {
+        const gl = this.gl;
         const shade = frame.shade;
         if (shade.isOn) {
             this.shadow(shade);
@@ -553,22 +575,18 @@ class Stage {
         gl.clear(0.0, 0.0, 0.0, 0.0);
         gl.camera = frame.camera as Float32Array;
         gl.eye.setAll([frame.eye.x, frame.eye.y, frame.eye.z]);
+        // As `clear` leaves it.
+        var writes = true;
         for (draw in frame.draws) {
             gl.model = draw.model as Float32Array;
-            gl.web.depthMask(draw.writesDepth);
-            gl.draw(this.buffersOf(draw.form), draw.shader, draw.instances, blendOf(draw.mix), true, !draw.twoSided);
+            if (draw.writesDepth != writes) {
+                writes = draw.writesDepth;
+                gl.web.depthMask(writes);
+            }
+            gl.draw(this.buffersOf(draw), draw.shader, draw.instances, blendOf(draw.mix), true, !draw.twoSided);
         }
-        gl.web.depthMask(true);
-        const extra = this.onDraw;
-        if (extra != null) {
-            const call = extra as fun(Graphic): Void;
-            call(gl);
-        }
-        if (hasEffects) {
-            this.finish();
-        }
-        if (this.hears) {
-            this.point();
+        if (!writes) {
+            gl.web.depthMask(true);
         }
     }
 
@@ -580,7 +598,7 @@ class Stage {
         gl.camera = shade.camera as Float32Array;
         for (draw in shade.draws) {
             gl.model = draw.model as Float32Array;
-            gl.draw(this.buffersOf(draw.form), draw.shader, 1, Blend.None, true, !draw.twoSided);
+            gl.draw(this.buffersOf(draw), draw.shader, 1, Blend.None, true, !draw.twoSided);
         }
     }
 
@@ -594,19 +612,26 @@ class Stage {
         }
     }
 
-    fun buffersOf(form: Form): Geometry {
-        const loaded: Loaded? = this.known(form);
-        if (loaded != null) {
-            if (loaded.version != form.version) {
-                this.fill(loaded.geometry, form);
-                loaded.version = form.version;
+    fun buffersOf(draw: Draw): Geometry {
+        const form = draw.form;
+        const kept = draw.kept;
+        if (kept is Loaded) {
+            const last = kept as Loaded;
+            if (last.form == form && last.version == form.version && !last.isFree && last.card == this.gl) {
+                return last.geometry;
             }
-            return loaded.geometry;
         }
-        const geometry = this.gl.geometry();
-        this.fill(geometry, form);
-        this.loaded.add(Loaded(form, geometry, form.version));
-        return geometry;
+        const known: Loaded? = this.known(form);
+        const loaded = known ?? Loaded(this.gl, form, this.gl.geometry(), form.version);
+        if (known == null) {
+            this.loaded.add(loaded);
+        }
+        if (known == null || loaded.version != form.version) {
+            this.fill(loaded.geometry, form);
+            loaded.version = form.version;
+        }
+        draw.kept = loaded;
+        return loaded.geometry;
     }
 
     fun fill(geometry: Geometry, form: Form) {
