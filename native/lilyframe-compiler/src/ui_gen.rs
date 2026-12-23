@@ -218,6 +218,7 @@ impl UiFlexWrap {
     pub const Wrap: Self = Self(1);
     pub const WrapReverse: Self = Self(2);
     pub const Balance: Self = Self(3);
+    pub const BalanceReverse: Self = Self(4);
 }
 
 #[repr(transparent)]

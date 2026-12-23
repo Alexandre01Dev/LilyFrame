@@ -422,6 +422,11 @@ impl Style {
             y => y - 1,
         }
     }
+    /// How many gutters a scroll container always keeps beside its content (`scrollbar-gutter`: the overflow word's bits 12,
+    /// `stable`, and 13, `both-edges`).
+    pub fn kept_gutters(&self) -> u32 {
+        (self.u32_at(32) >> 12 & 1) + (self.u32_at(32) >> 13 & 1)
+    }
     /// Whether either axis is not visible: the box clips (and may scroll).
     pub fn clips(&self) -> bool {
         self.overflow() != OVERFLOW_VISIBLE || self.overflow_y() != OVERFLOW_VISIBLE

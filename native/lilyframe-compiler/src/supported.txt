@@ -48,9 +48,9 @@
 -webkit-flex flex|3|chipuz||auto content fit-content max-content min-content none stretch||
 -webkit-flex-basis flex-basis|1|cpz||auto content fit-content max-content min-content stretch||
 -webkit-flex-direction flex-direction|1|||column column-reverse row row-reverse||
--webkit-flex-flow flex-flow|2|||balance column column-reverse nowrap row row-reverse wrap wrap-reverse||
+-webkit-flex-flow flex-flow|3|||balance column column-reverse nowrap row row-reverse wrap wrap-reverse||
 -webkit-flex-grow -webkit-flex-shrink flex-grow flex-shrink stroke-miterlimit|1|hiuz||||
--webkit-flex-wrap flex-wrap|1|||balance nowrap wrap wrap-reverse||
+-webkit-flex-wrap flex-wrap|2|||balance nowrap wrap wrap-reverse||
 -webkit-font-feature-settings font-feature-settings|2,|s|iz|normal|off on|
 -webkit-font-smoothing|1|||antialiased auto none subpixel-antialiased||
 -webkit-hyphenate-character -webkit-locale hyphenate-character|1|s||auto||

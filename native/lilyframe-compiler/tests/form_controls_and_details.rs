@@ -8,7 +8,7 @@
 //!   with a round thumb in `::before`; Bootstrap's `.form-check-input`, a light rounded square).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::{Control, Node};
-use lilyframe_compiler::ui::{multicol_flags, UiDisplay, UiEdgeLengths, UiLength};
+use lilyframe_compiler::ui::{multicol_flags, UiDisplay, UiEdgeLengths, UiLength, UiMarginTrim};
 
 fn page(css: &str, body: &str) -> CompiledPage {
     compile(
@@ -497,4 +497,19 @@ fn a_box_with_an_appearance_is_never_an_inline_box() {
     // A list item made a block is no list item: no marker.
     let li = p.tree.nodes.iter().position(|n| n.name.as_deref() == Some("li")).unwrap();
     assert!(p.tree.descendants_and_self(li).into_iter().all(|n| p.tree[n].name.as_deref() != Some("::marker")));
+}
+
+/// A fieldset's own height is what its content's percentages are of while its widths are measured, but beside a legend; and
+/// with a legend, whose content takes the padding before it, a content box's height counts that padding still (Edge 159,
+/// probed: 130 high for `height: 100px`, 10 of padding and 5 of border).
+#[test]
+fn a_fieldsets_height_reaches_its_content() {
+    let css = "fieldset { height: 100px; padding: 10px; border: 5px solid; margin: 0 } #edge { box-sizing: border-box }";
+    let p = page(css, "<fieldset id=bare><i>a</i></fieldset><fieldset id=told><legend>L</legend></fieldset><fieldset id=edge><legend>L</legend></fieldset>");
+    let passes = |id: &str| {
+        let content = *node(&p, id).children.last().unwrap();
+        p.tree[content].style.margin_trim.0 & UiMarginTrim::Passes.0 != 0
+    };
+    assert_eq!((passes("bare"), passes("told")), (true, false));
+    assert_eq!(["bare", "told", "edge"].map(|id| node(&p, id).style.height), [100.0, 110.0, 100.0].map(UiLength::Points));
 }

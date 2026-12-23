@@ -303,13 +303,7 @@ impl Compilation {
         }
         let r = c.zoom as f64 / parent.zoom as f64;
         c.rezoom_inherited(r);
-        // (Not a shape's: Chromium 152 copies `shape-outside`, `shape-margin` and `clip-path` as they are, probed; WPT
-        // css-viewport `zoom/shape-outside-inset`.)
-        let mut copied = parent.rezoomed(r);
-        copied.shape_outside.clone_from(&parent.shape_outside);
-        copied.shape_margin = parent.shape_margin;
-        copied.clip_path.clone_from(&parent.clip_path);
-        Some(copied)
+        Some(parent.rezoomed(r))
     }
 
     /// A font shorthand's longhands with its var() substituted from the element's custom properties; invalid at
@@ -555,7 +549,13 @@ impl Compilation {
             let reference = if property == "font-size" { parent.font_size } else { c.font_size };
             let rem = if is_root_element { 16.0 } else { self.root_font_size };
             let lined = if matches!(property, "font-size" | "line-height") { parent } else { &*c };
+            // (The root's font size is found before its scrollbars are: of the whole viewport. Edge 159, probed.)
+            let bars = self.viewport_bars;
+            if is_root_element && property == "font-size" {
+                self.viewport_bars = (0.0, 0.0);
+            }
             let lengths = self.resolve_units_lh(value, reference, rem, c, lined);
+            self.viewport_bars = bars;
             let math = if lengths.contains('%') && is_box_length(property) { resolve_box_math(&lengths) } else { resolve_math(&lengths) };
             // (Only what a math function gave: a negative length written as such is no valid declaration.)
             units = if math != lengths { crate::validity::clamp_resolved_math(property, &math).unwrap_or(math) } else { math };
@@ -855,9 +855,58 @@ impl Compilation {
         self.resolve_units_lh(value, font_size, rem_size, c, c)
     }
 
+    /// `sibling-index()` and `sibling-count()` as the numbers they are for the element being computed (CSS Values 5 §9):
+    /// its place among its parent's element children, from 1, and how many they are; for a pseudo-element, its element's.
+    fn sibling_numbers(&mut self, value: &str) -> String {
+        let Some(element) = self.current_element else { return value.to_string() };
+        let mut out = String::with_capacity(value.len());
+        let mut rest = value;
+        while let Some(at) = rest.find("sibling-") {
+            let (before, from) = rest.split_at(at);
+            out.push_str(before);
+            // (Not in the middle of a name, nor at the start of a string, whose text it would be.)
+            let named = before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '#' | '.' | '"' | '\''));
+            let found = ["sibling-index()", "sibling-count()"].iter().position(|f| from.starts_with(f)).filter(|_| !named);
+            let Some(count) = found else {
+                out.push_str("sibling-");
+                rest = &from["sibling-".len()..];
+                continue;
+            };
+            let place = self.sibling_place(element);
+            out.push_str(&(if count == 1 { place.1 } else { place.0 }).to_string());
+            rest = &from["sibling-index()".len()..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// An element's place among its parent's element children, and how many they are. All of a parent's are found when the
+    /// first is asked for: a list of n items that each read theirs is walked once, not n times.
+    fn sibling_place(&mut self, element: crate::html::ElementId) -> (u32, u32) {
+        self.uses_siblings = true;
+        if self.options.states {
+            self.sibling_elements.insert(element);
+        }
+        if let Some(&place) = self.sibling_places.get(&element) {
+            return place;
+        }
+        let Some(parent) = self.dom[element].parent else { return (1, 1) };
+        let children: Vec<_> = self.dom[parent].children.iter().copied().filter(|&c| !self.dom[c].is_text()).collect();
+        let count = children.len() as u32;
+        self.sibling_places.extend(children.into_iter().zip(1..).map(|(c, index)| (c, (index, count))));
+        self.sibling_places.get(&element).copied().unwrap_or((1, 1))
+    }
+
     /// [`Self::resolve_units`], `lh` the line height of `lined` (in font-size and line-height, the parent's: CSS
     /// Values 4 §6.1.1).
     fn resolve_units_lh(&mut self, value: &str, font_size: f64, rem_size: f64, c: &Computed, lined: &Computed) -> String {
+        let placed;
+        let value = if value.contains("sibling-") {
+            placed = self.sibling_numbers(value);
+            &placed
+        } else {
+            value
+        };
         let zoom = c.zoom as f64;
         let scaled;
         let value = if zoom == 1.0 || self.units_resolved {
@@ -874,6 +923,9 @@ impl Compilation {
         }
         let ahem = first_family(&c.font_family) == "ahem" && !c.text_other.contains_key("font-size-adjust");
         let (vw, vh) = (self.viewport_width, self.viewport_height);
+        // Less the viewport's permanent scrollbars (CSS Values 4 §6.1.2).
+        let (across, down) = self.viewport_bars;
+        let shown = move |(w, h): (f64, f64)| ((w - across).max(0.0), (h - down).max(0.0));
         let face = std::cell::OnceCell::new();
         let metrics = self.options.font_metrics.clone();
         let math_font = self.options.math_font.clone();
@@ -940,11 +992,11 @@ impl Compilation {
                     // CSS Values 4 §6.1.2: the small, large or dynamic viewport (`CompileOptions::small_viewport`), the
                     // UA-default units of the large one; i and b as horizontal-tb has them.
                     uses = true;
-                    let (w, h) = match unit.as_bytes()[0] {
+                    let (w, h) = shown(match unit.as_bytes()[0] {
                         b's' => self.options.small_viewport.unwrap_or((vw, vh)),
                         b'd' => (vw, vh),
                         _ => self.options.large_viewport.unwrap_or((vw, vh)),
-                    };
+                    });
                     let axis = unit.trim_start_matches(['s', 'l', 'd']);
                     Some(zoom * n / 100.0 * match axis {
                         "vw" | "vi" => w,
@@ -968,7 +1020,7 @@ impl Compilation {
                 }
                 "vmin" | "vmax" => {
                     uses = true;
-                    let (w, h) = self.options.large_viewport.unwrap_or((vw, vh));
+                    let (w, h) = shown(self.options.large_viewport.unwrap_or((vw, vh)));
                     Some(zoom * n / 100.0 * if unit == "vmin" { w.min(h) } else { w.max(h) })
                 }
                 "in" => Some(zoom * n * 96.0),
@@ -1137,36 +1189,11 @@ impl Compilation {
                 c.style.box_sizing = if value == "border-box" { UiBoxSizing::BorderBox } else { UiBoxSizing::ContentBox };
                 value == "border-box" || value == "content-box"
             }
-            "flex-direction" => set!(
-                c.style.direction,
-                match value {
-                    "row" => Some(UiFlexDirection::Row),
-                    "row-reverse" => Some(UiFlexDirection::RowReverse),
-                    "column" => Some(UiFlexDirection::Column),
-                    "column-reverse" => Some(UiFlexDirection::ColumnReverse),
-                    _ => None,
-                }
-            ),
-            "flex-wrap" => set!(
-                c.style.wrap,
-                match value {
-                    "nowrap" => Some(UiFlexWrap::NoWrap),
-                    "wrap" => Some(UiFlexWrap::Wrap),
-                    "wrap-reverse" => Some(UiFlexWrap::WrapReverse),
-                    // Lines of balanced lengths (document ABI 33).
-                    "balance" => Some(UiFlexWrap::Balance),
-                    _ => None,
-                }
-            ),
+            "flex-direction" => set!(c.style.direction, crate::values::flex_direction(value)),
+            "flex-wrap" => set!(c.style.wrap, crate::values::flex_wrap(value)),
             "flex-flow" => {
-                c.style.direction = UiFlexDirection::Row;
-                c.style.wrap = UiFlexWrap::NoWrap;
-                for part in &parts {
-                    let p = if part.contains("wrap") || *part == "balance" { "flex-wrap" } else { "flex-direction" };
-                    if !self.apply_one(c, parent, p, part) {
-                        return false;
-                    }
-                }
+                let Some(flow) = crate::values::flex_flow(value) else { return false };
+                (c.style.direction, c.style.wrap) = flow;
                 true
             }
             "justify-content" => {
@@ -1401,6 +1428,18 @@ impl Compilation {
             "scrollbar-width" => {
                 c.scrollbar_keyword = value.into();
                 matches!(value, "auto" | "none" | "thin")
+            }
+            "scrollbar-gutter" => {
+                // `both-edges` before or after `stable`, in any case.
+                let words: Vec<String> = value.split_whitespace().map(str::to_ascii_lowercase).collect();
+                let gutter = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["auto"] => 0,
+                    ["stable"] => lot48::OVERFLOW_GUTTER_STABLE,
+                    ["stable", "both-edges"] | ["both-edges", "stable"] => lot48::OVERFLOW_GUTTER_STABLE | lot48::OVERFLOW_GUTTER_BOTH_EDGES,
+                    _ => return false,
+                };
+                c.scrollbar_gutter = gutter;
+                true
             }
             // font-size: math (MathML Core §4.5): the parent's scaled by the change of math-depth.
             "font-size" if value == "math" => {
@@ -1697,6 +1736,14 @@ impl Compilation {
                     return true;
                 }
                 if let Some(shift) = px(value) {
+                    c.style.set_vertical_align(UiVerticalAlign::Length, shift);
+                    return true;
+                }
+                // A calculation with a percentage: of the box's own line height (CSS 2.1 §10.8.1), known here.
+                if let Some(sum) = crate::values::calc_length(value)
+                    && let Some(line) = px(&self.resolve_units("1lh", c.font_size, self.root_font_size, c))
+                    && let Some(shift) = sum.resolve(line)
+                {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
@@ -2846,6 +2893,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "overflow" => (c.overflow_x, c.overflow_y) = (source.overflow_x.clone(), source.overflow_y.clone()),
         "overflow-x" => c.overflow_x = source.overflow_x.clone(),
         "scrollbar-width" => c.scrollbar_keyword = source.scrollbar_keyword.clone(),
+        "scrollbar-gutter" => c.scrollbar_gutter = source.scrollbar_gutter,
         "overflow-y" => c.overflow_y = source.overflow_y.clone(),
         "font-size" => (c.font_size, c.font_size_keyword, c.font_size_absolute) = (source.font_size, source.font_size_keyword, source.font_size_absolute),
         "line-height" => (c.line_height_kind, c.line_height) = (source.line_height_kind, source.line_height),

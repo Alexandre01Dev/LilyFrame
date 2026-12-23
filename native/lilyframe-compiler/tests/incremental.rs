@@ -877,6 +877,10 @@ fn an_overflow_of_the_html_element_or_the_body_reaches_the_viewport_in_place() {
         ("h", Some("overflow: hidden; background: #123")),
         ("h", Some("background: #123")),
         ("b", Some("overflow: hidden scroll")),
+        // The html element's gutter, never the body's.
+        ("h", Some("scrollbar-gutter: stable")),
+        ("b", Some("overflow: hidden; scrollbar-gutter: stable both-edges")),
+        ("h", Some("scrollbar-gutter: stable both-edges; overflow: auto")),
         ("b", None),
         ("h", None),
     ];

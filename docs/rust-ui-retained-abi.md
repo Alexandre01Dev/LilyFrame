@@ -1428,6 +1428,9 @@ Document ABIs 1 to 50 are refused.
 
 ## Document ABI 52: calc-size(), depth and baseline-source
 
+Additive: `LF_UI_WRAP_BALANCE_REVERSE` (4; C# `UiFlexWrap.BalanceReverse`, `flex::FlexWrap::BalanceReverse`), CSS
+`flex-wrap: wrap-reverse balance`: the lines of `BALANCE` stacked as `WRAP_REVERSE` stacks them. 5 and above are refused.
+
 `LF_UI_LENGTH_SIZE` (11), for `width`, `height` and their limits only, is a `calc-size()` of a size keyword. The unit's
 bits 8 to 11 name the keyword (0 `auto`, 1 `min-content`, 2 `max-content`, 3 `fit-content`, 4 `stretch`), its bits 12 to
 15 a bound (0 none, 1 `min()`, 2 `max()`); an unknown one of either, or a bit past them, is malformed. `value`'s 64 bits

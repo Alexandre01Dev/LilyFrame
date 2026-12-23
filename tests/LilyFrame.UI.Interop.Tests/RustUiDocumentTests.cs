@@ -355,7 +355,7 @@ public sealed class RustUiDocumentTests
             // Unknown tags, one per enumeration.
             UiOperation.Insert(parent, box with { Display = (UiDisplay)22 }),
             UiOperation.Insert(parent, box with { Direction = (UiFlexDirection)4 }),
-            UiOperation.Insert(parent, box with { Wrap = (UiFlexWrap)4 }),
+            UiOperation.Insert(parent, box with { Wrap = (UiFlexWrap)5 }),
             // (7 and 8, Baseline and LastBaseline, are known since document ABI 48.)
             UiOperation.Insert(parent, box with { JustifyContent = (UiJustifyContent)9 }),
             UiOperation.Insert(parent, box with { AlignItems = (UiAlign)8 }),

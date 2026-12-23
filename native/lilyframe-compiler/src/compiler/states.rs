@@ -56,6 +56,10 @@ pub struct RestylePass {
     pub(super) first_line: FirstLine,
     /// A number the pass would show may be wrong (counters not known, or left stale before): the page is compiled again.
     pub(super) counters_unknown: bool,
+    /// The html element's or the body's own overflow, or background colour, is another (`patch_one`): the viewport's is
+    /// taken again (`take_viewport_again`).
+    pub(super) viewport_overflow: bool,
+    pub(super) canvas_colour: bool,
 }
 
 /// What an element's build is to find where its first line starts, in the children built for it: nothing, a place for a
@@ -604,6 +608,7 @@ impl Compilation {
         self.pass = Some(RestylePass { restyled, units_restyled, ..Default::default() });
         self.start_math_pass(!self.restructures);
         super::apply::start_substitutions();
+        self.sibling_places.clear();
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
         let arena = self.tree.nodes.len();
         let mut count = 0;
@@ -628,6 +633,7 @@ impl Compilation {
                 count += self.patch(old, fresh, patched);
             }
         }
+        count += self.take_viewport_again(patched);
         let pass = self.pass.take().unwrap();
         let adopted = !pass.inserted.is_empty();
         if adopted || !pass.removed.is_empty() {
@@ -756,6 +762,7 @@ impl Compilation {
         self.own_fonts.remove(&e);
         self.hidden_elements.remove(&e);
         self.viewport_elements.remove(&e);
+        self.sibling_elements.remove(&e);
         self.visibility_held.remove(&e);
         self.state_rules.remove(&e);
         self.conditions_of.remove(&e);
@@ -879,6 +886,15 @@ impl Compilation {
         }
         let mut count = 0;
         let mut style = *self.tree[fresh].style;
+        // (A page whose nodes stay, a bundle's, keeps the viewport it was compiled with.)
+        if self.restructures
+            && let Some((overflow, rgba, _)) = self.viewport_inputs.get_mut(&old)
+            && let Some(pass) = self.pass.as_mut()
+        {
+            pass.viewport_overflow |= *overflow != style.overflow;
+            pass.canvas_colour |= *rgba != style.rgba;
+            (*overflow, *rgba) = (style.overflow, style.rgba);
+        }
         // The root's overflow and the canvas's background stay the viewport's.
         if let Some(&(overflow, canvas)) = self.moved_to_viewport.get(&old) {
             if overflow {
@@ -1468,7 +1484,7 @@ impl CompiledPage {
     pub fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("states", |c| c.apply_states(hovered, active, focused, focus_visible, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// The page after its scripts changed attributes of its elements (by their ids in its DOM; the value, None when the
@@ -1545,14 +1561,14 @@ impl CompiledPage {
     pub fn resize(&mut self, width: f64, height: f64) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("resize", |c| c.resize(width, height, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// The page for a screen of another density: how many nodes changed, and which.
     pub fn set_pixel_ratio(&mut self, ratio: f64) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("pixel ratio", |c| c.set_pixel_ratio(ratio, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// The density of the screen the page is styled for; None when nothing of it depends on one.
@@ -1564,14 +1580,14 @@ impl CompiledPage {
     pub fn set_less_motion(&mut self, less: bool) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("less motion", |c| c.set_less_motion(less, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// The page for another colour scheme (the system's theme changed): how many nodes changed, and which.
     pub fn set_dark(&mut self, dark: bool) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("colour scheme", |c| c.set_dark(dark, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// An element's visibility (`node`, its node or one of its text leaves) drawn as `drawn` (`node::VISIBLE`,
@@ -1594,7 +1610,7 @@ impl CompiledPage {
     pub fn animate_declarations(&mut self, node: NodeId, declarations: &[(String, String)]) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("animated declarations", |c| c.animate_declarations(node, declarations, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// A script's keyframe effect on the element whose node is `node` (`Element.animate`, `new KeyframeEffect`), compiled

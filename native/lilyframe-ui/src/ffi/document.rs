@@ -3016,6 +3016,7 @@ fn wrap(value: u32) -> Option<FlexWrap> {
             FlexWrap::Wrap,
             FlexWrap::WrapReverse,
             FlexWrap::Balance,
+            FlexWrap::BalanceReverse,
         ],
     )
 }
@@ -3417,6 +3418,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 FlexWrap::Wrap,
                 FlexWrap::WrapReverse,
                 FlexWrap::Balance,
+                FlexWrap::BalanceReverse,
             ],
         ) | u32::from(layout.flex_line_count) << 16,
         justify_content: index(layout.justify_content, &JUSTIFY_CONTENTS) | if layout.justify_content_safe { ALIGN_SAFE } else { 0 },

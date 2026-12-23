@@ -6513,6 +6513,16 @@ fn overflow_patches_carry_the_scrollbar_width() {
     scrolling.layout.overflow_y = None;
     apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
     assert_eq!(document.style_of(ids[0]).unwrap().layout.overflow_y(), Overflow::Scroll);
+    // And the room `scrollbar-gutter` keeps, given then taken back.
+    scrolling.layout.overflow = Overflow::Auto;
+    for (both_edges, width) in [(true, 70.0), (false, 85.0)] {
+        scrolling.layout.scrollbar_gutter = crate::flex::ScrollbarGutter { stable: true, both_edges };
+        apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+        assert_eq!(rects_of(&document, &ids[1..])[0].2, width);
+    }
+    scrolling.layout.scrollbar_gutter = Default::default();
+    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    assert_eq!(rects_of(&document, &ids[1..])[0].2, 100.0);
 }
 
 /// `position: fixed` (document ABI 19), the root as the viewport, with the boxes Edge 158 gives (a 756 × 488 page):
@@ -23311,11 +23321,11 @@ fn a_fit_content_minimum_is_min_content_in_a_min_content_contribution() {
     assert_eq!((rects[2].2, rects[3].2), (30.0, 30.0));
 }
 
-/// A replaced box with a percentage width contributes its keyword minimum width as if its content were nothing to a
-/// min-content size (Edge 158, WPT css-sizing `replaced-percent-min-width-max-content`: a canvas with `width: 50%;
-/// height: 100px; min-width: max-content` leaves its `width: min-content` block 0 wide, and is itself 100 wide).
+/// A replaced box with a percentage width contributes its keyword minimum width, its content's, to a min-content size
+/// (Edge 159, WPT css-sizing `replaced-percent-min-width-max-content`: a canvas with `width: 50%; height: 100px;
+/// min-width: max-content` makes its `width: min-content` block 100 wide, as itself; Edge 158 left the block 0 wide).
 #[test]
-fn a_compressible_replaced_box_s_keyword_minimum_contributes_nothing() {
+fn a_compressible_replaced_box_s_keyword_minimum_contributes_its_content() {
     let (mut document, _) = document();
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
@@ -23329,7 +23339,7 @@ fn a_compressible_replaced_box_s_keyword_minimum_contributes_nothing() {
     canvas.layout.aspect_ratio = Some(1.0);
     let ids = apply(&mut document, &[insert(None, root), insert(Some(0), narrow), insert(Some(1), canvas)], "");
     let rects = rects_of(&document, &ids);
-    assert_eq!((rects[1].2, rects[2].2), (0.0, 100.0));
+    assert_eq!((rects[1].2, rects[2].2), (100.0, 100.0));
 }
 
 /// A wrapping row's max-content width is never below its widest item's min-content contribution (Edge 158, WPT
@@ -24959,5 +24969,96 @@ fn the_blocks_of_inline_boxes_do_not_pile_up() {
         assert!(most[1] <= most[0], "{most:?}");
         assert_eq!(most[1] > 0, holds, "{most:?}");
         assert_eq!(document.inline_containing_block(ids[1]).is_some(), holds);
+    }
+}
+
+/// Without an explicit column, a grid ends where its last item does, before its first line too (Edge 159, probed: no column
+/// is left empty after an item at `-3 / -2`); one is left empty before an item past the first line, and beside an explicit
+/// column.
+#[test]
+fn a_grid_without_explicit_tracks_ends_at_its_last_item() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    for (explicit, lines, expected) in [
+        (None, (line(-3), line(-2)), (0.0, 400.0)),
+        (None, (line(2), line(3)), (200.0, 200.0)),
+        (Some("50px"), (line(-4), line(-3)), (0.0, 175.0)),
+    ] {
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let parts: Vec<(usize, &str)> = explicit.map(|columns| (grid_part::TEMPLATE_COLUMNS, columns)).into_iter().collect();
+        let grid = grid_container(&mut text, 400.0, (0.0, 0.0), &parts);
+        let item = grid_item(10.0, lines, (GridLine::Auto, GridLine::Auto));
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), grid), insert(Some(1), item)], &text);
+        let laid = rects_of(&document, &ids)[2];
+        assert_eq!((laid.0, laid.2), expected, "{explicit:?} {lines:?}");
+    }
+}
+
+/// A subgrid's lines are its parent's, but the first and the last, which are its content box's: where its padding covers more
+/// than a track, that track has no size and the next ones stay where they are (Edge 159, probed; WPT css-grid
+/// `subgrid/abs-pos-002`).
+#[test]
+fn a_subgrid_keeps_its_parents_lines_under_its_padding() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for ((left, right), lines, expected) in [
+        ((0.0, 40.0), (1, -1), (0.0, 80.0)),
+        ((0.0, 40.0), (3, -1), (60.0, 20.0)),
+        ((40.0, 0.0), (2, 3), (30.0, 30.0)),
+        ((40.0, 0.0), (1, 2), (40.0, 0.0)),
+    ] {
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let outer = grid_container(&mut text, 120.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "30px 30px 30px 30px")]);
+        let mut inner = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid")]);
+        inner.layout.width = Length::Auto;
+        (inner.layout.grid.column_start, inner.layout.grid.column_end) = (line(1), line(-1));
+        (inner.layout.padding.left, inner.layout.padding.right) = (Length::Points(left), Length::Points(right));
+        let item = grid_item(10.0, (line(lines.0), line(lines.1)), auto);
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), outer), insert(Some(1), inner), insert(Some(2), item)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].2, rects[3].0 - rects[2].0, rects[3].2), (120.0, expected.0, expected.1), "{left} {right} {lines:?}");
+    }
+}
+
+/// An item two subgrids down shares its row's baseline with the outer grid's items (Edge 159, probed; WPT css-grid
+/// `subgrid/subgrid-baseline-007`).
+#[test]
+fn baselines_are_shared_through_two_subgrids() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    for levels in 0..3 {
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut operations = vec![insert(None, root)];
+        operations.push(insert(Some(0), grid_container(&mut text, 100.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "50px 50px"), (grid_part::TEMPLATE_ROWS, "auto")])));
+        for level in 0..levels {
+            let mut inner = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid"), (grid_part::TEMPLATE_ROWS, "subgrid")]);
+            inner.layout.width = Length::Auto;
+            (inner.layout.grid.column_start, inner.layout.grid.column_end) = (line(1), line(2));
+            (inner.layout.grid.row_start, inner.layout.grid.row_end) = (line(1), line(2));
+            operations.push(insert(Some(1 + level), inner));
+        }
+        // Without lines, their baselines are their bottom edges: 10 and 30 down.
+        let mut low = grid_item(10.0, (line(1), line(2)), (line(1), line(2)));
+        low.layout.align_self = Align::Baseline;
+        operations.push(insert(Some(1 + levels), low));
+        let mut high = grid_item(30.0, (line(2), line(3)), (line(1), line(2)));
+        high.layout.align_self = Align::Baseline;
+        operations.push(insert(Some(1), high));
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2 + levels].1, rects[3 + levels].1), (20.0, 0.0), "{levels} subgrids");
     }
 }

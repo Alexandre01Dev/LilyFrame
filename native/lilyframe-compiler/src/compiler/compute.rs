@@ -1866,6 +1866,7 @@ impl Compilation {
         let lang = self.dom[element].attr("lang").or_else(|| self.dom[element].attr("xml:lang"))
             .map(|lang| lang.trim().into()).or_else(|| parent.lang.clone());
         self.uses_viewport = false;
+        self.uses_siblings = false;
         self.reads_attributes = false;
         self.current_element = Some(element);
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
@@ -1875,6 +1876,7 @@ impl Compilation {
             check_pseudo_elements(&pseudo, sink);
         }
         let webkit_scrollbar = pseudo.read_by_element.then(|| webkit_scrollbar_width(&pseudo, sink)).flatten();
+        let page_scrollbar = pseudo.iter().any(|(name, _)| *name == "-webkit-scrollbar");
         // HTML's presentational attributes: after the browser's style, under the page's.
         let hints = self.hints(element);
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
@@ -1888,7 +1890,7 @@ impl Compilation {
         // (Nor for one of the top layer, whose position its declarations alone do not say.)
         let layered = self.dom[element].top_layer != 0;
         let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element) && !layered)
-            .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &lang, [self.root_font_size.to_bits(), self.viewport_width.to_bits(), self.viewport_height.to_bits()]));
+            .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &lang, [self.root_font_size.to_bits(), (self.viewport_width - self.viewport_bars.0).to_bits(), (self.viewport_height - self.viewport_bars.1).to_bits()]));
         // Even an element without declarations may compute registered custom
         // properties against its font. Keep the exact parent check in that case.
         let allow_resize = self.cascade.registered.is_empty() && !self.cascade.has_container_queries();
@@ -1938,7 +1940,23 @@ impl Compilation {
             ordered.splice(at..at, animated.iter().cloned().map(Rc::new));
         }
         let list = self.expand_shared(ordered, sink);
+        let before = is_root_element.then(|| (c.clone(), std::mem::take(&mut self.uses_viewport)));
+        if before.is_some() {
+            self.viewport_bars = (0.0, 0.0);
+        }
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
+        // The root's scrollbars, which its own lengths in viewport units are less of too: applied again with them.
+        if let Some((bare, used)) = before {
+            // (None of a bar the page draws, `::-webkit-scrollbar`: Edge 159, WPT css-values
+            // `viewport-units-scrollbars-custom-001`.)
+            let drawn = !standard_scrollbar(&c) && page_scrollbar;
+            self.viewport_bars = if drawn { (0.0, 0.0) } else { self.permanent_bars(&c) };
+            if self.viewport_bars != (0.0, 0.0) && self.uses_viewport {
+                c = bare;
+                self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
+            }
+            self.uses_viewport |= used;
+        }
         if let Some(declared) = self.content_declared.take() {
             c.content_image = self.element_image(&declared, &list, &c);
         }
@@ -1952,18 +1970,8 @@ impl Compilation {
             self.uses_viewport = true;
         }
         // Chromium (121 and later): the standard properties win over ::-webkit-scrollbar; then its width and parts.
-        let standard = c.scrollbar_keyword != "auto" || c.scrollbar_thumb.is_some() || c.scrollbar_track.is_some();
-        c.style.scrollbar_width = match c.scrollbar_keyword.as_str() {
-            "none" => 0.0,
-            "thin" => self.options.thin_scrollbar_width,
-            _ => {
-                if standard {
-                    self.options.scrollbar_width
-                } else {
-                    webkit_scrollbar.unwrap_or(self.options.scrollbar_width)
-                }
-            }
-        };
+        let standard = standard_scrollbar(&c);
+        c.style.scrollbar_width = self.scrollbar_width_of(&c, webkit_scrollbar);
         // None drawn (scrollbar-width: none; ::-webkit-scrollbar 0 wide, or not displayed): the box still scrolls.
         let hidden = c.scrollbar_keyword == "none" || (!standard && webkit_scrollbar == Some(0.0));
         c.scrollbar = if hidden {
@@ -2011,7 +2019,7 @@ impl Compilation {
             self.viewport_elements.insert(element);
         }
         let keep = key.filter(|_| {
-            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_viewport && !self.reads_attributes
+            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_siblings && !self.uses_viewport && !self.reads_attributes
         });
         outer_sink.extend(own_sink);
         outer_not_drawn.extend(own_not_drawn);
@@ -2087,6 +2095,34 @@ impl Compilation {
         self.container_size(element, content_box(c, w, h, c.container_type == 2))
     }
 
+    /// The width of an element's scrollbars: its `scrollbar-width`, or its `::-webkit-scrollbar`'s.
+    fn scrollbar_width_of(&self, c: &Computed, webkit_scrollbar: Option<f64>) -> f64 {
+        match c.scrollbar_keyword.as_str() {
+            "none" => 0.0,
+            "thin" => self.options.thin_scrollbar_width,
+            _ if standard_scrollbar(c) => self.options.scrollbar_width,
+            _ => webkit_scrollbar.unwrap_or(self.options.scrollbar_width),
+        }
+    }
+
+    /// What the scrollbars the viewport always has take of its width and height: those of the root element's `overflow:
+    /// scroll`, never of the body's, and the gutters its `scrollbar-gutter` keeps; its units are of the room left (CSS
+    /// Values 4 §6.1.2; Edge 159, probed; WPT css-values `viewport-units-gutter-*`, `viewport-units-scrollbars-scroll-*`).
+    fn permanent_bars(&self, c: &Computed) -> (f64, f64) {
+        let bar = self.scrollbar_width_of(c, None);
+        let gutters = match c.scrollbar_gutter {
+            0 => 0.0,
+            lot48::OVERFLOW_GUTTER_STABLE => 1.0,
+            _ => 2.0,
+        };
+        let scrolls = |overflow: &Atom| if *overflow == "scroll" { 1.0f64 } else { 0.0 };
+        // The gutters are beside its lines: over and under them when they are vertical.
+        let (mut across, mut down) = (scrolls(&c.overflow_y), scrolls(&c.overflow_x));
+        let along = if c.writing_mode == "horizontal-tb" { &mut across } else { &mut down };
+        *along = along.max(gutters);
+        (across * bar, down * bar)
+    }
+
     /// The size the container query units of the element being computed are of (CSS Conditional 5 §3): its nearest
     /// container's (a size one where `height` is asked), else the small viewport's.
     pub(crate) fn query_size(&self, height: bool) -> (f64, f64) {
@@ -2099,7 +2135,8 @@ impl Compilation {
             }
             e = self.dom[p].parent;
         }
-        (self.viewport_width, self.viewport_height)
+        let (across, down) = self.viewport_bars;
+        ((self.viewport_width - across).max(0.0), (self.viewport_height - down).max(0.0))
     }
 
     /// The colours `::selection` gives the element's selected text. An element with such a rule has no background of the
@@ -2196,6 +2233,11 @@ impl Compilation {
 /// currency. (No mark, joiner or variation selector, nor a script's letters: what they join goes to one font.)
 fn asked_alone(ch: char) -> bool {
     matches!(ch, '\u{A0}'..='\u{24F}' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205E}' | '\u{20A0}'..='\u{20BF}' | '\u{2100}'..='\u{214F}')
+}
+
+/// Whether the standard properties style its scrollbars, not `::-webkit-scrollbar` (Chromium 121 and later).
+fn standard_scrollbar(c: &Computed) -> bool {
+    c.scrollbar_keyword != "auto" || c.scrollbar_thumb.is_some() || c.scrollbar_track.is_some()
 }
 
 /// The width `::-webkit-scrollbar` gives the element's scrollbars, 0 for `display: none`; None when no rule sets it.

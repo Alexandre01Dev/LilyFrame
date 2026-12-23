@@ -11,7 +11,7 @@ use crate::by_element::NumberOf;
 use crate::cascade::{Cascade, Invalidation, Names};
 use crate::html::{ElementId, DOCUMENT};
 use crate::node::{Node, NodeId};
-use crate::ui::UiOverflow;
+use crate::ui::{lot48, UiOverflow};
 use std::collections::{HashMap, HashSet};
 
 /// What scripts changed in a page's DOM since its tree was last compiled (elements by their ids in its DOM).
@@ -940,7 +940,7 @@ impl Compilation {
             }
             if !staying.contains(&c) || subtree {
                 out.extend(self.dom.descendants_and_self(c));
-            } else if itself {
+            } else if itself || self.sibling_elements.contains(&c) {
                 out.push(c);
             }
         }
@@ -1175,6 +1175,7 @@ impl Compilation {
         self.ask_images_ahead(&ordered);
         let _late = crate::site::LatePictures::during(true);
         let counters_read = self.counters_read;
+        self.sibling_places.clear();
         self.pass = Some(RestylePass { restyled, at_once: true, counting: counters_read, ..Default::default() });
         let math_held = self.start_math_pass(false);
         let arena = self.tree.nodes.len();
@@ -1619,7 +1620,7 @@ impl Compilation {
         }
         if st.viewport_overflow {
             let own = |c: &Self, n: NodeId| c.viewport_inputs[&n].0;
-            let from = body.filter(|_| own(self, html) == UiOverflow::Visible).unwrap_or(html);
+            let from = body.filter(|_| lot48::overflow_visible(own(self, html))).unwrap_or(html);
             for n in std::iter::once(html).chain(body) {
                 let takes = n == from;
                 let overflow = if takes { UiOverflow::Visible } else { own(self, n) };
@@ -1636,7 +1637,7 @@ impl Compilation {
                     self.moved_to_viewport.remove(&n);
                 }
             }
-            st.overflow = Some(super::build::viewport_overflow(own(self, from)));
+            st.overflow = Some(super::build::viewport_overflow(own(self, from), own(self, html)));
         }
         if !st.canvas_colour {
             return Ok(());
@@ -1665,6 +1666,26 @@ impl Compilation {
         }
         st.canvas = Some(painted.map_or(0, |p| rgba_of(self, p)));
         Ok(())
+    }
+
+    /// The viewport's overflow and the canvas's colour after a restyle (a state, a width, a colour scheme) gave the html
+    /// element or the body others (`patch_one`), as a script's change takes them (`recolour_canvas`); how many nodes that
+    /// changed. The canvas stays while either has images, and all of it where it cannot be taken so (`unapplied`).
+    pub(super) fn take_viewport_again(&mut self, patched: &mut HashSet<NodeId>) -> usize {
+        let Some(pass) = self.pass.as_ref() else { return 0 };
+        let canvas_colour = pass.canvas_colour && self.viewport_inputs.values().all(|v| v.2.is_none());
+        if !pass.viewport_overflow && !canvas_colour {
+            return 0;
+        }
+        let mut st = Reconcile { viewport_overflow: pass.viewport_overflow, canvas_colour, ..Reconcile::default() };
+        if self.recolour_canvas(&mut st).is_err() {
+            self.unapplied += 1;
+            return 0;
+        }
+        self.viewport_taken = (st.overflow, st.canvas);
+        let before = patched.len();
+        patched.extend(st.recoloured);
+        patched.len() - before
     }
 
     pub(super) fn key_of_old(&self, o: NodeId) -> Option<ElementId> {
@@ -1881,6 +1902,20 @@ impl CompiledPage {
         self.compilation.as_ref().is_some_and(|c| c.coming_sheets.iter().any(|a| come(a)))
     }
 
+    /// What a restyle changed, with the viewport's node when it took its overflow or its colour again
+    /// (`Compilation::take_viewport_again`).
+    pub(super) fn viewport_restyled(&mut self, count: usize, patched: HashSet<NodeId>) -> (usize, HashSet<NodeId>) {
+        let (overflow, canvas) = self.compilation.as_mut().map(|c| std::mem::take(&mut c.viewport_taken)).unwrap_or_default();
+        let mut r = Restructured { count, patched, ..Restructured::default() };
+        if let Some(canvas) = canvas {
+            self.recolour_viewport(canvas, &mut r);
+        }
+        if let Some(overflow) = overflow {
+            self.viewport_scrolls(overflow, &mut r);
+        }
+        (r.count, r.patched)
+    }
+
     /// The canvas a change took again (`Restructured::canvas`): noted in the page's viewport, with the root element's
     /// colour scheme as the change left it, and the viewport's node (`site::viewport_root_in`'s, the root's parent in a
     /// host's page) painted as that function paints it (`CompiledViewport::shown_canvas`), patched.
@@ -1978,6 +2013,7 @@ impl CompiledPage {
             all.extend(c.coming.keys());
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
+            all.extend(&c.sibling_elements);
             all.extend(c.built.keys());
             all.extend(c.math_built.keys());
             all.extend(c.math_metrics.keys());
@@ -2051,6 +2087,7 @@ impl Compilation {
             self.coming.remove(&e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);
+            self.sibling_elements.remove(&e);
             self.container_units.remove(&e);
             self.measured.remove(&e);
             self.built.remove(&e);

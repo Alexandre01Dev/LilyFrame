@@ -330,7 +330,7 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if SIZE_PROPERTIES.contains(&property) && (value.starts_with("fit-content(") || value.starts_with("stretch(")) {
         return false;
     }
-    if (property == "grid-template-columns" || property == "grid-template-rows") && !auto_repeat_valid(value) {
+    if (property == "grid-template-columns" || property == "grid-template-rows") && !(auto_repeat_valid(value) && crate::compiler::grid::line_names_valid(value)) {
         return false;
     }
     if (property == "grid-template" || property == "grid") && value.split('/').any(|part| !auto_repeat_valid(part)) {
@@ -361,6 +361,11 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     }
     if let Some(valid) = alignment_valid(property, value) {
         return valid;
+    }
+    match property {
+        "flex-wrap" => return crate::values::flex_wrap(value).is_some(),
+        "flex-flow" => return crate::values::flex_flow(value).is_some(),
+        _ => {}
     }
     let tokens: Vec<&str> = value.split(' ').filter(|t| !t.is_empty()).collect();
     if property == "text-align-last" && tokens.len() != 1 {

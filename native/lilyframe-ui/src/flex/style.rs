@@ -693,6 +693,20 @@ pub enum FlexWrap {
     /// `flex-wrap: balance` (CSS Flexbox 2): as many lines as `wrap` makes, the items shared among them so that what
     /// they leave is as even as it can be.
     Balance,
+    /// `flex-wrap: wrap-reverse balance`: those lines stacked against the cross direction.
+    BalanceReverse,
+}
+
+impl FlexWrap {
+    /// Whether the lines stack against the cross direction.
+    pub fn is_reverse(self) -> bool {
+        matches!(self, FlexWrap::WrapReverse | FlexWrap::BalanceReverse)
+    }
+
+    /// Whether the items are shared among the lines so that they are even.
+    pub fn balances(self) -> bool {
+        matches!(self, FlexWrap::Balance | FlexWrap::BalanceReverse)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1056,8 +1070,9 @@ pub struct Style {
     /// other, CSS Overflow 3 §3.1). In a vertical frame's view of the style (`pass/frame.rs`) `overflow` is the
     /// inline axis's value and this the block axis's.
     pub overflow_y: Option<Overflow>,
-    /// CSS `scrollbar-gutter` and `overflow-clip-margin` (document ABI 50): decoded and kept, read by no layout yet.
+    /// CSS `scrollbar-gutter` (document ABI 50): the room a scroll container keeps beside its content.
     pub scrollbar_gutter: ScrollbarGutter,
+    /// CSS `overflow-clip-margin` (document ABI 50): decoded and kept, read by no layout yet.
     pub overflow_clip_margin: OverflowClipMargin,
     /// The width of the box's scrollbars: `overflow-y: scroll` reserves the vertical bar's from the width,
     /// `overflow-x: scroll` the horizontal bar's from the height, `auto` on an axis whose content overflows. Given sizes

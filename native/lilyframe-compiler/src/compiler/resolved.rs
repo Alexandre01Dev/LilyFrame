@@ -59,7 +59,6 @@ const OWN: &[(&[&str], &str)] = &[
     (&["scroll-snap-align"], "none"),
     (&["scroll-snap-stop"], "normal"),
     (&["overflow-anchor"], "auto"),
-    (&["scrollbar-gutter"], "auto"),
     (&["background-blend-mode"], "normal"),
     (&["view-transition-name"], "none"),
     (&["shape-outside"], "none"),
@@ -413,6 +412,11 @@ impl Compilation {
             _ => "normal",
         }.into());
         put!("scrollbar-width", c.scrollbar_keyword.to_string());
+        put!("scrollbar-gutter", match c.scrollbar_gutter {
+            0 => "auto",
+            lot48::OVERFLOW_GUTTER_STABLE => "stable",
+            _ => "stable both-edges",
+        }.into());
 
         // Colours, backgrounds, borders.
         put!("color", css_color(c.color));
@@ -642,7 +646,7 @@ impl Compilation {
             UiFlexDirection::ColumnReverse => "column-reverse",
             _ => "row",
         }.into());
-        put!("flex-wrap", match UiFlexWrap(s.wrap.0 & 0xff) { UiFlexWrap::Wrap => "wrap", UiFlexWrap::WrapReverse => "wrap-reverse", _ => "nowrap" }.into());
+        put!("flex-wrap", match UiFlexWrap(s.wrap.0 & 0xff) { UiFlexWrap::Wrap => "wrap", UiFlexWrap::WrapReverse => "wrap-reverse", UiFlexWrap::Balance => "balance", UiFlexWrap::BalanceReverse => "wrap-reverse balance", _ => "nowrap" }.into());
         put!("flex-grow", css_number(s.grow));
         put!("flex-shrink", css_number(s.shrink));
         put!("flex-basis", match declared!(&["flex-basis", "flex"]) {

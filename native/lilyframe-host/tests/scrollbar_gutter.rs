@@ -16,6 +16,11 @@ const PAGE: &str = r#"<!doctype html><html><head></head><body style="margin: 0">
 <div style="width: 780px; margin: 0 auto; height: 2000px; background: red"></div>
 </body></html>"#;
 
+/// A page shorter than its window that keeps its bar's room all the same.
+const STABLE: &str = r#"<!doctype html><html style="scrollbar-gutter: stable"><head></head><body style="margin: 0">
+<div style="width: 780px; margin: 0 auto; height: 200px; background: red"></div>
+</body></html>"#;
+
 /// Where the red column starts once the page is compiled for an 800 by 600 window shown with `bar`.
 fn red_x(folder: &str, bar: ScrollbarStyle) -> f32 {
     let options = ViewOptions { scrollbar: bar, ..ViewOptions::default() };
@@ -39,4 +44,8 @@ fn a_page_compiled_here_leaves_its_bar_the_room_of_the_bars_style() {
     assert_eq!(red_x(&folder, ScrollbarStyle::macos()), 10.0);
     // A classic bar takes 15 px: centred in 785, at 2.5, drawn from the pixel 3.
     assert_eq!(red_x(&folder, ScrollbarStyle::windows11()), 3.0);
+    // `scrollbar-gutter: stable`: the same room without a bar, none for an overlay bar.
+    std::fs::write(dir.join("index.html"), STABLE).unwrap();
+    assert_eq!(red_x(&folder, ScrollbarStyle::windows11()), 3.0);
+    assert_eq!(red_x(&folder, ScrollbarStyle::macos()), 10.0);
 }
