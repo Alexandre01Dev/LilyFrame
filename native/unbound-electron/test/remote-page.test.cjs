@@ -376,9 +376,10 @@ test("an img's no-cors request of another origin keeps its bytes for the decoder
     const { session } = require('electron');
     const internal = require(${INTERNAL});
     const { protocolFetch } = require(${WINDOWS});
-    const img = await serve((req, res) => { res.writeHead(200, { 'content-type': 'image/png' }); res.end('PNGBYTES'); });
+    const img = await serve((req, res) => { res.writeHead(200, { 'content-type': 'image/png', ...(req.url === '/secret.png' ? { 'cache-control': 'private, no-store' } : {}) }); res.end('PNGBYTES'); });
     const wc = { id: 5, session: session.defaultSession, mainFrame: {}, getUserAgent: () => 'UA', _prefs: {} };
     const ctx = { webContents: wc, resourceType: 'xhr', initiator: 'http://localhost:1/frame', fromPage: true };
+    const noStore = async (name, more) => JSON.parse(await protocolFetch({ url: img + name, mode: 'no-cors', ...more }, ctx)).noStore;
     const forImg = await internal.respond(img + '/a.png', { context: ctx, mode: 'no-cors', credentials: 'include', destination: 'image' });
     const forFetch = await internal.respond(img + '/a.png', { context: ctx, mode: 'no-cors' });
     const answer = (s) => { const j = JSON.parse(s); return j && [j.status, j.type, j.body64 === undefined ? null : Buffer.from(j.body64, 'base64').toString(), j.failed === true]; };
@@ -387,6 +388,7 @@ test("an img's no-cors request of another origin keeps its bytes for the decoder
       forFetch: [forFetch.status, forFetch.opaque, forFetch.bytes.length],
       imgAnswer: answer(await protocolFetch({ url: img + '/a.png', mode: 'no-cors', credentials: 'include', destination: 'image' }, ctx)),
       fetchAnswer: answer(await protocolFetch({ url: img + '/a.png', mode: 'no-cors' }, ctx)),
+      noStore: [await noStore('/a.png', { destination: 'image' }), await noStore('/secret.png', { destination: 'image' }), await noStore('/secret.png')].map(String),
       refusedImg: answer(await protocolFetch({ url: img + '/a.png', mode: 'cors', credentials: 'same-origin', destination: 'image' }, ctx)),
       refusedFetch: answer(await protocolFetch({ url: img + '/a.png', mode: 'cors' }, ctx)),
     };`);
@@ -395,6 +397,7 @@ test("an img's no-cors request of another origin keeps its bytes for the decoder
   assert.deepEqual(out.forFetch, [0, true, 0], "a page's no-cors fetch reads nothing of it");
   assert.deepEqual(out.imgAnswer, [0, 'opaque', 'PNGBYTES', false]);
   assert.deepEqual(out.fetchAnswer, [0, 'opaque', '', false]);
+  assert.deepEqual(out.noStore, ['undefined', 'true', 'undefined'], "an img's says no-store, its headers kept from the page; a page's fetch is told nothing");
   assert.deepEqual(out.refusedImg, [0, null, null, true], "CORS's refusal of an img: an answer that says so");
   assert.equal(out.refusedFetch, null, "CORS's refusal of a fetch: none (a TypeError)");
 });

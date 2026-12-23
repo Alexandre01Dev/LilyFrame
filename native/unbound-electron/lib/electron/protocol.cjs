@@ -33,7 +33,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { CookieStore } = require('./cookies.cjs');
-const { CompileCache } = require('./compile-cache.cjs');
+const { CompileCache, mayKeep } = require('./compile-cache.cjs');
 const { HttpCache, PreflightCache } = require('./http-cache.cjs');
 const { DomStorage } = require('./dom-storage.cjs');
 
@@ -448,7 +448,8 @@ class Session extends EventEmitter {
     this.netLog = { startLogging: () => Promise.resolve(), stopLogging: () => Promise.resolve(), currentlyLogging: false };
     this.availableSpellCheckerLanguages = [];
     this.storagePath = null;
-    this.isPersistent = () => partition === '' || String(partition).startsWith('persist:');
+    this.isPersistent = () => partition === '' || /^(persist|path):/.test(String(partition));
+    this._saysRestFiles = null;
   }
   static fromPartition(partition = '') {
     const key = String(partition);
@@ -538,6 +539,15 @@ class Session extends EventEmitter {
   }
   clearCodeCaches() {
     return Promise.resolve();
+  }
+  /** unbound-electron's own: whether the pictures of its pages at rest may be put away in a file with no name (never those
+   *  an answer sends `no-store`, nor any of such a page's). Not said, only when it keeps its answers on a disk already
+   *  (`setHttpCache`): never in memory, nor in a private window whose profile is a folder that goes with it. */
+  setRestFiles(allowed) {
+    this._saysRestFiles = !!allowed;
+  }
+  get _restFiles() {
+    return this._saysRestFiles ?? (this.isPersistent() && !!this._http._on);
   }
   /** unbound-electron's own (compile-cache.cjs): `{ folder, maxBytes }`, or null for none. */
   setCompileCache(options) {
@@ -1014,6 +1024,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   // file (`behind`), which tells the player where they go and the page nothing.)
   const media = destination === 'video' || destination === 'audio';
   const behind = media && !answer.file ? { behind: { status: answer.status, range: String(headerOf(answer.headers, 'content-range') || '') } } : {};
+  const noStore = isWeb && !mayKeep(answer.headers);
   if (cors) {
     const refused = network.corsCheck(url, pageOrigin, credentials, answer.status, answer.headers || {});
     if (refused) return failNetwork(network.failure('FAILED'), refused);
@@ -1032,6 +1043,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (stream && !decoded) readOver(answer);
     answer = { status: 0, statusText: '', headers: {}, bytes, opaque: true, ...behind, ...(stream && decoded ? { stream, length, keep } : {}) };
   }
+  if (noStore) answer.noStore = true;
   web._notify('responseStarted', done);
   // (A page's body that comes as it is read: over once it is, or its failure said (`ended`).)
   if (answer.stream && fromPage) answer.ended = (e) => (e ? web._notify('errorOccurred', { ...details, fromCache: false, error: `net::${network.netError(e).code}` }) : web._notify('completed', done));

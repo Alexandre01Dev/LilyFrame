@@ -2,17 +2,29 @@
 //! page rests: written to a file of no name (made for this process alone, its name taken away at once: gone with it),
 //! and read from there through a mapping. Such pages are the file cache's, given back by the system when it needs them;
 //! on the heap they were the page's for as long as it is open.
+//!
+//! What may not be written to a disk stays on the heap: all of it in a process told so (`never_on_disk`), else what an
+//! answer that says `no-store` brought (`Cold::staying`).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Fewer bytes than this together stay on the heap.
 #[cfg(unix)]
 const WORTHWHILE: usize = 256 << 10;
 
+static ON_DISK: AtomicBool = AtomicBool::new(true);
+
+/// Nothing of this process is put away from now on: its page is a private window's, or its server said `no-store`.
+pub fn never_on_disk() {
+    ON_DISK.store(false, Ordering::Relaxed);
+}
+
 pub struct Cold {
     /// The same for the same bytes, on the heap and in the file.
     id: u64,
+    /// Never put away.
+    stays: bool,
     place: Place,
 }
 
@@ -24,8 +36,13 @@ enum Place {
 
 impl Cold {
     pub fn new(bytes: Vec<u8>) -> Arc<Cold> {
+        Self::staying(bytes, false)
+    }
+
+    /// `new`, for bytes that may not be written to a disk when `stays`.
+    pub fn staying(bytes: Vec<u8>, stays: bool) -> Arc<Cold> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Arc::new(Cold { id: NEXT.fetch_add(1, Ordering::Relaxed), place: Place::Heap(bytes.into_boxed_slice()) })
+        Arc::new(Cold { id: NEXT.fetch_add(1, Ordering::Relaxed), stays, place: Place::Heap(bytes.into_boxed_slice()) })
     }
 
     /// Whether these are the bytes `other` was made of.
@@ -45,6 +62,10 @@ impl Cold {
             Ok(cold) => cold.to_vec(),
             Err(shared) => shared.to_vec(),
         }
+    }
+
+    pub fn stays(&self) -> bool {
+        self.stays
     }
 
     pub fn on_heap(&self) -> bool {
@@ -67,9 +88,9 @@ impl std::ops::Deref for Cold {
 /// that takes none leaves them where they are.
 #[cfg(unix)]
 pub fn put_away<'a>(held: impl Iterator<Item = &'a mut Arc<Cold>>) -> usize {
-    let mut held: Vec<&mut Arc<Cold>> = held.filter(|c| c.on_heap() && !c.is_empty()).collect();
+    let mut held: Vec<&mut Arc<Cold>> = held.filter(|c| c.on_heap() && !c.stays && !c.is_empty()).collect();
     let total = held.iter().map(|c| c.len()).sum();
-    if total < WORTHWHILE {
+    if total < WORTHWHILE || !ON_DISK.load(Ordering::Relaxed) {
         return 0;
     }
     let parts: Vec<&[u8]> = held.iter().map(|c| &****c).collect();
@@ -78,7 +99,7 @@ pub fn put_away<'a>(held: impl Iterator<Item = &'a mut Arc<Cold>>) -> usize {
     let mut from = 0;
     for cold in &mut held {
         let len = cold.len();
-        **cold = Arc::new(Cold { id: cold.id, place: Place::File { map: map.clone(), from, len } });
+        **cold = Arc::new(Cold { id: cold.id, stays: false, place: Place::File { map: map.clone(), from, len } });
         from += len;
     }
     total
@@ -161,6 +182,13 @@ mod tests {
         let last = held.pop().unwrap();
         drop((held, before));
         assert!(**last == *was[3]);
+    }
+
+    #[test]
+    fn what_may_not_be_written_stays_on_the_heap() {
+        let mut held = [Cold::staying(vec![7; 300_000], true), Cold::staying(vec![8; 300_000], false)];
+        assert_eq!(put_away(held.iter_mut()), 300_000);
+        assert!(held[0].on_heap() && held[0].stays() && !held[1].on_heap());
     }
 
     #[test]

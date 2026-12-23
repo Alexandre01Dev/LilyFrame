@@ -1044,7 +1044,8 @@ class BrowserWindow extends EventEmitter {
     }
     const resolved = remoteSite(loaded);
     // (What this page's last compilation left, taken up by this one: compile-cache.cjs.)
-    if (!posted && mayKeep(loaded.headers)) resolved.kept = wc.session._compiled.args(loaded.url, how.cache === 'bypass');
+    resolved.noStore = !mayKeep(loaded.headers);
+    if (!posted && !resolved.noStore) resolved.kept = wc.session._compiled.args(loaded.url, how.cache === 'bypass');
     wc._url = loaded.url;
     // (What a reload asks again: the navigation's initiator and referrer, as Chromium's NavigationEntry keeps them.)
     wc._entry = { initiator: how.initiator, referrer: httpReferrer || '' };
@@ -1187,6 +1188,7 @@ class BrowserWindow extends EventEmitter {
     if (this.id === 1) takePrepared = null;
     this._prepared = !!prepared;
     this._named = started ? { site: resolved.site, page: resolved.page, keepCompiled: (resolved.kept && resolved.kept[1]) || '' } : { page: resolved.page };
+    this._restFiles = this.webContents.session._restFiles && !resolved.noStore ? 'on' : 'off';
     this._watchRenderer(prepared || spawnWindow(options), prepared && (() => spawnWindow(options)));
     if (remote && into) into._hostView(this, resolved);
   }
@@ -1296,6 +1298,9 @@ class BrowserWindow extends EventEmitter {
     this._prepared = false;
     link.sendJson(TO_WINDOW.INIT, {
       ...(prepared ? this._named : {}),
+      // (Whether the pictures of a page at rest may be put away in a file: nothing of a session in memory, nor of a page
+      // its server sends `no-store`.)
+      restFiles: this._restFiles,
       preload: text,
       show: this._visible,
       title: this._title,
@@ -2716,7 +2721,8 @@ const FETCH_CACHE = new Set(['no-store', 'reload', 'no-cache', 'force-cache', 'o
  * the web, answered as the window's fetch reads it ({ status, statusText, headers, body64, url, redirected, type });
  * `null` (the fetch fails: a TypeError) when a webRequest listener cancelled it, the network failed it or CORS refused
  * it. With `destination` `image`, the JS bridge's img of another origin (never a page's fetch, whose destination is
- * `empty`), an opaque answer keeps its bytes for the bridge's decoder, and a refusal is `{ status: 0, failed: true }`.
+ * `empty`), an opaque answer keeps its bytes for the bridge's decoder, `noStore` says what its headers,
+ * not told, did, and a refusal is `{ status: 0, failed: true }`.
  * `context` as resolvePage's. `raw` (a RawAnswer): given the answer without its body and the body, as bytes or as it
  * comes (a page's fetch and a media element's request, which take them as they are), `null` returned then.
  */
@@ -2771,7 +2777,7 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
   }
   const where = r.url && r.url !== String(url) ? { url: r.url } : {};
   const type = r.opaque ? 'opaque' : context && context.initiator && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
-  const answer = { status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}) };
+  const answer = { status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}), ...(r.noStore && destination === 'image' ? { noStore: true } : {}) };
   if (!r.stream) return said(answer, r.bytes || Buffer.alloc(0));
   try {
     await raw.body(JSON.stringify(answer), r);
