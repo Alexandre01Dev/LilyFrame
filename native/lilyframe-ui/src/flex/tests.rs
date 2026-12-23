@@ -7023,3 +7023,17 @@ fn a_grid_that_fills_its_container_is_measured_at_that_width() {
     let start = Style { align_self: Align::FlexStart, ..Style::default() };
     assert_eq!(column_around_a_grid(start, None), (50.0, 50.0));
 }
+
+/// One whose lines are across its container's fits its content (WPT css-grid
+/// `column-auto-placed-subgrid-inherited-tracks-001`, `grid-lanes` not read, as in Chromium 152): beside a 50 by 100 box, a
+/// vertical grid whose square is as high as the grid is nothing wide.
+#[test]
+fn a_grid_across_its_container_is_not_measured_at_its_room() {
+    let mut tree = FlexTree::new(Style { display: Display::Block, width: p(1000.0), height: p(1000.0), ..Style::default() });
+    let fitted = tree.add(NodeId::ROOT, Style { display: Display::Block, position: Position::Absolute, ..Style::default() }).unwrap();
+    tree.add(fitted, Style { display: Display::Block, width: p(50.0), height: p(100.0), ..Style::default() }).unwrap();
+    let grid = tree.add(fitted, Style { display: Display::Grid, writing_mode: WritingMode::VerticalRl, ..Style::default() }).unwrap();
+    tree.add(grid, Style { display: Display::Block, height: Length::Percent(100.0), aspect_ratio: Some(1.0), ..Style::default() }).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!((bounds(&layout, fitted).width, bounds(&layout, grid).width), (50.0, 0.0));
+}
