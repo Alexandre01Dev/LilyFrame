@@ -1,6 +1,6 @@
 //! A page deeper than the core takes (`LF_UI_MAX_DEPTH`, 128 levels), opened from its folder as FrogLight's `--site`
 //! opens it: no panic, whether the core refuses it or (lily/depth-bounds) the compiler flattens it to the core's depth;
-//! one within the limit opens and draws. A box the core refuses (3e9 px wide: its GeometryLimit) is an error, no panic. On a stack as large as FrogLight's
+//! one within the limit opens and draws. A box 3e9 px wide is drawn, as wide as Blink's longest length. On a stack as large as FrogLight's
 //! main thread has (64 MB, froglight's build.rs): the compiler on main still recurses a frame or more an element (it
 //! overflows 1 MB from some 80 levels; lily/depth-bounds bounds it).
 
@@ -15,7 +15,7 @@ fn nested(levels: usize) -> String {
 }
 
 #[test]
-fn a_page_deeper_than_the_core_takes_or_a_box_it_refuses_panics_nothing() {
+fn a_page_deeper_than_the_core_takes_and_a_box_past_the_longest_length_open_and_draw() {
     std::thread::Builder::new().stack_size(64 << 20).spawn(deep_page).unwrap().join().unwrap();
 }
 
@@ -42,8 +42,6 @@ fn deep_page() {
     // Past the core's depth: refused (main) or flattened and drawn (lily/depth-bounds): either way, nothing panics.
     let deep = std::panic::catch_unwind(|| draw("deep.html"));
     assert!(deep.is_ok(), "past the core's depth: a panic");
-    // A box the core refuses: an error, no panic.
-    let wide = std::panic::catch_unwind(|| draw("wide.html"));
-    assert!(matches!(wide, Ok(Err(_))), "a box past the core's geometry: an error, no panic ({wide:?})");
+    assert_eq!(draw("wide.html"), Ok(()), "a box longer than lengths go");
     let _ = std::fs::remove_dir_all(&dir);
 }
