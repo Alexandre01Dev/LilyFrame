@@ -2053,8 +2053,8 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  *     property, 0 to 3) whatever the style has, and its ways (uint8: bits 0 and 1, justify-self and align-self are
  *     normal, whatever the style has; bits 2 and 3, the rules of the insets in x and in y are the area's own, for a host
  *     that places the node itself, and are not read);
- *   7 how far the window is scrolled, for a node fixed in it: across, then down (doubles, finite, not both 0). Its anchors
- *     that are not fixed are that much further left and up. (Of the scroll containers in the page, the document knows:
+ *   7 how far the window is scrolled, for a node fixed in it: across, then down (doubles, finite, not both 0): it
+ *     is moved that much left and up with its default anchor, unless that is fixed. (Of the scroll containers in the page, the document knows:
  *     lf_ui_document_set_scroll.)
  * Names, the default anchor, the area and the window's scroll at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
  * fallbacks. The record is read whole before anything is kept: one cut short, with an unknown tag or a value out

@@ -827,7 +827,9 @@ pub(crate) struct Workspace {
     anchor_boxes: Vec<anchor::AnchorBox>,
     anchor_scopes: Vec<anchor::AnchorScope>,
     anchor_placed: Vec<anchor::PlacedAbsolute>,
-    anchor_walk: Vec<(u32, f64, f64, Option<u32>, bool)>,
+    anchor_walk: Vec<anchor::AnchorStep>,
+    /// The anchored boxes placed that a scroll moved (`ScrolledAbsolute`).
+    anchor_scrolled: Vec<anchor::ScrolledAbsolute>,
     /// The maps of the transformed boxes the walk is in (`Drawing::content`), by the index its boxes have.
     anchor_maps: Vec<[[f64; 4]; 4]>,
     /// How many anchored boxes are being laid out in their options, one inside another (`anchor::MAX_TRIED_NESTING`).
@@ -1138,6 +1140,7 @@ impl Workspace {
         self.anchor_scopes = Vec::new();
         self.anchor_placed = Vec::new();
         self.anchor_walk = Vec::new();
+        self.anchor_scrolled = Vec::new();
         self.anchor_maps = Vec::new();
         self.unfrozen = Vec::new();
         // (Made again whole by the next layout: no node is computed in its pass yet.)
@@ -1458,6 +1461,7 @@ impl Workspace {
         self.anchor_boxes.clear();
         self.anchor_scopes.clear();
         self.anchor_placed.clear();
+        self.anchor_scrolled.clear();
         self.anchor_trying = 0;
         self.nested_floats.clear();
         self.run_lines.clear();

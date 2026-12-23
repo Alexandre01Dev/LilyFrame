@@ -9192,8 +9192,8 @@ mod anchor_tests {
     fn a_chain_of_anchored_boxes_is_in_place_after_one_layout() {
         let page = "<!doctype html><html><head><style>body { margin: 0 } #sc { overflow: auto; width: 200px; height: 100px }\
             #a { anchor-name: --a; width: 50px; height: 20px; margin-top: 60px } .p { position: fixed; width: 10px; height: 10px }\
-            #b1 { anchor-name: --b1; top: anchor(--a bottom) } #b2 { anchor-name: --b2; top: anchor(--b1 bottom) }\
-            #b3 { top: anchor(--b2 bottom) } #x { anchor-name: --x; top: calc(anchor(--y bottom) + 1px) }\
+            #b1 { anchor-name: --b1; position-anchor: --a; top: anchor(bottom) } #b2 { anchor-name: --b2; position-anchor: --b1; top: anchor(bottom) }\
+            #b3 { position-anchor: --b2; top: anchor(bottom) } #x { anchor-name: --x; top: calc(anchor(--y bottom) + 1px) }\
             #y { anchor-name: --y; top: calc(anchor(--x bottom) + 1px) }\
             </style></head><body><div id=sc><div id=a></div><div style='height: 500px'></div></div>\
             <div id=b1 class=p></div><div id=b2 class=p></div><div id=b3 class=p></div><div id=x class=p></div><div id=y class=p></div></body></html>";

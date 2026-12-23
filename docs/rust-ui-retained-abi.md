@@ -1482,7 +1482,9 @@ A box whose default anchor is found in a scroll container's padding box, or in t
 its containing block (`Pass::scrollable_block`). With a `position-area` (entry 6), its containing block is that area: its
 percentages, margins and insets are of it, `normal` aligns it toward its anchor, and a box larger than its area is moved
 back inside the block the area is in.
-An anchor is where the scroll containers around it, below the containing block, have scrolled it: `set_scroll` on one that
+A box is laid out as if nothing had scrolled, then moved, in the axes its default anchor places it in, by the scroll
+containers around that anchor, below the containing block (which option fits is read from where it is seen); without a
+default anchor it stays. On the side a scroll container scrolls to, no box is moved back inside it. `set_scroll` on one that
 holds an anchor forgets the cached layouts as a changed record does, and the next `apply` places the boxes. The window's own
 scroll is the host's: a fixed box's record holds it (entry 7), and is sent again when it changes.
 
