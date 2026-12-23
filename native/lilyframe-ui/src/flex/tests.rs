@@ -4255,6 +4255,32 @@ fn table_item(tree: &mut FlexTree, style: Style, (width, height): (Length, Lengt
     table
 }
 
+/// An absolute box straight in a row group is laid out, in the group when it is positioned, else in the box around the
+/// table (WPT css-contain `contain-layout-009`: 20 above the group), and without insets at the group's start.
+#[test]
+fn an_absolute_box_in_a_row_group_is_laid_out() {
+    for (position, inset, at) in [
+        (Position::Static, p(5.0), (5.0, -15.0)),
+        (Position::Relative, p(5.0), (5.0, 5.0)),
+        (Position::Static, Length::Auto, (0.0, 0.0)),
+    ] {
+        let mut tree = FlexTree::new(block(Style { width: p(100.0), ..Style::default() }));
+        let table = table_item(&mut tree, Style { width: p(100.0), ..Style::default() }, (Length::Auto, p(20.0)));
+        let group = tree.add(table, Style { display: Display::TableRowGroup, position, ..Style::default() }).unwrap();
+        let boxed = Style {
+            position: Position::Absolute,
+            width: p(30.0),
+            height: p(10.0),
+            inset: EdgeLengths { left: inset, top: inset, right: Length::Auto, bottom: Length::Auto },
+            ..Style::default()
+        };
+        let absolute = tree.add(group, block(boxed)).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, absolute);
+        assert_eq!((rect.x, rect.y, rect.width, rect.height), (at.0, at.1, 30.0, 10.0), "{position:?} {inset:?}");
+    }
+}
+
 /// A table item never shrinks below its min-content size, whatever its minimum (Edge 158, WPT css-flexbox
 /// `table-as-item-fixed-min-width-3`: in a row of 100, a table `min-width: 50px` around 100 of content stays 100
 /// wide and the item `flex-basis: 100px; min-width: 0` after it is 0 wide;

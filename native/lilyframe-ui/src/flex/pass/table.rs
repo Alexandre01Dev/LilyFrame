@@ -3175,6 +3175,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 row += 1;
             }
         }
+        // Its absolute boxes, at its start without insets.
+        let height = (bottom - top).max(0.0);
+        self.position_absolute(entry.node, depth + 1, child_base, child_count, base, width, height, Edges::default(), None, (0.0, 0.0), false)?;
         self.finish(depth + 1, child_base, child_count, base)?;
         // So is a positioned row group.
         let style = self.style(entry.node);
