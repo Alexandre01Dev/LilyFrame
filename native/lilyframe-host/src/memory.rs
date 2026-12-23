@@ -17,7 +17,8 @@
 //! ([`default_budget_mb`]); 0 turns it off (the accounts still count, nothing is given back but on the system's
 //! pressure).
 
-use frog_memory::{Account, Cost, Governor, Job, Node, Pressure, Visibility};
+pub use frog_memory::Pressure;
+use frog_memory::{Account, Cost, Governor, Job, Node, Visibility};
 /// A bench's hard ceiling on the process (a Job Object on Windows): for benches only, never a user's run.
 pub use frog_memory::bench_hard_limit;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,6 +71,11 @@ pub trait Holder {
     /// GPU gives back only then: Direct3D 11's driver kept the memory of the textures given back and took more to make
     /// them again (scalpel's write-combined memory 42 -> 64-77 MB, its private bytes up as much).
     fn release(&mut self, kind: Kind, max: u64, pressed: bool) -> u64;
+    /// The pass is over. `level`: the system's pressure when it answered one (the governor tells it only then), None for
+    /// the budget's own limits. What a store gives back once that is known; returns how much each did.
+    fn finish(&mut self, _level: Option<Pressure>) -> Vec<(Kind, u64)> {
+        Vec::new()
+    }
     /// The process's private bytes (the remainder account is this less the kinds' sum).
     fn private_bytes(&self) -> u64 {
         frog_memory::process_memory().map_or(0, |m| m.private_bytes)
@@ -122,6 +128,8 @@ struct Window {
 #[derive(Default)]
 struct Seen {
     pressure: u64,
+    /// The highest level of the pass under way (`Pressure`'s number).
+    level: i32,
     /// The last release events in the order they came (kind, bytes given back), at most `RELEASES_KEPT`: the order
     /// tests read it (all of them would grow without end: every pass past the soft limit has some).
     releases: std::collections::VecDeque<(String, i64)>,
@@ -152,6 +160,8 @@ pub struct Budget {
     usage_at_pass: std::cell::Cell<u64>,
     /// The system's pressure events counted at the last pass.
     pressure_at_pass: std::cell::Cell<u64>,
+    /// What each kind gave back after the passes (`Holder::finish`), which the governor does not count.
+    finished: std::cell::Cell<[u64; Kind::ALL.len()]>,
 }
 
 /// The least time between two passes, and the most a pass that gave nothing back is followed by.
@@ -220,6 +230,7 @@ impl Budget {
             usage: std::cell::Cell::new(0),
             usage_at_pass: std::cell::Cell::new(0),
             pressure_at_pass: std::cell::Cell::new(0),
+            finished: Default::default(),
         })
     }
 
@@ -325,7 +336,20 @@ impl Budget {
         PRESSED.with(|p| p.set(pressed));
         let _ = self.gov.govern();
         PRESSED.with(|p| p.set(false));
-        let gave = self.window.node.stats().map_or(0, |s| s.released).saturating_sub(before);
+        let level = match self.seen.lock().map_or(0, |mut s| std::mem::take(&mut s.level)) {
+            0 => None,
+            1 => Some(Pressure::Low),
+            2 => Some(Pressure::Moderate),
+            _ => Some(Pressure::Critical),
+        };
+        let mut gave = self.window.node.stats().map_or(0, |s| s.released).saturating_sub(before);
+        for (kind, bytes) in with_holder(|h| h.finish(level)).unwrap_or_default() {
+            gave += bytes;
+            self.finished.set(std::array::from_fn(|i| self.finished.get()[i] + if Kind::ALL[i] == kind { bytes } else { 0 }));
+            if bytes > 0 && std::env::var_os("FROG_TRACE_MEMORY").is_some() {
+                eprintln!("memory: {} gave back {:.2} MB after the pass", kind.name(), bytes as f64 / 1048576.0);
+            }
+        }
         let wait = if gave > 0 { PASS_EVERY } else { (self.backoff.get() * 2).min(PASS_BACKOFF_MAX) };
         self.backoff.set(wait);
         self.usage_at_pass.set(self.usage.get());
@@ -340,9 +364,10 @@ impl Budget {
             .window
             .accounts
             .iter()
-            .map(|&(kind, acc)| {
+            .zip(self.finished.get())
+            .map(|(&(kind, acc), finished)| {
                 let s = acc.stats().ok();
-                (kind, s.as_ref().map_or(0, |s| s.usage), s.as_ref().map_or(0, |s| s.released))
+                (kind, s.as_ref().map_or(0, |s| s.usage), s.as_ref().map_or(0, |s| s.released) + finished)
             })
             .collect();
         Stats {
@@ -352,7 +377,7 @@ impl Budget {
             soft_limit: root.as_ref().map_or(0, |n| n.soft_limit),
             soft_overs: root.as_ref().map_or(0, |n| n.soft_overs),
             hard_overs: root.as_ref().map_or(0, |n| n.hard_overs),
-            released: node.as_ref().map_or(0, |n| n.released),
+            released: node.as_ref().map_or(0, |n| n.released) + self.finished.get().iter().sum::<u64>(),
             pressure_events: self.seen.lock().map_or(0, |s| s.pressure),
             kinds,
         }
@@ -392,6 +417,7 @@ fn event(seen: &Mutex<Seen>, e: &frog_memory::Event) {
         PRESSURE => {
             if let Ok(mut s) = seen.lock() {
                 s.pressure += 1;
+                s.level = s.level.max(e.level);
             }
             Some(format!("memory: the system's memory pressure, level {}", e.level))
         }
@@ -493,6 +519,11 @@ mod tests {
         private: u64,
         order: Vec<Kind>,
         pressed: Vec<bool>,
+        finished: Vec<Option<Pressure>>,
+        /// What the scripts give back once a pass is over.
+        late: u64,
+        /// What they held at first.
+        first: Vec<(Kind, u64)>,
     }
 
     impl Holder for Fake {
@@ -508,8 +539,18 @@ mod tests {
             self.private -= got;
             got
         }
+        fn finish(&mut self, level: Option<Pressure>) -> Vec<(Kind, u64)> {
+            self.finished.push(level);
+            vec![(Kind::Js, self.late)]
+        }
         fn private_bytes(&self) -> u64 {
             self.private
+        }
+    }
+
+    impl Fake {
+        fn given(&self, kind: Kind) -> u64 {
+            self.first.iter().find(|(k, _)| *k == kind).map_or(0, |(_, b)| *b) - self.usage(kind)
         }
     }
 
@@ -548,7 +589,7 @@ mod tests {
     fn fake(js: u64) -> Fake {
         let held = vec![(Kind::Glyphs, 4 * MB), (Kind::Images, 8 * MB), (Kind::Shadows, 2 * MB), (Kind::Styles, MB), (Kind::Gpu, 6 * MB), (Kind::Js, js)];
         let private = held.iter().map(|(_, b)| b).sum::<u64>() + 40 * MB;
-        Fake { held, private, order: Vec::new(), pressed: Vec::new() }
+        Fake { first: held.clone(), held, private, order: Vec::new(), pressed: Vec::new(), finished: Vec::new(), late: 0 }
     }
 
     /// Over the soft limit with nothing left to give (scalpel's window at rest, its caches drawn): a pass that gave
@@ -700,6 +741,32 @@ mod tests {
         b.govern(&mut f);
         assert!(!f.order.is_empty(), "nothing given back on the system's pressure");
         assert_eq!(b.stats().pressure_events, 1);
+    }
+
+    #[test]
+    fn a_pass_ends_with_the_level_of_the_system_it_answered() {
+        let mut f = fake(10 * MB);
+        let b = Budget::new(0, || {}).unwrap();
+        b.update(&f);
+        let mut pass = |levels: &[Pressure]| {
+            for &level in levels {
+                b.os_pressure(level).unwrap();
+            }
+            std::thread::sleep(b.next_pass().map_or(std::time::Duration::ZERO, |at| at.saturating_duration_since(std::time::Instant::now())));
+            b.govern(&mut f);
+            f.finished.last().copied().flatten()
+        };
+        assert_eq!(pass(&[Pressure::Moderate]), Some(Pressure::Moderate));
+        assert_eq!(pass(&[Pressure::Critical, Pressure::Moderate]), Some(Pressure::Critical), "the highest");
+        assert_eq!(pass(&[Pressure::Low]), Some(Pressure::Low), "the last pass's level gone");
+        // The budget's own limit.
+        let mut f = Fake { late: 5, ..fake(300 * MB) };
+        let b = Budget::new(200 * MB, || {}).unwrap();
+        b.update(&f);
+        b.govern(&mut f);
+        assert_eq!(f.finished, [None]);
+        let (_, _, js) = b.stats().kinds[Kind::ALL.len() - 1];
+        assert_eq!(js, f.given(Kind::Js) + 5, "counted with what it gave during the pass");
     }
 
     #[test]

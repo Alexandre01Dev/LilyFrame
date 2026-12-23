@@ -6851,6 +6851,56 @@ fn the_bridges_functions_read_as_native_code_and_the_pages_as_their_source() {
     assert_eq!(w.eval("[Function.prototype.toString.name, Function.prototype.toString.length, Object.prototype.propertyIsEnumerable.call(Function.prototype, 'toString')].join()"), "toString,0,false");
 }
 
+/// The collection of a page that moves: asked again, it goes on; a whole trim ends it; none comes with little to collect.
+#[cfg(feature = "v8")]
+#[test]
+fn a_collection_asked_again_goes_on_and_a_whole_trim_ends_it() {
+    let w = World::new();
+    let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
+    let soon = || unsafe { lfjs_collect_soon(w.js) };
+    let used = || unsafe { lfjs_heap_used(w.js) } >> 20;
+    assert_eq!((numbers("kept", 50), numbers("thrown", 200)), ("50".into(), "200".into()));
+    assert_eq!(w.eval("thrown = null; 'let go'"), "let go");
+    let (before, collections) = (used(), v8world::collections());
+    let mut steps = 0;
+    while { assert_eq!(soon(), 1, "asked again at step {steps}"); unsafe { lfjs_trim_step(w.js, 3) } } > 0 {
+        steps += 1;
+        assert!(steps < 5000, "no end");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(before - used() >= 17, "{before} MB, then {} MB in {steps} steps", used());
+    assert_eq!(v8world::collections(), collections + 1, "one collection for {steps} times asked");
+    assert_eq!((soon(), numbers("few", 10), soon()), (0, "10".into(), 0), "nothing let go of, then a megabyte in ten");
+    assert_eq!(numbers("thrown", 200), "200");
+    assert_eq!((w.eval("thrown = null; 'let go'"), soon()), ("let go".into(), 1));
+    unsafe { lfjs_trim(w.js) };
+    assert!(used() <= before - 17, "{before} MB, then {} MB at once", used());
+    assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "nothing left under way");
+}
+
+/// A page that moved, collected once, is trimmed whole at its next rest, though it let go of nothing since; once.
+#[cfg(feature = "v8")]
+#[test]
+fn a_page_that_moved_is_trimmed_whole_at_its_rest() {
+    let w = World::new();
+    let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
+    // (Its steps to the last: how many collections they were.)
+    let steps = || {
+        let collections = v8world::collections();
+        for _ in 0..5000 {
+            match unsafe { lfjs_trim_step(w.js, 3) } {
+                0 => return v8world::collections() - collections,
+                wait => std::thread::sleep(std::time::Duration::from_millis(wait as u64)),
+            }
+        }
+        panic!("no end");
+    };
+    assert_eq!((numbers("kept", 100), numbers("thrown", 100)), ("100".into(), "100".into()));
+    assert_eq!(w.eval("thrown = null; 'let go'"), "let go");
+    assert_eq!(unsafe { lfjs_collect_soon(w.js) }, 1);
+    assert_eq!((steps(), steps(), steps()), (1, 2, 0), "the moving page's, its rest's, then nothing");
+}
+
 /// A trim in steps gives back what a script let go of, and other scripts run between two; a small heap's is whole at once,
 /// and none comes while there is little to collect.
 #[cfg(feature = "v8")]
@@ -6859,7 +6909,7 @@ fn a_trim_in_steps_gives_back_the_garbage() {
     let w = World::new();
     assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "a new world's");
     let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
-    assert_eq!((numbers("kept", 100), numbers("thrown", 400)), ("100".into(), "400".into()));
+    assert_eq!((numbers("kept", 50), numbers("thrown", 200)), ("50".into(), "200".into()));
     let used = || unsafe { lfjs_heap_used(w.js) } >> 20;
     let before = used();
     assert_eq!(w.eval("thrown = null; 'let go'"), "let go");
@@ -6870,12 +6920,12 @@ fn a_trim_in_steps_gives_back_the_garbage() {
             break;
         }
         steps += 1;
-        assert_eq!(w.eval("String(kept[99][7])"), "99.5");
+        assert_eq!(w.eval("String(kept[49][7])"), "49.5");
         assert!(steps < 5000, "no end");
         std::thread::sleep(std::time::Duration::from_millis(wait as u64));
     }
     assert!(steps > 1);
-    assert!(before - used() >= 35, "{before} MB, then {} MB in {steps} steps", used());
+    assert!(before - used() >= 17, "{before} MB, then {} MB in {steps} steps", used());
     assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "nothing let go of since");
 }
 

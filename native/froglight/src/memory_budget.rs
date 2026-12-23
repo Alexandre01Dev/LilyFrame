@@ -7,7 +7,8 @@
 //! - shadows: the shadow textures the last frame did not draw (`View::release_undrawn_shadows`);
 //! - styles: nothing yet (the compilation reports no size);
 //! - gpu: the layer targets the last frame did not use, and the engine's working set;
-//! - js: a full collection of the page's world (`JsBridge::trim`), last.
+//! - js: a full collection of the page's world (`JsBridge::trim`), last. A page seen has it once the pass is over, when the
+//!   system's level is known (`Steps::answer`): in steps between its frames at a warning.
 //!
 //! Past the soft limit only the script heap gives back. The GPU's stores (glyphs, image textures, shadows, targets)
 //! wait until the budget itself is passed or the system is pressed: Direct3D 11's driver keeps the memory of textures
@@ -17,11 +18,12 @@
 
 use std::cell::RefCell;
 
-use lilyframe_host::memory::{Holder, Kind};
+use lilyframe_host::memory::{Holder, Kind, Pressure};
 
 use crate::engine::Engine;
 use crate::host::EngineHost;
 use crate::js::JsBridge;
+use crate::moving_rest::{Answer, Steps};
 use crate::renderer::Renderer;
 
 /// The loop's stores, lent for one update or one pass.
@@ -32,6 +34,10 @@ pub struct Hold<'h, 'e> {
     pub renderer: &'h mut Renderer,
     /// (`heap_stats` asks the bridge, which takes it mutably.)
     pub world: RefCell<Option<&'h mut JsBridge>>,
+    /// The page is seen: its scripts' steps under way, and whether this pass asked for their memory.
+    pub seen: bool,
+    pub steps: &'h mut Option<Steps>,
+    pub scripts_asked: bool,
     /// Set by a release that gave back a store living on the GPU (glyphs, images, shadows, targets).
     pub gpu_given_back: bool,
 }
@@ -55,6 +61,23 @@ impl Holder for Hold<'_, '_> {
             self.gpu_given_back = true;
         }
         given
+    }
+
+    fn finish(&mut self, level: Option<Pressure>) -> Vec<(Kind, u64)> {
+        let scripts = match Steps::answer(self.steps, std::mem::take(&mut self.scripts_asked), level, std::time::Instant::now()) {
+            Answer::Nothing => 0,
+            Answer::Steps(steps) => match self.world.get_mut().as_mut().and_then(|w| w.collect_soon()) {
+                Some(under_way) => {
+                    if under_way {
+                        *self.steps = Some(steps);
+                    }
+                    0
+                }
+                None => self.trim_scripts(),
+            },
+            Answer::Whole => self.trim_scripts(),
+        };
+        vec![(Kind::Js, scripts)]
     }
 }
 
@@ -93,14 +116,21 @@ impl Hold<'_, '_> {
                 }
                 gone_bytes as u64
             }
-            Kind::Js => {
-                let before = self.usage(Kind::Js);
-                if let Some(w) = self.world.get_mut().as_mut() {
-                    w.trim();
-                }
-                before.saturating_sub(self.usage(Kind::Js))
+            Kind::Js if self.seen => {
+                self.scripts_asked = true;
+                0
             }
+            Kind::Js => self.trim_scripts(),
         }
+    }
+
+    fn trim_scripts(&mut self) -> u64 {
+        let before = self.usage(Kind::Js);
+        *self.steps = None;
+        if let Some(w) = self.world.get_mut().as_mut() {
+            w.trim();
+        }
+        before.saturating_sub(self.usage(Kind::Js))
     }
 }
 
