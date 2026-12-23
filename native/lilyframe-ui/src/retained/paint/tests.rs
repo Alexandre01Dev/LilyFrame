@@ -4004,6 +4004,59 @@ fn ruby_annotations_push_their_line_down_where_there_is_no_room() {
     assert_eq!(tops(20.0, 0.0), [21.0, 8.0, 50.0, 37.0, 20.0, 67.0]);
 }
 
+/// The room a block's last line leaves under its text is room for the annotations of the next block's first line, wherever
+/// its lines go (that block is laid out apart when it is written right to left); a line lower than its text leaves none
+/// and takes none (Chromium 152).
+#[test]
+fn a_line_leaves_its_room_to_the_annotations_of_the_next_block() {
+    use crate::retained::Strut;
+    let first_line = |line: f64, direction: crate::flex::Direction| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let set = TextStyle { line_height: crate::text::LineHeight::Length(line), ..SET };
+        let mut before = Style::default();
+        before.layout.display = Display::Block;
+        before.strut = Some(Strut { font, style: set });
+        let mut words = inline_level(text_leaf(Style::default(), font, &mut text, "xx"));
+        words.text.as_mut().unwrap().style = set;
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.layout.text_direction = direction;
+        block.strut = Some(Strut { font, style: SET });
+        let mut column = Style::default();
+        column.layout.display = Display::FlowRoot;
+        column.layout.inline = true;
+        column.layout.width = Length::Points(20.0);
+        column.layout.height = Length::Auto;
+        column.layout.margin.top = Length::Points(-12.0);
+        column.layout.contain = crate::flex::contain::RUBY_COLUMN;
+        column.strut = Some(Strut { font, style: SET });
+        let mut annotation = sized(20.0, 12.0);
+        annotation.layout.display = Display::Block;
+        let operations = [
+            insert(None, formatting_context()),
+            insert(Some(0), before),
+            insert(Some(1), words),
+            insert(Some(0), block),
+            insert(Some(3), column),
+            insert(Some(4), annotation),
+            insert(Some(4), block_text(font, &mut text, "cd")),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        let rects = document.snapshot().rects.to_vec();
+        let rect = |index: usize| *rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        // (The column's box starts with its annotation.)
+        rect(4).y + 12.0 - rect(3).y
+    };
+    for direction in [crate::flex::Direction::Ltr, crate::flex::Direction::Rtl] {
+        // Its annotation of 12, less what the line before leaves under its text of 16.
+        for (line, down) in [(18.0, 11.0), (20.0, 10.0), (40.0, 0.0), (14.0, 12.0)] {
+            assert_eq!(first_line(line, direction), down, "after a line of {line}, {direction:?}");
+        }
+    }
+}
+
 /// The annotations of a line's ruby columns are on one baseline, clear of the tallest base and of the deepest annotation
 /// (Chromium 152: a base of 16 px and one of 32 beside it), over the lines and under them; the text beside counts for
 /// nothing. A column's own room is its base's line.

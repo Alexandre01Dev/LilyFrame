@@ -1910,10 +1910,10 @@ fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
 /// A face's font, with the line metrics of the font it stands in for (`fallback::stand_in_lines`).
 fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
     let file = face_file(face)?;
-    let Some((ascent, descent, gap)) = crate::fallback::stand_in_lines(face) else { return loaded_font(&file) };
+    let Some((ascent, descent, gap, em)) = crate::fallback::stand_in_lines(face) else { return loaded_font(&file) };
     static STAND_INS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
     let mut fonts = STAND_INS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    fonts.entry(file).or_insert_with_key(|file| TrueType::load(file).map(|f| std::sync::Arc::new(f.with_lines(ascent, descent, gap)))).clone()
+    fonts.entry(file).or_insert_with_key(|file| TrueType::load(file).map(|f| std::sync::Arc::new(f.with_lines(ascent, descent, gap, em)))).clone()
 }
 
 /// The width of `0` and the normal line height of a face at a size.

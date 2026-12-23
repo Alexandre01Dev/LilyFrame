@@ -569,15 +569,15 @@ pub struct Compilation {
     /// The elements whose marker, or first letter, was looked a place for in their first line when they were last built,
     /// in whatever box of theirs holds it (`Compilation::line_owner`).
     pub(crate) line_starts: std::collections::HashSet<ElementId>,
-    /// The elements of ruby (`ruby.rs`), and while they are built, the annotations that wait for their column and how far
-    /// the ones at a ruby's ends may reach.
+    /// The elements whose lines hold rubies (`ruby.rs`), and while they are built, the annotations that wait for their
+    /// column, and the columns that wait for their block's end.
     pub(crate) rubies: std::collections::HashSet<ElementId>,
     /// A text of the page has Arabic letters (`join_texts`).
     pub(crate) arabic: bool,
     /// What was last written on the line being built, for the next text's `text-transform: capitalize`.
     pub(crate) said: Said,
     pub(crate) annotations: HashMap<NodeId, ruby::Annotation>,
-    pub(crate) overhangs: HashMap<NodeId, ruby::Overhang>,
+    pub(crate) columns: HashMap<NodeId, ruby::Column>,
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
@@ -801,7 +801,7 @@ impl Compilation {
             arabic: false,
             said: Said::Nothing,
             annotations: Default::default(),
-            overhangs: Default::default(),
+            columns: Default::default(),
             lines: Default::default(),
             coming: HashMap::new(),
             coming_sheets: Vec::new(),

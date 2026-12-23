@@ -672,10 +672,11 @@ impl<M: Measure> TrueType<M> {
         (ascent / scale, descent / scale, gap / scale)
     }
 
-    /// The font with the line metrics of another it stands in for: its ascent, descent (positive) and line gap, in ems.
-    pub fn with_lines(mut self, ascent: f64, descent: f64, gap: f64) -> Self {
+    /// The font with the line metrics of another it stands in for: its ascent, descent (positive) and line gap, and how much
+    /// of the em is above its baseline, in ems.
+    pub fn with_lines(mut self, ascent: f64, descent: f64, gap: f64, em_ascent: f64) -> Self {
         let units = |ems: f64| (ems * f64::from(self.units_per_em)).round() as i32;
-        self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), fixed: true, ..Vertical::default() };
+        self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), typo_ascender: units(em_ascent), typo_descender: units(em_ascent - 1.0), fixed: true, ..Vertical::default() };
         self
     }
 

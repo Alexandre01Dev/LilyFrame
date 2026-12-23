@@ -1326,6 +1326,8 @@ struct StagedTree<'a> {
     owed: bool,
     /// Some node has had a writing mode of its own.
     writing_modes: bool,
+    /// `UiDocument::annotated`.
+    annotated: bool,
 }
 
 impl UiDocument {
@@ -1578,6 +1580,9 @@ impl LayoutSource for StagedTree<'_> {
     fn writing_modes(&self) -> bool {
         self.writing_modes
     }
+    fn annotated(&self) -> bool {
+        self.annotated
+    }
 }
 
 /// Bounded retained document.
@@ -1731,6 +1736,8 @@ pub struct UiDocument {
     reserved: usize,
     /// A staged style has had a writing mode other than `horizontal-tb` (then the layout reads styles in frames).
     writing_modes: bool,
+    /// A ruby column has been in the document (`annotated`).
+    had_ruby: bool,
     /// The verifier's measurer for measured leaves: a pure function of the content key, as the
     /// test's own measurer must be.
     #[cfg(test)]
@@ -1826,6 +1833,7 @@ impl UiDocument {
             node_limit: MAX_DOCUMENT_NODES,
             reserved: 0,
             writing_modes: false,
+            had_ruby: false,
             #[cfg(test)]
             verify_measurer: None,
             #[cfg(feature = "taffy")]
@@ -1975,6 +1983,12 @@ impl UiDocument {
         self.marked_fonts |= replacement.has_marks();
         self.fonts[font as usize - 1] = Some(replacement);
         Ok(())
+    }
+
+    /// Whether annotations may be somewhere in the document, a ruby column or a font drawn with emphasis marks: every line
+    /// then says what room it leaves to those beside it (`LayoutSource::annotated`). Once so, it stays.
+    fn annotated(&self) -> bool {
+        self.had_ruby || self.marked_fonts
     }
 
     /// `InvalidFont` when no font has this number, `FontInUse` when a committed node's text or strut names it.
@@ -2586,6 +2600,7 @@ impl UiDocument {
         }
         self.writing_modes |=
             flex::pass::frame::Frame::of(&style.layout) != flex::pass::frame::Frame::HORIZONTAL;
+        self.had_ruby |= ruby_column(&style);
         self.styles.set(index, style)?;
         Ok(())
     }
@@ -2824,6 +2839,7 @@ impl UiDocument {
             batch: self.batch,
             owed: self.layout_owed,
             writing_modes: self.writing_modes,
+            annotated: self.annotated(),
         };
         let mut measuring = Measuring {
             slots: &self.slots,
@@ -3637,6 +3653,7 @@ impl UiDocument {
             });
             self.writing_modes |=
                 flex::pass::frame::Frame::of(&style.layout) != flex::pass::frame::Frame::HORIZONTAL;
+            self.had_ruby |= ruby_column(&style);
             self.styles.push(style)?;
             self.touch(new_slot)?;
         }
@@ -3946,11 +3963,13 @@ impl UiDocument {
             let measured = style.is_measured();
             let id = match (node.parent, tree.as_mut()) {
                 (None, None) => {
-                    tree = Some(if measured {
+                    let mut made = if measured {
                         flex::FlexTree::new_measured(style.layout)
                     } else {
                         flex::FlexTree::new(style.layout)
-                    });
+                    };
+                    made.marked = self.marked_fonts;
+                    tree = Some(made);
                     flex::NodeId::ROOT
                 }
                 (Some(parent), Some(tree)) => {

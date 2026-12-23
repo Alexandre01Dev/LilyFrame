@@ -123,6 +123,11 @@ pub(crate) trait LayoutSource {
     fn writing_modes(&self) -> bool {
         false
     }
+    /// Whether the tree has annotations somewhere (ruby, emphasis marks): the lines of all its blocks then leave their room
+    /// to the ones beside them.
+    fn annotated(&self) -> bool {
+        false
+    }
     /// Whether a node's writing mode is not its parent's (the root's: not `horizontal-tb`): it is the root of a
     /// formatting context in its own (`frame.rs`).
     fn writing_root(&self, node: u32) -> bool {
@@ -317,6 +322,18 @@ impl MarginSet {
     fn resolve(self) -> f64 {
         self.positive + self.negative
     }
+}
+
+/// What a block box's first and last lines leave to the ones beside them, in a tree with annotations (Chromium 152, probed;
+/// `block_layout_algorithm.cc`, `BlockStartAnnotationSpace` and `BlockEndAnnotationSpace`).
+#[derive(Clone, Copy, Debug, Default)]
+struct LineRoom {
+    record: u32,
+    /// How far its first line went down for its annotations, or up (below zero) into the room over its content.
+    moved: f64,
+    /// The room under its last line's content, its padding and what its height adds with it: the next block's first line has
+    /// its annotations there. None past a border.
+    under: f64,
 }
 
 /// A box's margins as its block parent sees them: the set its top margin belongs to (with its first child's when
@@ -691,6 +708,10 @@ pub(crate) struct Workspace {
     collapses: Pool<Collapse>,
     /// Boxes' last baselines where they are not their first (`BoxRecord::last`).
     last_baselines: Pool<f64>,
+    /// What the first and last lines of block boxes leave to the ones beside them, in a tree with annotations: by record,
+    /// in their order.
+    line_rooms: Vec<LineRoom>,
+    annotated: bool,
     /// The measurer's answers. They outlive eras: an era copies the live ones into `spare_measures` and swaps.
     measures: Vec<MeasureEntry>,
     spare_measures: Vec<MeasureEntry>,
@@ -876,6 +897,7 @@ impl Workspace {
         self.intrinsic_entries.clear();
         self.collapses.clear();
         self.last_baselines.clear();
+        self.line_rooms.clear();
         // The painter's tables of the era of the committed layout go aside, replacing an older era's; an era no
         // committed layout is of (only refused batches laid out in it) leaves the kept ones as they are.
         if self.committed_era == Some(self.era) {
@@ -1091,6 +1113,7 @@ impl Workspace {
             }
         }
         fit(&mut self.record_children);
+        fit(&mut self.line_rooms);
         fit(&mut self.sources);
         fit(&mut self.variants);
         fit(&mut self.measures);
@@ -1239,6 +1262,11 @@ impl Workspace {
         row_boxes.get(rows.start as usize..(rows.start + rows.count) as usize)
     }
 
+    /// What a block's first and last lines leave to the ones beside them.
+    fn line_room(&self, record: u32) -> LineRoom {
+        self.line_rooms.binary_search_by_key(&record, |room| room.record).map_or(LineRoom::default(), |at| self.line_rooms[at])
+    }
+
     /// A record's last baseline (see [`BoxRecord::last`]).
     pub(crate) fn last_baseline(&self, record: &BoxRecord) -> Option<f64> {
         if record.last == NONE {
@@ -1294,6 +1322,11 @@ impl Workspace {
         available: Constraints,
         measurer: Option<&mut dyn ContentMeasurer>,
     ) -> Result<u32, PassError> {
+        // The first annotations of a tree change what the records of its blocks hold (`line_rooms`).
+        if self.annotated != source.annotated() {
+            self.clear();
+            self.annotated = source.annotated();
+        }
         self.prepare(source.capacity())?;
         let result = Pass {
             source,
@@ -1304,6 +1337,8 @@ impl Workspace {
             floats: FloatSpace::default(),
             shared: None,
             trims: (NONE, 0),
+            under_room: (NONE, 0.0),
+            annotated: source.annotated(),
             frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
             viewport: (available.width, available.height),
@@ -1673,6 +1708,10 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The child about to be laid out whose first or last line its container's `text-box-trim` trims, and which
     /// ([`text_box::BOTH`]'s bits).
     trims: (u32, u8),
+    /// The child about to be laid out, and the room under the last line of the block before it (`LineRoom::under`).
+    under_room: (u32, f64),
+    /// `LayoutSource::annotated`.
+    annotated: bool,
     /// The frame (writing mode and direction) of the box being laid out: styles are read in its terms (`frame.rs`).
     frame: frame::Frame,
     /// No node has a writing mode of its own: styles are read as they are.
@@ -1848,16 +1887,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if fallback {
             self.fallbacks = self.fallbacks.wrapping_add(1);
         }
-        let record = self.ws.records[result? as usize];
+        let laid = result?;
+        let record = self.ws.records[laid as usize];
         let (width, height) = swapped_if(swap, (record.width, record.height));
         if same_block {
-            return self.push_record(BoxRecord {
+            let turned = self.push_record(BoxRecord {
                 x: 0.0,
                 y: 0.0,
                 padding: frame::reframe(record.padding, inner, outer),
                 margins: frame::reframe(record.margins, inner, outer),
                 ..record
-            });
+            })?;
+            if self.annotated {
+                let room = self.ws.line_room(laid);
+                if room.moved != 0.0 || room.under > 0.0 {
+                    push(&mut self.ws.line_rooms, LineRoom { record: turned, ..room })?;
+                }
+            }
+            return Ok(turned);
         }
         self.turned = [
             record.baseline,
@@ -2646,6 +2693,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             || self.restricted == node
             || based
             || self.trims.0 == node
+            || self.under_room.0 == node
+            // (Margins below zero above a block move its first line into the room over its content.)
+            || (self.annotated
+                && matches!(self.shared, Some((shared, _, Some(above))) if shared == node && above.margins.resolve() < 0.0))
             || self.subgridded(node)
             || self.clamp.is_some_and(|left| left > 0)
             || self.measuring == node
@@ -7381,6 +7432,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             && columns.is_none()
             && self.multicol_of(node).is_none();
         let own_top = own && padding.top == 0.0 && style.border.top == 0.0;
+        // What the last line before the next content leaves under it (`LineRoom::under`): the previous sibling's for this
+        // box's first content, `None`.
+        let given_under = if self.under_room.0 == node {
+            std::mem::replace(&mut self.under_room, (NONE, 0.0)).1
+        } else {
+            0.0
+        };
+        let mut under_room: Option<f64> = None;
+        let mut first_moved = 0.0;
         let own_bottom =
             own && padding.bottom == 0.0 && style.border.bottom == 0.0 && height.is_none();
         // `committed` is where the next box would start without the margins still pending in `active`.
@@ -7502,18 +7562,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 // Ruby annotations over its first line: it goes down by what they need more than the padding or the
                 // margins above it (Chromium 152 `block_layout_algorithm.cc`, `BlockStartAnnotationSpace`).
-                if lines.over > 0.0 {
-                    let room = if collapsing_first && own_top {
-                        self.rooms_above = self.rooms_above.wrapping_add(1);
-                        above.map_or(0.0, |above| above.margins.resolve())
+                if self.annotated && lines.count > 0 && lines.over != 0.0 {
+                    let first_content = under_room.is_none();
+                    let mut room = padding.top;
+                    if first_content && style.border.top == 0.0 || collapsing_first && own_top {
+                        let above = above.map_or(MarginSet::ZERO, |above| above.margins).join(active).resolve();
+                        if lines.over > 0.0 || above < 0.0 {
+                            self.rooms_above = self.rooms_above.wrapping_add(1);
+                        }
+                        room = above + under_room.unwrap_or(given_under + padding.top);
+                    } else if let Some(under) = under_room {
+                        room = active.resolve() + under;
+                    }
+                    // Margins that go up past that room put the line in the room over its own content.
+                    let moved = if lines.over > 0.0 {
+                        (lines.over - room.max(0.0)).max(0.0)
                     } else {
-                        active.resolve() + if collapsing_first { padding.top } else { 0.0 }
+                        room.min(0.0).max(lines.over)
                     };
-                    let missing = lines.over - room.max(0.0);
-                    if missing > 1e-9 {
+                    if first_content {
+                        first_moved = moved;
+                    }
+                    if moved.abs() > 1e-9 {
                         self.ws.float_anchors.truncate(anchors);
                         self.ws.run_statics.truncate(statics_mark);
-                        run_top += missing;
+                        run_top += moved;
                         lines = self.lay_out_run(
                             node,
                             depth,
@@ -7682,6 +7755,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     if lines.under > 0.0 {
                         committed += (lines.under - if end == child_count { padding.bottom } else { 0.0 }).max(0.0);
                     }
+                    // (A block in an inline box, the last line, leaves nothing.)
+                    under_room = Some(if bottom.is_some() { 0.0 } else { (-lines.under).max(0.0) });
                     active = after;
                     static_y = committed + active.resolve();
                     // A run between blocks, inside columns: its anonymous block's extent, from its first line box's
@@ -7693,6 +7768,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             .unwrap_or(NONE);
                         self.keep_run((runs_at_entry, node), (index, end, lead), run_top);
                     }
+                } else {
+                    under_room = Some(0.0);
                 }
                 continue;
             }
@@ -7827,6 +7904,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let clamp_before = self.clamp;
             // Each try resolves the automatic margins in its own room.
             let given_margin = child_margin;
+            // The room under the last line before it, once its own first line is known to want it.
+            let mut wanted_room = 0.0;
             loop {
                 tries += 1;
                 self.clamp = clamp_before;
@@ -7904,6 +7983,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if trims != 0 && child_style.display.is_block() {
                     self.trims = (child, trims);
                 }
+                if wanted_room > 0.0 {
+                    self.under_room = (child, wanted_room);
+                }
                 let record = self.compute(
                     child,
                     depth + 1,
@@ -7918,7 +8000,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 );
                 self.shared = None;
                 self.trims = (NONE, 0);
+                self.under_room = (NONE, 0.0);
                 let record = record?;
+                let line_room = if self.annotated && shares { self.ws.line_room(record) } else { LineRoom::default() };
+                if wanted_room == 0.0
+                    && line_room.moved != 0.0
+                    && let Some(under) = under_room.filter(|&under| under > 0.0)
+                {
+                    self.drop_floats(floats_before);
+                    wanted_room = under;
+                    continue;
+                }
                 let laid_out = self.ws.records[record as usize];
                 let free = room - laid_out.width - child_margin.horizontal();
                 let auto = auto_count(&child_style.margin, true);
@@ -8056,6 +8148,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     inner_height.filter(|_| !passed),
                 )?;
                 self.ws.results[result_base + index] = placed;
+                under_room = Some(if through { 0.0 } else { line_room.under });
                 // The clamp's last line in this child: this box ends where the child does.
                 if clamp_end.is_none()
                     && clamp_before.is_some_and(|left| left > 0)
@@ -8462,6 +8555,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         self.columns_depth -= u32::from(columns.is_some());
         self.set_last_baseline(record, last_baseline)?;
+        if self.annotated {
+            let under = match under_room {
+                _ if style.border.bottom > 0.0 => 0.0,
+                Some(under) if under > 0.0 => (under + height - committed).max(0.0),
+                None if padding.top > 0.0 => (height - committed).max(0.0),
+                _ => 0.0,
+            };
+            if first_moved != 0.0 || under > 0.0 {
+                push(&mut self.ws.line_rooms, LineRoom { record, moved: first_moved, under })?;
+            }
+        }
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         if own_context {
@@ -10428,6 +10532,7 @@ impl Workspace {
             ("intrinsic_entries", self.intrinsic_entries.heap_bytes()),
             ("collapses", self.collapses.heap_bytes()),
             ("last_baselines", self.last_baselines.heap_bytes()),
+            ("line_rooms", vec(&self.line_rooms)),
             ("measures", vec(&self.measures) + vec(&self.spare_measures)),
             // The painter's tables of columns and floats, this era's and the one before's (the pre-audit of the nested
             // spanners, S3).

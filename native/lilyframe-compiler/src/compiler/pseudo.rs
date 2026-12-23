@@ -1193,7 +1193,7 @@ impl Compilation {
 
     /// The outermost element above a node whose marker, or first letter, is in the node: put there once the element's
     /// children were built (`place_marker`, `first_letter`), it is no part of what the node's own element builds.
-    /// So is a ruby's annotation: from the outermost ruby around the node (`ruby.rs`). And the table's parts a
+    /// So is a ruby's annotation, and the text beside a ruby: from the block whose lines they are on (`ruby.rs`). And the table's parts a
     /// `display: contents` box holds: from the element around it whose box took them (`move_table_parts`).
     pub(super) fn line_owner(&self, node: NodeId) -> Option<ElementId> {
         if self.tree[node].table_parts != TableParts::None {
@@ -1206,11 +1206,11 @@ impl Compilation {
                 }
             }
         }
+        let ruby = self.ruby_block(node);
         if self.line_starts.is_empty() {
-            return None;
+            return ruby;
         }
-        let ruby = self.ruby_around(node);
-        self.first_line_owner(ruby.map_or(node, |(_, box_of)| box_of)).or(ruby.map(|(element, _)| element))
+        self.first_line_owner(ruby.map_or(node, |block| self.node_of.of(block))).or(ruby)
     }
 
     fn first_line_owner(&self, node: NodeId) -> Option<ElementId> {

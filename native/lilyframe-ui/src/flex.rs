@@ -203,11 +203,16 @@ struct TreeNode {
 #[derive(Clone, Debug)]
 pub struct FlexTree {
     nodes: Vec<TreeNode>,
+    /// Its measured texts may have emphasis marks (`LayoutSource::annotated`).
+    #[cfg(test)]
+    pub(crate) marked: bool,
 }
 
 impl FlexTree {
     pub fn new(root: Style) -> FlexTree {
         FlexTree {
+            #[cfg(test)]
+            marked: false,
             nodes: vec![TreeNode {
                 style: root,
                 children: Vec::new(),
@@ -469,6 +474,14 @@ impl pass::LayoutSource for FlexTree {
         self.nodes
             .iter()
             .any(|node| pass::frame::Frame::of(&node.style) != pass::frame::Frame::HORIZONTAL)
+    }
+
+    fn annotated(&self) -> bool {
+        #[cfg(test)]
+        if self.marked {
+            return true;
+        }
+        self.nodes.iter().any(|node| node.style.contain & contain::RUBY_COLUMN != 0)
     }
 }
 

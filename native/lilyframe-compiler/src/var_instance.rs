@@ -1099,7 +1099,7 @@ pub fn with_metrics(file: &str, metrics: crate::cascade::FaceMetrics) -> Option<
     }
     let sfnt = std::fs::read(file).ok()?;
     let part = |p: Option<f64>| p.map_or("n".to_string(), |p| format!("{:.0}", p * 1e4));
-    let suffix = format!("fit-{:.0}-{}-{}-{}", metrics.size * 1e4, part(metrics.ascent), part(metrics.descent), part(metrics.gap));
+    let suffix = format!("fitted-{:.0}-{}-{}-{}", metrics.size * 1e4, part(metrics.ascent), part(metrics.descent), part(metrics.gap));
     let path = instance_path(crate::woff::fnv1a(&sfnt), &suffix)?;
     if cached(&path) { Some(path) } else { write_made(path, &fitted(&sfnt, metrics)?) }
 }
@@ -1120,8 +1120,8 @@ fn fitted(sfnt: &[u8], metrics: crate::cascade::FaceMetrics) -> Option<Vec<u8>> 
     if metrics.ascent.is_some() || metrics.descent.is_some() || metrics.gap.is_some() {
         let word = |t: &[u8], at: usize| u16_at(t, at).map(|v| f64::from(v as i16));
         // (The lines the font has by itself, where one is not said: the table's whose use the font asks for.)
-        let typo = os2.as_deref().filter(|t| t.len() >= 78 && u16_at(t, 62).is_some_and(|f| f & 0x80 != 0));
-        let own = match typo {
+        let typo = os2.clone().filter(|t| t.len() >= 78 && u16_at(t, 62).is_some_and(|f| f & 0x80 != 0));
+        let own = match typo.as_deref() {
             Some(t) => [word(t, 68)?, word(t, 70)?, word(t, 72)?],
             None => [word(&hhea, 4)?, word(&hhea, 6)?, word(&hhea, 8)?],
         };
@@ -1135,8 +1135,11 @@ fn fitted(sfnt: &[u8], metrics: crate::cascade::FaceMetrics) -> Option<Vec<u8>> 
             hhea.get_mut(at..at + 2)?.copy_from_slice(&value.to_be_bytes());
         }
         if let Some(os2) = os2.as_mut().filter(|t| t.len() >= 78) {
-            for (at, value) in [68, 70, 72].into_iter().zip(lines) {
-                os2[at..at + 2].copy_from_slice(&value.to_be_bytes());
+            // (Else they are not its lines': only how its em is parted, which an override leaves as it is, as in Blink.)
+            if typo.is_some() {
+                for (at, value) in [68, 70, 72].into_iter().zip(lines) {
+                    os2[at..at + 2].copy_from_slice(&value.to_be_bytes());
+                }
             }
             os2[74..76].copy_from_slice(&(lines[0].max(0) as u16).to_be_bytes());
             os2[76..78].copy_from_slice(&(lines[1].unsigned_abs()).to_be_bytes());

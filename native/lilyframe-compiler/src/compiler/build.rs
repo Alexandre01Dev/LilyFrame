@@ -1162,7 +1162,7 @@ impl Compilation {
             children.push(a);
         }
         self.move_table_parts(node, &mut children);
-        if c.ruby != 0 || !self.rubies.is_empty() || !self.annotations.is_empty() {
+        if c.ruby != 0 || !self.rubies.is_empty() || !self.annotations.is_empty() || !self.columns.is_empty() {
             self.close_ruby(element, node, &c, &mut children);
         }
         if in_table {

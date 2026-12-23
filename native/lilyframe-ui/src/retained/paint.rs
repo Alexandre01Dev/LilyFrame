@@ -1561,7 +1561,7 @@ impl UiDocument {
         let source = PaintSource {
             document: self,
             containing: inline_size,
-            annotated: self.ruby_columns > 0 || self.marked_fonts,
+            annotated: self.annotated(),
             columned: self.ruby_columns > 0
                 && boxes.parent(slot).is_some_and(|column| self.styles[column as usize].layout.contain & crate::flex::contain::RUBY_COLUMN != 0),
             central: matches!(self.styles[slot as usize].layout.writing_mode, crate::flex::WritingMode::VerticalRl | crate::flex::WritingMode::VerticalLr),
@@ -1859,7 +1859,7 @@ impl inline::Source for PaintSource<'_> {
         }
         let margins = layout.margin.resolve(Some(self.containing));
         let sides = if self.flipped { (margins.bottom, margins.top) } else { (margins.top, margins.bottom) };
-        Some(inline::Annotations::of(sides, self.document.em_of(node), &layout.inset))
+        Some(inline::Annotations::of(sides, self.document.em_of(node), &layout.inset, layout.basis))
     }
 
     fn combined(&self, node: u32) -> Option<(&str, (text::TextWrap, bool))> {

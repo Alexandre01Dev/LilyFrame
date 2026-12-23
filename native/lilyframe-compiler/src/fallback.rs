@@ -191,10 +191,10 @@ pub(crate) fn add_hiragino(faces: &mut std::collections::HashMap<String, String>
     }
 }
 
-/// The line metrics of the font `face` stands in for (PingFang's ascent, descent and gap, in ems); None for a face that
-/// is itself.
-pub fn stand_in_lines(face: &str) -> Option<(f64, f64, f64)> {
-    face.contains(STAND_IN).then_some((1.06, 0.34, 0.0))
+/// The line metrics of the font `face` stands in for (PingFang's ascent, descent, gap and part of the em above the
+/// baseline, in ems); None for a face that is itself.
+pub fn stand_in_lines(face: &str) -> Option<(f64, f64, f64, f64)> {
+    face.contains(STAND_IN).then_some((1.06, 0.34, 0.0, 0.86))
 }
 
 /// The tracking of the font `face` stands in for, in ems at each size (PingFang's `trak`, which CoreText adds to every

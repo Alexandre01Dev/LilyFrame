@@ -154,11 +154,14 @@ pub(crate) struct RubyEdge {
     far: f64,
     /// From its baseline to the edge of its box that faces the base.
     foot: f64,
+    /// How far its base's texts reach past the baseline on the other side; `None` when it is not said.
+    away: Option<f64>,
 }
 
 impl RubyEdge {
-    /// From a column's `inset`, which places nothing else (`flex::contain::RUBY_COLUMN`): none, when it says nothing.
-    pub fn of(inset: &crate::flex::EdgeLengths, under: bool) -> Option<RubyEdge> {
+    /// From a column's `inset` and `basis`, which size and place nothing else (`flex::contain::RUBY_COLUMN`): none,
+    /// when it says nothing.
+    pub fn of(inset: &crate::flex::EdgeLengths, away: crate::flex::Length, under: bool) -> Option<RubyEdge> {
         let points = |length: crate::flex::Length| length.resolve(None).filter(|given| given.is_finite());
         let held = |given: f64| given.clamp(-crate::flex::LAYOUT_UNIT_MAX, crate::flex::LAYOUT_UNIT_MAX);
         Some(RubyEdge {
@@ -167,7 +170,14 @@ impl RubyEdge {
             near: held(points(inset.right)?),
             far: held(points(inset.top)?),
             foot: held(points(inset.bottom)?),
+            away: points(away).map(held),
         })
+    }
+
+    /// How far its base's texts reach over their baseline and under it, `edges` where that is not said.
+    fn texts(&self, (over, under): (f64, f64)) -> (f64, f64) {
+        let (above, below) = if self.under { (self.away, self.base) } else { (self.base, self.away) };
+        (above.unwrap_or(over), below.unwrap_or(under))
     }
 
     /// The edge of its box that faces its base, its line's annotations being on `baseline`.
@@ -215,10 +225,10 @@ impl RubyLine {
 
 impl Annotations {
     /// From a column's margins over and under its line: a page's values, held within the layout's range.
-    pub fn of((over, under): (f64, f64), base: Em, inset: &crate::flex::EdgeLengths) -> Annotations {
+    pub fn of((over, under): (f64, f64), base: Em, inset: &crate::flex::EdgeLengths, away: crate::flex::Length) -> Annotations {
         let reach = |margin: f64| if margin.is_finite() { (-margin).clamp(0.0, crate::flex::LAYOUT_UNIT_MAX) } else { 0.0 };
         let (over, under) = (reach(over), reach(under));
-        Annotations { over, under, base: Some(base), ruby: RubyEdge::of(inset, under > over) }
+        Annotations { over, under, base: Some(base), ruby: RubyEdge::of(inset, away, under > over) }
     }
 }
 
@@ -1328,8 +1338,9 @@ pub(crate) struct Lines {
     pub count: usize,
     /// The widest line's content.
     pub widest: f64,
-    /// How far annotations (ruby's, emphasis marks) reach out of the lines: over the first line's top (the container finds room for them,
-    /// and moves the run down by what is missing) and under the last one's bottom.
+    /// How far annotations (ruby's, emphasis marks) reach out of the lines: over the first line's top (the container finds
+    /// room for them, and moves the run down by what is missing) and under the last one's bottom. Below zero, the room the
+    /// line's content leaves there.
     pub over: f64,
     pub under: f64,
 }
@@ -1337,6 +1348,8 @@ pub(crate) struct Lines {
 /// Where the content of a line starts and ends across it, its annotations with it (`Breaker::reach`).
 struct Reach<'a> {
     source: &'a dyn Source,
+    /// The run's container, and its font.
+    container: (u32, Em),
     /// The line's content, and its annotations.
     content: [f64; 2],
     annotations: [f64; 2],
@@ -1360,11 +1373,29 @@ impl Reach<'_> {
 }
 
 impl Reach<'_> {
+    /// The content area of a text's element, which may be another font's than the one its letters are drawn in; `None`
+    /// when no box around it has a font.
+    fn area(&self, node: u32) -> Option<(f64, f64)> {
+        let mut at = self.source.parent(node);
+        let em = loop {
+            match at {
+                Some(parent) if parent != self.container.0 => {
+                    if let Item::Inline { em: Some(em), .. } = self.source.item(parent) {
+                        break em;
+                    }
+                    at = self.source.parent(parent);
+                }
+                _ => break self.container.1,
+            }
+        };
+        (em.size > 0.0).then_some((em.ascent, em.descent))
+    }
+
     /// Text of `node` on `baseline`, `marked` when it has a character that emphasis marks are drawn over.
     fn text(&mut self, node: u32, baseline: f64, marked: bool) {
         if let Item::Text { font, style, .. } = self.source.item(node) {
             let traits = text::scaled_traits(font, style);
-            let edges = em_edges(style.font_size, traits.em_ascent, self.source.text_area(font, style), self.source.central());
+            let edges = em_edges(style.font_size, traits.em_ascent, self.area(node).unwrap_or_else(|| self.source.text_area(font, style)), self.source.central());
             self.hold(baseline, edges);
             if marked {
                 self.annotate(baseline - edges.0, baseline + edges.1, traits.over, traits.under);
@@ -1392,7 +1423,10 @@ impl Sink for Reach<'_> {
         match self.source.annotations(node) {
             Some(Annotations { over, under, base, ruby }) => {
                 match base {
-                    Some(base) => self.hold(top + baseline, em_edges(base.size, base.em_ascent, (base.ascent, base.descent), self.source.central())),
+                    Some(base) => {
+                        let edges = em_edges(base.size, base.em_ascent, (base.ascent, base.descent), self.source.central());
+                        self.hold(top + baseline, ruby.map_or(edges, |ruby| ruby.texts(edges)));
+                    }
                     None => self.hold(top, (0.0, height)),
                 }
                 match ruby {
@@ -4213,11 +4247,17 @@ impl<'s, S: Source> Breaker<'s, S> {
         let line_box = LineBox { top: 0.0, baseline: line.ascent, bottom: height, aligned: &line.aligned, start: 0.0 };
         let mut reach = Reach {
             source: self.source,
+            container: (self.run.container, self.em),
             content: [line.ascent; 2],
             annotations: [f64::INFINITY, f64::NEG_INFINITY],
             ruby: RubyLine::EMPTY,
         };
         self.walk(&line.start, Some((&mut reach, 0.0, 0.0, line_box)), forced_start, broken_in, indent);
+        // What is lower than a letter of the line's font counts as one in the middle of the line (a small picture alone).
+        if reach.content[1] - reach.content[0] < self.em.size {
+            let over = ((height - self.em.size) / 2.0).max(0.0);
+            reach.content = [over, over + self.em.size];
+        }
         if let Some((_, over)) = reach.ruby.side(false) {
             reach.annotations[0] = reach.annotations[0].min(over);
         }
@@ -4259,18 +4299,18 @@ impl<'s, S: Source> Breaker<'s, S> {
                 top -= before + margin - collapse(before, margin);
             }
             block_bottom = line.block.map(|block| block.margins[1]);
-            let mut under = 0.0;
+            let mut under = 0.0f64;
             if annotated {
                 let [over, after] = self.reach(&line, forced_start, (line_width - narrower).max(0.0), indent);
                 if lines.count == 0 {
-                    lines.over = over.max(0.0);
+                    lines.over = over;
                 } else {
                     // What is under the line before goes into the room over this one's content, and the other way round.
                     top += if before > 0.0 { over.max(-before) } else { (over + before).max(0.0) };
                 }
                 before = after;
                 under = after.max(0.0);
-                lines.under = under;
+                lines.under = after;
             }
             let mut next_top = top + height + under;
             if line.clear != Clear::None

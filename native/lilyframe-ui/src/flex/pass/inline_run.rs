@@ -271,7 +271,8 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
         (base.ascent, base.descent) = self.mode.area((base.ascent, base.descent));
         // (The margins are the blocks', over and under the lines'.)
         let sides = if self.mode.flipped { (margins.bottom, margins.top) } else { (margins.top, margins.bottom) };
-        Some(inline::Annotations::of(sides, base, &self.source.style(node).inset))
+        let style = self.source.style(node);
+        Some(inline::Annotations::of(sides, base, &style.inset, style.basis))
     }
 
     fn combined(&self, node: u32) -> Option<(&str, (crate::text::TextWrap, bool))> {
@@ -1280,7 +1281,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             first: first_child,
             end: after,
         };
-        self.annotated_run = annotated;
+        self.annotated_run = annotated || self.annotated;
         Ok((start, run))
     }
 

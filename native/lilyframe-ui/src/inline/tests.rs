@@ -1913,16 +1913,17 @@ fn emphasis_marks_push_the_lines_after_them() {
         assert_eq!(first, 0.0);
         (height, second, lines.over, lines.under)
     };
-    // Without marks, and with 8 of them over: 7 out of the line, 6 of them past the pixel under the line before.
-    assert_eq!(lines(0.0, 0.0, 0.0, LineHeight::Normal), (18.0, 18.0, 0.0, 0.0));
-    assert_eq!(lines(8.0, 0.0, 0.0, LineHeight::Normal), (18.0, 24.0, 7.0, 0.0));
+    // Without marks (a pixel is left on each side), and with 8 of them over: 7 out of the line, 6 of them past the pixel
+    // under the line before.
+    assert_eq!(lines(0.0, 0.0, 0.0, LineHeight::Normal), (18.0, 18.0, -1.0, -1.0));
+    assert_eq!(lines(8.0, 0.0, 0.0, LineHeight::Normal), (18.0, 24.0, 7.0, -1.0));
     // Under: the line after takes back its own pixel.
-    assert_eq!(lines(0.0, 8.0, 0.0, LineHeight::Normal), (18.0, 24.0, 0.0, 7.0));
+    assert_eq!(lines(0.0, 8.0, 0.0, LineHeight::Normal), (18.0, 24.0, -1.0, 7.0));
     // Under one line and over the next: both.
     assert_eq!(lines(8.0, 8.0, 0.0, LineHeight::Normal), (18.0, 32.0, 7.0, 7.0));
     // An em of which 10 are over the baseline, not the ascent's 12.
-    assert_eq!(lines(8.0, 0.0, 10.0, LineHeight::Normal), (18.0, 22.0, 5.0, 0.0));
+    assert_eq!(lines(8.0, 0.0, 10.0, LineHeight::Normal), (18.0, 22.0, 5.0, -1.0));
     // A line lower than its text, whose marks are all out of it; one tall enough for both.
     assert_eq!(lines(8.0, 0.0, 0.0, LineHeight::Length(8.0)), (8.0, 20.0, 12.0, 0.0));
-    assert_eq!(lines(8.0, 0.0, 0.0, LineHeight::Length(40.0)), (40.0, 40.0, 0.0, 0.0));
+    assert_eq!(lines(8.0, 0.0, 0.0, LineHeight::Length(40.0)), (40.0, 40.0, -4.0, -12.0));
 }

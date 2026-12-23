@@ -32,10 +32,8 @@ impl FontBox {
         if !central {
             return FontBox { content: [ascent, descent], em: [em.ceil().min(ascent), (size - em).ceil().min(descent)] };
         }
-        let area = ascent + descent;
-        let under = (area / 2.0).floor();
-        let spare = ((area - size) / 2.0).floor().max(0.0);
-        FontBox { content: [area - under, under], em: [area - under - spare, under - spare] }
+        let half = (ascent + descent) / 2.0;
+        FontBox { content: [half; 2], em: [(size / 2.0).ceil().min(half); 2] }
     }
 }
 
@@ -47,13 +45,40 @@ pub(crate) struct Annotation {
     under: bool,
 }
 
-/// How far the annotations at a ruby's two ends may reach over the text beside it: its first and last columns, each with
-/// its reach, and which text gives them room.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Overhang {
-    columns: [Option<(NodeId, f64)>; 2],
-    font_size: f64,
+/// A column until the block whose lines it is on is closed (`Compilation::ruby_lines`): its white space and its reach over
+/// the text beside it depend on what is around the ruby.
+#[derive(Clone, Debug)]
+pub(crate) struct Column {
+    base: Vec<NodeId>,
+    text: NodeId,
+    align: String,
+    /// How far it may reach over the text beside it at most; none, `ruby-overhang: none`.
+    most: Option<f64>,
+    /// Only the text's blank gives room (`ruby-overhang: spaces`).
     spaces: bool,
+    /// Its ruby's: text of a larger font gives no room.
+    font_size: f64,
+}
+
+/// What a block's lines hold one after the other, inline boxes opened.
+enum Piece {
+    /// A text, in the leaves of its runs, and what each shows.
+    Text(Vec<(NodeId, String)>),
+    Column(NodeId, Column),
+    /// Another box on the line.
+    Other,
+    /// One out of the flow: white space goes past it, no annotation does.
+    Out,
+    /// A line break, or a box that is on no line.
+    End,
+}
+
+/// The state of white space that collapses along a line.
+struct Spacing {
+    /// A space that collapses comes before (or nothing on the line): the next one goes.
+    spaced: bool,
+    /// A column came after the last thing kept: its box hides that space from the core.
+    column: bool,
 }
 
 /// A physical side of a box.
@@ -117,19 +142,37 @@ fn blank(text: &str, from_end: bool) -> (String, f64) {
     }
     let part = match next {
         Some('\u{B7}' | '\u{2027}' | '\u{30FB}') => 0.25,
-        Some('）' | '」' | '』' | '】' | '〗' | '〕' | '〉' | '》' | '〙' | '〛' | '］' | '｝' | '｠') if from_end => 0.5,
-        Some('（' | '「' | '『' | '【' | '〖' | '〔' | '〈' | '《' | '〘' | '〚' | '［' | '｛' | '｟') if !from_end => 0.5,
+        Some('）' | '」' | '』' | '】' | '〗' | '〕' | '〉' | '》' | '〙' | '〛' | '］' | '｝' | '｠' | '〞' | '〟') if from_end => 0.5,
+        Some('（' | '「' | '『' | '【' | '〖' | '〔' | '〈' | '《' | '〘' | '〚' | '［' | '｛' | '｟' | '〝') if !from_end => 0.5,
         _ => 0.0,
     };
     (spaces, part)
 }
 
-/// How many places between the characters of a text room may go in: beside a CJK character.
+/// How many places between the characters of a text room may go in: beside a CJK character, and after a space.
 fn parted(text: &str) -> usize {
     let wide = |c: char| matches!(c as u32, 0x2E80..=0x303E | 0x3041..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFF01..=0xFF60 | 0x20000..=0x3FFFD);
-    let text: Vec<char> = text.trim().chars().collect();
-    text.windows(2).filter(|pair| wide(pair[0]) || wide(pair[1])).count()
+    let text: Vec<char> = text.chars().collect();
+    text.windows(2).filter(|pair| wide(pair[0]) || wide(pair[1]) || matches!(pair[0], ' ' | '\u{A0}')).count()
 }
+
+/// White space that `white-space: normal` collapses.
+fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')
+}
+
+/// Whether the leaf's white space collapses, and may be written as spaces kept.
+fn collapses(leaf: &Node) -> bool {
+    match leaf.style.white_space {
+        UiWhiteSpace::Normal | UiWhiteSpace::NoWrap => true,
+        UiWhiteSpace::PreLine => !leaf.text.as_deref().unwrap_or_default().contains('\n'),
+        _ => false,
+    }
+}
+
+const KEPT: &str = "\u{A0}";
+/// Takes no room and draws nothing: what a column of no base has for the line of one.
+const JOINER: &str = "\u{2060}";
 
 impl Compilation {
     fn font_box(&self, c: &Computed) -> FontBox {
@@ -139,24 +182,26 @@ impl Compilation {
     }
 
     /// How far the em boxes of the texts of `nodes` reach over their baseline and under it, each text in the face that draws
-    /// it (Blink's `ComputeEmHeight`); a ruby among them with its annotation. `None` without text.
-    fn em_reach(&self, nodes: &[NodeId], central: bool) -> Option<[f64; 2]> {
+    /// it but within the content area of its element's own (Blink's `AdjustTextOverUnderOffsetsForEmHeight`), `area` for
+    /// those right in `nodes`; a ruby among them with its annotation. `None` without text.
+    fn em_reach(&self, nodes: &[NodeId], area: [f64; 2], central: bool) -> Option<[f64; 2]> {
         let mut reach: Option<[f64; 2]> = None;
-        let mut left: Vec<NodeId> = nodes.to_vec();
-        while let Some(id) = left.pop() {
+        let mut left: Vec<(NodeId, [f64; 2])> = nodes.iter().map(|&node| (node, area)).collect();
+        while let Some((id, area)) = left.pop() {
             let n = &self.tree[id];
-            let own = if n.text.as_deref().is_some_and(|text| !is_collapsible(text)) {
+            let own = if n.text.as_deref().is_some_and(|text| !is_collapsible(text) && text != JOINER) {
                 let style = &n.text_style;
-                let face = style.face.as_deref().map(|face| face.split_once('\u{1}').map_or(face, |(glyphs, _)| glyphs));
-                let Some((ascent, descent, em)) = face.and_then(|face| crate::site::em_box(face, style.font_size)) else { continue };
-                FontBox::of((ascent, descent), em, style.font_size, central).em
+                let Some((_, _, em)) = style.face.as_deref().and_then(|face| crate::site::em_box(face, style.font_size)) else { continue };
+                FontBox::of((area[0], area[1]), em, style.font_size, central).em
             } else if n.style.contain.has(UiContain::RubyColumn) {
                 let Some((mut own, side, past)) = self.column_reach(id, central) else { continue };
                 own[side] += past;
                 own
             } else {
                 if n.style.display == UiDisplay::Inline {
-                    left.extend(&n.children);
+                    let own = n.strut.as_ref().and_then(|strut| crate::site::em_box(strut.face.as_deref()?, strut.font_size));
+                    let area = own.map_or(area, |(ascent, descent, _)| [ascent, descent]);
+                    left.extend(n.children.iter().map(|&child| (child, area)));
                 }
                 continue;
             };
@@ -169,7 +214,9 @@ impl Compilation {
     fn column_reach(&self, column: NodeId, central: bool) -> Option<([f64; 2], usize, f64)> {
         let n = &self.tree[column];
         let line = n.children.iter().position(|&child| self.tree[child].name.as_deref() == Some("#ruby-base"))?;
-        let base = self.em_reach(&self.tree[n.children[line]].children, central)?;
+        let own = self.tree[n.children[line]].strut.as_ref().and_then(|strut| crate::site::em_box(strut.face.as_deref()?, strut.font_size));
+        let (ascent, descent, _) = own?;
+        let base = self.em_reach(&self.tree[n.children[line]].children, [ascent, descent], central)?;
         let under = (line == 0) != over_is_after(&n.style);
         Some((base, usize::from(under), points(n.style.inset.right) + points(n.style.inset.top)))
     }
@@ -195,16 +242,11 @@ impl Compilation {
         }
     }
 
-    /// An element of ruby is closed: an annotation is kept for its ruby, a ruby puts its annotations over their bases.
+    /// An element of ruby is closed: an annotation is kept for its ruby, a ruby puts its annotations over their bases, a
+    /// block has their white space and their places.
     pub(super) fn close_ruby(&mut self, element: ElementId, node: NodeId, c: &Computed, children: &mut Vec<NodeId>) {
-        let contains = c.ruby == CONTAINER;
-        if contains {
-            self.rubies.insert(element);
-            if children.iter().any(|child| self.annotations.contains_key(child)) {
-                self.ruby_columns(node, c, children);
-            }
-        } else if !self.rubies.is_empty() {
-            self.rubies.remove(&element);
+        if c.ruby == CONTAINER && children.iter().any(|child| self.annotations.contains_key(child)) {
+            self.ruby_columns(node, c, children);
         }
         // (An annotation in anything else is an inline box.)
         if !self.annotations.is_empty() {
@@ -212,10 +254,13 @@ impl Compilation {
                 self.annotations.remove(child);
             }
         }
-        if !self.overhangs.is_empty() {
-            self.overhang(children);
-        }
-        if c.ruby == TEXT && self.tree[node].style.display == UiDisplay::Inline {
+        if self.tree[node].style.display != UiDisplay::Inline {
+            if !self.columns.is_empty() && self.ruby_lines(children) {
+                self.rubies.insert(element);
+            } else if !self.rubies.is_empty() {
+                self.rubies.remove(&element);
+            }
+        } else if c.ruby == TEXT {
             let under = c.text_other.get("ruby-position").is_some_and(|p| p == "under");
             self.annotations.insert(node, Annotation { font: self.font_box(c), font_size: c.font_size, under });
         }
@@ -224,52 +269,238 @@ impl Compilation {
     fn ruby_columns(&mut self, ruby: NodeId, c: &Computed, children: &mut Vec<NodeId>) {
         let word = |name: &str, or: &str| c.text_other.get(name).cloned().unwrap_or_else(|| or.to_string());
         let (align, over) = (word("ruby-align", "space-around"), word("ruby-overhang", "auto"));
-        let (base, count) = (self.font_box(c), children.len());
+        let base = self.font_box(c);
         let leading = self.leading(c, base);
-        let (mut content, mut font_size, mut ends) = (Vec::new(), 0.0, [None; 2]);
-        // (As if the ruby came after a space, or started its line.)
-        let mut spaced = true;
-        for (at, child) in std::mem::take(children).into_iter().enumerate() {
+        let mut content = Vec::new();
+        for child in std::mem::take(children) {
             let Some(annotation) = self.annotations.remove(&child) else {
                 content.push(child);
                 continue;
             };
-            let held = std::mem::take(&mut content);
-            self.keep_spaces(&held, &mut spaced);
-            self.keep_spaces(&[child], &mut spaced);
-            let widths = (over != "none").then(|| (self.text_run(&held), self.text_run(&[child])));
-            let column = self.ruby_column(ruby, c, (base, leading), held, child, annotation);
+            let mut held = std::mem::take(&mut content);
+            if held.is_empty() {
+                held.push(self.text_leaf(JOINER, c));
+            }
+            let column = self.ruby_column(ruby, c, (base, leading), held.clone(), child, annotation);
             // Wider than its base, it may reach over the text beside: half its font size at most, or as far as the
             // spaces there go (`ruby-overhang: spaces`).
-            if let Some((Some((base_width, text)), Some((width, _)))) = widths
-                && width > base_width
-            {
-                let most = if over == "spaces" { f64::INFINITY } else { annotation.font_size / 2.0 };
-                let [start, end] = insets(&align, width - base_width, parted(&text)).map(|inset| inset.min(most));
-                if children.is_empty() {
-                    ends[0] = Some((column, start));
-                }
-                if at + 1 == count {
-                    ends[1] = Some((column, end));
-                }
-                font_size = c.font_size;
-            }
+            let spaces = over == "spaces";
+            let most = (over != "none").then_some(if spaces { f64::INFINITY } else { annotation.font_size / 2.0 });
+            self.columns.insert(column, Column { base: held, text: child, align: align.clone(), most, spaces, font_size: c.font_size });
             children.push(column);
         }
         children.append(&mut content);
-        if ends.iter().any(Option::is_some) {
-            self.overhangs.insert(ruby, Overhang { columns: ends, font_size, spaces: over == "spaces" });
+    }
+
+    /// The rubies on the lines of a block whose children are `children`: their white space, which collapses along the line
+    /// with what is around them, a base first, then its annotation, and the reach of their annotations. Whether there are.
+    fn ruby_lines(&mut self, children: &[NodeId]) -> bool {
+        let mut pieces = Vec::new();
+        self.pieces(children, &mut pieces);
+        if !pieces.iter().any(|piece| matches!(piece, Piece::Column(..))) {
+            return false;
+        }
+        pieces.push(Piece::End);
+        let mut spacing = Spacing { spaced: true, column: false };
+        for at in 0..pieces.len() {
+            match &mut pieces[at] {
+                Piece::Text(runs) => {
+                    for (leaf, shown) in runs {
+                        self.space_text(*leaf, shown, &mut spacing);
+                    }
+                }
+                Piece::Column(_, column) => {
+                    self.space_base(&column.base, &mut spacing);
+                    self.space_annotation(column.text, &mut spacing);
+                    spacing.column = true;
+                }
+                Piece::Other => spacing = Spacing { spaced: false, column: false },
+                Piece::Out => {}
+                Piece::End => {
+                    self.end_line(&mut pieces[..at]);
+                    spacing = Spacing { spaced: true, column: false };
+                }
+            }
+        }
+        for at in 0..pieces.len() {
+            let Piece::Column(node, column) = &pieces[at] else { continue };
+            for (end, reach) in self.reaches(column).into_iter().enumerate() {
+                let beside = if end == 0 { at.checked_sub(1) } else { Some(at + 1) }.and_then(|at| pieces.get(at));
+                let Some(Piece::Text(runs)) = beside else { continue };
+                let room = reach.min(self.room_beside(runs, end == 0, column));
+                if room > 0.0 {
+                    let style = &mut self.tree[*node].style;
+                    *sides(style)[end].of(&mut style.margin) = UiLength::Points(-room);
+                }
+            }
+        }
+        true
+    }
+
+    /// What the lines hold of `nodes`.
+    fn pieces(&mut self, nodes: &[NodeId], pieces: &mut Vec<Piece>) {
+        for &id in nodes {
+            let n = &self.tree[id];
+            let shown = |leaf: NodeId| Some((leaf, self.tree[leaf].text.clone().filter(|text| !text.is_empty())?));
+            if n.style.display == UiDisplay::None {
+                continue;
+            }
+            if matches!(n.style.position, UiPosition::Absolute | UiPosition::Fixed) || n.style.float != UiFloat::None {
+                pieces.push(Piece::Out);
+            } else if n.line_break {
+                pieces.push(Piece::End);
+            } else if n.text.is_some() {
+                pieces.extend(shown(id).map(|run| Piece::Text(vec![run])));
+            } else if n.name.as_deref() == Some("#text-runs") {
+                let runs: Vec<_> = n.children.iter().copied().filter_map(shown).collect();
+                if !runs.is_empty() {
+                    pieces.push(Piece::Text(runs));
+                }
+            } else if let Some(column) = self.columns.remove(&id) {
+                pieces.push(Piece::Column(id, column));
+            } else if n.style.display == UiDisplay::Inline && n.image.is_none() {
+                let children = n.children.clone();
+                self.pieces(&children, pieces);
+            } else if matches!(n.style.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid | UiDisplay::InlineTable | UiDisplay::InlineMath) {
+                pieces.push(Piece::Other);
+            } else {
+                pieces.push(Piece::End);
+            }
+        }
+    }
+
+    /// A text on the line, `shown` becoming what it shows. (The core collapses it with the texts before it, but where a
+    /// column is between them.)
+    fn space_text(&mut self, leaf: NodeId, shown: &mut String, spacing: &mut Spacing) {
+        let n = &mut self.tree[leaf];
+        if !collapses(n) {
+            *spacing = Spacing { spaced: false, column: false };
+            return;
+        }
+        *shown = crate::values::collapse_in_line(shown);
+        if spacing.spaced && shown.starts_with(' ') {
+            shown.remove(0);
+            if spacing.column {
+                n.text = n.text.as_deref().map(|text| text.trim_start_matches(is_blank).to_string());
+            }
+        }
+        if !shown.is_empty() {
+            *spacing = Spacing { spaced: shown.ends_with(' '), column: false };
+        }
+    }
+
+    /// The spaces at the ends of a base, which has a line of its own here: kept, but after another.
+    fn space_base(&mut self, base: &[NodeId], spacing: &mut Spacing) {
+        let mut found = Vec::new();
+        self.line_texts(base, &mut found);
+        for (at, leaf) in found.iter().enumerate() {
+            let last = at + 1 == found.len();
+            let Some(n) = leaf.map(|leaf| &mut self.tree[leaf]).filter(|n| collapses(n)) else {
+                spacing.spaced = false;
+                continue;
+            };
+            let text = n.text.as_deref().unwrap_or_default();
+            if text == JOINER {
+                continue;
+            }
+            let inside = text.trim_matches(is_blank);
+            let kept = |space: bool| if space { KEPT } else { "" };
+            // (Between two of its texts the core has them.)
+            let (new, spaced) = if inside.is_empty() {
+                let new = if at == 0 || last { kept(!spacing.spaced) } else { text };
+                (new.to_string(), true)
+            } else {
+                let body = text.trim_start_matches(is_blank);
+                let (start, body) = (if at == 0 { kept(!spacing.spaced && body.len() < text.len()) } else { &text[..text.len() - body.len()] }, body.trim_end_matches(is_blank));
+                let after = text.ends_with(is_blank);
+                let end = if last { kept(after) } else { &text[text.trim_end_matches(is_blank).len()..] };
+                (format!("{start}{body}{end}"), after)
+            };
+            if new != text {
+                n.text = Some(new);
+            }
+            spacing.spaced = spaced;
+        }
+        self.join_empty(base);
+    }
+
+    /// A base whose texts show nothing has the line of one all the same.
+    fn join_empty(&mut self, base: &[NodeId]) {
+        if self.has_no_text(base)
+            && let Some(leaf) = self.first_leaf(base)
+        {
+            self.tree[leaf].text = Some(JOINER.to_string());
+        }
+    }
+
+    /// Whether nothing of `nodes` is on a line of their own but white space that goes.
+    fn has_no_text(&self, nodes: &[NodeId]) -> bool {
+        let mut found = Vec::new();
+        self.line_texts(nodes, &mut found);
+        found.iter().all(|leaf| leaf.is_some_and(|leaf| collapses(&self.tree[leaf]) && self.tree[leaf].text.as_deref().is_none_or(is_collapsible)))
+    }
+
+    /// The first leaf of `nodes`, whatever it holds.
+    fn first_leaf(&self, nodes: &[NodeId]) -> Option<NodeId> {
+        nodes.iter().find_map(|&id| if self.tree[id].text.is_some() { Some(id) } else { self.first_leaf(&self.tree[id].children) })
+    }
+
+    /// An annotation has a line of its own, without spaces at its ends: only what comes after it sees the last.
+    fn space_annotation(&mut self, text: NodeId, spacing: &mut Spacing) {
+        let mut found = Vec::new();
+        self.line_texts(&self.tree[text].children, &mut found);
+        for leaf in found {
+            spacing.spaced = leaf.is_some_and(|leaf| collapses(&self.tree[leaf]) && self.tree[leaf].text.as_deref().is_some_and(|text| text.ends_with(is_blank)));
+        }
+    }
+
+    /// The line `pieces` ends with is ended: the spaces at its end go, those of a base too when nothing comes after it but
+    /// annotations.
+    fn end_line(&mut self, pieces: &mut [Piece]) {
+        let mut column = false;
+        for piece in pieces.iter_mut().rev() {
+            match piece {
+                Piece::Text(runs) => {
+                    for (leaf, shown) in runs.iter_mut().rev() {
+                        let n = &mut self.tree[*leaf];
+                        if !collapses(n) {
+                            return;
+                        }
+                        if shown.ends_with(' ') {
+                            shown.pop();
+                            if column {
+                                n.text = n.text.as_deref().map(|text| text.trim_end_matches(is_blank).to_string());
+                            }
+                        }
+                        if !shown.is_empty() {
+                            return;
+                        }
+                    }
+                }
+                Piece::Column(_, Column { base, .. }) => {
+                    column = true;
+                    let mut found = Vec::new();
+                    self.line_texts(base, &mut found);
+                    let Some(last) = found.pop() else { continue };
+                    let Some(n) = last.map(|leaf| &mut self.tree[leaf]).filter(|n| collapses(n)) else { return };
+                    match n.text.as_deref() {
+                        Some(JOINER) => continue,
+                        Some(text) => n.text = Some(text.strip_suffix(KEPT).unwrap_or(text).to_string()),
+                        None => {}
+                    }
+                    self.join_empty(base);
+                    return;
+                }
+                Piece::Out => {}
+                Piece::Other | Piece::End => return,
+            }
         }
     }
 
     /// One column: `content`, its base, and the annotation `text`.
-    fn ruby_column(&mut self, ruby: NodeId, c: &Computed, (base, leading): (FontBox, [f64; 2]), mut content: Vec<NodeId>, text: NodeId, annotation: Annotation) -> NodeId {
+    fn ruby_column(&mut self, ruby: NodeId, c: &Computed, (base, leading): (FontBox, [f64; 2]), content: Vec<NodeId>, text: NodeId, annotation: Annotation) -> NodeId {
         let central = super::apply::vertical_text(c);
-        let reach = self.em_reach(&content, central);
-        // A column of no base has the line of one all the same (a word joiner takes no room and draws nothing).
-        if content.iter().all(|&n| self.tree[n].text.as_deref().is_some_and(is_collapsible)) {
-            content = vec![self.text_leaf("\u{2060}", c)];
-        }
+        let reach = self.em_reach(&content, base.content, central);
         let centered = {
             let mut c = c.clone();
             let align = c.text_other.get("ruby-align").cloned();
@@ -291,12 +522,14 @@ impl Compilation {
         let mut line = Node::new(boxed(UiDisplay::Block, centered));
         line.style.contain |= UiContain::Anonymous;
         line.name = Some(shared_name("#ruby-base"));
+        line.style.line_height_unit = super::build::line_height_unit(c.line_height_kind);
         line.strut = Some(TextStyle { emphasis: None, ..self.strut_of(c) }.into());
         let line = self.tree.add_node(line);
         self.tree.add(line, &content);
 
-        let font = annotation.font;
-        let em = self.em_reach(&self.tree[text].children, central).unwrap_or(font.em);
+        // (Without text it has no line.)
+        let font = if self.has_no_text(&self.tree[text].children) { FontBox { content: [0.0; 2], em: [0.0; 2] } } else { annotation.font };
+        let em = self.em_reach(&self.tree[text].children, font.content, central).unwrap_or(font.em);
         if marks[far_side] > 0.0 {
             self.clear_marks(&content, annotation.under, em[0] + em[1] + own[0] + own[1]);
         }
@@ -334,6 +567,7 @@ impl Compilation {
             top: UiLength::Points(em[far_side] + own[far_side] + marks[far_side] + far_edge + far_margin),
             bottom: UiLength::Points(font.content[near_side] + near_edge),
         };
+        column.style.basis = reach.map_or(UiLength::Auto, |reach| UiLength::Points(reach[near_side]));
         // (What its line leaves of the marks on the base's other side.)
         let rest = marks[near_side] - (base.content[near_side] - base.em[near_side] + leading[near_side]);
         if marks[near_side] > 0.0 && rest > 0.0 {
@@ -341,46 +575,11 @@ impl Compilation {
             *near.of(&mut column.style.margin) = UiLength::Points(-rest);
         }
         column.name = Some(shared_name("#ruby-column"));
+        column.style.line_height_unit = super::build::line_height_unit(c.line_height_kind);
         column.strut = Some(TextStyle { emphasis: None, ..self.strut_of(c) }.into());
         let column = self.tree.add_node(column);
         self.tree.add(column, &if after { [line, text] } else { [text, line] });
         column
-    }
-
-    /// The spaces at the ends of `nodes`, a base or an annotation, which has lines of its own here: a ruby's white space
-    /// collapses as if it were on one line, its bases and annotations one after the other, so that all of them are kept but
-    /// after another (`spaced`).
-    fn keep_spaces(&mut self, nodes: &[NodeId], spaced: &mut bool) {
-        let mut found = Vec::new();
-        self.line_texts(nodes, &mut found);
-        let blank = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
-        let kept = "\u{A0}";
-        for (at, leaf) in found.iter().enumerate() {
-            let Some(leaf) = *leaf else {
-                *spaced = false;
-                continue;
-            };
-            if !matches!(self.tree[leaf].style.white_space, UiWhiteSpace::Normal | UiWhiteSpace::NoWrap) {
-                *spaced = false;
-                continue;
-            }
-            let text = self.tree[leaf].text.clone().unwrap_or_default();
-            let mut new = text.clone();
-            let whole = text.chars().all(blank);
-            if at == 0 && !*spaced && text.starts_with(blank) {
-                new = format!("{kept}{}", new.trim_start_matches(blank));
-            }
-            if at + 1 == found.len() && !whole && text.ends_with(blank) {
-                new.truncate(new.trim_end_matches(blank).len());
-                new.push_str(kept);
-            } else if at + 1 == found.len() && at > 0 && whole && !*spaced {
-                new = kept.to_string();
-            }
-            if new != text {
-                self.tree[leaf].text = Some(new);
-            }
-            *spaced = text.ends_with(blank);
-        }
     }
 
     /// The texts of `nodes` in the order of their line, `None` for each other box on it.
@@ -401,16 +600,19 @@ impl Compilation {
     /// The width of a run of plain text, and the text: None where it holds anything else than text and inline boxes
     /// without edges.
     fn text_run(&self, nodes: &[NodeId]) -> Option<(f64, String)> {
-        let (mut width, mut whole) = (0.0, String::new());
+        let mut runs: Vec<(NodeId, String)> = Vec::new();
         let mut left: Vec<NodeId> = nodes.iter().rev().copied().collect();
         while let Some(id) = left.pop() {
             let n = &self.tree[id];
             if let Some(text) = n.text.as_deref() {
-                let shown = crate::values::collapse(text);
-                let style = &n.text_style;
-                width += self.options.text_width.as_ref()?(style.face.as_deref()?, style.font_size, &shown)?
-                    + style.letter_spacing * shown.chars().count() as f64;
-                whole.push_str(&shown);
+                // (The word joiner of an empty base is none of its text.)
+                let mut shown = crate::values::collapse_in_line(text).replace(JOINER, "");
+                if shown.starts_with(' ') && runs.last().is_none_or(|(_, before)| before.ends_with(' ')) {
+                    shown.remove(0);
+                }
+                if !shown.is_empty() {
+                    runs.push((id, shown));
+                }
                 continue;
             }
             let s = &n.style;
@@ -420,82 +622,73 @@ impl Compilation {
             }
             left.extend(n.children.iter().rev());
         }
+        if let Some((_, last)) = runs.last_mut()
+            && last.ends_with(' ')
+        {
+            last.pop();
+        }
+        let (mut width, mut whole) = (0.0, String::new());
+        for (leaf, shown) in runs {
+            let style = &self.tree[leaf].text_style;
+            width += self.options.text_width.as_ref()?(style.face.as_deref()?, style.font_size, &shown)? + style.letter_spacing * shown.chars().count() as f64;
+            whole.push_str(&shown);
+        }
         Some((width, whole))
     }
 
-    /// The rubies among `children` drawn over the text beside them, as far as it goes: text of a font no larger than the
-    /// ruby's (Blink's `CanApplyStartOverhang` and `CommitPendingEndOverhang`). The column's margin gives its room back.
-    fn overhang(&mut self, children: &[NodeId]) {
-        for (at, ruby) in children.iter().enumerate() {
-            let Some(Overhang { columns, font_size, spaces }) = self.overhangs.remove(ruby) else { continue };
-            for (end, column) in columns.into_iter().enumerate() {
-                let beside = if end == 0 { at.checked_sub(1) } else { Some(at + 1) }.and_then(|at| children.get(at).copied());
-                let (Some((column, reach)), Some(beside)) = (column, beside) else { continue };
-                let room = reach.min(self.room_beside(beside, end == 0, font_size, spaces));
-                if room > 0.0 {
-                    let style = &mut self.tree[column].style;
-                    *sides(style)[end].of(&mut style.margin) = UiLength::Points(-room);
-                }
-            }
+    /// How far an annotation may reach over the text before its base and after it: none over a base that has no text of its
+    /// own (Blink's `GetOverhang`), nor under `ruby-align: space-between`, a base of one character included.
+    fn reaches(&self, column: &Column) -> [f64; 2] {
+        let (Some(most), Some((base, text)), Some((width, _))) = (column.most, self.text_run(&column.base), self.text_run(&self.tree[column.text].children)) else { return [0.0; 2] };
+        if width <= base || text.is_empty() || column.align == "space-between" {
+            return [0.0; 2];
         }
+        insets(&column.align, width - base, parted(&text)).map(|inset| inset.min(most))
     }
 
-    /// How far an annotation of a ruby whose font is `font_size` may reach over the text that ends (or starts) the box
-    /// `beside` it, all of it or its blank there (`spaces`).
-    fn room_beside(&self, beside: NodeId, ends: bool, font_size: f64, spaces: bool) -> f64 {
-        // The text, in inline boxes maybe: a leaf, or its runs, each in the face that draws it.
-        let mut at = beside;
-        let leaves = loop {
-            let n = &self.tree[at];
-            if n.text.is_some() {
-                break vec![at];
-            }
-            if n.style.display != UiDisplay::Inline {
-                return 0.0;
-            }
-            if n.name.as_deref() == Some("#text-runs") {
-                break n.children.clone();
-            }
-            let Some(&child) = (if ends { n.children.last() } else { n.children.first() }) else { return 0.0 };
-            at = child;
-        };
-        let text = |leaf: NodeId| self.tree[leaf].text.as_deref().unwrap_or_default();
-        if leaves.iter().all(|&leaf| is_collapsible(text(leaf))) || leaves.iter().any(|&leaf| self.tree[leaf].text_style.font_size > font_size) {
+    /// How far an annotation of `column` may reach over the text that ends (or starts) beside it: half of it, or its blank
+    /// there (`ruby-overhang: spaces`); nothing over text of a larger font than the ruby's (Blink's
+    /// `CanApplyStartOverhang` and `CommitPendingEndOverhang`).
+    fn room_beside(&self, runs: &[(NodeId, String)], ends: bool, column: &Column) -> f64 {
+        if runs.iter().any(|&(leaf, _)| self.tree[leaf].text_style.font_size > column.font_size) {
             return 0.0;
         }
         let width = |leaf: NodeId, given: &str| {
             let style = &self.tree[leaf].text_style;
             style.face.as_deref().and_then(|face| self.options.text_width.as_ref()?(face, style.font_size, given)).unwrap_or(0.0)
         };
-        if !spaces {
-            return leaves.iter().map(|&leaf| width(leaf, text(leaf))).sum();
+        if !column.spaces {
+            return runs.iter().map(|(leaf, shown)| width(*leaf, shown)).sum::<f64>() / 2.0;
         }
         let mut room = 0.0;
-        let mut inward: Vec<NodeId> = leaves;
+        let mut inward: Vec<&(NodeId, String)> = runs.iter().collect();
         if ends {
             inward.reverse();
         }
-        for leaf in inward {
-            let (given, part) = blank(text(leaf), ends);
-            room += width(leaf, &given) + part * self.tree[leaf].text_style.font_size;
-            if given.len() < text(leaf).len() {
+        for (leaf, shown) in inward {
+            let (given, part) = blank(shown, ends);
+            room += width(*leaf, &given) + part * self.tree[*leaf].text_style.font_size;
+            if given.len() < shown.len() {
                 break;
             }
         }
         room
     }
 
-    /// The outermost ruby an element's box is in, itself or above it: a change in one builds it again whole.
-    pub(super) fn ruby_around(&self, node: NodeId) -> Option<(ElementId, NodeId)> {
+    /// The outermost element whose lines hold rubies that a box is on, itself in a ruby or beside one: a change in one
+    /// builds it again whole.
+    pub(super) fn ruby_block(&self, node: NodeId) -> Option<ElementId> {
         if self.rubies.is_empty() {
             return None;
         }
-        let (mut found, mut at) = (None, Some(node));
-        while let Some(n) = at {
-            if let Some(e) = self.element_of.get(&n).filter(|e| self.rubies.contains(e)) {
-                found = Some((e, n));
+        let (mut found, mut at, mut inside) = (None, node, true);
+        while let Some(parent) = self.tree[at].parent {
+            let n = &self.tree[at];
+            inside = n.style.contain.has(UiContain::RubyColumn) || inside && (n.text.is_some() || n.style.display == UiDisplay::Inline);
+            if inside && let Some(e) = self.element_of.get(&parent).filter(|e| self.rubies.contains(e)) {
+                found = Some(e);
             }
-            at = self.tree[n].parent;
+            at = parent;
         }
         found
     }

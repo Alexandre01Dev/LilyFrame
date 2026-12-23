@@ -812,7 +812,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * over and under its line, which goes down where they need more room than there is above it. Its inset, which places nothing
  * else, tells its line where to put its annotation, on one baseline with the others of the line: left, how far its base's
  * texts reach past the baseline on the annotation's side (auto: no text); right and top, how much of the annotation is
- * between its baseline and the base, and past it; bottom, from its baseline to its box's edge that faces the base. */
+ * between its baseline and the base, and past it; bottom, from its baseline to its box's edge that faces the base. Its
+ * basis: how far its base's texts reach on the other side (auto: as its strut's em). */
 #define LF_UI_CONTAIN_RUBY_COLUMN (1u << 5)
 /* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
 #define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)

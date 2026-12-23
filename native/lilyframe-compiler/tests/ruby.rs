@@ -1,14 +1,22 @@
 //! Ruby (CSS Ruby 1): its annotations over their bases, one box of the line a column.
-use lilyframe_compiler::compiler::{CompileOptions, CompiledPage, compile};
+use lilyframe_compiler::compiler::{CompileOptions, CompiledPage, DomChanges, compile, compile_dom};
+use lilyframe_compiler::html::{self, Dom, ElementId};
 use lilyframe_compiler::node::{Node, NodeId};
 use lilyframe_compiler::ui::{UiContain, UiDisplay, UiLength};
 use std::rc::Rc;
 
-fn page(css: &str, body: &str) -> CompiledPage {
-    let html = format!("<!DOCTYPE html><html><head><style>{css}</style></head><body>{body}</body></html>");
-    let text_width = Some(Rc::new(|_: &str, size: f64, text: &str| Some(text.chars().count() as f64 * size / 2.0)) as Rc<dyn Fn(&str, f64, &str) -> Option<f64>>);
+#[path = "support/in_place.rs"]
+mod in_place;
+use in_place::{element, id, records};
+
+fn options() -> CompileOptions {
+    let text_width = Some(Rc::new(|_: &str, size: f64, text: &str| Some(text.chars().filter(|&c| c != '\u{200b}').count() as f64 * size / 2.0)) as Rc<dyn Fn(&str, f64, &str) -> Option<f64>>);
     let font_faces = Some(["times new roman".to_string()].into());
-    compile(&html, CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, text_width, font_faces, ..CompileOptions::default() })
+    CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, text_width, font_faces, ..CompileOptions::default() }
+}
+
+fn page(css: &str, body: &str) -> CompiledPage {
+    compile(&format!("<!DOCTYPE html><html><head><style>{css}</style></head><body>{body}</body></html>"), options())
 }
 
 fn named(page: &CompiledPage, name: &str) -> Vec<NodeId> {
@@ -97,6 +105,82 @@ fn a_wide_annotation_goes_over_the_text_beside() {
     assert_eq!(margins("p { font-size: 20px }", &format!("<p>before{ruby}after</p>")), [0.0, 0.0]);
     // Over the ideographic spaces only.
     assert_eq!(margins("ruby { ruby-overhang: spaces }", &format!("<p>before{ruby}\u{3000}after</p>")), [0.0, -8.0]);
+    // No more than half the text beside (all of its item, not its last letter), through the inline boxes on the way.
+    let large = |body: &str| margins("rt { font-size: 16px }", body);
+    assert_eq!(large(&format!("<p>b{ruby}after</p>")), [-4.0, -8.0]);
+    assert_eq!(large(&format!("<p>b<i style=\"padding: 3px\">{ruby}</i><b></b><u>af</u></p>")), [-4.0, -8.0]);
+    // Nothing over what is no text, past what is out of the flow, nor over a base without text or `space-between`.
+    assert_eq!(large(&format!("<p>before<wbr>{ruby}<br>after</p>")), [0.0, 0.0]);
+    assert_eq!(large(&format!("<p>before<i style=\"position: absolute\">x</i>{ruby}{ruby}</p>")), [0.0, 0.0]);
+    assert_eq!(large("<p>before<ruby><rt>12345678</rt></ruby>after</p>"), [0.0, 0.0]);
+    assert_eq!(margins("ruby { ruby-align: space-between }", &format!("<p>before{ruby}after</p>")), [0.0, 0.0]);
+}
+
+/// The white space of a line goes through its rubies, a base first, then its annotation, then what follows.
+#[test]
+fn white_space_collapses_through_the_columns_of_a_line() {
+    let shown = |body: &str| {
+        let p = page("", &format!("<p id=\"p\">{body}</p>"));
+        text(&p, named(&p, "p")[0]).replace('\u{a0}', "_").replace('\u{2060}', "")
+    };
+    // (A kept space at an edge of a base is a no-break one, `_`; an annotation comes before its base in the tree, its own spaces there
+    // until its line is laid out.)
+    assert_eq!(shown("a<ruby> b <rt> 1 </rt></ruby> c"), "a 1 _b_c");
+    assert_eq!(shown("a <ruby> b<rt>1</rt></ruby> c"), "a 1b c");
+    assert_eq!(shown("a<ruby>b <rt>1</rt></ruby>"), "a1b");
+    assert_eq!(shown("a<ruby>b <rt>1</rt></ruby><br>c"), "a1bc");
+    assert_eq!(shown("a<ruby>b <rt>1</rt></ruby>c"), "a1b_c");
+    assert_eq!(shown("<span style=\"white-space: pre\">a <ruby> b <rt>1</rt></ruby></span>").chars().filter(|c| !c.is_alphanumeric()).count(), 3);
+}
+
+/// Compiled in place after a change to its DOM, a ruby and what is beside it are as the changed page compiled whole.
+#[test]
+fn a_ruby_follows_the_changes_in_it_and_beside_it() {
+    fn attributes(dom: &mut Dom, name: &str, value: &str) -> DomChanges {
+        let e = id(dom, name);
+        dom[e].set_attr("class", value.to_string());
+        DomChanges { attributes: [e].into(), ..Default::default() }
+    }
+    fn parents(list: &[ElementId]) -> DomChanges {
+        DomChanges { parents: list.iter().copied().collect(), ..Default::default() }
+    }
+    let css = "p:hover { color: red } .big { font-size: 30px } .off { display: none } .out { position: absolute } .pre { white-space: pre }";
+    let body = "<p id=p>before<b id=b> x</b><ruby id=r><i id=i>a </i><rt id=t>12345678 </rt></ruby> after<u id=u>z</u></p>";
+    let changes: [(&str, &dyn Fn(&mut Dom) -> DomChanges); 11] = [
+        ("the annotation is larger", &|dom| attributes(dom, "t", "big")),
+        ("the annotation goes", &|dom| attributes(dom, "t", "off")),
+        ("the base is larger", &|dom| attributes(dom, "i", "big")),
+        ("the ruby is larger", &|dom| attributes(dom, "r", "big")),
+        ("the text beside goes", &|dom| attributes(dom, "b", "off")),
+        ("the text beside leaves the flow", &|dom| attributes(dom, "b", "out")),
+        ("the ruby keeps its spaces", &|dom| attributes(dom, "r", "pre")),
+        ("the block keeps its spaces", &|dom| attributes(dom, "p", "pre")),
+        ("a text is added in the base", &|dom| {
+            let (i, more) = (id(dom, "i"), element(dom, "s", &[], Some(" more ")));
+            dom.add(i, more);
+            parents(&[i])
+        }),
+        ("a text is added in the annotation", &|dom| {
+            let (t, more) = (id(dom, "t"), element(dom, "s", &[], Some(" more ")));
+            dom.add(t, more);
+            parents(&[t])
+        }),
+        ("a text is added after", &|dom| {
+            let (p, more) = (id(dom, "p"), element(dom, "s", &[], Some(" more ")));
+            dom.add(p, more);
+            parents(&[p])
+        }),
+    ];
+    for (what, change) in changes {
+        let html = format!("<!DOCTYPE html><html><head><style>{css}</style></head><body>{body}</body></html>");
+        let mut page = compile_dom(html::parse_with(&html, false, true), options());
+        let changes = change(&mut page.dom);
+        if let Err(why) = page.restructure(&changes) {
+            panic!("{what}: not compiled in place ({why})");
+        }
+        let whole = compile_dom(page.dom.clone(), options());
+        assert!(records(&page) == records(&whole), "{what}");
+    }
 }
 
 #[test]

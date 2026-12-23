@@ -1046,7 +1046,8 @@ pub mod contain {
     /// under its line (CSS Ruby 1). Its `inset`, which places nothing else, tells its line where to put its annotation, on
     /// one baseline with the others of the line (`inline::RubyEdge`): `left`, how far its base's texts reach past the
     /// baseline on the annotation's side (`auto`: no text); `right` and `top`, how much of the annotation is between its
-    /// baseline and the base, and past it; `bottom`, from its baseline to its box's edge that faces the base.
+    /// baseline and the base, and past it; `bottom`, from its baseline to its box's edge that faces the base. Its
+    /// `basis`: how far its base's texts reach on the other side (`auto`: as its strut's em).
     pub const RUBY_COLUMN: u8 = 1 << 5;
     pub const ALL: u8 = (1 << 6) - 1;
 }

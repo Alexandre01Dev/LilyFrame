@@ -197,7 +197,7 @@ impl FontFiles {
             .entry(if lines.is_some() { format!("{file}\u{1}") } else { file.clone() })
             .or_insert_with(|| {
                 let font = match (archive, lines) {
-                    (_, Some((ascent, descent, gap))) => TrueType::load(&file).map(|f| f.with_lines(ascent, descent, gap)),
+                    (_, Some((ascent, descent, gap, em))) => TrueType::load(&file).map(|f| f.with_lines(ascent, descent, gap, em)),
                     (Some(archive), None) => archive.read_font(&file),
                     (None, None) => TrueType::load(&file),
                 };
@@ -757,7 +757,7 @@ impl Document {
         let traits = core::FontTraits {
             over: if marks == Marks::Over { room } else { 0.0 },
             under: if marks == Marks::Under { room } else { 0.0 },
-            em_ascent: line_source.em_ascent(size).clamp(0.0, size),
+            em_ascent: source.em_ascent(size).clamp(0.0, size),
             // (HarfBuzz gives each glyph of a pair half of a `kern` or `kerx` table's kerning, GPOS says which moves.)
             flags: if source.kerns() && source.kerning_table() == 0 { core::FONT_SPLIT_KERNING } else { 0 },
             reserved: 0,
