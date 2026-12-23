@@ -146,7 +146,7 @@
       get document() { return wrap(frames.get(iframe)?.doc || 0); },
       get frameElement() { return wrap(iframe); },
       get parent() { return G; },
-      get top() { return G; },
+      get top() { return G.top; },
       get opener() { return null; },
       get length() { return 0; },
       get closed() { return !frames.has(iframe); },

@@ -807,6 +807,10 @@ pub struct View {
     pub(crate) frames_listed: bool,
     /// An iframe's page's: its serial and the list it is in, the page around it's.
     pub(crate) siblings: Option<(u64, std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>)>,
+    /// The same of the pages around it, the nearest first (`top.frames[name]` in an iframe's iframe).
+    pub(crate) outer: Vec<(u64, std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>)>,
+    /// What it has of the messages for pages further than its own iframes and the page around it.
+    pub(crate) far: crate::frames::FarPosts,
     /// The origin of its page, serialized (`frames::origin_of`: "null" for a file's, as a browser's file: pages have;
     /// "" for an opaque one, a sandbox's without allow-same-origin): what a message's target origin is checked against,
     /// and the origin its messages come from. An iframe's page's is set as it starts (a srcdoc's is its page's).
@@ -1127,6 +1131,8 @@ impl View {
         // iframe was told its place.)
         (self.origin, self.parent_origin, self.frame_withheld) = (std::mem::take(&mut old.origin), old.parent_origin.take(), old.frame_withheld);
         (self.siblings, self.frame_list, self.frame_serials) = (old.siblings.take(), old.frame_list.clone(), std::mem::take(&mut old.frame_serials));
+        (self.outer, self.far) = (std::mem::take(&mut old.outer), std::mem::take(&mut old.far));
+        (self.ancestors, self.referrer) = (std::mem::take(&mut old.ancestors), std::mem::take(&mut old.referrer));
         (self.frame_posts, self.frame_messages) = (std::mem::take(&mut old.frame_posts), std::mem::take(&mut old.frame_messages));
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
         self.document_icons = icons;
@@ -1537,6 +1543,8 @@ impl View {
             origin: "null".to_owned(),
             parent_origin: None,
             ancestors: Vec::new(),
+            outer: Vec::new(),
+            far: Default::default(),
             referrer: String::new(),
             asker: Default::default(),
             sandboxed: Default::default(),

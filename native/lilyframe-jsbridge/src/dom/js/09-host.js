@@ -210,7 +210,8 @@
     focus() {}, blur() {}, close() {},
     closed: false, opener: null, frameElement: null,
   };
-  for (const k of ['window', 'self', 'parent', 'top', 'frames']) Object.defineProperty(pageAround, k, { get: () => frameParent, enumerable: true });
+  for (const k of ['window', 'self', 'frames']) Object.defineProperty(pageAround, k, { get: () => frameParent, enumerable: true });
+  Object.defineProperties(pageAround, { parent: { get: () => windowOut(2), enumerable: true }, top: { get: () => topWindow(), enumerable: true } });
   const frameCount = () => +hostCall('frame.count', '') || 1;
   Object.defineProperty(pageAround, 'length', { get: frameCount, enumerable: true });
   Object.freeze(pageAround);
@@ -262,7 +263,7 @@
       });
     }
     const members = {
-      window: self, self, frames: self, parent: around, top: around,
+      window: self, self, frames: self, parent: around, top: { get: () => topWindow() },
       location: { get: () => location, set: blockedNavigation },
       postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); post(message, targetOrigin, transfer); } },
       close: { value: function close() {} },
@@ -307,7 +308,7 @@
     let proxy;
     const self = { get: () => proxy };
     proxy = crossOriginObject('Window', {
-      window: self, self, frames: self, parent: self, top: self,
+      window: self, self, frames: self, parent: { get: () => windowOut(2) }, top: { get: () => topWindow() },
       location: { get: () => parentLocation, set: blockedNavigation },
       postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); frameParent.postMessage(message, targetOrigin, transfer); } },
       close: { value: function close() {} },
@@ -322,6 +323,72 @@
   })();
   // The page around as this world reaches it.
   const parentWindow = () => frameCrossOrigin ? crossOriginParent : frameParent;
+  // The pages further out (`top` and `parent.parent` in an iframe's iframe) and the iframes of iframes: each reached by the
+  // way to it, `up` pages out, then `way`, the serials of the iframes in from there (`frame.far`), which is how the host
+  // names who sent a message (__lily_far_message). (`top` was the page around: what a widget two iframes in posted to it
+  // reached the iframe between them, and the page never heard it was ready.)
+  const farWindows = { __proto__: null }; // way and relation -> its window
+  const windowOut = (up) => {
+    const out = up < pageAncestors.length ? up : pageAncestors.length || 1;
+    return out === 1 ? parentWindow() : farWindow(out, '', pageAncestors[out - 1] !== 'null' && pageAncestors[out - 1] === G.location.origin);
+  };
+  const topWindow = () => windowOut(pageAncestors.length);
+  // `element`: this page's iframe that the way begins in, when it goes in from here.
+  function farWindow(up, way, same, element) {
+    const key = up + '/' + way + (same ? '/same' : '');
+    if (farWindows[key]) return farWindows[key];
+    let proxy;
+    const self = { get: () => proxy };
+    const around = () => {
+      if (way === '') return windowOut(up + 1);
+      const first = S.apply(S.indexOf, way, [',']);
+      let last = first;
+      for (let i = first; i >= 0; i = S.apply(S.indexOf, way, [',', i + 1])) last = i;
+      if (last < 0) return up === 0 ? G : windowOut(up);
+      return last === first && up === 0 ? frameElementWindow(element) : farWindow(up, S.apply(S.slice, way, [0, last]), false, element);
+    };
+    const post = (message, targetOrigin, transfer) => {
+      const target = postTarget(targetOrigin, transfer);
+      const m = frameMessage(message, target.transfer);
+      let answer;
+      try { answer = hostCall('frame.far', up + '\n' + way + '\n' + target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }
+      m.carried(answer);
+    };
+    const farLocation = crossOriginObject('Location', {
+      href: { set: blockedNavigation },
+      replace: { value: function replace(url) { blockedNavigation(url); } },
+    });
+    // (Its iframes: known of the pages around this one alone.)
+    const child = (k) => {
+      const found = way === '' && k !== '' ? hostCall('frame.out', up + '\n' + k) : undefined;
+      if (typeof found !== 'string' || found === '') return undefined;
+      const nl = S.apply(S.indexOf, found, ['\n']), relation = S.apply(S.slice, found, [nl + 1]);
+      return relation === 'in' ? windowOut(up - 1) : farWindow(up, S.apply(S.slice, found, [0, nl]), relation === 'same');
+    };
+    const members = {
+      window: self, self, frames: self, parent: { get: around }, top: { get: () => frameWorld ? topWindow() : G },
+      location: { get: () => farLocation, set: blockedNavigation },
+      postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); post(message, targetOrigin, transfer); } },
+      close: { value: function close() {} },
+      focus: { value: function focus() {} },
+      blur: { value: function blur() {} },
+      closed: { get: () => false },
+      length: { get: () => way === '' ? +hostCall('frame.out', up + '\n') || 0 : 0 },
+      opener: { get: () => null, set() {} },
+    };
+    if (same) {
+      const page = Object.freeze(Object.defineProperties({}, members));
+      proxy = new Proxy(page, {
+        get: (t, k) => typeof k !== 'string' || k in t ? t[k] : child(k),
+        has: (t, k) => k in t || typeof k === 'string' && child(k) !== undefined,
+      });
+    } else proxy = crossOriginObject('Window', members, child);
+    return (farWindows[key] = proxy);
+  }
+  const frameElementWindow = (id) => {
+    const element = id === '' || id === undefined ? 0 : N.byHostId(+id);
+    return element ? frames.get(element)?.window ?? null : null;
+  };
   // A message of another world's (the page around this iframe's, or an iframe's page's) as this window's message
   // event, from `source`, with its ports; a messageerror when it cannot be read.
   function fireFrameMessage(origin, text, source) {
@@ -409,7 +476,7 @@
     for (const name of ['parent', 'top']) {
       let own;
       Object.defineProperty(G, name, {
-        get: () => own !== undefined ? own : frameWorld ? parentWindow() : G,
+        get: () => own !== undefined ? own : !frameWorld ? G : name === 'top' ? topWindow() : parentWindow(),
         set: (v) => { own = v; },
         configurable: true, enumerable: false,
       });
@@ -2882,9 +2949,24 @@
       const nl = S.apply(S.indexOf, text, ['\n']);
       const nl2 = nl < 0 ? -1 : S.apply(S.indexOf, text, ['\n', nl + 1]);
       if (nl2 < 0) return '';
-      const element = N.byHostId(+S.apply(S.slice, text, [0, nl]));
-      const source = element ? frames.get(element)?.window ?? null : null;
+      const source = frameElementWindow(S.apply(S.slice, text, [0, nl]));
       fireFrameMessage(S.apply(S.slice, text, [nl + 1, nl2]), S.apply(S.slice, text, [nl2 + 1]), source);
+      return '';
+    },
+    // A message from a page further than those (farWindow): the way to it, `up` and the serials in, the iframe element of
+    // this page the way begins in (or nothing), the origin of its page (the host's word), then the message.
+    __lily_far_message(text) { // NOSONAR: an entry point: the engine reads its answer as a string, empty here
+      let from = 0;
+      const line = () => {
+        const start = from, nl = S.apply(S.indexOf, text, ['\n', from]);
+        from = nl + 1;
+        return S.apply(S.slice, text, [start, nl]);
+      };
+      const up = +line(), way = line(), element = line(), origin = line();
+      const same = origin !== 'null' && origin === G.location.origin;
+      const near = way === '' || S.apply(S.indexOf, way, [',']) < 0;
+      const source = way === '' ? windowOut(up) : near && up === 0 ? frameElementWindow(element) : near && up === 1 ? siblingWindow(way, same ? 'same' : 'other') : farWindow(up, way, same, element);
+      fireFrameMessage(origin, S.apply(S.slice, text, [from]), source);
       return '';
     },
     __lily_mutations() {

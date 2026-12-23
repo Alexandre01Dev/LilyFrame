@@ -1132,6 +1132,50 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let (x, y) = crate::session::screen_origin();
             Some(format!("{x} {y}"))
         }
+        // A message for a page further away (`top.postMessage` in an iframe's iframe, and the answer to it): how many pages
+        // out, then the serials of the iframes in, with commas; the target origin; the message. Each page on the way hands
+        // it on (`frames::Far`); the target origin is looked at here for a page around this one, by this side's word of its
+        // origin, and again where it arrives.
+        "frame.far" => {
+            if !page {
+                return None;
+            }
+            let mut lines = arg.splitn(4, '\n');
+            let (up, down, target, message) = (lines.next()?.parse::<usize>().ok()?, lines.next()?, lines.next()?, lines.next()?);
+            let down: Vec<u64> = down.split(',').filter(|s| !s.is_empty()).map(str::parse).collect::<Result<_, _>>().ok()?;
+            if up == 0 && down.is_empty() || up > view.ancestors.len() || down.len() > 64 {
+                return Some("0".into());
+            }
+            let origin = view.origin.clone();
+            if down.is_empty() && !crate::frames::target_matches(target, &origin, &view.ancestors[up - 1]) {
+                return Some("0".into());
+            }
+            let text = message.to_owned();
+            let sent = view.far_post(crate::frames::Far { up, down, back: (0, Vec::new()), target: target.to_owned(), origin, text });
+            Some(if sent { "1" } else { "0" }.into())
+        }
+        // The iframes of a page further out (`top.length`, `top[0]`, `top.frames[name]`), two pages out or more, and a name
+        // or a place: the iframe's serial, then 'in' for the one this page is in (the next page out), 'same' (an origin that
+        // is this page's) or 'other'; nothing when there is none; how many there are for no name.
+        "frame.out" => {
+            if !page {
+                return None;
+            }
+            let (up, key) = arg.split_once('\n')?;
+            let (within, list) = view.outer.get(up.parse::<usize>().ok()?.checked_sub(2)?)?;
+            let list = list.borrow();
+            if key.is_empty() {
+                return Some(list.len().to_string());
+            }
+            let found = match key.parse::<usize>().ok().filter(|i| i.to_string() == key) {
+                Some(i) => list.get(i),
+                None => list.iter().find(|s| s.name == key),
+            };
+            Some(found.map_or_else(String::new, |s| {
+                let same = !s.origin.is_empty() && s.origin != "null" && s.origin == view.origin;
+                format!("{}\n{}", s.serial, if s.serial == *within { "in" } else if same { "same" } else { "other" })
+            }))
+        }
         // Another iframe of the page around this one (`parent.frames[name]`, `parent[1]`), by its name or its place there:
         // its serial, then 'self', 'same' (an origin that is this page's) or 'other', then the address of one that is
         // 'same'; nothing when there is none.
@@ -2356,6 +2400,13 @@ impl Scripts {
             if let Some(id) = id {
                 self.call(world, view, "__lily_frame_message", &format!("{id}\n{message}"));
             }
+        }
+        // What further pages posted to it (`frames::Far`): the way to who sent each, the iframe element it begins in, the
+        // origin, the message.
+        for (node, far) in view.take_far_messages() {
+            let id = node.and_then(|n| self.data.borrow().node_element.get(&n).copied()).map(|id| id.to_string()).unwrap_or_default();
+            let down: Vec<String> = far.back.1.iter().map(u64::to_string).collect();
+            self.call(world, view, "__lily_far_message", &format!("{}\n{}\n{id}\n{}\n{}", far.back.0, down.join(","), crate::frames::serialized(&far.origin), far.text));
         }
         self.report_frame_step(world, view);
         self.report_scroll(world, view);

@@ -272,6 +272,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "frame.find" if arg == "c-k" => Some("7\nsame\nhttps://net.test/w/b?k=1".to_string()),
         "frame.find" if arg == "other" => Some("8\nother\n".to_string()),
         "frame.find" => Some(String::new()),
+        "frame.far" => Some("1".to_string()),
+        // (The page two out has two iframes: the one this page is in, then one named `ad`.)
+        "frame.out" => Some(match arg {
+            "2\n" => "2",
+            "2\n0" => "8\nin",
+            "2\n1" | "2\nad" => "9\nother",
+            _ => "",
+        }.to_string()),
         "css.supports" => state.supports_answer.map(str::to_owned),
         "css.refused" => state.refused_values.map(|refused| refused.contains(&arg).to_string()),
         // An animation's values at its time (commitStyles), as lilyframe-host interpolates them.

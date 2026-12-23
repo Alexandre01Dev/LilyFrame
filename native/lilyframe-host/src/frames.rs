@@ -78,6 +78,28 @@ pub(crate) struct Posted {
     pub text: String,
 }
 
+/// A message between pages further apart than a page and its iframe, or two iframes of one page: from an iframe's iframe to
+/// `top`, and what the top page answers it. The page it is at hands it on to the next one at its frames' turn: `up` pages
+/// out yet, then in by the iframes of these serials. `back` is the same way to the page that sent it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Far {
+    pub up: usize,
+    pub down: Vec<u64>,
+    pub back: (usize, Vec<u64>),
+    /// As `Posted::target` and `Posted::origin`: looked at by the page it reaches.
+    pub target: String,
+    pub origin: String,
+    pub text: String,
+}
+
+/// The messages for further pages that a view has (`Far`): for the page around it, for its iframes, for itself.
+#[derive(Default)]
+pub(crate) struct FarPosts {
+    out: Vec<Far>,
+    into: Vec<Far>,
+    here: Vec<Far>,
+}
+
 /// One of a page's iframes as the others' pages find it (HTML's document-tree child navigables of `parent`): by its
 /// place in the document or by its name. Its serial is its own while the page's nodes move.
 pub(crate) struct Sibling {
@@ -358,6 +380,67 @@ impl View {
             })
             .collect();
         *self.frame_list.borrow_mut() = list;
+        // (Those for an iframe that went go with it.)
+        let serials = &self.frame_serials;
+        self.far.into.retain(|m| serials.values().any(|s| m.down.first() == Some(s)));
+    }
+
+    /// A message for a page further than the one around or an iframe's own (`Far`), come to this page or posted by it: kept
+    /// for the next one on its way, or for this page's scripts. False when it is dropped: no such iframe, too many waiting.
+    pub(crate) fn far_post(&mut self, message: Far) -> bool {
+        const MAX_WAITING: usize = 1024;
+        let waiting = if message.up > 0 {
+            if message.up > self.ancestors.len() {
+                return false;
+            }
+            &mut self.far.out
+        } else if let Some(serial) = message.down.first() {
+            self.list_frames();
+            if !self.frame_serials.values().any(|s| s == serial) {
+                return false;
+            }
+            &mut self.far.into
+        } else {
+            &mut self.far.here
+        };
+        if waiting.len() >= MAX_WAITING {
+            return false;
+        }
+        waiting.push(message);
+        self.wake_now();
+        true
+    }
+
+    /// Those for this page's scripts, of the target origin each, with the iframe's node the way back begins in.
+    pub(crate) fn take_far_messages(&mut self) -> Vec<(Option<usize>, Far)> {
+        let mut here = std::mem::take(&mut self.far.here);
+        here.retain(|m| target_matches(&m.target, &m.origin, &self.origin));
+        let node = |m: &Far| m.back.1.first().filter(|_| m.back.0 == 0).and_then(|serial| self.frame_serials.iter().find(|(_, s)| *s == serial)).map(|(n, _)| *n);
+        here.into_iter().map(|m| (node(&m), m)).collect()
+    }
+
+    /// The messages for further pages (`Far`) that iframe `n`'s page has for this one or those around it, and those this
+    /// page has for it or the iframes within it, handed on. Its page may have no script: they pass through it.
+    fn exchange_far(&mut self, n: usize, view: &mut View) {
+        if view.far.out.is_empty() && self.far.into.is_empty() {
+            return;
+        }
+        self.list_frames();
+        let Some(&serial) = self.frame_serials.get(&n) else { return };
+        for mut m in std::mem::take(&mut view.far.out) {
+            m.up -= 1;
+            m.back.1.insert(0, serial);
+            self.far_post(m);
+        }
+        let (into, others) = std::mem::take(&mut self.far.into).into_iter().partition(|m| m.down.first() == Some(&serial));
+        self.far.into = others;
+        let into: Vec<Far> = into;
+        for mut m in into {
+            m.down.remove(0);
+            m.back.0 += 1;
+            view.far_post(m);
+            self.wake_now();
+        }
     }
 
     /// Frame `n`'s page about to run: the others as they are listed, its own origin among them.
@@ -405,6 +488,9 @@ impl View {
     fn exchange_messages(&mut self, n: usize, f: &mut Frame) {
         if f.scripts.is_some() {
             self.seat_frame(n, f);
+        }
+        if let Some(view) = f.view.as_mut() {
+            self.exchange_far(n, view);
         }
         let Some(s) = f.scripts.as_mut() else { return };
         let Some(view) = f.view.as_mut() else { return };
@@ -731,6 +817,7 @@ impl View {
                 (view.asker, view.sandboxed) = (asker, f.sandboxed);
                 // (Its scripts, started below, find the page's other iframes from their first line.)
                 view.siblings = self.frame_serials.get(&n).map(|&serial| (serial, self.frame_list.clone()));
+                view.outer = self.siblings.iter().chain(&self.outer).cloned().collect();
                 view.frame_place = f.place;
                 view.frame_withheld = self.withholds(f);
                 // Its shadows' textures are given back by this page's frame, never in the middle of one.
