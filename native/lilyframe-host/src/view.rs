@@ -453,6 +453,10 @@ fn anchor_named(page: &Page, named: &HashMap<String, Vec<usize>>, name: &str, n:
     named.get(name)?.iter().rev().copied().find(|&a| !inside(page, a, n))
 }
 
+/// How many times a layout is given what the view reads from its anchors: a chain of as many boxes, each anchored to the
+/// one before it, is in place; two boxes that would follow each other stop there.
+const ANCHOR_ROUNDS: usize = 8;
+
 /// Whether the core places the anchored node `n` (its rules and fallbacks sent): an absolute box, but one whose
 /// containing block is an inline box (the core lays that out on its lines, where it reads no anchors), or one an anchor
 /// of which is in a scroll container its containing block is not in (the core's boxes are not scrolled: its place
@@ -3638,11 +3642,21 @@ impl View {
     /// (`resolve_motion_paths`). What a page's boxes are once it is shown.
     pub fn lay_out_as_shown(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
         self.lay_out(viewport_w, viewport_h)?;
-        if self.resolve_anchors(viewport_w, viewport_h) {
-            self.lay_out(viewport_w, viewport_h)?;
-        }
+        self.follow_anchors(viewport_w, viewport_h)?;
         if self.resolve_motion_paths(viewport_w, viewport_h) {
             self.doc.layout(&self.page, viewport_w, viewport_h)?;
+        }
+        Ok(())
+    }
+
+    /// The page laid out again with what the view reads from its anchors, until none moves: an anchor may itself be placed
+    /// by anchors.
+    fn follow_anchors(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
+        for _ in 0..ANCHOR_ROUNDS {
+            if !self.resolve_anchors(viewport_w, viewport_h) {
+                break;
+            }
+            self.lay_out(viewport_w, viewport_h)?;
         }
         Ok(())
     }
@@ -4242,9 +4256,7 @@ impl View {
             self.lay_out(bounds.w as f64, bounds.h as f64)?;
         }
         // Anchor positioning: the insets and sizes read from anchors, now laid out; the page laid out again with them.
-        if self.resolve_anchors(bounds.w as f64, bounds.h as f64) {
-            self.lay_out(bounds.w as f64, bounds.h as f64)?;
-        }
+        self.follow_anchors(bounds.w as f64, bounds.h as f64)?;
         if self.resolve_motion_paths(bounds.w as f64, bounds.h as f64) {
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         }
@@ -8986,6 +8998,33 @@ mod anchor_tests {
         assert!(view.doc.scroll(sc, 0.0, 40.0).is_some());
         view.lay_out_as_shown(400.0, 300.0).unwrap();
         assert_eq!((at(view, p1), at(view, p2)), ((30.0, 40.0), (250.0, 120.0)));
+    }
+
+    /// Boxes each anchored to the one before it, all following one that a scroll moved: in place after one layout; two that
+    /// follow each other end.
+    #[test]
+    fn a_chain_of_anchored_boxes_is_in_place_after_one_layout() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } #sc { overflow: auto; width: 200px; height: 100px }\
+            #a { anchor-name: --a; width: 50px; height: 20px; margin-top: 60px } .p { position: fixed; width: 10px; height: 10px }\
+            #b1 { anchor-name: --b1; top: anchor(--a bottom) } #b2 { anchor-name: --b2; top: anchor(--b1 bottom) }\
+            #b3 { top: anchor(--b2 bottom) } #x { anchor-name: --x; top: calc(anchor(--y bottom) + 1px) }\
+            #y { anchor-name: --y; top: calc(anchor(--x bottom) + 1px) }\
+            </style></head><body><div id=sc><div id=a></div><div style='height: 500px'></div></div>\
+            <div id=b1 class=p></div><div id=b2 class=p></div><div id=b3 class=p></div><div id=x class=p></div><div id=y class=p></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-chain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let tops = |view: &super::View| ["b1", "b2", "b3"].map(|id| view.doc.read_box(named(view, id)).unwrap().0.y);
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!(tops(view), [80.0, 90.0, 100.0]);
+        let sc = named(view, "sc");
+        view.doc.scroll(sc, 0.0, 40.0);
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!(tops(view), [40.0, 50.0, 60.0]);
     }
 
     /// A page whose overflow is hidden stays where it is scrolled, and scripts scroll it (Chromium 152); the wheel does
