@@ -780,6 +780,19 @@ impl RunSink<'_> {
         }
     }
 
+    /// An inline box with both its edges placed, on two lines: on each it holds its edge's border and padding, be there
+    /// nothing else of it (Chromium 152, probed: `ab <s style="padding-left: 10px"> cd</s>`, ten wide after `ab`).
+    fn parted(&mut self, node: u32, entry: &InlineEntry) {
+        let line = self.line;
+        if let Some(extent) = self.extent(node)
+            && extent.first_line != line
+        {
+            // (NaN, a side not placed yet, is no bound.)
+            extent.right = extent.right.max(extent.open + entry.inset.left);
+            extent.left = extent.left.min(extent.close - entry.inset.right);
+        }
+    }
+
     fn entry(&self, node: u32) -> Option<&InlineEntry> {
         self.entries.get(*self.slot.get(node as usize)? as usize)
     }
@@ -1108,6 +1121,7 @@ impl inline::Sink for RunSink<'_> {
         {
             extent.right = extent.right.max(x + margin + entry.inset.left);
         }
+        self.parted(node, &entry);
     }
 
     fn close(&mut self, node: u32, x: f64, baseline: f64) {
@@ -1134,6 +1148,7 @@ impl inline::Sink for RunSink<'_> {
         {
             extent.left = extent.left.min(x);
         }
+        self.parted(node, &entry);
     }
 
     fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {

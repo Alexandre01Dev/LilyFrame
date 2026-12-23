@@ -820,6 +820,26 @@ fn an_inline_box_has_the_first_line_s_font_there() {
     );
 }
 
+/// A box over two lines is bounded by its edges on each, though it holds nothing else on one of them.
+#[test]
+fn a_box_over_two_lines_holds_its_edges_on_each() {
+    check(
+        "edges-apart",
+        "body{margin:0;font:16px/20px Arial}section{width:60px;border-top:1px solid}",
+        &[
+        ("<section>ab <s id=a style='padding-left:10px'><br>cd</s></section>", &[[0.0, 2.0, 27.797, 37.0]]),
+        ("<section>ab <s id=a style='border-left:7px solid;margin-left:3px'><br>c</s></section>", &[[0.0, 2.0, 27.797, 37.0]]),
+        ("<section>abc <s id=a style='padding-right:10px'>d<br></s></section>", &[[30.25, 2.0, 18.906, 17.0]]),
+        ("<section>abc <s id=a style='padding-right:10px;margin-right:4px'>d<br></s>e</section>", &[[30.25, 2.0, 18.906, 17.0]]),
+        ("<section style='width:min-content'><s id=a style='padding:0 5px'>aaa</s><s id=b style='padding:0 5px'> aaa</s></section>", &[[0.0, 2.0, 36.703, 17.0], [0.0, 2.0, 41.703, 37.0]]),
+        ("<section dir=rtl>ab <s id=a style='padding-right:10px'><br>cd</s></section>", &[[32.203, 2.0, 27.797, 37.0]]),
+        ("<section>abcd <s id=a style='padding-left:10px'><b id=b style='margin-left:-30px'>x</b></s></section>", &[[39.141, 2.0, 0.0, 17.0], [19.141, 2.0, 8.906, 17.0]]),
+        ("<section>ab <s id=a style='padding-left:10px'><u id=b><br>c</u></s></section>", &[[0.0, 2.0, 27.797, 37.0], [0.0, 22.0, 8.0, 17.0]]),
+        ("<section>ab <s id=a style='padding-left:10px;padding-right:5px'><u id=b><br>c<br></u></s></section>", &[[0.0, 2.0, 27.797, 37.0], [0.0, 22.0, 8.0, 17.0]]),
+        ],
+    );
+}
+
 /// Between two texts, or a text and an atomic inline, the one before says whether a line may break; a `nowrap` box that ends in
 /// one that wraps lets it break there, where the characters do.
 #[test]
