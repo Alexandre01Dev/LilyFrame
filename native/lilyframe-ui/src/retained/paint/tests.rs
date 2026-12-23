@@ -19412,7 +19412,8 @@ fn a_table_is_broken_between_its_rows_and_inside_its_cells() {
 /// css-break `table/repeated-section/header`, `-footer`, `-header-footer`, `-multiple-row-groups`): in four columns
 /// 25 wide and 100 high filled in turn, a block 320 high under a header 20 high is in all four, 80 high in each below
 /// the header; one 240 high between a header and a footer 20 high, 60 in each; and a footer 10 high, four groups of
-/// 150, 20, 90 and 100 broken 90 a column. Each repeated group's box is its first fragment's.
+/// 150, 20, 90 and 100 broken 90 a column. Each repeated group's box is its first fragment's. (Each block in a row, as
+/// the compiler puts a table's or a group's content in an anonymous row, CSS 2.1 §17.2.1; the core gives it its cell.)
 #[test]
 fn a_table_repeats_its_header_and_footer_in_each_column() {
     use crate::flex::{Multicol, multicol_flags};
@@ -19437,41 +19438,33 @@ fn a_table_repeats_its_header_and_footer_in_each_column() {
         insert(Some(0), container.clone()),
         insert(Some(1), part(Display::Table)),
         insert(Some(2), repeated(Display::TableHeaderGroup)),
-        insert(Some(3), column_block(Some(20.0))),
-        insert(Some(2), static_block(25.0, 320.0)),
+        insert(Some(3), part(Display::TableRow)),
+        insert(Some(4), column_block(Some(20.0))),
+        insert(Some(2), part(Display::TableRow)),
+        insert(Some(6), static_block(25.0, 320.0)),
     ];
     let ids = apply(&mut page, &operations, "");
     let rects = rects_of(&page, &ids);
-    assert_eq!(
-        rects[2..],
-        [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 25.0, 20.0), (0.0, 0.0, 25.0, 20.0), (0.0, 20.0, 100.0, 80.0)],
-        "{rects:?}"
-    );
+    let (header, body) = ((0.0, 0.0, 25.0, 20.0), (0.0, 20.0, 100.0, 80.0));
+    assert_eq!(rects[2..], [(0.0, 0.0, 100.0, 100.0), header, header, header, body, body], "{rects:?}");
     let (mut page, _) = document();
     let operations = [
         insert(None, root.clone()),
         insert(Some(0), container.clone()),
         insert(Some(1), part(Display::Table)),
         insert(Some(2), repeated(Display::TableHeaderGroup)),
-        insert(Some(3), column_block(Some(20.0))),
-        insert(Some(2), static_block(25.0, 240.0)),
+        insert(Some(3), part(Display::TableRow)),
+        insert(Some(4), column_block(Some(20.0))),
+        insert(Some(2), part(Display::TableRow)),
+        insert(Some(6), static_block(25.0, 240.0)),
         insert(Some(2), repeated(Display::TableFooterGroup)),
-        insert(Some(6), column_block(Some(20.0))),
+        insert(Some(8), part(Display::TableRow)),
+        insert(Some(9), column_block(Some(20.0))),
     ];
     let ids = apply(&mut page, &operations, "");
     let rects = rects_of(&page, &ids);
-    assert_eq!(
-        rects[2..],
-        [
-            (0.0, 0.0, 100.0, 100.0),
-            (0.0, 0.0, 25.0, 20.0),
-            (0.0, 0.0, 25.0, 20.0),
-            (0.0, 20.0, 100.0, 60.0),
-            (0.0, 80.0, 25.0, 20.0),
-            (0.0, 80.0, 25.0, 20.0),
-        ],
-        "{rects:?}"
-    );
+    let (body, footer) = ((0.0, 20.0, 100.0, 60.0), (0.0, 80.0, 25.0, 20.0));
+    assert_eq!(rects[2..], [(0.0, 0.0, 100.0, 100.0), header, header, header, body, body, footer, footer, footer], "{rects:?}");
     let mut table = part(Display::Table);
     table.layout.width = Length::Percent(100.0);
     let (mut page, _) = document();
@@ -19480,31 +19473,21 @@ fn a_table_repeats_its_header_and_footer_in_each_column() {
         insert(Some(0), container),
         insert(Some(1), table),
         insert(Some(2), repeated(Display::TableFooterGroup)),
-        insert(Some(3), column_block(Some(10.0))),
+        insert(Some(3), part(Display::TableRow)),
+        insert(Some(4), column_block(Some(10.0))),
     ];
     for (at, height) in [150.0, 20.0, 90.0, 100.0].into_iter().enumerate() {
         operations.push(insert(Some(2), part(Display::TableRowGroup)));
-        operations.push(insert(Some(5 + 2 * at), column_block(Some(height))));
+        operations.push(insert(Some(6 + 3 * at), part(Display::TableRow)));
+        operations.push(insert(Some(7 + 3 * at), column_block(Some(height))));
     }
     let ids = apply(&mut page, &operations, "");
     let rects = rects_of(&page, &ids);
-    assert_eq!(
-        rects[2..],
-        [
-            (0.0, 0.0, 100.0, 100.0),
-            (0.0, 90.0, 25.0, 10.0),
-            (0.0, 90.0, 25.0, 10.0),
-            (0.0, 0.0, 50.0, 90.0),
-            (0.0, 0.0, 50.0, 90.0),
-            (25.0, 60.0, 25.0, 20.0),
-            (25.0, 60.0, 25.0, 20.0),
-            (25.0, 0.0, 50.0, 90.0),
-            (25.0, 0.0, 50.0, 90.0),
-            (50.0, 0.0, 50.0, 90.0),
-            (50.0, 0.0, 50.0, 90.0),
-        ],
-        "{rects:?}"
-    );
+    let groups = [(0.0, 90.0, 25.0, 10.0), (0.0, 0.0, 50.0, 90.0), (25.0, 60.0, 25.0, 20.0), (25.0, 0.0, 50.0, 90.0), (50.0, 0.0, 50.0, 90.0)];
+    assert_eq!(rects[2], (0.0, 0.0, 100.0, 100.0), "{rects:?}");
+    for (at, group) in groups.into_iter().enumerate() {
+        assert_eq!(rects[3 + 3 * at..6 + 3 * at], [group; 3], "{rects:?}");
+    }
 }
 
 /// A table's header higher than a quarter of its columns is not repeated, and a repeated one goes on with the first
@@ -19536,21 +19519,23 @@ fn a_table_repeats_short_headers_only_and_with_their_first_row() {
             operations.push(insert(Some(row + 1), block.clone()));
         }
     };
+    // (The header's block in a row, as the compiler puts a group's content in an anonymous row.)
     let (mut page, _) = document();
     let mut operations = vec![
         insert(None, root.clone()),
         insert(Some(0), container.clone()),
         insert(Some(1), part(Display::Table)),
         insert(Some(2), header.clone()),
-        insert(Some(3), column_block(Some(30.0))),
+        insert(Some(3), part(Display::TableRow)),
+        insert(Some(4), column_block(Some(30.0))),
     ];
     rows(&mut operations, 2, 4);
     let ids = apply(&mut page, &operations, "");
     let rects = rects_of(&page, &ids);
-    assert_eq!(rects[2..5], [(0.0, 0.0, 50.0, 100.0), (0.0, 0.0, 25.0, 30.0), (0.0, 0.0, 25.0, 30.0)], "{rects:?}");
+    assert_eq!(rects[2..6], [(0.0, 0.0, 50.0, 100.0), (0.0, 0.0, 25.0, 30.0), (0.0, 0.0, 25.0, 30.0), (0.0, 0.0, 25.0, 30.0)], "{rects:?}");
     let tops = [(0.0, 30.0), (0.0, 60.0), (25.0, 0.0), (25.0, 30.0)];
     for (row, (x, y)) in tops.into_iter().enumerate() {
-        assert_eq!(rects[5 + 3 * row..8 + 3 * row], [(x, y, 25.0, 30.0); 3], "{rects:?}");
+        assert_eq!(rects[6 + 3 * row..9 + 3 * row], [(x, y, 25.0, 30.0); 3], "{rects:?}");
     }
     let (mut page, _) = document();
     let mut operations = vec![
@@ -19559,13 +19544,14 @@ fn a_table_repeats_short_headers_only_and_with_their_first_row() {
         insert(Some(1), column_block(Some(70.0))),
         insert(Some(1), part(Display::Table)),
         insert(Some(3), header),
-        insert(Some(4), column_block(Some(20.0))),
+        insert(Some(4), part(Display::TableRow)),
+        insert(Some(5), column_block(Some(20.0))),
     ];
     rows(&mut operations, 3, 2);
     let ids = apply(&mut page, &operations, "");
     let rects = rects_of(&page, &ids);
-    assert_eq!(rects[3..6], [(25.0, 0.0, 25.0, 80.0), (25.0, 0.0, 25.0, 20.0), (25.0, 0.0, 25.0, 20.0)], "{rects:?}");
-    assert_eq!(rects[6..], [(25.0, 20.0, 25.0, 30.0), (25.0, 20.0, 25.0, 30.0), (25.0, 20.0, 25.0, 30.0), (25.0, 50.0, 25.0, 30.0), (25.0, 50.0, 25.0, 30.0), (25.0, 50.0, 25.0, 30.0)], "{rects:?}");
+    assert_eq!(rects[3..7], [(25.0, 0.0, 25.0, 80.0), (25.0, 0.0, 25.0, 20.0), (25.0, 0.0, 25.0, 20.0), (25.0, 0.0, 25.0, 20.0)], "{rects:?}");
+    assert_eq!(rects[7..], [(25.0, 20.0, 25.0, 30.0), (25.0, 20.0, 25.0, 30.0), (25.0, 20.0, 25.0, 30.0), (25.0, 50.0, 25.0, 30.0), (25.0, 50.0, 25.0, 30.0), (25.0, 50.0, 25.0, 30.0)], "{rects:?}");
 }
 
 /// `break-before` and `break-after: avoid` between columns (document ABI 50): Blink 158 breaks at the latest earlier
