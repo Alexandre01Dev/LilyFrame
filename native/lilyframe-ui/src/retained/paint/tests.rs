@@ -2910,6 +2910,57 @@ fn table_style(tables: &mut Tables, index: usize) -> &mut flex::Style {
     }
 }
 
+/// A table's last baseline is its last row's, its first baseline its first row's (Chromium 152, probed: two rows of
+/// cells 50 high aligned to their tops, each row's baseline at its bottom). Beside a block 10 high in a flex row lined
+/// up by last baselines, the block ends at the second row's bottom, 100 down: with a caption 20 high below the rows
+/// too, and the table in a grid or in a block; by first baselines, at the first row's, 50 down; an inline table sits
+/// on its line by its first row's too.
+#[test]
+fn a_table_s_last_baseline_is_its_last_row_s() {
+    use crate::flex::VerticalAlign;
+    // In a flex row aligned `align` (none: an inline table on a line), the table in a box of `holder`: where the block
+    // beside it is.
+    let laid = |align: Option<Align>, holder: Option<Display>, caption: bool| {
+        let (_, font) = document();
+        let mut tables = Tables::new(font, 400.0);
+        let parent = match align {
+            Some(align) => {
+                let mut row = sized(300.0, 0.0);
+                row.layout.height = Length::Auto;
+                row.layout.align_items = align;
+                tables.add(0, row)
+            }
+            None => 0,
+        };
+        let mut beside = sized(10.0, 10.0);
+        beside.layout.display = Display::Block;
+        beside.layout.inline = align.is_none();
+        let beside = tables.add(parent, beside);
+        let parent = holder.map_or(parent, |display| tables.part(parent, display));
+        let table = tables.table(parent, 0.0);
+        table_style(&mut tables, table).inline = align.is_none();
+        if caption {
+            let caption = tables.part(table, Display::TableCaption);
+            table_style(&mut tables, caption).table.caption_bottom = true;
+            let mut block = sized(20.0, 20.0);
+            block.layout.display = Display::Block;
+            tables.add(caption, block);
+        }
+        for _ in 0..2 {
+            let row = tables.part(table, Display::TableRow);
+            cell_with_block(&mut tables, row, VerticalAlign::Top, 50.0, 10.0);
+        }
+        let (document, ids) = table_rects(&tables);
+        (rect_in(&document, &ids, table).3, rect_in(&document, &ids, beside).1)
+    };
+    assert_eq!(laid(Some(Align::LastBaseline), None, false), (100.0, 90.0));
+    assert_eq!(laid(Some(Align::LastBaseline), None, true), (120.0, 90.0));
+    assert_eq!(laid(Some(Align::LastBaseline), Some(Display::Grid), false), (100.0, 90.0));
+    assert_eq!(laid(Some(Align::LastBaseline), Some(Display::Block), false), (100.0, 90.0));
+    assert_eq!(laid(Some(Align::Baseline), None, false), (100.0, 40.0));
+    assert_eq!(laid(None, None, false), (100.0, 40.0));
+}
+
 /// A cell that holds no box takes no part in its row's baseline: an empty cell 26 high beside a line of text makes a
 /// row 26 high (not the text's ascent above the empty cell's 26).
 #[test]

@@ -2492,8 +2492,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             result_base,
             child_count,
         )?;
-        // A table's last baseline is its first too (Chromium's): its record's `last` stays `NONE`.
+        // Its last baseline is its last row's (Chromium 152, probed: a table of two rows 50 high with cells aligned to
+        // their tops, a caption below or not, gives a flex row's `last baseline` the second row's bottom, as a block
+        // or a grid holding it; WPT css-flexbox `alignment/flex-align-baseline-table-001`).
         self.ws.records[record as usize].baseline = first_baseline.unwrap_or(f64::NAN);
+        let last = row_count.checked_sub(1).map(|last| {
+            let row = self.ws.table_rows[grid.rows + last];
+            row.y + row.baseline()
+        });
+        self.set_last_baseline(record, last.or(first_baseline))?;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         self.end_grid(grid);
