@@ -174,6 +174,34 @@ fn margins_go_through_empty_blocks_in_an_inline_box() {
     );
 }
 
+/// A float after an inline box's edge that takes room is after something on its line.
+#[test]
+fn an_inline_box_s_edge_is_before_the_floats_in_it() {
+    check(
+        "edges",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}i{float:left;width:50%;height:10px}",
+        &[
+            ("<section><div id=a><span id=b style=margin-left:40px><i id=c></i><i id=d></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [340.0, 2.0, 0.0, 17.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=margin-left:40px><i id=c></i> <i id=d></i> </span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [340.0, 2.0, 0.0, 17.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=padding-left:40px><i id=c></i><i id=d></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [300.0, 2.0, 40.0, 17.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=padding-left:40px><i id=c></i><i id=d></i>abc</span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [300.0, 2.0, 65.797, 17.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=padding-left:40px><i id=c></i></span><i id=d></i></div></section>", &[[100.0, 1.0, 400.0, 20.0], [300.0, 2.0, 40.0, 17.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=padding-right:40px><i id=c></i></span><i id=d></i></div></section>", &[[100.0, 1.0, 400.0, 20.0], [300.0, 2.0, 40.0, 17.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a>ab<i id=b></i><i id=c></i></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a>ab<i id=b></i><i id=c></i>cd</div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a>ab<br><i id=b></i><i id=c></i>cd</div></section>", &[[100.0, 1.0, 400.0, 50.0], [100.0, 21.0, 200.0, 10.0], [300.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=margin-left:40px><i id=c></i><i id=d></i><i id=e></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [340.0, 2.0, 0.0, 17.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0], [300.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=margin-left:40px><i id=c></i><i id=d></i><i id=e></i></span>a</div></section>", &[[100.0, 1.0, 400.0, 20.0], [340.0, 2.0, 0.0, 17.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0], [300.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=margin-left:40px><i id=c style=float:right></i><i id=d style=float:right></i><i id=e></i></span>a</div></section>", &[[100.0, 1.0, 400.0, 20.0], [140.0, 2.0, 0.0, 17.0], [300.0, 1.0, 200.0, 10.0], [300.0, 21.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=margin-left:-40px><i id=c></i><i id=d></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [460.0, 2.0, 0.0, 17.0], [100.0, 1.0, 200.0, 10.0], [300.0, 1.0, 200.0, 10.0]]),
+            ("<section><div id=a><span id=b style=margin-left:40px><i id=c style=width:100%></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [140.0, 2.0, 0.0, 17.0], [100.0, 21.0, 400.0, 10.0]]),
+            ("<section><div id=a><span id=b style=margin-left:40px><i id=c style=width:100%></i></span>abc</div></section>", &[[100.0, 1.0, 400.0, 20.0], [140.0, 2.0, 0.0, 17.0], [100.0, 21.0, 400.0, 10.0]]),
+            ("<section><div id=a><b id=b style=display:inline-block;width:0></b><i id=c></i><i id=d></i></div></section>", &[[100.0, 1.0, 400.0, 20.0], [500.0, 16.0, 0.0, 0.0], [100.0, 1.0, 200.0, 10.0], [300.0, 1.0, 200.0, 10.0]]),
+            ("<section><div id=a><b id=b style=display:inline-block;width:1px></b><i id=c></i><i id=d></i></div></section>", &[[100.0, 1.0, 400.0, 20.0], [300.0, 16.0, 1.0, 0.0], [100.0, 1.0, 200.0, 10.0], [100.0, 21.0, 200.0, 10.0]]),
+        ],
+    );
+}
+
 /// A caption of its own width, and where its automatic margins put it.
 #[test]
 fn a_caption_has_its_own_width() {

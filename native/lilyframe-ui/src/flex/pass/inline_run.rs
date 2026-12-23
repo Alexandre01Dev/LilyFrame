@@ -2626,6 +2626,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 {
                     leaves = Some((extent.line, extent.line_end));
                 }
+                // An inline box's edge that takes room is before a float too, as a word is (Chromium 152, WPT CSS2
+                // `floats-149`: of two floats of half the line in a box with a margin of 40, the second is under the line).
+                if inner.kind == InlineKind::Box && extent.placed && !extent.open.is_nan() && inner.margins.left + inner.inset.left > 0.0 {
+                    let opened = (extent.first_line, extent.open + inner.inset.left);
+                    leaves = Some(leaves.filter(|&before| before > opened).unwrap_or(opened));
+                }
+                let mut closed = at;
+                while closed != entry && self.ws.inline_entries[closed].end as usize == at + 1 {
+                    let (of, extent) = (self.ws.inline_entries[closed], self.ws.inline_extents[closed]);
+                    if of.kind == InlineKind::Box && extent.placed && !extent.close.is_nan() && of.margins.right + of.inset.right > 0.0 {
+                        let end = (extent.line, extent.line_end);
+                        leaves = Some(leaves.filter(|&before| before > end).unwrap_or(end));
+                    }
+                    closed = of.parent as usize;
+                }
             }
             for extent in &self.ws.inline_extents[entry..stop] {
                 on_a_line |= extent.placed && extent.line != NONE;
