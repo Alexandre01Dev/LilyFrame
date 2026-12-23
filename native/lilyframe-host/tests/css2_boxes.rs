@@ -1273,3 +1273,29 @@ fn a_combined_text_is_a_letter_among_the_others() {
         ],
     );
 }
+
+/// A caption's sides, its margins and its size are those of its table's writing mode: as long as a vertical table when it
+/// has no height, its automatic margins above and below it (Chromium 152).
+#[test]
+fn a_caption_is_laid_out_in_its_table_s_writing_mode() {
+    check(
+        "cv",
+        "body{margin:0;font:16px/20px Arial} section{height:200px;margin:0 0 10px} table{border-spacing:0;writing-mode:vertical-lr} td{padding:0} caption{height:auto} .r{writing-mode:vertical-rl}.d{width:30px;height:120px}",
+        &[
+            ("<section><table id=a><caption id=b style='width:20px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 120.0], [0.0, 0.0, 20.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;height:50px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 120.0], [0.0, 0.0, 20.0, 50.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a class=r><caption id=b style='width:20px;height:50px;margin:auto 0'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 120.0], [30.0, 35.0, 20.0, 50.0], [0.0, 0.0, 30.0, 120.0], [0.0, 0.0, 30.0, 120.0], [0.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;margin:10px 5px 15px 3px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 58.0, 120.0], [3.0, 10.0, 20.0, 95.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a class=r><caption id=b style='width:20px;margin:10px 5px 15px 3px;caption-side:bottom'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 58.0, 120.0], [3.0, 10.0, 20.0, 95.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;height:50px;margin:auto 4px 10px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 58.0, 120.0], [4.0, 60.0, 20.0, 50.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a class=r><caption id=b style='width:20px;height:150px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 150.0], [30.0, 0.0, 20.0, 150.0], [0.0, 0.0, 30.0, 150.0], [0.0, 0.0, 30.0, 150.0], [0.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;margin:0 10% 0 20%'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 86.0, 120.0], [24.0, 0.0, 20.0, 120.0], [56.0, 0.0, 30.0, 120.0], [56.0, 0.0, 30.0, 120.0], [56.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a style='writing-mode:horizontal-tb'><caption id=b style='writing-mode:vertical-lr;height:30px;width:20px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 30.0, 150.0], [0.0, 0.0, 20.0, 30.0], [0.0, 30.0, 30.0, 120.0], [0.0, 30.0, 30.0, 120.0], [0.0, 30.0, 30.0, 120.0]]),
+            ("<section><table id=a style='writing-mode:horizontal-tb'><caption id=b style='writing-mode:vertical-lr;margin:0 auto 5px 3px'>ab</caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 30.0, 142.797], [3.0, 0.0, 27.0, 17.797], [0.0, 22.797, 30.0, 120.0], [0.0, 22.797, 30.0, 120.0], [0.0, 22.797, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='writing-mode:horizontal-tb;width:20px'>ab</caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 120.0], [0.0, 0.0, 20.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a style='writing-mode:vertical-rl;direction:rtl'><caption id=b style='width:20px;height:50px;margin:0 2px 10px 0'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 52.0, 120.0], [30.0, 60.0, 20.0, 50.0], [0.0, 0.0, 30.0, 120.0], [0.0, 0.0, 30.0, 120.0], [0.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;height:50px;margin:100px 0 0'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 150.0], [0.0, 100.0, 20.0, 50.0], [20.0, 0.0, 30.0, 150.0], [20.0, 0.0, 30.0, 150.0], [20.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;height:50px;margin:0 0 0 100px'></caption><tr id=c><td id=d><div id=e class=d style='height:60px'></div></table></section>", &[[0.0, 0.0, 150.0, 60.0], [100.0, 0.0, 20.0, 50.0], [120.0, 0.0, 30.0, 60.0], [120.0, 0.0, 30.0, 60.0], [120.0, 0.0, 30.0, 60.0]]),
+        ],
+    );
+}
