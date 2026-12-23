@@ -2488,7 +2488,8 @@ impl<'s, S: Source> Cursor<'s, S> {
             }
             sibling = self.source.next_sibling(at);
         }
-        Some((text::TextWrap::default(), false))
+        // (As the last text read has it: how words break is inherited.)
+        Some((self.reading.as_ref().map_or_else(text::TextWrap::default, |reading| reading.style.wrap), false))
     }
 
     /// After the end edge of `node`: what does not wrap in it may be broken after when what is around it wraps (Blink's
@@ -3525,19 +3526,30 @@ impl<'s, S: Source> Breaker<'s, S> {
 
     /// The cursor at `from` with the last word of its segment broken before its last character, where the end edges after it,
     /// in the segment or `beyond` it, have no room and its text allows it (Blink's `LineBreaker::HandleOverflow` takes the
-    /// last item that can break; Chromium 152, probed: a `<code>` with a padding whose word is as wide as its line).
+    /// last item that can break; Chromium 152, probed: a `<code>` with a padding whose word is as wide as its line). An empty
+    /// box's edges hang there, but where `word-break: break-all` finds no place to break after them.
     #[cold]
     #[inline(never)]
     fn cut_before_edges(&self, from: &Cursor<'s, S>, beyond: bool) -> Option<Cursor<'s, S>> {
         let mut probe = from.clone();
         let mut cut: Option<Cut> = None;
         let mut edges = 0.0;
+        // The boxes that open after that word, whether they have edges, and whether it breaks between any two letters.
+        let (mut open, mut boxed, mut letters) = (0usize, false, false);
         loop {
             match probe.next() {
-                Some(Piece::Open { .. }) => {}
+                Some(Piece::Open { width, .. }) => {
+                    open += 1;
+                    boxed |= width > 0.0;
+                }
+                Some(Piece::Close { width, .. }) if open > 0 => {
+                    open -= 1;
+                    boxed |= width > 0.0;
+                }
                 Some(Piece::Close { width, .. }) => edges += width,
                 Some(Piece::Word { node, text, width, .. }) => {
                     let reading = probe.reading.as_ref().filter(|reading| reading.node == node)?;
+                    (boxed, letters) = (false, reading.style.wrap.breaks_all());
                     cut = if reading.breaks && reading.style.wrap.breaks_overflowing() {
                         text::split_point(reading.font, reading.style, text, width, width - 2.0 * text::unit())
                             .map(|head| Cut { at: text.as_ptr() as usize, head })
@@ -3546,8 +3558,18 @@ impl<'s, S: Source> Breaker<'s, S> {
                     };
                     edges = 0.0;
                 }
-                _ => break,
+                Some(Piece::Space { .. } | Piece::Break { .. }) => break,
+                _ => {
+                    letters = false;
+                    break;
+                }
             }
+        }
+        if boxed && edges == 0.0 {
+            if !letters {
+                return None;
+            }
+            edges = 1.0;
         }
         let mut start = from.clone();
         start.cut = Some(cut.filter(|_| beyond || edges > 0.0)?);
