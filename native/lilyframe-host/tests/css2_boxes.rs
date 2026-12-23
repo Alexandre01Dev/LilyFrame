@@ -1299,3 +1299,39 @@ fn a_caption_is_laid_out_in_its_table_s_writing_mode() {
         ],
     );
 }
+
+/// A list item's first line trimmed by the item or by what is around it (`text-box-trim`) does not go down for the item's
+/// outside marker; one trimmed in a block of its own does (Chromium 152).
+#[test]
+fn a_marker_does_not_move_a_trimmed_line() {
+    check(
+        "tla",
+        "body{margin:0;font:20px/40px Arial} section{width:300px;margin:0 0 30px;padding-left:60px} ul{list-style-type:'X';margin:0;padding:0} .t{text-box-trim:trim-both;text-box-edge:text} .s{text-box-trim:trim-start;text-box-edge:text} .e{text-box-trim:trim-end;text-box-edge:text}",
+        &[
+            ("<section><ul id=a class=t><li id=b class=t><ul id=c class=t><li id=d class=t>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t><ul id=c><li id=d>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a class=t><li id=b><ul id=c><li id=d>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b><ul id=c class=t><li id=d class=t>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 9.0, 300.0, 22.0], [60.0, 9.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b><ul id=c><li id=d class=t>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 9.0, 300.0, 22.0], [60.0, 9.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t><div id=c>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b><div id=c class=t>X</div></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 9.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t><div id=c class=t>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t style='font-size:30px'><div id=c style='font-size:20px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b style='font-size:30px'><div id=c class=t style='font-size:20px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 34.0], [60.0, 0.0, 300.0, 34.0], [60.0, 12.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t style='line-height:70px'><div id=c style='line-height:40px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=s style='line-height:20px'><div id=c style='line-height:40px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0]]),
+            ("<section><ul id=a><li id=b style='line-height:60px'><div id=c class=t style='line-height:40px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 41.0], [60.0, 0.0, 300.0, 41.0], [60.0, 19.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=e><div id=c>X</div></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0]]),
+            ("<section><ul id=a class=t><li id=b class=t><div id=c style='display:flex'><p id=d style='margin:0'>X</p></div></ul></section>", &[[60.0, 0.0, 300.0, 40.0], [60.0, 0.0, 300.0, 40.0], [60.0, 0.0, 300.0, 40.0], [60.0, 0.0, 13.344, 40.0]]),
+            ("<section><ul id=a class=t><li id=b class=t><div id=c style='display:flex'><p id=d class=t style='margin:0'>X</p></div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 13.344, 22.0]]),
+            ("<section><ul id=a class=t><li id=b class=t><div id=c style='display:flex;padding-top:3px'><p id=d class=t style='margin:0'>X</p></div></ul></section>", &[[60.0, 0.0, 300.0, 25.0], [60.0, 0.0, 300.0, 25.0], [60.0, 0.0, 300.0, 25.0], [60.0, 3.0, 13.344, 22.0]]),
+            ("<section><ul id=a class=t style='padding-top:2px'><li id=b style='padding-top:3px'><div id=c>X</div></ul></section>", &[[60.0, 0.0, 300.0, 36.0], [60.0, 2.0, 300.0, 34.0], [60.0, 5.0, 300.0, 31.0]]),
+            ("<section><ul id=a><li id=b class=t><h id=c1 style='margin:7px 0;font-size:16px;line-height:18px'>X</h1></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a class=t><li id=b><div id=c>X</div><li id=d style='font-size:30px'><div id=e style='font-size:20px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 65.0], [60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 31.0, 300.0, 34.0], [60.0, 34.0, 300.0, 31.0]]),
+            ("<section><ul id=a class=t><li id=b style='font-size:30px;line-height:50px'><div id=c style='font-size:20px;line-height:22px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a class=t><li id=b style='list-style-position:inside'><div id=c>X</div></ul></section>", &[[60.0, 0.0, 300.0, 62.0], [60.0, 0.0, 300.0, 62.0], [60.0, 31.0, 300.0, 31.0]]),
+            ("<section><ul id=a class=t><li id=b><div id=c></div><div id=d>X</div></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 0.0], [60.0, 0.0, 300.0, 31.0]]),
+            ("<section><ul id=a class=t><li id=b><i id=c style='float:left;width:10px;height:10px'></i><div id=d>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 10.0, 10.0], [60.0, 0.0, 300.0, 22.0]]),
+        ],
+    );
+}

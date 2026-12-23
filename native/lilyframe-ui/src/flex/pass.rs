@@ -9048,7 +9048,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     && let Some((over, out)) = marker
                     && let Some(line) = laid_out.first_baseline()
                 {
-                    let pushed = (over - line).max(0.0);
+                    // (Not one that is trimmed: WPT css-inline `text-box-trim-list-001`.)
+                    let pushed = if trim_first { 0.0 } else { (over - line).max(0.0) };
                     child_top += pushed;
                     offset += pushed;
                     if let Some(out) = out {
