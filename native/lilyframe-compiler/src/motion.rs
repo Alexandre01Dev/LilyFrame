@@ -837,7 +837,7 @@ pub struct Sampled {
     pub progress: Option<f64>,
 }
 
-/// Whether two lists name the same animations with the same timing (a restyle that leaves them as they are; the C#
+/// Whether two lists name the same animations with the same timing and values (a restyle that leaves them as they are; the C#
 /// `LilyAnimationRunner.Same`).
 pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool {
     let (a, b) = (a.unwrap_or(&[]), b.unwrap_or(&[]));
@@ -852,6 +852,7 @@ pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool
                 && x.paused == y.paused
                 && x.fields == y.fields
                 && x.discrete == y.discrete
+                && x.frames == y.frames
         })
 }
 

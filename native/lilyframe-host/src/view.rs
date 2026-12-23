@@ -8638,6 +8638,25 @@ mod anchor_tests {
         assert_eq!(told, [(50, e, vec![("--x".to_string(), "150px".to_string())])]);
     }
 
+    /// An animation whose keyframes compute other values after a restyle moves to those, at the time it was (Chromium 152,
+    /// probed): from what a variable another animation switched gives them.
+    #[test]
+    fn an_animation_follows_what_a_restyle_gives_its_keyframes() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } div { height: 20px; --x: 44px }\
+            @keyframes x { from { --x: 50px } to { --x: 150px } } @keyframes s { from { width: var(--x) } to { width: 200px } }\
+            #a { animation: x 100s linear -60s paused, s 100s linear -50s paused }</style></head><body><div id=a></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-restyled-keyframes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.motion_virtual_clock = true;
+        view.lay_out_in_motion(400.0, 300.0).unwrap();
+        let a = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).unwrap();
+        assert_eq!(view.doc.read_box(a).unwrap().0.width, 175.0);
+    }
+
     /// A line break in a line height of 0 adds none of its font's height to its line, as a text there: two lines of
     /// 20 px are 40 px high (Chromium 152; WPT css-flexbox/alignment/flex-align-baseline-overflow-001).
     #[test]
