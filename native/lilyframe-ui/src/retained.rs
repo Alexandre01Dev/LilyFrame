@@ -610,6 +610,10 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
     fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
         strut(&self.styles[node.0 as usize], self.fonts)
     }
+
+    fn ellipsis(&self, node: flex::NodeId) -> f64 {
+        ellipsis(&self.styles[node.0 as usize], self.fonts)
+    }
 }
 
 /// The font numbered `number` (from 1), when the document holds it.
@@ -635,6 +639,15 @@ fn inline_content<'a>(
         text: &texts[index],
         style: &text.style,
     })
+}
+
+/// The width of an ellipsis in a container's font, its letters not spaced (Chromium 152, probed).
+fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
+    let Some((strut, font)) = style.strut.as_ref().and_then(|strut| Some((strut, font_at(fonts, strut.font)?))) else {
+        return 0.0;
+    };
+    let plain = text::TextStyle { letter_spacing: 0.0, word_spacing: 0.0, ..strut.style };
+    crate::inline::ellipsis_of(font, &plain).1
 }
 
 /// A container's strut and line alignment.
@@ -4160,6 +4173,11 @@ impl UiDocument {
             fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 strut(&self.document.styles[slot], &self.document.fonts)
+            }
+
+            fn ellipsis(&self, node: flex::NodeId) -> f64 {
+                let slot = self.slots.get(node.0 as usize).map(|&slot| slot as usize);
+                slot.map_or(0.0, |slot| ellipsis(&self.document.styles[slot], &self.document.fonts))
             }
         }
         let mut replay = Replay {

@@ -1396,6 +1396,47 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         lines
     }
 
+    /// The forced break that ends the last line a clamp (`-webkit-line-clamp`) shows of a run is as wide as the ellipsis
+    /// drawn there, in the font of the line's own box, when there is room for it before `edge` (Chromium 152, probed; WPT
+    /// css-overflow `line-clamp/webkit-line-clamp-051`): the inline boxes around it are too, but for one with borders or
+    /// padding, whose own edges bound it.
+    #[inline(never)]
+    fn widen_clamped_break(&mut self, container: u32, start: usize, line: u32, edge: f64, area: Option<(f64, f64)>) {
+        let ends = |this: &Self, index: usize| {
+            let extent = &this.ws.inline_extents[index];
+            this.ws.inline_entries[index].kind == InlineKind::Text
+                && extent.placed
+                && extent.line == line
+                && this.is_forced_break(this.ws.inline_entries[index].node)
+        };
+        let Some(index) = (start..self.ws.inline_entries.len()).find(|&index| ends(self, index)) else {
+            return;
+        };
+        let source = NodeId(self.source_of(container));
+        let width = self.measurer.as_deref().map_or(0.0, |measurer| measurer.ellipsis(source));
+        let from = self.ws.inline_rects[index].x;
+        if width <= 0.0 || from + width > edge + 1e-6 {
+            return;
+        }
+        let rect = &mut self.ws.inline_rects[index];
+        rect.width = width;
+        // (As high as the ellipsis, in that font.)
+        if let Some((ascent, descent)) = area.filter(|_| rect.baseline.is_finite()) {
+            rect.y += rect.baseline - ascent;
+            (rect.height, rect.baseline) = (ascent + descent, ascent);
+        }
+        let mut around = self.ws.inline_entries[index].parent;
+        while around != NONE {
+            let entry = self.ws.inline_entries[around as usize];
+            if entry.inset.left != 0.0 || entry.inset.right != 0.0 {
+                return;
+            }
+            let rect = &mut self.ws.inline_rects[around as usize];
+            rect.width = rect.width.max(from + width - rect.x);
+            around = entry.parent;
+        }
+    }
+
     /// Forget the run's entries from `start`.
     fn end_run(&mut self, start: usize) {
         for index in start..self.ws.inline_entries.len() {
@@ -1737,6 +1778,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 _ => Rect4::at(left, top),
             };
             self.ws.inline_rects[index] = rect;
+        }
+        if let Some(left_over) = self.clamp
+            && left_over > 0
+            && lines.count >= left_over as usize
+        {
+            let followed = lines.count > left_over as usize
+                || self.clamp_followed
+                || self.followed_in_flow(children.0, children.2, self.ws.children.len() - children.0);
+            if followed && let Some(width) = inner_width {
+                // (Its line's own offset is room too, but where the text starts.)
+                let offset = match (align, self.ws.run_lines.get(left_over as usize - 1)) {
+                    (TextAlign::End | TextAlign::Center, Some(&[.., offset])) if offset.is_finite() => offset.max(0.0),
+                    _ => 0.0,
+                };
+                let area = self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(container)))).map(|strut| strut.area);
+                let area = area.map(|area| across(mode.area(area)));
+                self.widen_clamped_break(container, start, left_over - 1, left + width + offset, area);
+            }
         }
         // An absolute box inside an inline box has its static position where the content before it ends: there on
         // that line when it is inline-level, at the start of the next line when it is block-level or after a forced
